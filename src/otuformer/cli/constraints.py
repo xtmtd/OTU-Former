@@ -31,6 +31,8 @@ from otuformer.constants import (
     CAM_SAVE_NPY_CHOICES,
     DINO_CENTERING_MODES,
     DINO_PROTOTYPES_MIN,
+    DOWNSTREAM_FEATURE_BRANCHES,
+    DOWNSTREAM_SCORE_METHODS,
     EVAL_TRANSFORM_CHOICES,
     FINETUNE_AUGMENTATIONS,
     IBOT_PROTOTYPES_MIN,
@@ -382,6 +384,84 @@ _OUTPUT_DIR_COMMANDS = (
 
 TRAINING_COMMANDS = ("pretrain", "finetune")
 
+# Downstream leaves (design 2026-11-24 §3.1). Each maps its own participating
+# selections to shared path roles; help-only parents stay unregistered so an
+# unknown path keeps failing loudly.
+_DOWNSTREAM_LEAVES: dict[str, dict[str, dict[str, Any]]] = {
+    "downstream classify train": {
+        "train_data": {"path_role": "label_csv"},
+        "val_data": {"path_role": "label_csv"},
+        "input_images_dir": {"path_role": "images_dir"},
+        "checkpoint": {"path_role": "checkpoint"},
+        "embeddings": {"path_role": "feature_table"},
+        "out_dir": {"path_role": "output_dir"},
+        "feature_branch": {"choices": list(DOWNSTREAM_FEATURE_BRANCHES)},
+        "eval_transform": {"choices": list(EVAL_TRANSFORM_CHOICES)},
+        "long_tail": {"choices": list(LONG_TAIL_MODES)},
+    },
+    "downstream classify predict": {
+        "input_data": {"path_role": "label_csv"},
+        "gallery_data": {"path_role": "label_csv"},
+        "input_images_dir": {"path_role": "images_dir"},
+        "head": {"path_role": "head_checkpoint"},
+        "calibration": {"path_role": "calibration"},
+        "checkpoint": {"path_role": "checkpoint"},
+        "embeddings": {"path_role": "feature_table"},
+        "out_dir": {"path_role": "output_dir"},
+        "feature_branch": {"choices": list(DOWNSTREAM_FEATURE_BRANCHES)},
+        "eval_transform": {"choices": list(EVAL_TRANSFORM_CHOICES)},
+    },
+    "downstream classify retrieve": {
+        "gallery_data": {"path_role": "label_csv"},
+        "query_data": {"path_role": "label_csv"},
+        "input_images_dir": {"path_role": "images_dir"},
+        "checkpoint": {"path_role": "checkpoint"},
+        "embeddings": {"path_role": "feature_table"},
+        "out_dir": {"path_role": "output_dir"},
+        "feature_branch": {"choices": list(DOWNSTREAM_FEATURE_BRANCHES)},
+        "eval_transform": {"choices": list(EVAL_TRANSFORM_CHOICES)},
+    },
+    "downstream classify knn": {
+        "gallery_data": {"path_role": "label_csv"},
+        "query_data": {"path_role": "label_csv"},
+        "input_images_dir": {"path_role": "images_dir"},
+        "checkpoint": {"path_role": "checkpoint"},
+        "embeddings": {"path_role": "feature_table"},
+        "out_dir": {"path_role": "output_dir"},
+        "feature_branch": {"choices": list(DOWNSTREAM_FEATURE_BRANCHES)},
+        "eval_transform": {"choices": list(EVAL_TRANSFORM_CHOICES)},
+    },
+    "downstream classify calibrate": {
+        "known_data": {"path_role": "label_csv"},
+        "unknown_data": {"path_role": "label_csv"},
+        "gallery_data": {"path_role": "label_csv"},
+        "input_images_dir": {"path_role": "images_dir"},
+        "head": {"path_role": "head_checkpoint"},
+        "checkpoint": {"path_role": "checkpoint"},
+        "embeddings": {"path_role": "feature_table"},
+        "out_dir": {"path_role": "output_dir"},
+        "score_method": {"choices": list(DOWNSTREAM_SCORE_METHODS)},
+        "feature_branch": {"choices": list(DOWNSTREAM_FEATURE_BRANCHES)},
+        "eval_transform": {"choices": list(EVAL_TRANSFORM_CHOICES)},
+    },
+    "downstream classify evaluate": {
+        "predictions": {"path_role": "prediction_artifact"},
+        "truth_data": {"path_role": "label_csv"},
+        "query_data": {"path_role": "label_csv"},
+        "gallery_data": {"path_role": "label_csv"},
+        "out_dir": {"path_role": "output_dir"},
+    },
+}
+_CONSTRAINTS.update(_DOWNSTREAM_LEAVES)
+
+#: Leaves whose output is a directory that must exist or be created.
+_OUTPUT_DIR_COMMANDS = (*_OUTPUT_DIR_COMMANDS, *_DOWNSTREAM_LEAVES)
+
+#: Downstream leaf -> the operation name its log and payload use.
+_DOWNSTREAM_OPERATION = {
+    leaf: leaf.rsplit(" ", 1)[1] for leaf in _DOWNSTREAM_LEAVES
+}
+
 
 def command_names() -> tuple[str, ...]:
     """Commands that carry shared restrictions."""
@@ -573,6 +653,153 @@ def validate_eval_transform(eval_transform: str) -> None:
         raise ValueError(
             "--eval-transform must be one of: "
             f"{', '.join(EVAL_TRANSFORM_CHOICES)}; got {eval_transform!r}"
+        )
+
+
+def validate_downstream(
+    operation: str,
+    values: Mapping[str, object],
+    *,
+    explicit_options: frozenset[str] = frozenset(),
+) -> None:
+    """Check a downstream leaf's option combination (design §3.1).
+
+    Only deterministic, input-independent rejections live here: one feature mode,
+    paired image root, mutually exclusive ranking depths and so on. Data-dependent
+    checks belong to the task modules that can see real rows.
+    """
+    operations = tuple(_DOWNSTREAM_OPERATION.values())
+    if operation not in operations:
+        raise ValueError(
+            f"unknown downstream operation {operation!r}; expected one of "
+            f"{', '.join(operations)}"
+        )
+
+    if operation == "evaluate":
+        return  # saved evidence only: no feature mode, no runtime options
+
+    def given(name: str) -> bool:
+        return values.get(name) not in (None, "", False)
+
+    checkpoint = given("checkpoint")
+    embeddings = given("embeddings")
+    if checkpoint and embeddings:
+        raise ValueError(
+            "--checkpoint and --embeddings are mutually exclusive: one feature "
+            "mode is active per run"
+        )
+    if not checkpoint and not embeddings:
+        raise ValueError(
+            "a feature source is required: pass --checkpoint with "
+            "--input-images-dir, or --embeddings with --feature-id"
+        )
+    if checkpoint:
+        if not given("input_images_dir"):
+            raise ValueError(
+                "--checkpoint requires --input-images-dir; checkpoint feature mode "
+                "reads images"
+            )
+        if given("feature_id"):
+            raise ValueError(
+                "--feature-id describes a CSV feature table; it does not apply to "
+                "checkpoint features"
+            )
+    else:
+        if given("input_images_dir"):
+            raise ValueError(
+                "--input-images-dir does not apply to CSV feature mode; that mode "
+                "never opens images"
+            )
+        if not given("feature_id"):
+            raise ValueError(
+                "--embeddings requires --feature-id so every role in the run shares "
+                "one declared feature identity"
+            )
+
+    if operation == "train" and given("long_tail"):
+        if values.get("long_tail") not in LONG_TAIL_MODES:
+            raise ValueError(
+                f"--long-tail must be one of: {', '.join(LONG_TAIL_MODES)}; "
+                f"got {values.get('long_tail')!r}"
+            )
+
+    if operation == "retrieve":
+        if given("full_ranking") and "top_k" in explicit_options:
+            raise ValueError(
+                "--full-ranking and an explicit --top-k are mutually exclusive"
+            )
+        if given("top_k") and int(values["top_k"]) <= 0:
+            raise ValueError("--top-k must be a positive integer")
+
+    if operation == "knn":
+        k = values.get("k")
+        if k is None or int(k) <= 0:
+            raise ValueError("--k must be a positive integer")
+
+    if operation == "predict":
+        manual = [
+            name for name in ("reject_max_softmax", "reject_gallery_cosine") if given(name)
+        ]
+        if manual and given("calibration"):
+            raise ValueError(
+                "manual rejection thresholds cannot be combined with --calibration; "
+                "apply one threshold source per run"
+            )
+        if given("reject_max_softmax"):
+            _check_fraction("--reject-max-softmax-threshold", values["reject_max_softmax"], 0.0, 1.0)
+        if given("reject_gallery_cosine"):
+            _check_fraction("--reject-gallery-cosine-threshold", values["reject_gallery_cosine"], -1.0, 1.0)
+        cosine = given("reject_gallery_cosine") or (
+            given("calibration") and values.get("score_method") == "gallery-cosine"
+        )
+        if cosine and not given("gallery_data"):
+            raise ValueError(
+                "gallery cosine scoring requires --gallery-data with a labeled gallery"
+            )
+
+    if operation == "calibrate":
+        method = values.get("score_method")
+        if method not in DOWNSTREAM_SCORE_METHODS:
+            raise ValueError(
+                f"--score-method must be one of: {', '.join(DOWNSTREAM_SCORE_METHODS)}; "
+                f"got {method!r}"
+            )
+        known_cap = given("max_known_frr")
+        unknown_cap = given("max_unknown_far")
+        if known_cap == unknown_cap:
+            raise ValueError(
+                "exactly one calibration cap is required: --max-known-frr for "
+                "known-only calibration, or --max-unknown-far for known+unknown"
+            )
+        if known_cap:
+            _check_fraction("--max-known-frr", values["max_known_frr"], 0.0, 1.0)
+            if given("unknown_data"):
+                raise ValueError(
+                    "--max-known-frr selects known-only calibration; drop "
+                    "--unknown-data or use --max-unknown-far"
+                )
+        if unknown_cap:
+            _check_fraction("--max-unknown-far", values["max_unknown_far"], 0.0, 1.0)
+            if not given("unknown_data"):
+                raise ValueError(
+                    "--max-unknown-far needs --unknown-data for the unknown "
+                    "calibration selection"
+                )
+        if method in ("gallery-cosine", "both") and not given("gallery_data"):
+            raise ValueError(
+                f"--score-method {method} requires --gallery-data"
+            )
+
+
+def _check_fraction(option: str, value: object, low: float, high: float) -> None:
+    """A finite rate/fraction inside the score's documented range."""
+    try:
+        parsed = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{option} must be a finite number; got {value!r}") from exc
+    if not math.isfinite(parsed) or not (low <= parsed <= high):
+        raise ValueError(
+            f"{option} must be a finite number in [{low}, {high}]; got {value!r}"
         )
 
 
@@ -1003,6 +1230,11 @@ def validate_constraints(
     if command == "update":
         unresolved.extend(
             str(item) for item in rules.get("yes", {}).get("unresolved", ())
+        )
+
+    if command in _DOWNSTREAM_LEAVES:
+        validate_downstream(
+            _DOWNSTREAM_OPERATION[command], values, explicit_options=explicit_options
         )
 
     return unresolved

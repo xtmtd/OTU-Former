@@ -122,6 +122,10 @@ LOSS_CHOICES = (
 )
 LONG_TAIL_MODES = ("none", "cb-drw")
 
+# Downstream classification leaf contract (design 2026-11-24 §3.1).
+DOWNSTREAM_SCORE_METHODS = ("max-softmax", "gallery-cosine", "both")
+DOWNSTREAM_FEATURE_BRANCHES = ("teacher", "student")
+
 # Supplemental numeric bounds checked by shared validators, not by the parser.
 MASK_RATIO_BOUNDS = (0.0, 1.0)  # exclusive on both ends; "auto" is allowed
 PSEUDO_SIMILARITY_BOUNDS = (-1.0, 1.0)  # inclusive

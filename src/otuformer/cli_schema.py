@@ -85,13 +85,34 @@ def runtime_identity() -> dict[str, str]:
     }
 
 
+def _leaf_entries(root: Any, runtime: Mapping[str, str]) -> dict[str, dict[str, Any]]:
+    """Serialize every runnable leaf, keyed by its full space-separated path.
+
+    Help-only parent groups are navigation, not commands: they own no parameters
+    and no leaf can be invoked through them, so including them would invent an
+    entry that the CLI cannot run. Their descendants carry the space in the key
+    and the schema keeps ``schema_version`` unchanged (design §8).
+    """
+
+    def walk(command: Any, prefix: tuple[str, ...]):
+        children = getattr(command, "commands", None) or {}
+        if not children:
+            if prefix:
+                yield " ".join(prefix), command
+            return
+        for name, child in children.items():
+            yield from walk(child, prefix + (str(name),))
+
+    entries: dict[str, dict[str, Any]] = {}
+    for path, command in walk(root, ()):
+        entries[path] = serialize_command(path, command, runtime)
+    return entries
+
+
 def build_schema(root: Any, command: str | None = None) -> dict[str, Any]:
-    """Serialize a converted command tree. ``command`` selects a single command."""
+    """Serialize a converted command tree. ``command`` selects a single leaf."""
     runtime = runtime_identity()
-    commands = {
-        name: serialize_command(name, command_object, runtime)
-        for name, command_object in getattr(root, "commands", {}).items()
-    }
+    commands = _leaf_entries(root, runtime)
     schema: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "runtime": runtime,
@@ -102,7 +123,16 @@ def build_schema(root: Any, command: str | None = None) -> dict[str, Any]:
         return schema
     if command not in commands:
         known = ", ".join(commands) or "none"
-        raise ValueError(f"unknown command: {command!r} (known: {known})")
+        hint = ""
+        if any(name.startswith(f"{command} ") for name in commands):
+            descendants = sorted(
+                name for name in commands if name.startswith(f"{command} ")
+            )
+            hint = (
+                f"; {command!r} is a help-only group, run one of its executable "
+                f"leaves instead: {', '.join(descendants)}"
+            )
+        raise ValueError(f"unknown command: {command!r} (known: {known}){hint}")
     return {**schema, "commands": {command: commands[command]}}
 
 
@@ -366,7 +396,12 @@ def serialize_root(root: Any, runtime: Mapping[str, str]) -> dict[str, Any]:
 
 
 def command_names() -> Sequence[str]:
-    """Names of the runtime's executable commands."""
+    """Names the launcher's root ``--help`` lists.
+
+    This is the root navigation surface (analysis groups included), not the
+    executable leaf set: launcher verification proves the root help names are
+    present, and leaves are verified through the schema export.
+    """
     return tuple(getattr(root_command(), "commands", {}) or {})
 
 
@@ -750,7 +785,9 @@ def build_argv(
     """Build the argv for a validated explicit input set, preserving omission."""
     validation = validate_parameters(command, explicit)
     entries = parameter_index(command)
-    argv = [str(part) for part in executable] + [command]
+    # A leaf key carries the space-separated CLI path; the shell needs one token
+    # per CLI component, so the path is split here and only here.
+    argv = [str(part) for part in executable] + command.split()
     for name in entries:
         if name not in validation["explicit_values"]:
             continue

@@ -1,0 +1,21 @@
+"""``otuformer downstream`` - help-only navigation for downstream tasks.
+
+This group owns no behaviour and no parameters. It exists so
+``downstream classify`` can grow sibling tasks without the root command list
+mixing training with task workflows (design §2).
+"""
+
+from __future__ import annotations
+
+import typer
+
+app = typer.Typer(
+    help=(
+        "Downstream task workflows built on existing representations.\n\n"
+        "Run 'otuformer downstream classify --help' for the image identification\n"
+        "workflow (train, predict, retrieve, knn, calibrate, evaluate).\n\n"
+        "This group is navigation only; it never runs an analysis by itself."
+    ),
+    no_args_is_help=True,
+    context_settings={"help_option_names": ["-h", "--help"]},
+)

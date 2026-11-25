@@ -65,15 +65,44 @@ def expected_default(parameter: Any) -> dict[str, Any]:
     return {"kind": "value", "value": default}
 
 
+def executable_leaf_paths() -> list[tuple[str, ...]]:
+    """Every runnable leaf path, obtained by walking the runtime Click tree.
+
+    A help-only group has children but is not itself runnable, so only nodes
+    without children are executable leaves. This walk is deliberately
+    independent of the schema exporter: it is what the exporter is compared to.
+    """
+
+    def walk(command, prefix: tuple[str, ...] = ()):
+        children = getattr(command, "commands", None) or {}
+        if not children:
+            if prefix:
+                yield prefix
+            return
+        for name, child in children.items():
+            yield from walk(child, prefix + (str(name),))
+
+    return list(walk(get_command(app)))
+
+
 def test_schema_matches_every_runtime_callback() -> None:
     schema = runtime_schema()
     root = get_command(app)
-    registered = [group.name for group in app.registered_groups]
+    paths = executable_leaf_paths()
+    keys = {" ".join(path) for path in paths}
 
-    assert registered, "Typer registry is empty"
-    assert set(schema["commands"]) == set(root.commands) == set(registered)
+    assert paths, "runtime command tree is empty"
+    assert set(schema["commands"]) == keys
+    # Help-only groups are navigation, never executable schema entries.
+    for group in ("downstream", "downstream classify"):
+        assert group not in schema["commands"]
+        assert tuple(group.split()) not in paths
 
-    for name, command in root.commands.items():
+    for path in paths:
+        name = " ".join(path)
+        command = get_command(app)
+        for part in path:
+            command = command.commands[part]
         entry = schema["commands"][name]
         assert entry["path"] == name
         live = analysis_params(command)
@@ -254,7 +283,10 @@ def test_schema_export_does_not_import_heavy_modules() -> None:
     assert completed.returncode == 0, completed.stderr
     heavy = completed.stdout.split("HEAVY=", 1)[1].splitlines()[0]
     assert heavy == "", f"schema export pulled in heavy modules: {heavy}"
-    assert "COMMANDS=10" in completed.stdout
+    # Derived from the runtime tree, never a hard-coded count: a new leaf joins
+    # the expectation automatically and a dropped one fails here.
+    expected = len(executable_leaf_paths())
+    assert f"COMMANDS={expected}" in completed.stdout
 
 
 def test_schema_export_is_read_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
