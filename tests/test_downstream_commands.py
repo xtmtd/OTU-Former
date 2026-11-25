@@ -461,3 +461,28 @@ def test_evaluate_accepts_no_model_or_image_options(trained, tmp_path: Path) -> 
 
     assert result.exit_code == 2
     assert "No such option" in result.output or "--checkpoint" in result.output
+
+
+def test_run_log_replays_a_repeatable_option_once_per_file(trained, tmp_path: Path) -> None:
+    """The logged Command line must be copy-runnable (master design §2.3)."""
+    fx = trained["fx"]
+    out = tmp_path / "retrieve"
+    RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "retrieve",
+            "--embeddings", str(fx["test_features"]),
+            "--embeddings", str(fx["train_features"]),
+            "--feature-id", "fx",
+            "--gallery-data", str(fx["train"]),
+            "--query-data", str(fx["test"]),
+            "--top-k", "2",
+            "--out-dir", str(out),
+        ],
+    )
+
+    log = (out / "logs" / "downstream-classify-retrieve.log").read_text()
+    command = next(line for line in log.splitlines() if "Command:" in line)
+    assert command.count("--embeddings") == 2
+    assert "PosixPath(" not in command
+    assert "[" not in command.split("Command:", 1)[1]
