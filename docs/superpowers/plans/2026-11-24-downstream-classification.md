@@ -1,0 +1,179 @@
+# Downstream Classification, Retrieval, and Rejection Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task after the operator approves the plan and chooses an execution method. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Deliver an explicit, reproducible frozen-feature image-identification workflow for closed-set linear classification, cosine retrieval, equal-vote kNN, optional open-set rejection, and offline evaluation.
+
+**Architecture:** Add one nested `otuformer downstream classify` group, with six executable leaf operations and help-only parents. Keep downstream feature/selection, head, neighbor, calibration, and evaluation logic in task modules; reuse existing image/checkpoint/CSV primitives and extract the CB-DRW math without changing finetune behavior. Record leaf-specific run provenance and task payloads, and expose the new leaves additively through schema/cards/docs.
+
+**Tech Stack:** Python, Typer, PyTorch, NumPy, pandas, Pillow, scikit-learn and existing project utilities. No new dependency.
+
+**Spec:** [`docs/superpowers/specs/2026-11-24-downstream-classification-design.md`](../specs/2026-11-24-downstream-classification-design.md)
+
+**Local benchmark record:** `runs/downstream/lucaninae-v2-benchmark.md` (Git-ignored, optional local research context; not expected in a fresh clone or required for software acceptance).
+
+## Global Constraints
+
+- Preserve every existing command, log name, checkpoint behavior, output meaning, schema key, schema path, and option payload.
+- Keep `SCHEMA_VERSION = 1`; schema keys use full space-separated leaf paths, while executable argv has one token per CLI component.
+- Keep `downstream` and `downstream classify` out of executable schema and constraint entries. Register the six runnable leaves with their exact `_CONSTRAINTS` path roles and `_OUTPUT_DIR_COMMANDS` behavior.
+- Freeze the OTU-Former backbone; consume final normalized CLS, not the SSL projector or finetune metric projector. Rejection never replaces the linear classifier's candidate label.
+- Ordinary CE is default with `--long-tail none`; opt-in `--long-tail cb-drw` uses training counts and the extracted existing weights/ramp/normalization unchanged. No focal loss, automatic search, backbone unfreeze, or resume feature in v1.
+- CLI flags use named `--kebab-case` long options and established shared spellings. The approved six-leaf v1 option names, defaults and conflicts are in design §3.1. Before Task 2 declares or tests the `train` options, record operator-approved numeric defaults for `--max-epochs`, `--learning-rate`, and `--weight-decay` in the design and plan. Task 3 uses those values unchanged.
+- CSV joins use exact unique IDs; `sample` is metadata, not an ID, label, or implicit group. Apply design §4.1's role matrix by ID regardless of grouping and by group when `--group-column` is supplied. Without explicit groups, report specimen disjointness as unverified. Do not infer groups, flatten joins, drop paths or open images in embedding-only mode.
+- Validate before output mutation. Use the existing run-provenance envelope with requested parameters separated from effective values. Keep consumed source IDs/hashes and ordered class/score mappings.
+- Top-k retrieval is bounded, default 10; kNN requested k is positive and is capped to the gallery size, recording requested/effective values. Apply deterministic tie rules from the design.
+- Calibration supports manual prediction thresholds for max softmax, gallery cosine, or both with AND semantics; supplying both manual thresholds requires both conditions to pass. Calibrated `both` jointly searches the two score thresholds on the same calibration data (never combine independently calibrated thresholds). Supports known-only caps on sample-weighted known false rejection and known+unknown caps on sample-weighted unknown false acceptance. `val.unknown.csv` is calibration-only; `test.unknown.csv` is independent evaluation-only. Never tune from either final test partition. Report per-species and species-equal unknown error in addition to sample-weighted values.
+- Approved CLI option contract: `train --checkpoint|--embeddings... --feature-id --train-data --val-data --input-images-dir --max-epochs --learning-rate --weight-decay --long-tail`; `predict --head --checkpoint|--embeddings... --feature-id --input-data --reject-max-softmax-threshold --reject-gallery-cosine-threshold --calibration --gallery-data`; `retrieve --gallery-data --query-data --top-k|--full-ranking`; `knn --gallery-data --query-data --k`; `calibrate --head --checkpoint|--embeddings... --feature-id --known-data --unknown-data --score-method --max-known-frr|--max-unknown-far --gallery-data`; `evaluate --predictions PATH` plus task-specific truth selectors. `--embeddings` always means feature tables; `--predictions` means saved prediction/evidence. In the closed-set train/validation protocol, `--train-data` is also the reference gallery, so `train` has no separate `--gallery-data`. All six leaves take `--out-dir`, `--overwrite`, and optional `--group-column NAME` (unset by default; a CSV column name, not a path). Feature-consuming leaves also share `--input-images-dir` (checkpoint mode only), `--batch-size 32`, `--num-workers 4` (image mode only), `--device auto`, and `--seed 42`. See design §3.1 for exact requiredness, default values, modes and conflicts.
+- Do not edit the pinned split or source images. A research checkpoint and the local label/near-duplicate review do not gate software acceptance; do not claim independent-species transfer without exposure and specimen evidence.
+- Keep implementation/design/plan developer documentation in English; command and README user-facing language follows repository conventions.
+- Do not stage, commit, push, change version, tag, or release without separate explicit authorization.
+
+## Review Focus
+
+1. **Schema lookup key versus runnable argv** — a leaf key `downstream classify predict` must render as three argv tokens. Pin with a proposal-card assertion that shell-parsed output contains those three tokens and executes the help smoke path.
+2. **Embedding-only selections must not depend on image loading** — pin a feature CSV selection with IDs only and no image root; the same selection fails clearly if a required feature ID is absent.
+3. **Tied/extreme rejection scores must not split samples or use unsafe floats** — pin equal scores, the observed numeric minimum, reject-all, exact objective ties, and finite JSON serialization. Unconditional accept-all is not a calibration candidate.
+4. **Gallery changes and head changes have different invalidation rules** — pin that cosine calibration permits a compatible new candidate head but rejects changed gallery/feature/scoring identity; softmax calibration rejects a new head.
+5. **Long-tail weights must be shown to affect the selected head** — pin a best epoch before the DRW ramp and one after it; record pre-step lambda and post-step count; preserve finetune loss/resume behavior.
+
+---
+
+## Files and ownership map
+
+The exact public flag names, defaults and conflicts are fixed by approved design §3.1. Module names and private helper interfaces remain implementation details; keep files narrow and match existing naming/import patterns when executing.
+
+| File | Responsibility |
+| --- | --- |
+| `src/otuformer/cli/downstream.py`, `src/otuformer/cli/downstream_classify.py` | Help-only nested group and six leaf callbacks; parse/orchestrate only. |
+| `src/otuformer/downstream/data.py` | Validate role selections, IDs, exact CSV feature joins, split/group leakage, image/checkpoint input resolution. |
+| `src/otuformer/downstream/features.py` | Frozen checkpoint final-CLS extraction and ordered feature-table batch loading; a small internal train/validation feature reuse path. |
+| `src/otuformer/downstream/head.py` | Linear head fit/predict, checkpoint format and compatibility checks. |
+| `src/otuformer/downstream/neighbors.py` | Deterministic cosine top-k, full retrieval, equal-vote kNN. |
+| `src/otuformer/downstream/rejection.py` | Stable scores, manual/persisted thresholds, known-only and known+unknown calibration policies. |
+| `src/otuformer/downstream/evaluation.py` | Offline per-task metric aggregation, per-class/per-species outputs and unavailable reasons. |
+| `src/otuformer/downstream/records.py` | Versioned task payloads, provenance-envelope construction and artifact compatibility. |
+| `src/otuformer/training/finetune_support.py`, `finetune_loop.py` | Extract shared CB-DRW primitives while preserving current callers/defaults/resume. |
+| `src/otuformer/cli/main.py`, `src/otuformer/cli/constraints.py`, `src/otuformer/cli_schema.py` (schema, launcher and card helpers) | Register groups/leaves; runtime executable schema, argv paths, path roles, constraints and output contract. |
+| `src/otuformer/data/reader.py`, `data/provenance.py` | Reuse parser/digest primitives only through downstream's role adapter; preserve extract-specific record output and command identity. |
+| `tests/test_downstream_*.py`, `tests/test_training_loss.py` | Focused task behavior, regression and API tests. |
+| `tests/test_docs.py`, `tests/test_cli_schema.py`, `tests/test_workflow_skill.py` | Additive closed command/manual/schema/card coverage; retain all legacy compatibility assertions. |
+| `tests/fixtures/downstream/` | Tiny deterministic images, CSV selections/features, known split, mini gallery, and tiny model checkpoint. No local Lucaninae images. |
+| `docs/superpowers/specs/2026-09-29-otuformer-documentation-conventions-design.md`, `docs/superpowers/specs/2026-03-29-otuformer-design.md` | Explicit command-to-manual mapping and nested log-name convention; preserve their broader contracts. |
+| `README.md`, `README.cn.md`, `docs/commands/downstream-classify.md`, `.cn.md`, `skills/otuformer-workflow/references/workflow.md`, `skills/otuformer-workflow/SKILL.md` | Navigation, detailed metric semantics, reproducible invocations, nested leaf guidance. |
+
+No edits to `runs/downstream/lucaninae-v2-benchmark.md`, its pinned manifest, or Lucaninae image files are part of software implementation. The ignored benchmark note remains a local experiment record.
+
+## Task 1: Make existing feature and selection contracts consumable
+
+**Files:** Create `src/otuformer/downstream/{__init__,data,features}.py` and `tests/test_downstream_data.py`, `tests/test_downstream_features.py`; use `tests/fixtures/downstream/`; modify reader/provenance only if a small, directly exercised shared primitive is missing.
+
+**Interfaces:** `load_feature_table(path) -> FeatureTable` (ordered IDs, contiguous `dim_0...dim_N`, optional metadata); `validate_selection(rows, *, role, feature_table=None, image_root=None, group_column=None) -> Selection`; `extract_final_cls(checkpoint, selection, *, branch, batch_size, device) -> FeatureTable`. Name concrete dataclasses/fields in code and tests, then use those names consistently in later tasks.
+
+- [ ] **Step 1: Add red tests for embedding CSV and exact joins.** Cover `id,dim_*`, `id,sample,dim_*`; feature order/shape; duplicate IDs and dimensions; missing selected IDs; NaN/Inf; `sample == label` not being used as either ID or feature; different IDs for basename and `species/img.png`; no image root/files in CSV-only mode; and a clear duplicate-basename error for extractor tables that cannot distinguish images from two directories. Parameterize the shared role-overlap checks over design §4.1: shared ID with grouping unset, different IDs with the same explicit group, missing group value, and a valid disjoint pair. Verify that neither a populated `sample` column nor the image reader’s first-directory `sample` fallback supplies an ID or silently enables grouping. Pin missing grouping as unverified, intentional train/gallery and known-validation/calibration reuse, and matching prediction/truth IDs as a join, not a leak. Test persisted prior-role checks in Tasks 5–6.
+- [ ] **Step 2: Run only the new data tests.** Run `pytest tests/test_downstream_data.py -q`; verify the new module/contract is absent or failing for the asserted missing cases.
+- [ ] **Step 3: Implement selection and feature-table validation.** Reuse strict CSV parsing primitives; never invoke the image resolver for CSV-only mode. Return consumed source path/hash, effective row count and exact ID policy.
+- [ ] **Step 4: Add checkpoint-path red tests.** On a tiny supported ViT checkpoint, verify SSL teacher default/explicit student, finetune backbone without metric projector, deterministic eval preprocessing, final normalized CLS, frozen parameters and rejection of unsupported architectures/branches. For parity, extract with `--token-mode cls`, no projector and no `feature_layer` override; join by the fixture's exact exported IDs.
+- [ ] **Step 5: Implement frozen final-CLS extraction.** Reuse checkpoint resolution and evaluation transforms; resolve CLS from final normalized backbone features. Preserve ordered sample identity, checkpoint content/branch and preprocessing identity. Fail before outputs if feature contract or ID matching is incompatible.
+- [ ] **Step 6: Run focused data/feature and legacy tests.** Run both new tests plus the exact existing final-CLS extraction contract test and the nearest checkpoint-loader tests. Confirm existing extraction defaults and finetune projector outputs are unchanged.
+- [ ] **Step 7: Review the task diff and commit the verified task.** Run `git diff --check`, confirm only Task 1 files are staged, then create one English Conventional Commit such as `feat: add downstream feature inputs`. Do not commit if focused tests fail.
+
+## Task 2: Add downstream provenance and the additive nested CLI contract
+
+**Files:** Modify `src/otuformer/cli/{main.py,constraints.py}`, `src/otuformer/cli_schema.py`; create `src/otuformer/cli/{downstream.py,downstream_classify.py}`, `src/otuformer/downstream/records.py`; add `tests/test_downstream_cli.py`; extend `tests/test_cli_schema.py`.
+
+**Interfaces:** Six leaf identities are the full strings `downstream classify train`, `... predict`, `... retrieve`, `... knn`, `... calibrate`, `... evaluate`. Parent groups are help-only. A leaf's constraints and path roles are keyed by that exact string. `build_argv` splits the leaf path to CLI tokens while schema/card lookup keeps the full key.
+
+- [ ] **Step 1: Add red CLI/schema tests.** Assert help-only parents work, each of six leaves resolves, every leaf has named options and required `--out-dir`, root/leaf help is accurate, and legacy paths remain byte-for-byte equivalent at the command-name/option contract level. Assert full-path schema keys exclude both groups; `--command` accepts old commands and quoted full leaf paths but rejects groups with a useful hint.
+- [ ] **Step 2: Add red proposal/path tests.** Assert proposal validation reports required `--out-dir`, input image/CSV/checkpoint and output roles per leaf; unregistered constraints still fail; generated card argv is `otuformer downstream classify <leaf>` as separate shell-parsed tokens; path protection is resolved before mutation.
+- [ ] **Step 3: Implement help-only nested Typer groups and six thin callbacks.** Callbacks delegate to downstream operations, do not import other command orchestration, and create no artifacts before validation.
+- [ ] **Step 4: Register six exact leaf constraints and output roles.** Add leaves only; preserve rejecting behavior for unknown paths and groups.
+- [ ] **Step 5: Add leaf-aware schema, argv and card lookup.** Keep schema version and legacy root entries. Schema keys may contain spaces; argv is a sequence of tokens. Verify CLI surface using root help command names while exporting leaf schemas independently.
+- [ ] **Step 6: Run targeted CLI/schema tests.** Replace `COMMANDS=10` with the count of executable paths obtained by recursively walking the runtime Click/Typer `root.commands` tree (not the schema exporter or a hard-coded count). In `test_schema_matches_every_runtime_callback`, compare schema keys with that path set and explicitly assert that `downstream` and `downstream classify` are absent. Run the new CLI tests and the affected schema, proposal/card, and legacy launcher checks.
+- [ ] **Step 7: Review the task diff and commit the verified task.** Stage only Task 2 files; create one English Conventional Commit such as `feat: register downstream classify commands`. Do not stage a file assigned to another task.
+
+## Task 3: Train, save and reload the frozen linear head with shared CB-DRW
+
+**Files:** Create `src/otuformer/downstream/head.py`; refactor `src/otuformer/training/finetune_support.py` and `finetune_loop.py`; add `tests/test_downstream_head.py`; extend `tests/test_training_loss.py`.
+
+**Interfaces:** `fit_linear_head(train_features, train_labels, val_features, val_labels, settings, *, long_tail='none') -> HeadFitResult`; `save_head(path, result, *, feature_identity, label_schema) -> artifact`; `load_head(path, *, feature_identity) -> Head`. Reuse extracted pure CB-DRW functions without changing the existing finetune defaults or payload. Use the approved numeric defaults recorded before the Task 2 CLI declarations; do not introduce separate fit defaults.
+
+- [ ] **Step 1: Add red head tests.** Cover affine shape, fixed class order, validation-selected epoch/balanced-accuracy tie selects earlier epoch, requested/effective settings, head round-trip, incompatible feature identity/order failure, and that no backbone parameter changes.
+- [ ] **Step 2: Add/strengthen red shared CB-DRW regression tests.** Assert effective-number weights, cap, ramp, global denominator, pre-step lambda, and post-step update counts at lambda 0, ramp start, interior, and 1; retain current finetune loss/resume expectations.
+- [ ] **Step 3: Extract the private CB-DRW arithmetic into a narrowly named training helper.** Keep constants and numeric semantics. Update finetune imports only; add no new flags or checkpoint fields to finetune.
+- [ ] **Step 4: Implement the CE-default frozen linear fit.** Validate class support; select by validation balanced accuracy, earlier epoch on exact tie. Save per-epoch validation metrics/support. For CB-DRW, count train rows only, apply existing schedule to unreduced CE, and record selected post-update step plus lambda used at the last successful pre-step.
+- [ ] **Step 5: Implement independent head save/load.** Store format version, linear weights/bias, ordered labels, feature identity, selection/split fingerprints and fit parameters. Reject stale or incompatible input before prediction.
+- [ ] **Step 6: Run task and regression tests.** Run new head/loss tests, all `tests/test_training_loss.py`, the focused finetune resume/CB-DRW cases, and CLI constraint tests for `--long-tail cb-drw` as applicable.
+- [ ] **Step 7: Review the task diff and commit the verified task.** Stage only Task 3 files, verify the finetune compatibility diff, and create one English Conventional Commit such as `feat: train frozen downstream linear heads`.
+
+## Task 4: Implement deterministic gallery retrieval and equal-vote kNN
+
+**Files:** Create `src/otuformer/downstream/neighbors.py`, `tests/test_downstream_neighbors.py`, and `tests/test_downstream_retrieval_evaluation.py`.
+
+**Interfaces:** `rank_gallery(gallery, query, *, requested_k=10, full=False) -> Ranking`; `predict_knn(gallery, query, *, requested_k) -> KNNResult`. Ranking records requested/effective depth and gallery identity; kNN records requested/effective k, candidate list, votes and supporting neighbors.
+
+- [ ] **Step 1: Add red ranking tests.** Cover normalized cosine, exact hand-computed neighbors, deterministic ID tie-breaking, positive k, and gallery-size cap/effective-k recording. Reject gallery/query overlap by ID (and by group when explicitly configured), regardless of labels. Separately verify that retrieval can rank a disjoint query whose label is absent from the gallery class set.
+- [ ] **Step 2: Add red kNN tests.** Cover equal votes; tie resolved by closest voting neighbor then stable class order; never pad zero-vote classes; true known class absent from gallery fails a claimed closed-set protocol; variable candidate depth and coverage.
+- [ ] **Step 3: Implement the shared exact cosine ranking primitive.** Use one stable ordering for retrieval, kNN and cosine rejection; reject non-finite/zero-norm vectors.
+- [ ] **Step 4: Implement equal-vote kNN from the common ranking.** Store enough neighbor and vote evidence for offline evaluation.
+- [ ] **Step 5: Run focused neighbor tests.** Run both new test files and confirm existing embedding `Recall@k` tests/outputs are unchanged.
+- [ ] **Step 6: Review the task diff and commit the verified task.** Stage only Task 4 files; create one English Conventional Commit such as `feat: add cosine retrieval and knn`.
+
+## Task 5: Implement optional manual and calibrated open-set rejection
+
+**Files:** Create `src/otuformer/downstream/rejection.py`, `tests/test_downstream_rejection.py`; extend `src/otuformer/downstream/records.py` and the relevant predict/calibrate callbacks.
+
+**Interfaces:** `known_score(logits) -> float64[]`; `gallery_score(ranking) -> float64[]`; `calibrate_threshold(known_scores, *, unknown_scores=None, target_rate, mode, species_labels=None) -> Calibration`; `apply_threshold(scores, calibration_or_manual, *, method) -> RejectionResult`. Calibration provenance separates score-source identity, candidate-head identity (when applicable), and gallery/feature/scoring identity.
+
+- [ ] **Step 1: Add red stable-score tests.** Verify float64 max-softmax normalization from finite logits, preserved precision, top-score saturation/distinct-score counts, cosine range and rejection of invalid scores.
+- [ ] **Step 2: Add red calibration cases in a hand-computed table.** Cover both protocols with one score and AND: inclusive boundaries, all scores equal, one sample in a population, exact objective ties (including distinct pairs with the same acceptance set), observed minima, reject-all, and insufficient resolution. Pin that known-only with a cap below 1 uses the observed boundary when all scores tie, a cap of 1 permits reject-all and ranks it highest, and known+unknown with one known and one unknown at the same scores and a FAR cap of 0 serializes reject-all. Verify a joint search can differ from composing independent thresholds. Cover §4.1 calibration role overlaps by ID and explicit group and intentional known-validation reuse.
+- [ ] **Step 3: Add red artifact compatibility tests.** Softmax calibration rejects a new head. Cosine-only calibration may be reused with a different compatible candidate head but rejects another gallery, feature identity or scoring algorithm. AND artifacts require both score-source identities. Verify that each named manual threshold requires a finite in-range value.
+- [ ] **Step 4: Implement deterministic threshold search and serialization.** Use design §5.3's decision table: form observed numeric thresholds (Cartesian pairs for AND) and add one global reject-all; never add unconditional accept-all. For known-only, filter by FRR cap and maximize boundary rank. For known+unknown, filter by FAR cap, then minimize known rejection count, unknown acceptance count, and finally prefer higher boundary rank. Rank numeric values ascending, pairs lexicographically in `(max-softmax, gallery-cosine)` order, and reject-all last/highest. Serialize one threshold, a threshold pair, or a reject-all policy; record counts/denominators, cap and diagnostics.
+- [ ] **Step 5: Wire `predict` optional rejection and `calibrate`.** Default prediction stays closed-set. One manual rejection threshold activates its named score; both manual thresholds activate AND; manual thresholds conflict with `--calibration`. `--score-method both` creates a jointly calibrated threshold pair. Keep the linear head's candidate class; on rejection set no final known class but retain candidate, active scores, thresholds, method and decision. Calibration consumes declared validation selections and enforces the available role checks in design §4.1; never tune on final test data or infer split roles from filenames.
+- [ ] **Step 6: Run rejection and CLI tests.** Run new rejection tests for max-softmax, gallery-cosine and joint AND (manual and calibrated), the new predict/calibrate CLI tests, and existing output-safety/schema tests.
+- [ ] **Step 7: Review the task diff and commit the verified task.** Stage only Task 5 files; create one English Conventional Commit such as `feat: add calibrated open-set rejection`.
+
+## Task 6: Add typed prediction artifacts and offline task metrics
+
+**Files:** Create `src/otuformer/downstream/evaluation.py`, `tests/test_downstream_evaluation.py`; finish `src/otuformer/downstream/records.py` and predict/retrieve/knn/evaluate operation wiring.
+
+**Interfaces:** `evaluate_artifact(prediction_artifact, truth, *, gallery=None, protocol=None) -> Evaluation`; separate payload types for closed labels, rejected labels, rankings and kNN. Evaluator reads saved rows and never loads a model.
+
+- [ ] **Step 1: Add red closed-set tests.** Verify Top-1/Top-5, balanced accuracy, macro-F1, per-class precision/recall/F1/support, true-row confusion matrix, candidate coverage and absent-test-class unavailable reporting.
+- [ ] **Step 2: Add red retrieval tests.** Use gallery/query fixture with hand-computed Hit@k, Recall@k denominator from all eligible gallery references, `AP@k / min(k, R)`, truncated-ranking rejection of full mAP, no-relevant-reference counts, query-weighted and species-equal means, and per-query-species `mean_AP@k` with counts.
+- [ ] **Step 3: Add red rejection tests.** Verify unknown false acceptance, known false rejection, correct known acceptance, pooled sample AUROC per active score (no joint AUROC for AND), per-unknown-species FAR and species-equal FAR with unavailable reasons. Test held-out checks against saved train, head-selection validation, gallery and calibration role IDs/groups, including unknown species disjointness, diagnostic reuse and missing evidence.
+- [ ] **Step 4: Implement offline evaluators and artifact joins.** Require exact unique sample IDs; reject missing/extra predictions, duplicate truth, invalid ranking references, and incompatible class/gallery spaces. Never convert unavailable to zero.
+- [ ] **Step 5: Wire operation payloads and persisted evidence.** Reuse `run_provenance.json` envelope and populate relevant split, held-out, task-head, calibration and threshold fields. Keep requested options, effective settings and inapplicable values distinct. Fingerprint each consumed selector and feature table; do not claim image-content checks in CSV-only mode.
+- [ ] **Step 6: Run focused offline-evaluation and CLI round trips.** Verify `train → predict → evaluate`, `retrieve → evaluate`, `knn → evaluate`, manual rejection, and each calibration mode followed by predict/evaluate on synthetic fixtures. Do not treat accuracy as software acceptance. Confirm the pinned Lucaninae split and local benchmark record remain untouched.
+- [ ] **Step 7: Review the task diff and commit the verified task.** Stage only Task 6 files; create one English Conventional Commit such as `feat: evaluate downstream predictions offline`.
+
+## Task 7: Reconcile documentation, schema, cards and tests
+
+**Files:** Modify `README.md`, `README.cn.md`, `docs/commands/{downstream-classify.md,downstream-classify.cn.md}`, `docs/superpowers/specs/2026-09-29-otuformer-documentation-conventions-design.md`, `docs/superpowers/specs/2026-03-29-otuformer-design.md`, `skills/otuformer-workflow/{SKILL.md,references/workflow.md}` and `tests/{test_docs.py,test_cli_schema.py,test_workflow_skill.py}`.
+
+- [ ] **Step 1: Add red documentation contract tests.** Model root navigation as one `downstream classify` manual mapping to six runnable leaf paths; assert every option appears under the right operation, group headings are not executable cards, and card argv is copyable. Keep `COMMAND_MODULES` and its single-callback helpers for legacy manuals; do not pass the help-only downstream app to them. Map the one `downstream-classify` stem to the `downstream classify` task for README/manual closure and to the six executable paths for parameter coverage. Resolve each leaf from the runtime Click/Typer tree, then compare its option set and help against the corresponding subsection in each language, not a flat union that could hide an option under the wrong leaf. Keep the fixed command-doc skeleton and English/Chinese structure parity (`test_command_doc_pairs_are_well_formed`); do not create six manuals.
+- [ ] **Step 2: Add a concise command reference and full manual.** Document each operation, all actual flags, input CSV schemas/joins, output artifacts, validation failures, overwrite/output safety, examples and recovery from stale head/gallery/feature identities. Chinese user-facing copy follows paired-doc conventions.
+- [ ] **Step 3: Document metric formulas and interpretations.** Include a worked Hit@k vs. Recall@k example; relevant-gallery denominator and AP@k truncation; complete mAP conditions; per-query species AP/support; kNN candidate-list coverage; class imbalance bands; sample-weighted vs species-equal FAR; known-only vs unknown calibration, manual thresholds, boundary policies and AUROC caveats.
+- [ ] **Step 4: Update README, workflow guidance and derived schema/cards.** Use exact leaf paths and operation-specific guidance. Keep only root navigation in the README command table. In `tests/test_workflow_skill.py`, compare workflow headings with runtime root navigation names, mapping the `downstream` root to the single `downstream classify` heading; check all six full leaf paths within that section. Keep the installed schema payload/card checks on executable schema keys (legacy commands plus the six leaves); neither help-only group belongs in that set.
+- [ ] **Step 5: Update command-to-manual and nested-log conventions.** Document one manual per task as a one-to-many mapping, full leaf schema keys, split argv tokens, flattened nested log rule, and additive schema v1 leaf entries without changing existing mappings.
+- [ ] **Step 6: Run documentation, schema and workflow targeted tests.** Run `tests/test_docs.py`, the affected `tests/test_cli_schema.py` tests (including runtime-derived command count and legacy schema checks), and `tests/test_workflow_skill.py`.
+- [ ] **Step 7: Review the task diff and commit the verified documentation task.** Stage only Task 7 docs, cards and tests; create one English Conventional Commit such as `docs: document downstream classification workflows`.
+
+## Task 8: Final focused acceptance, research boundary and audit
+
+**Files:** Modify only fixes uncovered in preceding tasks. Tests: all downstream tests, affected finetune loss tests and relevant CLI/docs tests.
+
+- [ ] **Step 1: Run complete downstream test modules.** Run `pytest tests/test_downstream_*.py -q` and verify all focused cases pass.
+- [ ] **Step 2: Run affected compatibility tests.** Run `tests/test_training_loss.py`, focused finetune resume/CB-DRW tests, `tests/test_checkpoint_utils.py`, `tests/test_extractor.py`, CLI constraints/schema/card, docs, and workflow skill suites. Do not run unrelated full-suite work during implementation unless a regression signal or integration gate requires widening.
+- [ ] **Step 3: Smoke-test every executable leaf.** On the tiny fixture invoke `train`, `predict`, `retrieve`, `knn`, `calibrate`, and `evaluate` under `otuformer downstream classify`. Invoke `evaluate --predictions PATH` separately in a fresh process with saved evidence and truth only: verify success without access to images, feature tables or checkpoints, and a nonzero exit with no output mutation for mismatched truth IDs. Separately exercise `train → predict → evaluate`, `retrieve → evaluate`, `knn → evaluate`, and `calibrate → predict → evaluate` for both calibration protocols, with single-score and joint AND artifacts. Also exercise `predict → evaluate` for manual softmax, cosine and AND. Record exact commands, outputs, feature modes, and environment limits. Do not use local Lucaninae images for acceptance.
+- [ ] **Step 4: Independently inspect artifacts and compatibility.** Recompute tiny fixture scores/metrics from saved rows, verify requested/effective fields, ordered labels, identities and threshold boundaries, confirm existing finetune outputs remain unchanged, and inspect `git diff --check` plus explicit changed paths.
+- [ ] **Step 5: Report software acceptance separately from research results.** Mention the local benchmark record only as optional research context if available. The 1,206 dHash candidate inventory, source-label review, taxonomy mapping and checkpoint training-exposure audit remain dataset research work; do not regenerate split or publish open-set quality from it without their separately recorded clearance.
+
+## Implementation boundaries
+
+The commit instruction at the end of each Task 1–7 is subject to the following authorization gate.
+
+- Each Task 1–7 ends with passing focused tests and an explicit changed-file review. The commit steps are conditional: apply the operator's separate 2026-11-24 downstream-plan decision (one local task-sized commit per verified Task 1–7, using explicit paths) only after explicit execution approval and only if that authorization can be verified in the operator conversation. If authorization is missing or unclear, stop before staging and ask. If tests fail, fix within the task before progressing without staging or committing.
+- This plan text and its approval do not grant execution or commit authority. Later corrections, amendments and audits need separate commit approval. No push, tag, release, version change, or unrelated commit is authorized.
+- If an actual code contract differs from this plan, stop at that task, inspect the design and receive approval before broadening scope; do not silently change legacy extraction, finetune, provenance, schema, or command-document behavior.
+- The plan does not authorize adding a new dependency, choosing a research checkpoint, training an OTU-Former acceptance model, remediating source labels, replacing pinned splits, committing, pushing, versioning, tagging, or releasing.
