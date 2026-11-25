@@ -149,7 +149,6 @@ def extract_final_cls(
             "the encoder returned ids that differ from the validated selection; "
             f"expected {len(selection.ids)} rows and got {len(ids)}"
         )
-    reference = build_feature_table(matrix, ids, checkpoint)
     identity = FeatureIdentity(
         mode="checkpoint",
         checkpoint_sha256=_checkpoint_sha256(checkpoint),
@@ -159,6 +158,9 @@ def extract_final_cls(
         image_size=size,
         eval_transform=eval_transform,
         width=int(matrix.shape[1]),
+    )
+    reference = build_feature_table(
+        matrix, ids, checkpoint, identity=identity.as_record()
     )
     settings = {
         "checkpoint": str(checkpoint),
@@ -186,7 +188,13 @@ def extract_final_cls(
     )
 
 
-def build_feature_table(matrix, ids: list[str], source: Path) -> FeatureTable:
+def build_feature_table(
+    matrix,
+    ids: list[str],
+    source: Path,
+    *,
+    identity: dict[str, Any] | None = None,
+) -> FeatureTable:
     """Wrap an in-memory matrix in the same shape a CSV table has."""
     import hashlib
 
@@ -199,14 +207,18 @@ def build_feature_table(matrix, ids: list[str], source: Path) -> FeatureTable:
         raise ValueError("feature matrix rows must match the id count")
     if len(set(ids)) != len(ids):
         raise ValueError("feature ids must be unique")
-    identity = hashlib.sha256(
+    digest = hashlib.sha256(
         f"{source}|{'|'.join(ids)}|{array.shape}".encode("utf-8")
-    ).hexdigest()
+    )
+    # The vectors themselves bind the hash: a re-export with the same ids and
+    # shape but different values is a different feature table.
+    digest.update(np.ascontiguousarray(array).tobytes())
     return FeatureTable(
         path=Path(source),
         ids=tuple(ids),
         matrix=array,
         dimensions=int(array.shape[1]),
         metadata={},
-        sha256=identity,
+        sha256=digest.hexdigest(),
+        identity=dict(identity) if identity is not None else None,
     )

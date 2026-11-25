@@ -217,6 +217,35 @@ def test_head_rejects_a_different_feature_identity(tmp_path: Path) -> None:
         load_head(path, feature_identity=identity(feature_id="other-features"))
 
 
+def test_head_rejects_a_different_checkpoint_branch(tmp_path: Path) -> None:
+    """Design §4.2 binds a checkpoint head to its content, branch and size."""
+    features, labels = separable()
+    result = fit_linear_head(features, labels, features, labels, SETTINGS)
+    path = tmp_path / "head.pt"
+    recorded = FeatureIdentity(
+        mode="checkpoint",
+        checkpoint_sha256="a" * 64,
+        branch="teacher",
+        model_name="vit_tiny_patch16_224",
+        image_size=224,
+        width=2,
+    )
+    save_head(path, result, feature_identity=recorded, label_schema=result.classes)
+
+    with pytest.raises(FeatureIdentityMismatch, match="branch"):
+        load_head(
+            path,
+            feature_identity=FeatureIdentity(
+                mode="checkpoint",
+                checkpoint_sha256="a" * 64,
+                branch="student",
+                model_name="vit_tiny_patch16_224",
+                image_size=224,
+                width=2,
+            ),
+        )
+
+
 def test_head_rejects_a_different_feature_width(tmp_path: Path) -> None:
     features, labels = separable()
     result = fit_linear_head(features, labels, features, labels, SETTINGS)

@@ -108,6 +108,8 @@ class LinearHead:
     feature_identity: dict[str, Any]
     settings: dict[str, Any]
     validation: dict[str, Any]
+    #: The train/validation role evidence the fit consumed, for later checks.
+    fit_roles: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def logits(self, features: np.ndarray) -> np.ndarray:
         matrix = np.asarray(features, dtype=np.float64)
@@ -397,6 +399,7 @@ def save_head(
     *,
     feature_identity: Any,
     label_schema: Sequence[str],
+    fit_roles: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Write an independent head checkpoint and return its artifact record."""
     if tuple(label_schema) != result.classes:
@@ -420,6 +423,7 @@ def save_head(
             "bias": torch.as_tensor(result.bias, dtype=torch.float64),
         },
         "feature_identity": identity,
+        "fit_roles": {name: dict(role) for name, role in (fit_roles or {}).items()},
         "settings": {
             "requested": _resolved_requested(result.requested),
             "effective": dict(result.effective),
@@ -490,6 +494,22 @@ def _resolved_requested(requested: Mapping[str, Any]) -> dict[str, Any]:
     return resolved
 
 
+#: Fields that decide whether two feature spaces are comparable (design §4.2).
+IDENTITY_FIELDS = (
+    "mode",
+    "feature_id",
+    "width",
+    "checkpoint_sha256",
+    "branch",
+    "model_name",
+    "embedding_head",
+    "layer",
+    "norm",
+    "image_size",
+    "eval_transform",
+)
+
+
 def _identity_record(identity: Any) -> dict[str, Any]:
     if hasattr(identity, "as_record"):
         return dict(identity.as_record())
@@ -519,9 +539,11 @@ def load_head(path: Path, *, feature_identity: Any) -> LinearHead:
     recorded = dict(payload["feature_identity"])
     expected = _identity_record(feature_identity)
     width = int(payload["linear"]["weight"].shape[1])
+    # ``sha256`` is provenance of the consumed table, not comparability: a
+    # different selection legitimately has different bytes (design §4.2).
     mismatches = [
         name
-        for name in ("mode", "feature_id", "width")
+        for name in IDENTITY_FIELDS
         if expected.get(name) not in (None, recorded.get(name))
     ]
     if "width" not in mismatches and recorded.get("width") not in (None, width):
@@ -542,4 +564,5 @@ def load_head(path: Path, *, feature_identity: Any) -> LinearHead:
         feature_identity=recorded,
         settings=dict(payload["settings"]),
         validation=dict(payload["validation"]),
+        fit_roles=dict(payload.get("fit_roles") or {}),
     )

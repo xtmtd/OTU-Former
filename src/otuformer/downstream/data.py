@@ -39,6 +39,8 @@ class FeatureTable:
     dimensions: int
     metadata: dict[str, dict[str, str]] = field(default_factory=dict)
     sha256: str = ""
+    #: Feature-source identity when the table was extracted (checkpoint mode).
+    identity: dict[str, Any] | None = None
 
     def row_index(self) -> dict[str, int]:
         return {sample_id: index for index, sample_id in enumerate(self.ids)}

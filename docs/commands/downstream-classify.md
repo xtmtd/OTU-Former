@@ -141,7 +141,9 @@ Output directory for this operation. An existing non-empty directory needs --ove
 
 **Default:** `false`
 
-Replace an existing output directory after the input-safety check.
+Replace an existing output directory after the input-safety check. Artifacts are
+written to a staging directory first, so a run that fails while reading its
+inputs leaves the previous output untouched.
 
 ### `train`
 
@@ -391,11 +393,13 @@ otuformer downstream classify predict \
 ### Classification
 
 Top-1, Top-5 (an exact hit among the first up to five
-candidates; reported only when the artifact carries a candidate list), balanced
-accuracy (mean per-class recall), macro-F1, per-class precision/recall/F1/support
-and a confusion matrix with true rows and predicted columns. A class with no test
-support has unavailable recall and is not counted as a miss. When a benchmark
-uses training-support bands, the bands are fixed before test evaluation.
+candidates; `predict` saves the head's ordered Top-5 and kNN saves its ranked
+candidate labels), balanced accuracy (mean per-class recall), macro-F1, per-class
+precision/recall/F1/support and a confusion matrix with true rows and predicted
+columns. A truth id without a prediction row, or a prediction id without a truth
+row, fails the join instead of scoring a subset. A class with no test support has
+unavailable recall and is not counted as a miss. When a benchmark uses
+training-support bands, the bands are fixed before test evaluation.
 
 ### Retrieval
 
@@ -421,8 +425,10 @@ Worked example, one query, gallery ranks `r1` (relevant), `r2` (relevant),
 reference: the first asks *whether*, the second asks *how many*. A truncated
 artifact cannot report complete `mAP`, and a query with no eligible relevant
 reference has unavailable ranking measures — it is counted separately, never
-scored as zero. Query-weighted and species-equal means are both reported, with
-per-species `mean_AP@k` and its query counts.
+scored as zero. A ranking that names the same gallery id twice for one query, or
+names a gallery id absent from the pinned gallery, is rejected: either would
+break the relevance denominator. Query-weighted and species-equal means are both
+reported, with per-species `mean_AP@k` and its query counts.
 
 ### kNN
 
@@ -446,8 +452,9 @@ population, so neither is a guarantee for a future mixture.
 empirical known false rejection stays at or below the cap; it says nothing about
 unknown false acceptance. *Known plus unknown* minimises known false rejection
 subject to the unknown false-acceptance cap. Boundaries are the sorted distinct
-observed scores (a Cartesian product for `both`), plus one global reject-all
-policy ranked above every numeric boundary. Reject-all is a policy, not a
+observed scores, taken from the union of the known and unknown calibration rows
+when both are supplied (a Cartesian product of each coordinate's union for
+`both`), plus one global reject-all policy ranked above every numeric boundary. Reject-all is a policy, not a
 sentinel number. The lowest observed threshold accepts every *observed*
 calibration row but stays a numeric boundary; unconditional accept-all is never
 substituted for it. If the requested cap is finer than `1/n`, the run warns: that
@@ -464,6 +471,20 @@ is the empirical resolution, not a sample-size requirement.
 - `--train-data` is both the fitted training set and the reference gallery of the
   closed-set train/validation protocol, so `train` takes no `--gallery-data`.
 - Overlap is rejected by sample id in every required role pair, and by group when
-  `--group-column` is supplied. Reusing the known validation selection for
-  calibration is intentional and recorded; it makes the operating point
-  optimistic for new known samples.
+  `--group-column` is supplied. Role records keep the participating ids (and
+  explicit groups) so a later run can check them; a head also stores its
+  train/validation roles. Reusing the known validation selection for
+  calibration is intentional and recorded, not assumed; it makes the operating
+  point optimistic for new known samples.
+- `evaluate` compares the truth/query rows with the prior roles recorded beside
+  the prediction artifact (head train/validation, gallery, calibration). It
+  reports overlap or missing evidence in `held_out_test` and never marks an
+  unverified result as independent held-out evidence. Gallery/query overlap and
+  unknown/known class overlap stay errors, as does reusing an unknown
+  calibration species as unknown test truth.
+- In checkpoint mode the recorded feature identity covers the checkpoint content
+  hash, branch, backbone, layer/norm contract, effective image size, preprocessing
+  and width; a head or cosine threshold pinned to another checkpoint, branch or
+  size is rejected instead of applied.
+- The gallery identity includes the consumed feature values, so re-extracted or
+  edited vectors invalidate a pinned cosine threshold.

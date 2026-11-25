@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import csv
 import json
+import sys
+import types
 from pathlib import Path
 
+import numpy as np
 import pytest
 from typer.testing import CliRunner
 
@@ -260,6 +263,19 @@ def test_predict_rejects_a_stale_feature_identity(trained, tmp_path: Path) -> No
     assert not (out / "predictions.csv").exists()
 
 
+def test_predict_overwrite_replaces_previous_artifacts(trained, tmp_path: Path) -> None:
+    """A successful run still replaces the directory it finally commits to."""
+    out = tmp_path / "predict"
+    RUNNER.invoke(app, predict_args(trained, out))
+    (out / "stale.txt").write_text("old\n", encoding="utf-8")
+
+    result = RUNNER.invoke(app, predict_args(trained, out, "--overwrite"))
+
+    assert result.exit_code == 0, result.output
+    assert not (out / "stale.txt").exists()
+    assert (out / "predictions.csv").is_file()
+
+
 def test_predict_refuses_to_overwrite_its_own_input(trained, tmp_path: Path) -> None:
     """--overwrite must not delete a selection the same run is about to read."""
     out = tmp_path / "shared"
@@ -450,6 +466,109 @@ def test_evaluate_fails_on_mismatched_truth_without_writing_output(
     assert result.exit_code == 2
     assert "no truth row" in result.output
     assert not (out / "metrics.json").exists()
+
+
+def test_failed_evaluate_with_overwrite_keeps_the_previous_output(
+    trained, tmp_path: Path
+) -> None:
+    """Validation failures must not clear an existing --out-dir (plan Task 8)."""
+    fx = trained["fx"]
+    predict_dir = tmp_path / "predict"
+    RUNNER.invoke(app, predict_args(trained, predict_dir))
+    other = _write_csv(
+        tmp_path / "other.csv", ["image", "label"], [["unknown.png", "alpha"]]
+    )
+    out = tmp_path / "evaluate"
+    out.mkdir()
+    (out / "keep.txt").write_text("previous result\n", encoding="utf-8")
+
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "evaluate",
+            "--predictions", str(predict_dir / "predictions.csv"),
+            "--truth-data", str(other),
+            "--out-dir", str(out),
+            "--overwrite",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert (out / "keep.txt").is_file()
+    assert not (out / "metrics.json").exists()
+
+
+def test_predict_saves_top5_and_evaluate_scores_it(trained, tmp_path: Path) -> None:
+    """Design §6 wants Top-5 for linear predictions, so predict saves the order."""
+    fx = trained["fx"]
+    predict_dir = tmp_path / "predict"
+    RUNNER.invoke(app, predict_args(trained, predict_dir))
+    rows = list(csv.DictReader((predict_dir / "predictions.csv").open()))
+    assert rows
+    for row in rows:
+        labels = row["top5"].split("|")
+        assert 1 <= len(labels) <= 5
+        assert labels[0] == row["candidate"]
+
+    out = tmp_path / "evaluate"
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "evaluate",
+            "--predictions", str(predict_dir / "predictions.csv"),
+            "--truth-data", str(fx["test"]),
+            "--out-dir", str(out),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    metrics = json.loads((out / "metrics.json").read_text())
+    assert "top5_accuracy" in metrics
+    record = json.loads((out / "run_provenance.json").read_text())
+    assert record["held_out_test"]["independence"] == "verified_by_id"
+
+
+def test_unknown_test_species_must_be_disjoint_from_unknown_calibration_species() -> None:
+    """Design §4.1: a calibrated unknown species is not held-out evidence."""
+    from types import SimpleNamespace
+
+    from otuformer.downstream.commands import _unknown_species_check
+
+    prior = {"calibration:unknown": {"ids": ["u1"], "labels": ["delta"]}}
+    overlapping = SimpleNamespace(role="truth", labels={"t1": "delta"})
+    held_out = SimpleNamespace(role="truth", labels={"t1": "zeta"})
+
+    with pytest.raises(ValueError, match="unknown test species"):
+        _unknown_species_check([overlapping], prior, {"alpha", "beta"})
+    assert (
+        _unknown_species_check([held_out], prior, {"alpha", "beta"})["status"]
+        == "verified"
+    )
+
+
+def test_calibrate_rejects_overlap_with_the_heads_train_split(
+    trained, tmp_path: Path
+) -> None:
+    """Design §4.1: train and every calibration selection must be disjoint."""
+    fx = trained["fx"]
+
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "calibrate",
+            "--head", str(trained["head"]),
+            "--embeddings", str(fx["train_features"]),
+            "--embeddings", str(fx["val_features"]),
+            "--feature-id", "fx",
+            "--known-data", str(fx["train"]),
+            "--score-method", "max-softmax",
+            "--max-known-frr", "0.1",
+            "--out-dir", str(tmp_path / "calibrate"),
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "overlaps the head's train role" in result.output
 
 
 def test_evaluate_accepts_no_model_or_image_options(trained, tmp_path: Path) -> None:

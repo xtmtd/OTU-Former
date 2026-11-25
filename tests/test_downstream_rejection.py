@@ -149,6 +149,20 @@ def test_known_plus_unknown_minimises_known_rejection_under_the_far_cap():
     assert calibration.known_rejected == 0
 
 
+def test_known_plus_unknown_searches_the_union_of_observed_scores() -> None:
+    """Design §5.3: observed boundaries are the union of both populations."""
+    calibration = calibrate_threshold(
+        [0.9, 0.8],
+        method="max-softmax",
+        target_rate=0.5,
+        unknown_scores=[0.7, 0.6],
+    )
+
+    # 0.6, 0.7, 0.8, 0.9 and the single reject-all policy.
+    assert calibration.candidates_evaluated == 5
+    assert calibration.diagnostics["distinct_known_scores"] == 2
+
+
 def test_reject_all_wins_when_every_numeric_boundary_accepts_too_much():
     known = [0.9]
     unknown = [0.9]

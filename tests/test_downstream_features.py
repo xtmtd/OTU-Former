@@ -8,8 +8,13 @@ import numpy as np
 import pytest
 
 from downstream_fixtures import CHECKPOINT_NAME, write_downstream_fixture
+from otuformer.downstream.context import feature_identity
 from otuformer.downstream.data import validate_selection
-from otuformer.downstream.features import FeatureIdentity, extract_final_cls
+from otuformer.downstream.features import (
+    FeatureIdentity,
+    build_feature_table,
+    extract_final_cls,
+)
 
 
 @pytest.fixture(scope="module")
@@ -157,3 +162,22 @@ def test_feature_batch_exposes_a_reusable_table(fixture) -> None:
 
     assert set(index) == set(batch.selection.ids)
     assert batch.table.sha256 and len(batch.table.sha256) == 64
+
+
+def test_identity_and_hash_bind_the_consumed_checkpoint_and_values(fixture) -> None:
+    """Design §4.2: a reused head/threshold must pin the real feature source."""
+    batch = extract_final_cls(fixture["checkpoint"], train_selection(fixture))
+    identity = feature_identity(
+        {"checkpoint": fixture["checkpoint"], "feature_id": None}, batch.table
+    )
+    assert identity["checkpoint_sha256"] == batch.identity.checkpoint_sha256
+    assert identity["branch"] == "teacher"
+    assert identity["image_size"] == 32
+    assert identity["width"] == batch.table.dimensions
+
+    changed = batch.table.matrix.copy()
+    changed[0, 0] += 1.0
+    other = build_feature_table(
+        changed, list(batch.table.ids), fixture["checkpoint"]
+    )
+    assert other.sha256 != batch.table.sha256

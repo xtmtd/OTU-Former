@@ -187,8 +187,19 @@ def _recorded_classes(prediction_path: Path) -> list[str] | None:
     return [str(item) for item in classes] if isinstance(classes, list) and classes else None
 
 
-def _candidate_labels(prediction_path: Path, rows: Sequence[Mapping[str, Any]]):
-    """Read a sibling ``evidence.csv`` for kNN candidate ranks when present."""
+def _candidate_lists(
+    prediction_path: Path, rows: Sequence[Mapping[str, Any]]
+) -> list[list[str]] | None:
+    """Ranked candidate labels per prediction row, when the artifact saved them."""
+    columns = set(rows[0].keys()) if rows else set()
+    for column in ("top5", "candidate_labels"):
+        if column in columns:
+            lists = [
+                [part for part in str(row.get(column) or "").split("|") if part][:5]
+                for row in rows
+            ]
+            return lists if all(lists) else None
+    # kNN also keeps its neighbour evidence in a sibling ``evidence.csv``.
     evidence = prediction_path.parent / "evidence.csv"
     if not evidence.is_file():
         return None
@@ -201,10 +212,11 @@ def _candidate_labels(prediction_path: Path, rows: Sequence[Mapping[str, Any]]):
         if rank == "":
             continue
         ordered.setdefault(str(row["query_id"]), []).append((int(rank), str(row["label"])))
-    return [
-        [label for _, label in sorted(ordered.get(str(row["sample_id"]), []))]
+    lists = [
+        [label for _, label in sorted(ordered.get(str(row["sample_id"]), []))][:5]
         for row in rows
     ]
+    return lists if all(lists) else None
 
 
 # ---------------------------------------------------------------- retrieval
@@ -221,6 +233,18 @@ def _ranking_rows(rows: Sequence[Mapping[str, Any]]) -> dict[str, list[tuple[int
         ranks = [rank for rank, _, _ in ranked]
         if ranks != sorted(ranks):
             raise EvaluationError(f"query {query!r} has out-of-order ranks")
+        if len(set(ranks)) != len(ranks):
+            raise EvaluationError(f"query {query!r} repeats a rank")
+        gallery_ids = [gallery_id for _, gallery_id, _ in ranked]
+        if len(set(gallery_ids)) != len(gallery_ids):
+            repeated = sorted(
+                {gallery_id for gallery_id in gallery_ids if gallery_ids.count(gallery_id) > 1}
+            )
+            raise EvaluationError(
+                f"query {query!r} ranks gallery id(s) more than once: "
+                + ", ".join(repeated[:3])
+                + "; a reference is one gallery row"
+            )
     return per_query
 
 
@@ -460,6 +484,14 @@ def _evaluate_classification(kind, rows, truth, predictions: Path) -> dict[str, 
             f"{len(missing)} prediction id(s) have no truth row (e.g. {missing[0]!r}); "
             "predictions and truth must match by id"
         )
+    unpredicted = [sample_id for sample_id in truth_ids if sample_id not in set(ids)]
+    if unpredicted:
+        # Scoring the overlap would silently drop truth rows from the recall
+        # denominator, so a truth id without a prediction is an error.
+        raise EvaluationError(
+            f"{len(unpredicted)} truth id(s) have no prediction row "
+            f"(e.g. {unpredicted[0]!r}); predictions and truth must match by id"
+        )
     actual = [truth_labels[sample_id] for sample_id in ids]
     guessed = [str(row.get("candidate") or row.get("predicted")) for row in rows]
     # Modeled classes come from the artifact when it recorded them, so a class the
@@ -486,7 +518,7 @@ def _evaluate_classification(kind, rows, truth, predictions: Path) -> dict[str, 
         "balanced_accuracy": _balanced_accuracy(recalls),
         "macro_f1": float(np.mean(f1s)) if f1s else None,
     }
-    candidate_lists = _candidate_labels(predictions, rows)
+    candidate_lists = _candidate_lists(predictions, rows)
     hits, reason = _top5(rows, truth_labels, candidate_lists)
     if hits is None:
         unavailable["top5"] = reason or "unavailable"
@@ -526,13 +558,29 @@ def _evaluate_classification(kind, rows, truth, predictions: Path) -> dict[str, 
 
 def _evaluate_ranking(kind, rows, query, gallery, predictions: Path) -> dict[str, Any]:
     if kind == "knn":
-        return _evaluate_knn(rows, query, gallery)
+        return _evaluate_knn(rows, query, gallery, predictions)
     per_query = _ranking_rows(rows)
     unknown_queries = [q for q in per_query if q not in set(query.ids)]
     if unknown_queries:
         raise EvaluationError(
             f"the saved ranking has query id(s) absent from the query selection "
             f"(e.g. {unknown_queries[0]!r})"
+        )
+    invalid_references = sorted(
+        {gallery_id for ranked in per_query.values() for _, gallery_id, _ in ranked}
+        - set(gallery.ids)
+    )
+    if invalid_references:
+        raise EvaluationError(
+            f"the saved ranking references {len(invalid_references)} gallery id(s) "
+            f"absent from the pinned gallery (e.g. {invalid_references[0]!r}); the "
+            "relevance denominator would be wrong"
+        )
+    overlap = sorted(set(query.ids) & set(gallery.ids))
+    if overlap:
+        raise EvaluationError(
+            f"query and gallery selections share {len(overlap)} sample id(s) "
+            f"(e.g. {overlap[0]!r}); gallery and query must be disjoint"
         )
     truth = {sample_id: query.labels[sample_id] for sample_id in query.ids if sample_id in query.labels}
     if not truth:
@@ -569,8 +617,14 @@ def _evaluate_ranking(kind, rows, query, gallery, predictions: Path) -> dict[str
     ).as_dict()
 
 
-def _evaluate_knn(rows, query, gallery) -> dict[str, Any]:
+def _evaluate_knn(rows, query, gallery, predictions: Path) -> dict[str, Any]:
     """kNN is scored with classification metrics over the gallery class universe."""
+    overlap = sorted(set(query.ids) & set(gallery.ids))
+    if overlap:
+        raise EvaluationError(
+            f"query and gallery selections share {len(overlap)} sample id(s) "
+            f"(e.g. {overlap[0]!r}); gallery and query must be disjoint"
+        )
     truth = {
         sample_id: query.labels[sample_id]
         for sample_id in query.ids
@@ -581,6 +635,13 @@ def _evaluate_knn(rows, query, gallery) -> dict[str, Any]:
             raise EvaluationError(
                 f"kNN prediction id {row['sample_id']!r} has no truth label"
             )
+    prediction_ids = [str(row["sample_id"]) for row in rows]
+    unpredicted = [sample_id for sample_id in query.ids if sample_id not in set(prediction_ids)]
+    if unpredicted:
+        raise EvaluationError(
+            f"{len(unpredicted)} query id(s) have no kNN prediction row "
+            f"(e.g. {unpredicted[0]!r}); predictions and query must match by id"
+        )
     actual = [truth[str(row["sample_id"])] for row in rows]
     guessed = [str(row.get("predicted") or "") for row in rows]
     modeled = list(dict.fromkeys(gallery.ordered_labels))
@@ -602,6 +663,12 @@ def _evaluate_knn(rows, query, gallery) -> dict[str, Any]:
             1 for row in rows if int(row.get("candidates") or 0) >= 5
         ),
     }
+    candidate_lists = _candidate_lists(predictions, rows)
+    hits, reason = _top5(rows, truth, candidate_lists)
+    if hits is None:
+        class_unavailable["top5"] = reason or "unavailable"
+    else:
+        metrics["top5_accuracy"] = hits / len(rows)
     return Evaluation(
         task="knn",
         metrics=metrics,

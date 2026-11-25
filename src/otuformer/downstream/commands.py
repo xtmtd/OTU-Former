@@ -26,6 +26,7 @@ from .context import (
     RUN_RECORD_FILE,
     feature_identity,
     load_features,
+    overlap_report,
     pair_records,
     role_record,
     rows_for,
@@ -88,6 +89,7 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         result,
         feature_identity=feature_identity(values, train_table),
         label_schema=result.classes,
+        fit_roles={"train": role_record(train), "val": role_record(val)},
     )
     artifacts = [
         head_record,
@@ -157,6 +159,10 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             "selected_epoch": result.selected_epoch,
             "classes": len(result.classes),
             "feature_identity": feature_identity(values, train_table),
+            "fit_roles": {
+                "train": role_record(train),
+                "val": role_record(val),
+            },
         },
         diagnostics={"role_pairs": pair_records([(train, val)])},
     )
@@ -173,6 +179,12 @@ def _head_identity(path: Path) -> dict[str, Any]:
 
 def _softmax_scores(head, table, sel) -> np.ndarray:
     return known_score(head.logits(rows_for(table, sel)))
+
+
+def _top_labels(classes, probabilities: np.ndarray, position: int) -> str:
+    """The first up to five candidate labels, so Top-5 stays scorable offline."""
+    order = np.argsort(-probabilities[position], kind="stable")[:5]
+    return "|".join(str(classes[index]) for index in order)
 
 
 def _cosine_scores(values, sel, table, own_features: dict[str, Any]) -> np.ndarray:
@@ -228,6 +240,7 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             "artifact_sha256": sha256_file(Path(values["calibration"])),
             "protocol": payload.get("protocol"),
             "method": method,
+            "roles": payload.get("roles") or {},
         }
         threshold_record = policy.as_record()
     elif (
@@ -251,6 +264,7 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
                     "candidate": candidates[position],
                     "final_label": candidates[position],
                     "max_softmax": float(probabilities[position].max()),
+                    "top5": _top_labels(head.classes, probabilities, position),
                 }
             )
         decisions = None
@@ -281,6 +295,7 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
                 "method": decision.method,
                 "policy": decision.policy.get("policy"),
                 "max_softmax": float(probabilities[position].max()),
+                "top5": _top_labels(head.classes, probabilities, position),
             }
             for name, value in decision.scores.items():
                 row[name.replace("-", "_")] = value
@@ -316,6 +331,7 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             "artifact": head_path.name,
             "classes": len(head.classes),
             "identity": _head_identity(head_path),
+            "fit_roles": head.fit_roles,
         },
         calibration=calibration_record,
         thresholds=threshold_record,
@@ -351,6 +367,79 @@ def _policy_from_record(record: Mapping[str, Any], method: str) -> ThresholdPoli
     return ThresholdPolicy(method=method, threshold=float(record["threshold"]))
 
 
+def _role_overlap(sel, record: Mapping[str, Any]) -> tuple[set[str], set[str]]:
+    """ID and group overlap of one selection with a recorded prior role."""
+    overlap_ids = set(sel.ids) & set(record.get("ids") or [])
+    overlap_groups: set[str] = set()
+    if sel.grouping_verified:
+        overlap_groups = set(sel.groups.values()) & set(record.get("groups") or [])
+    return overlap_ids, overlap_groups
+
+
+def _role_reuse_checks(
+    head, known, unknown
+) -> tuple[bool | None, dict[str, Any]]:
+    """Check a calibration run against the head's recorded fit roles (§4.1).
+
+    Train and unknown calibration must be disjoint, as must head-selection
+    validation and unknown calibration. Known calibration may intentionally
+    reuse the head-selection validation; that reuse is recorded rather than
+    assumed.
+    """
+    train = head.fit_roles.get("train")
+    val = head.fit_roles.get("val")
+    if not isinstance(train, Mapping) or not isinstance(val, Mapping):
+        return None, {
+            "known_validation_reuse": None,
+            "unverified": ["head_fit_roles"],
+            "reason": (
+                "the head records no train/validation role ids; reuse and "
+                "calibration overlap cannot be verified"
+            ),
+        }
+    checks: list[dict[str, Any]] = []
+    for name, sel in (("known", known), ("unknown", unknown)):
+        if sel is None:
+            continue
+        for prior_name, prior in (("train", train), ("val", val)):
+            if (prior_name, name) == ("val", "known"):
+                continue  # intentional reuse, recorded below
+            overlap_ids, overlap_groups = _role_overlap(sel, prior)
+            checks.append(
+                {
+                    "roles": [f"head:{prior_name}", name],
+                    "overlap_ids": len(overlap_ids),
+                    "overlap_groups": len(overlap_groups),
+                }
+            )
+            if overlap_ids or overlap_groups:
+                raise ValueError(
+                    f"the {name} calibration selection overlaps the head's "
+                    f"{prior_name} role ({len(overlap_ids)} id(s), "
+                    f"{len(overlap_groups)} group(s)); these roles must be "
+                    "disjoint"
+                )
+    reuse_ids, reuse_groups = _role_overlap(known, val)
+    reuse = bool(reuse_ids or reuse_groups)
+    checks.append(
+        {
+            "roles": ["head:val", "known"],
+            "overlap_ids": len(reuse_ids),
+            "overlap_groups": len(reuse_groups),
+            "reused": reuse,
+        }
+    )
+    record: dict[str, Any] = {
+        "known_validation_reuse": reuse,
+        "reuse_ids": len(reuse_ids),
+        "reuse_groups": len(reuse_groups),
+        "checks": checks,
+    }
+    if known.grouping_verified and not val.get("groups"):
+        record["unverified"] = ["group"]
+    return reuse, record
+
+
 # -------------------------------------------------------------- calibrate
 
 
@@ -377,6 +466,17 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         head_path, feature_identity=feature_identity(values, known_features)
     )
     method = str(values["score_method"])
+
+    gallery_sel = None
+    if method in ("gallery-cosine", "both"):
+        gallery_sel = selection(values, "gallery_data", "gallery")
+        check_role_pair(known, gallery_sel)
+        if unknown is not None:
+            check_role_pair(unknown, gallery_sel)
+
+    _known_validation_reuse, head_role_checks = _role_reuse_checks(
+        head, known, unknown
+    )
 
     known_softmax = (
         _softmax_scores(head, known_features, known)
@@ -430,9 +530,8 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     known_summary = summarise_scores(primary_known, method if method != "both" else "max-softmax")
 
     gallery_identity = None
-    if method in ("gallery-cosine", "both"):
-        gallery = selection(values, "gallery_data", "gallery")
-        gallery_table, _ = load_features(values, role_selection=gallery)
+    if gallery_sel is not None:
+        gallery_table, _ = load_features(values, role_selection=gallery_sel)
         gallery_identity = {"gallery_sha256": gallery_table.sha256}
         if calibration.insufficient_resolution:
             print(
@@ -473,6 +572,14 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         "gallery_identity": artifact.gallery_identity,
         "scoring_algorithm": artifact.scoring_algorithm,
         "calibration": calibration_record,
+        "roles": {
+            "known": role_record(known),
+            **(
+                {"unknown": role_record(unknown)}
+                if unknown is not None
+                else {}
+            ),
+        },
     }
     artifacts = [write_json(out_dir / CALIBRATION_FILE, payload)]
 
@@ -499,8 +606,16 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         diagnostics={
             "role_pairs": pair_records(
                 [(known, unknown)] if unknown is not None else []
+            )
+            + (
+                pair_records(
+                    [(known, gallery_sel)]
+                    + ([(unknown, gallery_sel)] if unknown is not None else [])
+                )
+                if gallery_sel is not None
+                else []
             ),
-            "known_validation_reuse": True,
+            "head_role_checks": head_role_checks,
         },
     )
     write_record(out_dir / RUN_RECORD_FILE, record)
@@ -624,6 +739,106 @@ def run_knn(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
 # ---------------------------------------------------------------- evaluate
 
 
+def _prior_role_evidence(predictions: Path) -> tuple[dict[str, Any], list[str]]:
+    """Prior role evidence the saved artifact's own run record carries."""
+    base = Path(predictions)
+    if base.is_dir():
+        candidate = base / "predictions.csv"
+        base = candidate if candidate.is_file() else base / "ranking.csv"
+    record_path = base.parent / RUN_RECORD_FILE
+    if not record_path.is_file():
+        return {}, [f"no {RUN_RECORD_FILE} beside the saved artifact"]
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return {}, [f"cannot read {RUN_RECORD_FILE}: {error}"]
+    prior: dict[str, Any] = {}
+    for name, role in (record.get("roles") or {}).items():
+        # ``input``/``query`` are the artifact's own rows (a join, not a split).
+        if name in ("input", "query") or not isinstance(role, Mapping):
+            continue
+        prior[f"{record.get('operation')}:{name}"] = dict(role)
+    for name, role in ((record.get("task_head") or {}).get("fit_roles") or {}).items():
+        if isinstance(role, Mapping):
+            prior[f"head:{name}"] = dict(role)
+    for name, role in ((record.get("calibration") or {}).get("roles") or {}).items():
+        if isinstance(role, Mapping):
+            prior[f"calibration:{name}"] = dict(role)
+    return prior, []
+
+
+def _held_out_check(
+    selections: Sequence[tuple[str, Any]], prior: Mapping[str, Any], unverified: list[str]
+) -> dict[str, Any]:
+    """Report test-vs-prior overlap without claiming an unverified pass."""
+    checks: list[dict[str, Any]] = []
+    reasons = list(unverified)
+    overlapped = False
+    for test_name, sel in selections:
+        groups = (
+            sorted(set(sel.groups.values())) if sel.grouping_verified else None
+        )
+        for prior_name, role in prior.items():
+            report = overlap_report(sel.ids, groups, role)
+            checks.append({"test": test_name, "prior": prior_name, **report})
+            overlapped = overlapped or bool(
+                report.get("overlap_ids") or report.get("overlap_groups")
+            )
+            if not report.get("verified_by_id"):
+                reasons.append(f"{prior_name} records no sample ids")
+    if not prior:
+        reasons.append("no prior role ids in the saved run record")
+    if overlapped:
+        independence = "overlap_recorded"
+    elif reasons:
+        independence = "unverified"
+    else:
+        independence = "verified_by_id"
+    return {
+        "independence": independence,
+        "checks": checks,
+        "unverified": reasons,
+    }
+
+
+def _unknown_species_check(
+    selections: Sequence[Any], prior: Mapping[str, Any], known_universe: set[str]
+) -> dict[str, Any]:
+    """Design §4.1: unknown calibration and unknown test species stay disjoint."""
+    record = prior.get("calibration:unknown")
+    species = set(record.get("labels") or []) if isinstance(record, Mapping) else set()
+    if not species:
+        return {
+            "status": "unverified",
+            "reason": "the artifact records no unknown calibration species",
+        }
+    if not known_universe:
+        return {
+            "status": "unverified",
+            "reason": "the artifact records no closed-set class universe",
+        }
+    overlaps = {
+        sel.role: shared
+        for sel in selections
+        if (
+            shared := sorted(
+                {label for label in sel.labels.values() if label not in known_universe}
+                & species
+            )
+        )
+    }
+    if overlaps:
+        names = ", ".join(
+            f"{role}: {', '.join(labels)}" for role, labels in sorted(overlaps.items())
+        )
+        raise ValueError(
+            "unknown test species must be disjoint from the unknown calibration "
+            f"species ({names}); a test row from a calibrated unknown species is "
+            "not held-out evidence"
+        )
+    return {"status": "verified", "calibration_species": len(species)}
+
+
 def run_evaluate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     from .evaluation import evaluate_artifact
 
@@ -646,6 +861,21 @@ def run_evaluate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     result = evaluate_artifact(
         Path(values["predictions"]), truth=truth, query=query, gallery=gallery
     )
+    prior_roles, missing_evidence = _prior_role_evidence(Path(values["predictions"]))
+    held_out = _held_out_check(
+        [
+            (name, sel)
+            for name, sel in (("truth", truth), ("query", query))
+            if sel is not None
+        ],
+        prior_roles,
+        list(missing_evidence),
+    )
+    species_check = _unknown_species_check(
+        [sel for sel in (truth, query) if sel is not None],
+        prior_roles,
+        {str(row["label"]) for row in result.get("per_class") or []},
+    )
     artifacts = [write_json(out_dir / METRICS_FILE, result["metrics"])]
     if result.get("per_class"):
         artifacts.append(write_rows(out_dir / "per_class.csv", result["per_class"]))
@@ -667,11 +897,21 @@ def run_evaluate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         },
         artifacts=artifacts,
         held_out_test=(
-            {"status": "declared", "selection": str(truth.path)}
-            if truth is not None
+            {
+                "status": "declared",
+                "selection": str(truth.path) if truth is not None else str(query.path),
+                **held_out,
+                "unknown_species": species_check,
+            }
+            if truth is not None or query is not None
             else None
         ),
-        diagnostics={"unavailable": result.get("unavailable", {})},
+        diagnostics={
+            "unavailable": result.get("unavailable", {}),
+            "prior_roles": sorted(prior_roles),
+            "held_out_unverified": list(missing_evidence),
+            "unknown_species": species_check,
+        },
     )
     write_record(out_dir / RUN_RECORD_FILE, record)
     return record

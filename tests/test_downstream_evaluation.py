@@ -124,6 +124,32 @@ def test_missing_truth_row_is_an_error(tmp_path: Path) -> None:
         evaluate_artifact(predictions, truth=truth)
 
 
+def test_truth_id_without_a_prediction_is_an_error(tmp_path: Path) -> None:
+    """Silently scoring the overlap would drop truth rows from the denominator."""
+    truth = truth_selection(tmp_path, [["a1", "alpha"], ["b1", "beta"]])
+    predictions = write_rows(
+        tmp_path / "predictions.csv", [{"sample_id": "a1", "candidate": "alpha"}]
+    )
+
+    with pytest.raises(EvaluationError, match="have no prediction row"):
+        evaluate_artifact(predictions, truth=truth)
+
+
+def test_saved_top5_column_is_scored(tmp_path: Path) -> None:
+    truth = truth_selection(tmp_path, [["a1", "alpha"], ["b1", "beta"]])
+    predictions = write_rows(
+        tmp_path / "predictions.csv",
+        [
+            {"sample_id": "a1", "candidate": "beta", "top5": "beta|alpha"},
+            {"sample_id": "b1", "candidate": "beta", "top5": "beta|alpha"},
+        ],
+    )
+
+    result = evaluate_artifact(predictions, truth=truth)
+
+    assert result["metrics"]["top5_accuracy"] == 1.0
+
+
 def test_duplicate_prediction_ids_are_rejected(tmp_path: Path) -> None:
     truth = truth_selection(tmp_path, [["a1", "alpha"]])
     predictions = write_rows(
@@ -206,6 +232,20 @@ def test_complete_ranking_reports_full_map_and_truncated_does_not(tmp_path: Path
 
     assert "mAP" in result["unavailable"]
     assert "mAP" not in result["metrics"]
+
+
+def test_a_repeated_gallery_id_cannot_inflate_recall(tmp_path: Path) -> None:
+    ranking, query, gallery = _retrieval_fixture(tmp_path)
+    repeated = write_rows(
+        tmp_path / "repeated.csv",
+        [
+            {"query_id": "q1", "rank": 1, "gallery_id": "r1", "similarity": 0.9},
+            {"query_id": "q1", "rank": 2, "gallery_id": "r1", "similarity": 0.8},
+        ],
+    )
+
+    with pytest.raises(EvaluationError, match="more than once"):
+        evaluate_artifact(repeated, query=query, gallery=gallery)
 
 
 def test_query_without_a_relevant_reference_is_counted_separately(tmp_path: Path) -> None:

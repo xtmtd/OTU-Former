@@ -13,6 +13,23 @@ import pandas as pd
 from otuformer.utils.paths import input_dependency_positions
 
 
+def check_output_dir(
+    out_dir: Path,
+    *,
+    overwrite: bool = False,
+    allow_existing: bool = False,
+    protected_paths: Sequence[object] = (),
+) -> None:
+    """Refuse an unsafe output target without changing anything on disk."""
+    if out_dir.exists() and overwrite:
+        _refuse_clearing_inputs(out_dir, protected_paths)
+    elif out_dir.exists() and not allow_existing and any(out_dir.iterdir()):
+        raise FileExistsError(
+            f"Output directory already contains files: {out_dir}. "
+            "Choose another --out-dir or pass --overwrite."
+        )
+
+
 def prepare_output_dir(
     out_dir: Path,
     *,
@@ -27,15 +44,30 @@ def prepare_output_dir(
     is refused before ``rmtree`` runs. Every symlink hop is checked, including
     directory entries inside a link target.
     """
+    check_output_dir(
+        out_dir,
+        overwrite=overwrite,
+        allow_existing=allow_existing,
+        protected_paths=protected_paths,
+    )
     if out_dir.exists() and overwrite:
-        _refuse_clearing_inputs(out_dir, protected_paths)
         shutil.rmtree(out_dir)
-    elif out_dir.exists() and not allow_existing and any(out_dir.iterdir()):
-        raise FileExistsError(
-            f"Output directory already contains files: {out_dir}. "
-            "Choose another --out-dir or pass --overwrite."
-        )
     out_dir.mkdir(parents=True, exist_ok=True)
+    return out_dir
+
+
+def replace_output_dir(
+    staging: Path, out_dir: Path, *, overwrite: bool = False
+) -> Path:
+    """Swap a completed staging run into place, clearing the target only now.
+
+    A run that fails while reading its inputs leaves the previous output intact,
+    because the target is not touched until every artifact exists.
+    """
+    check_output_dir(out_dir, overwrite=overwrite)
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    staging.rename(out_dir)
     return out_dir
 
 

@@ -31,7 +31,16 @@ def feature_identity(
 ) -> dict[str, Any]:
     """The identity a head or threshold artifact pins against reuse."""
     if values.get("checkpoint"):
-        return {"mode": "checkpoint", "feature_id": values.get("feature_id")}
+        identity: dict[str, Any] = (
+            dict(table.identity)
+            if table is not None and table.identity
+            else {"mode": "checkpoint"}
+        )
+        identity["feature_id"] = values.get("feature_id")
+        if table is not None:
+            identity["width"] = table.dimensions
+            identity["sha256"] = table.sha256
+        return identity
     identity: dict[str, Any] = {
         "mode": "embedding_csv",
         "feature_id": values.get("feature_id"),
@@ -128,7 +137,8 @@ def load_feature_tables(paths):
 
 
 def role_record(sel: Selection) -> dict[str, Any]:
-    return {
+    """One role's provenance, including the ids a later overlap check needs."""
+    record: dict[str, Any] = {
         "path": str(sel.path),
         "sha256": sel.source_sha256,
         "rows": sel.row_count,
@@ -136,7 +146,44 @@ def role_record(sel: Selection) -> dict[str, Any]:
         "group_column": sel.group_column,
         "grouping_verified": sel.grouping_verified,
         "data_content_sha256": sel.data_content_sha256,
+        "ids": list(sel.ids),
     }
+    if sel.labels:
+        record["labels"] = sorted(set(sel.labels.values()))
+    if sel.grouping_verified:
+        record["groups"] = sorted(set(sel.groups.values()))
+    return record
+
+
+def overlap_report(
+    test_ids: Sequence[str],
+    test_groups: Sequence[str] | None,
+    prior: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Compare one test selection with a recorded prior role, without guessing.
+
+    A record that predates id evidence cannot be verified; the report says which
+    identity type was unavailable instead of returning a pass (design §4.1).
+    """
+    prior_ids = prior.get("ids")
+    if not isinstance(prior_ids, list):
+        return {"verified_by_id": False, "unverified": ["id"]}
+    overlap_ids = sorted(set(test_ids) & {str(item) for item in prior_ids})
+    report: dict[str, Any] = {
+        "verified_by_id": True,
+        "overlap_ids": len(overlap_ids),
+        "example_id": overlap_ids[0] if overlap_ids else None,
+    }
+    prior_groups = prior.get("groups")
+    if test_groups is not None and isinstance(prior_groups, list):
+        overlap_groups = sorted(set(test_groups) & {str(item) for item in prior_groups})
+        report["verified_by_group"] = True
+        report["overlap_groups"] = len(overlap_groups)
+        report["example_group"] = overlap_groups[0] if overlap_groups else None
+    else:
+        report["verified_by_group"] = False
+        report["unverified"] = ["group"]
+    return report
 
 
 def pair_records(
@@ -184,6 +231,7 @@ __all__ = [
     "feature_mode",
     "load_feature_table",
     "load_features",
+    "overlap_report",
     "pair_records",
     "role_record",
     "rows_for",

@@ -255,18 +255,31 @@ def _acceptance_counts(
     return known_rejected, unknown_accepted
 
 
+def _observed(*arrays: np.ndarray | None) -> np.ndarray:
+    """Sorted distinct observed scores across every supplied population."""
+    present = [np.asarray(array, dtype=np.float64) for array in arrays if array is not None]
+    present = [array for array in present if array.size]
+    return np.unique(np.concatenate(present)) if present else np.asarray([], float)
+
+
 def _candidates(
     *,
     method: str,
     known_softmax: np.ndarray | None,
     known_cosine: np.ndarray | None,
+    unknown_softmax: np.ndarray | None = None,
+    unknown_cosine: np.ndarray | None = None,
     counts: tuple[int, int],
 ) -> list[ThresholdPolicy]:
-    """Every numeric boundary in ascending order, then the global reject_all."""
+    """Every observed boundary in ascending order, then the global reject_all.
+
+    With an unknown population the observed boundaries are the union of known
+    and unknown scores (design §5.3), not the known scores alone.
+    """
     policies: list[ThresholdPolicy] = []
     if method == "both":
-        softmax_values = np.unique(known_softmax)
-        cosine_values = np.unique(known_cosine)
+        softmax_values = _observed(known_softmax, unknown_softmax)
+        cosine_values = _observed(known_cosine, unknown_cosine)
         pairs = sorted(
             ((float(a), float(b)) for a in softmax_values for b in cosine_values)
         )
@@ -275,7 +288,10 @@ def _candidates(
                 ThresholdPolicy(method="both", pair=pair, rank=rank)
             )
     else:
-        values = np.unique(known_cosine if method == "gallery-cosine" else known_softmax)
+        values = _observed(
+            known_cosine if method == "gallery-cosine" else known_softmax,
+            unknown_cosine if method == "gallery-cosine" else unknown_softmax,
+        )
         for rank, value in enumerate(sorted(float(v) for v in values)):
             policies.append(
                 ThresholdPolicy(method=method, threshold=value, rank=rank)
@@ -400,6 +416,8 @@ def calibrate_threshold(
         method=method,
         known_softmax=known_sm,
         known_cosine=known_cs,
+        unknown_softmax=unknown_sm,
+        unknown_cosine=unknown_cs,
         counts=(count_known, count_unknown),
     )
     outcomes: list[CandidateOutcome] = []

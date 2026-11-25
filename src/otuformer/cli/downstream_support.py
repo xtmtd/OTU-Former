@@ -7,7 +7,9 @@ an artifact before :func:`validate_downstream` accepted the invocation.
 
 from __future__ import annotations
 
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -47,18 +49,38 @@ def _present(values: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _staging_dir(out_dir: Path) -> Path:
+    """A sibling directory the run writes into before the target is touched."""
+    out_dir = Path(out_dir).expanduser()
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=f".{out_dir.name}.tmp-", dir=out_dir.parent))
+
+
+def _staged_log(log_file: Path, out_dir: Path, staging: Path) -> Path:
+    """Keep the log in the same relative place under the staging directory."""
+    try:
+        return staging / Path(log_file).relative_to(out_dir)
+    except ValueError:
+        return staging / "logs" / Path(log_file).name
+
+
 def run_leaf(
     ctx: typer.Context, operation: str, log_file: Path, values: Mapping[str, Any]
 ) -> None:
-    """Validate, then hand the invocation to the operation implementation."""
+    """Validate, run into a staging directory and only then replace the output.
+
+    Nothing under ``--out-dir`` is cleared before the operation read and joined
+    its real inputs, so a validation failure leaves previous results intact.
+    """
     out_dir = Path(values["out_dir"])
     supplied = _present(values)
     explicit = frozenset(_explicit(ctx, values))
+    overwrite = bool(values.get("overwrite"))
     try:
         validate_downstream(operation, supplied, explicit_options=explicit)
-        io_utils.prepare_output_dir(
+        io_utils.check_output_dir(
             out_dir,
-            overwrite=bool(values.get("overwrite")),
+            overwrite=overwrite,
             protected_paths=_protected(supplied),
         )
     except ValueError as error:
@@ -68,10 +90,15 @@ def run_leaf(
         typer.echo(f"Error: {error}", err=True)
         raise typer.Exit(code=2) from error
 
+    try:
+        staging = _staging_dir(out_dir)
+    except OSError as error:
+        typer.echo(f"Error: cannot create a staging directory beside {out_dir}: {error}", err=True)
+        raise typer.Exit(code=2) from error
     command = f"downstream classify {operation}"
     # Same log handover as the existing commands: TeeLogger is installed as
     # sys.stdout/stderr for the duration of the run and closed in `finally`.
-    tee = TeeLogger(log_file)
+    tee = TeeLogger(_staged_log(log_file, out_dir, staging))
     original_stdout = sys.stdout
     original_stderr = sys.stderr
     sys.stdout = tee
@@ -81,7 +108,8 @@ def run_leaf(
         tee.write("Parameters: " + _parameters(ctx, values) + "\n")
         from otuformer.downstream.operations import execute
 
-        execute(operation, command, dict(values), out_dir)
+        execute(operation, command, dict(values), staging)
+        io_utils.replace_output_dir(staging, out_dir, overwrite=overwrite)
     except ValueError as error:
         # An input or identity problem discovered against real data is still a
         # user-facing CLI error, not a traceback.
@@ -91,6 +119,9 @@ def run_leaf(
         sys.stdout = original_stdout
         sys.stderr = original_stderr
         tee.close()
+        # After a successful swap ``staging`` has moved; a failed run leaves no
+        # partial artifacts and no removed target behind.
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def _protected(supplied: Mapping[str, Any]) -> list[Path]:
