@@ -1,0 +1,575 @@
+"""Downstream selections, exact feature joins and role disjointness.
+
+Design contract: ``2026-11-24-downstream-classification-design.md`` §4.1.
+The rule this module exists for is that a *sample id* is one exact string. A
+basename, a relative path and a ``sample`` value are three different things, and
+no join may guess which one a table meant.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Sequence
+
+from otuformer.data.paths import ReferenceError, resolve_reference
+from otuformer.data.provenance import SnapshotDriftError, read_verified_bytes
+from otuformer.data.reader import (
+    LEGACY_SELECTION,
+    read_dataset,
+)
+from otuformer.data.records import DataValidationError
+
+#: Roles whose rows must carry a nonempty label.
+LABELED_ROLES = frozenset({"train", "val", "known", "unknown", "truth"})
+#: Roles that consume a model/feature source but are not themselves labeled.
+PREDICTION_ROLES = frozenset({"input", "query", "gallery"})
+
+
+@dataclass(frozen=True)
+class FeatureTable:
+    """One feature CSV: ordered ids, contiguous dims and their consumed hash."""
+
+    path: Path
+    ids: tuple[str, ...]
+    matrix: "Any"  # numpy.ndarray, shape (len(ids), dimensions)
+    dimensions: int
+    metadata: dict[str, dict[str, str]] = field(default_factory=dict)
+    sha256: str = ""
+
+    def row_index(self) -> dict[str, int]:
+        return {sample_id: index for index, sample_id in enumerate(self.ids)}
+
+
+@dataclass(frozen=True)
+class Selection:
+    """One validated role selection."""
+
+    path: Path
+    role: str
+    ids: tuple[str, ...]
+    labels: dict[str, str]
+    id_policy: str
+    source_sha256: str
+    row_count: int
+    image_root: Path | None = None
+    group_column: str | None = None
+    groups: dict[str, str] = field(default_factory=dict)
+    records: tuple[Any, ...] = ()
+    data_content_sha256: str | None = None
+    selection_metadata_sha256: str | None = None
+    bundle: Any = None
+
+    def records_bundle(self) -> Any:
+        """The shared reader's bundle, needed by checkpoint-mode encoding."""
+        from otuformer.data.records import DataBundle
+
+        if not isinstance(self.bundle, DataBundle):
+            raise ValueError(
+                f"selection {self.path} was validated without an image root; an "
+                "image bundle is required for checkpoint feature mode"
+            )
+        if list(self.bundle.records) and len(self.bundle.records) != len(self.ids):
+            raise ValueError(
+                f"selection {self.path} bound {len(self.ids)} ids but the image "
+                f"reader resolved {len(self.bundle.records)} records"
+            )
+        return self.bundle
+
+    @property
+    def grouping_verified(self) -> bool:
+        return self.group_column is not None
+
+    @property
+    def ordered_labels(self) -> tuple[str, ...]:
+        """Label vocabulary in first-appearance order."""
+        seen: dict[str, None] = {}
+        for sample_id in self.ids:
+            label = self.labels.get(sample_id)
+            if label:
+                seen.setdefault(label, None)
+        return tuple(seen)
+
+
+@dataclass(frozen=True)
+class RolePairCheck:
+    """Outcome of one role-pair comparison (design §4.1 matrix)."""
+
+    verified_by_id: bool
+    verified_by_group: bool
+    overlap_ids: tuple[str, ...] = ()
+    overlap_groups: tuple[str, ...] = ()
+    unverified: tuple[str, ...] = ()
+    reused: bool = False
+
+
+# --------------------------------------------------------------- feature CSV
+
+
+def _dim_column_index(name: str) -> int | None:
+    if not name.startswith("dim_"):
+        return None
+    suffix = name[len("dim_") :]
+    return int(suffix) if suffix.isdigit() else None
+
+
+def load_feature_table(path: Path) -> FeatureTable:
+    """Read ``id,dim_*`` or ``id,sample,dim_*`` into an ordered feature table."""
+    import numpy as np
+
+    path = Path(path)
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ValueError(f"cannot read feature table {path}: {exc}") from exc
+    sha256 = hashlib.sha256(raw).hexdigest()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"feature table {path} is not UTF-8: {exc}") from exc
+    rows = [row for row in csv.reader(io.StringIO(text, newline=""))]
+    if not rows:
+        raise ValueError(f"feature table {path} has no header row")
+    header = [column.strip() for column in rows[0]]
+    if any(not column for column in header):
+        raise ValueError(f"feature table {path} has a blank column name")
+    duplicated = sorted({name for name in header if header.count(name) > 1})
+    if duplicated:
+        raise ValueError(
+            f"feature table {path} repeats column(s): {', '.join(duplicated)}"
+        )
+    if "id" not in header:
+        raise ValueError(
+            f"feature table {path} has no 'id' column; an explicit unique id is "
+            "required (missing id column)"
+        )
+
+    dim_positions: list[tuple[int, int]] = []
+    for position, column in enumerate(header):
+        index = _dim_column_index(column)
+        if index is None:
+            if column.startswith("dim_"):
+                raise ValueError(
+                    f"feature table {path} has a non-numeric dimension name {column!r}"
+                )
+            continue
+        dim_positions.append((index, position))
+    if not dim_positions:
+        raise ValueError(f"feature table {path} has no dim_* columns")
+    dim_positions.sort()
+    indices = [index for index, _ in dim_positions]
+    if indices != list(range(len(indices))):
+        raise ValueError(
+            f"feature table {path} does not use contiguous dim_0..dim_N: it has a "
+            f"dimension gap (found dim_0..dim_{indices[-1]} with {len(indices)} "
+            "columns)"
+        )
+    if [position for _, position in dim_positions] != sorted(
+        position for _, position in dim_positions
+    ):
+        raise ValueError(
+            f"feature table {path} has a dimension order problem: its dim_* "
+            "columns are not in ascending numeric order"
+        )
+
+    id_position = header.index("id")
+    extra_columns = [
+        name for name in header if name != "id" and _dim_column_index(name) is None
+    ]
+    body = rows[1:]
+    if not body:
+        raise ValueError(f"feature table {path} has no data rows")
+    ids: list[str] = []
+    seen: set[str] = set()
+    vectors: list[list[float]] = []
+    metadata: dict[str, dict[str, str]] = {}
+    width = len(dim_positions)
+    for row_number, row in enumerate(body, start=2):
+        if len(row) != len(header):
+            raise ValueError(
+                f"feature table {path} row {row_number} has {len(row)} cells, "
+                f"expected {len(header)} (row width)"
+            )
+        sample_id = row[id_position].strip()
+        if not sample_id:
+            raise ValueError(f"feature table {path} row {row_number} has a blank id")
+        if sample_id in seen:
+            raise ValueError(
+                f"feature table {path} repeats id {sample_id!r} (duplicate id); a "
+                "table that cannot distinguish two images must not be joined by "
+                "guessing"
+            )
+        seen.add(sample_id)
+        ids.append(sample_id)
+        values: list[float] = []
+        for _index, position in dim_positions:
+            cell = row[position].strip()
+            try:
+                value = float(cell)
+            except ValueError as exc:
+                raise ValueError(
+                    f"feature table {path} row {row_number} column "
+                    f"{header[position]!r} is not numeric: {cell!r}"
+                ) from exc
+            if not math.isfinite(value):
+                raise ValueError(
+                    f"feature table {path} row {row_number} column "
+                    f"{header[position]!r} has a non-finite value: {cell!r}"
+                )
+            values.append(value)
+        vectors.append(values)
+        if extra_columns:
+            metadata[sample_id] = {
+                name: row[header.index(name)] for name in extra_columns
+            }
+    matrix = np.asarray(vectors, dtype=np.float64)
+    assert matrix.shape == (len(ids), width), "feature table width mismatch"
+    return FeatureTable(
+        path=path,
+        ids=tuple(ids),
+        matrix=matrix,
+        dimensions=width,
+        metadata=metadata,
+        sha256=sha256,
+    )
+
+
+# ------------------------------------------------------------------ selection
+
+
+def _read_selection_csv(path: Path) -> tuple[list[str], list[list[str]]]:
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ValueError(f"cannot read selection {path}: {exc}") from exc
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"selection {path} is not UTF-8: {exc}") from exc
+    rows = [row for row in csv.reader(io.StringIO(text, newline=""))]
+    if not rows:
+        raise ValueError(f"selection {path} has no header row")
+    header = [column.strip() for column in rows[0]]
+    if any(not column for column in header):
+        raise ValueError(f"selection {path} has a blank column name")
+    duplicated = sorted({name for name in header if header.count(name) > 1})
+    if duplicated:
+        raise ValueError(
+            f"selection {path} repeats column(s): {', '.join(duplicated)}"
+        )
+    if not {"image", "id"} & set(header):
+        raise ValueError(
+            f"selection {path} needs an 'image' column or an explicit 'id' column; "
+            "a 'sample' column is metadata, not a sample id"
+        )
+    body = rows[1:]
+    if not body:
+        raise ValueError(f"selection {path} has no data rows")
+    return header, body
+
+
+def _hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def validate_selection(
+    path: Path,
+    *,
+    role: str,
+    feature_table: FeatureTable | None = None,
+    image_root: Path | None = None,
+    group_column: str | None = None,
+) -> Selection:
+    """Validate one role selection and optionally bind it to a feature table."""
+    path = Path(path)
+    header, body = _read_selection_csv(path)
+    source_sha256 = _hash(path)
+
+    id_policy = "id" if "id" in header else "image"
+    id_position = header.index(id_policy)
+    image_position = header.index("image") if "image" in header else None
+    label_position = header.index("label") if "label" in header else None
+
+    if group_column is not None:
+        if group_column not in header:
+            raise ValueError(
+                f"selection {path} has no group column {group_column!r}; the "
+                "grouping cannot be verified"
+            )
+        group_position: int | None = header.index(group_column)
+    else:
+        group_position = None
+
+    ids: list[str] = []
+    seen: set[str] = set()
+    labels: dict[str, str] = {}
+    groups: dict[str, str] = {}
+    references: list[str] = []
+    for row_number, row in enumerate(body, start=2):
+        if len(row) != len(header):
+            raise ValueError(
+                f"selection {path} row {row_number} has {len(row)} cells, "
+                f"expected {len(header)}"
+            )
+        sample_id = row[id_position].strip()
+        if not sample_id:
+            raise ValueError(
+                f"selection {path} row {row_number} has a blank {id_policy!r} value "
+                "(blank id is not a sample)"
+            )
+        if sample_id in seen:
+            raise ValueError(
+                f"selection {path} repeats {id_policy} {sample_id!r} (duplicate id); "
+                "within a selection every sample id must be unique"
+            )
+        seen.add(sample_id)
+        ids.append(sample_id)
+        if label_position is not None:
+            label = row[label_position].strip()
+            if label:
+                labels[sample_id] = label
+        if image_position is not None:
+            references.append(row[image_position].strip())
+        if group_position is not None:
+            value = row[group_position].strip()
+            if not value:
+                raise ValueError(
+                    f"selection {path} row {row_number} has an empty "
+                    f"{group_column!r} value; a supplied group column must be "
+                    "populated in every participating row"
+                )
+            groups[sample_id] = value
+
+    if role in LABELED_ROLES:
+        missing = [sample_id for sample_id in ids if not labels.get(sample_id)]
+        if missing:
+            raise ValueError(
+                f"selection {path} is a labeled {role!r} role but "
+                f"{len(missing)} row(s) have no label (e.g. {missing[0]!r})"
+            )
+
+    if feature_table is not None:
+        available = feature_table.row_index()
+        missing = [sample_id for sample_id in ids if sample_id not in available]
+        if missing:
+            raise ValueError(
+                f"selection {path} requests {len(missing)} sample id(s) that the "
+                f"feature table {feature_table.path} does not contain "
+                f"(missing: {', '.join(missing[:3])}); ids match exactly, so a "
+                "basename and a relative path are different ids"
+            )
+
+    resolved_root: Path | None = None
+    data_content: str | None = None
+    metadata_digest: str | None = None
+    records: tuple[Any, ...] = ()
+    data_content: str | None = None
+    metadata_digest: str | None = None
+    resolved_bundle: Any = None
+    if image_root is not None:
+        resolved_root = Path(image_root).expanduser().resolve()
+        if not resolved_root.is_dir():
+            raise ValueError(f"image root is not a directory: {resolved_root}")
+        _check_references(resolved_root, references, path, id_policy)
+        bundle = read_dataset(
+            resolved_root,
+            manifest=path,
+            selection_policy=LEGACY_SELECTION,
+        )
+        try:
+            bundle.raise_for_errors()
+        except DataValidationError as exc:
+            raise ValueError(str(exc)) from exc
+        warnings = [
+            issue.message
+            for issue in bundle.validation.by_severity("warning")
+            if issue.code == "physical_alias"
+        ]
+        if warnings:
+            raise ValueError(
+                f"selection {path} resolved-image alias: {warnings[0]}"
+            )
+        from otuformer.data.provenance import (
+            data_content_digest,
+            selection_metadata_digest,
+        )
+
+        records = tuple(bundle.records)
+        data_content = data_content_digest(bundle)
+        metadata_digest = selection_metadata_digest(bundle)
+        resolved_bundle = bundle
+        if id_policy == "image" and len(records) != len(ids):
+            raise ValueError(
+                f"selection {path} selected {len(ids)} rows but the image reader "
+                f"resolved {len(records)}"
+            )
+
+    return Selection(
+        path=path,
+        role=role,
+        ids=tuple(ids),
+        labels=labels,
+        id_policy=id_policy,
+        source_sha256=source_sha256,
+        row_count=len(ids),
+        image_root=resolved_root,
+        group_column=group_column,
+        groups=groups,
+        records=records,
+        data_content_sha256=data_content,
+        selection_metadata_sha256=metadata_digest,
+        bundle=resolved_bundle,
+    )
+
+
+def _check_references(
+    root: Path, references: Sequence[str], path: Path, id_policy: str
+) -> None:
+    """Resolve every reference before the reader runs, to fail fast and clearly."""
+    identities: dict[object, str] = {}
+    for index, reference in enumerate(references):
+        if not reference:
+            raise ValueError(
+                f"selection {path} row {index + 2} has a blank image reference"
+            )
+        try:
+            _key, resolved = resolve_reference(
+                root, reference, basename_fallback=True, resolved_root=root
+            )
+        except ReferenceError as exc:
+            raise ValueError(
+                f"selection {path}: {exc}"
+            ) from exc
+        from otuformer.utils.paths import path_identity
+
+        identity = path_identity(resolved)
+        other = identities.get(identity)
+        if other is not None and other != reference:
+            raise ValueError(
+                f"selection {path} resolved-image alias: {other!r} and "
+                f"{reference!r} resolve to the same physical file; a "
+                f"{id_policy!r} id must identify one image"
+            )
+        identities[identity] = reference
+
+
+# ------------------------------------------------------------ role pairs
+
+
+def inspect_role_pair(
+    first: Selection,
+    second: Selection,
+    *,
+    kind: str = "disjoint",
+    allow_reuse: bool = False,
+) -> RolePairCheck:
+    """Compare two roles and *report* the outcome without raising.
+
+    Provenance needs the outcome even for a rejected pair (design §4.1 records
+    which identity type could not be checked), so the raising policy lives in
+    :func:`check_role_pair` and this function only measures.
+    """
+    if kind not in ("disjoint", "join"):
+        raise ValueError(f"unknown role-pair kind {kind!r}")
+    first_ids = set(first.ids)
+    second_ids = set(second.ids)
+
+    if kind == "join":
+        missing = sorted(second_ids - first_ids)
+        extra = sorted(first_ids - second_ids)
+        return RolePairCheck(
+            verified_by_id=not missing and not extra,
+            verified_by_group=False,
+            overlap_ids=tuple(sorted(first_ids & second_ids)),
+        )
+
+    shared = tuple(sorted(first_ids & second_ids))
+    unverified: list[str] = []
+    shared_groups: tuple[str, ...] = ()
+    if first.grouping_verified and second.grouping_verified:
+        verified_by_group = True
+        namespaces = {first.group_column, second.group_column}
+        if len(namespaces) > 1:
+            raise ValueError(
+                f"group columns differ between roles ({sorted(namespaces)}); a "
+                "shared group namespace is required to compare them"
+            )
+        shared_groups = tuple(
+            sorted(set(first.groups.values()) & set(second.groups.values()))
+        )
+    else:
+        verified_by_group = False
+        unverified.append("group")
+
+    return RolePairCheck(
+        verified_by_id=not shared,
+        verified_by_group=verified_by_group,
+        overlap_ids=shared,
+        overlap_groups=shared_groups,
+        unverified=tuple(unverified),
+        reused=bool(allow_reuse and (shared or shared_groups)),
+    )
+
+
+def check_role_pair(
+    first: Selection,
+    second: Selection,
+    *,
+    kind: str = "disjoint",
+    allow_reuse: bool = False,
+) -> RolePairCheck:
+    """Enforce the design §4.1 matrix for one role pair."""
+    check = inspect_role_pair(
+        first, second, kind=kind, allow_reuse=allow_reuse
+    )
+    if kind == "join":
+        if not check.verified_by_id:
+            missing = sorted(set(second.ids) - set(first.ids))
+            extra = sorted(set(first.ids) - set(second.ids))
+            raise ValueError(
+                f"prediction rows and truth rows must match by id: "
+                f"{len(missing)} truth id(s) have no prediction "
+                f"(e.g. {missing[0] if missing else '-'}) and {len(extra)} "
+                f"prediction id(s) have no truth row "
+                f"(e.g. {extra[0] if extra else '-'})"
+            )
+        return check
+    if check.overlap_ids and not allow_reuse:
+        raise ValueError(
+            f"selection {first.path} ({first.role}) and {second.path} "
+            f"({second.role}) share {len(check.overlap_ids)} sample id(s) "
+            f"(e.g. {check.overlap_ids[0]!r}); these roles must be disjoint"
+        )
+    if check.overlap_groups and not allow_reuse:
+        raise ValueError(
+            f"selection {first.path} ({first.role}) and {second.path} "
+            f"({second.role}) share {len(check.overlap_groups)} specimen "
+            f"group(s) (e.g. {check.overlap_groups[0]!r}); these roles must be "
+            "disjoint"
+        )
+    return check
+
+
+def check_role_pairs(
+    pairs: Iterable[tuple[Selection, Selection]],
+) -> list[RolePairCheck]:
+    """Apply :func:`check_role_pair` to every configured pair."""
+    return [check_role_pair(first, second) for first, second in pairs]
+
+
+def assert_feature_identity(
+    tables: Mapping[str, FeatureTable], expected_feature_id: str
+) -> None:
+    """All roles of one run must declare the same user-supplied feature identity."""
+    if not expected_feature_id or not expected_feature_id.strip():
+        raise ValueError("a nonempty --feature-id is required for CSV feature input")
+    widths = {name: table.dimensions for name, table in tables.items()}
+    if len(set(widths.values())) > 1:
+        raise ValueError(
+            f"feature tables disagree on width under feature-id "
+            f"{expected_feature_id!r}: {widths}"
+        )

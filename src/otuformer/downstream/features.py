@@ -1,0 +1,212 @@
+"""Frozen final-CLS feature extraction for downstream tasks (design §4.2).
+
+The read path is exactly the one ``extract --token-mode cls`` uses: rebuild the
+encoder from a resolved checkpoint, run ``backbone.forward_features`` in eval
+mode with no gradients and read index 0 of the final normalized token sequence.
+Nothing here touches a projector, an ArcFace head or a spatial grid.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import torch
+from torch.utils.data import DataLoader
+
+from otuformer.embedding.record_dataset import RecordImageDataset
+from otuformer.utils.checkpoint import (
+    load_checkpoint,
+    load_checkpoint_encoder,
+    resolve_checkpoint,
+)
+from otuformer.utils.device import resolve_device
+from otuformer.utils.size import resolve_training_image_size, validate_input_size
+
+from .data import FeatureTable, Selection
+
+#: Backbone output used as the image-level feature.
+CLS_LAYER = "backbone.final_norm.cls_token_0"
+
+
+@dataclass(frozen=True)
+class FeatureIdentity:
+    """Everything that makes two feature vectors comparable (design §4.2)."""
+
+    mode: str
+    checkpoint_sha256: str | None = None
+    branch: str | None = None
+    model_name: str | None = None
+    embedding_head: str | None = None
+    layer: str = CLS_LAYER
+    norm: str = "backbone final norm, no extra cosine normalization"
+    image_size: int | None = None
+    eval_transform: str = "center-crop"
+    feature_id: str | None = None
+    width: int = 0
+
+    def as_record(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "checkpoint_sha256": self.checkpoint_sha256,
+            "branch": self.branch,
+            "model_name": self.model_name,
+            "embedding_head": self.embedding_head,
+            "layer": self.layer,
+            "norm": self.norm,
+            "image_size": self.image_size,
+            "eval_transform": self.eval_transform,
+            "feature_id": self.feature_id,
+            "width": self.width,
+        }
+
+
+@dataclass(frozen=True)
+class FeatureBatch:
+    """Ordered features for one selection, with what produced them."""
+
+    selection: Selection
+    table: FeatureTable
+    identity: FeatureIdentity
+    settings: dict[str, Any] = field(default_factory=dict)
+
+
+def _checkpoint_sha256(path: Path) -> str:
+    from otuformer.data.provenance import snapshot_bytes
+
+    _data, snapshot = snapshot_bytes(path)
+    return snapshot.sha256
+
+
+def extract_final_cls(
+    checkpoint: Path,
+    selection: Selection,
+    *,
+    branch: str = "teacher",
+    batch_size: int = 32,
+    device: str = "auto",
+    eval_transform: str = "center-crop",
+    num_workers: int = 0,
+    model_name: str = "vit_tiny_patch16_224",
+    image_size: int | None = None,
+) -> FeatureBatch:
+    """Extract frozen final-CLS features for one validated selection."""
+    if branch not in ("teacher", "student"):
+        raise ValueError(
+            f"unknown checkpoint branch {branch!r}; choose 'teacher' or 'student'"
+        )
+    if selection.image_root is None:
+        raise ValueError(
+            "checkpoint feature mode needs an image root; pass --input-images-dir"
+        )
+    if not selection.records:
+        raise ValueError(
+            f"selection {selection.path} carries no resolved image records; read it "
+            "with an image root first"
+        )
+    checkpoint = Path(checkpoint)
+    if not checkpoint.is_file():
+        raise FileNotFoundError(f"checkpoint not found: {checkpoint}")
+    resolve = resolve_device(device)
+
+    payload = load_checkpoint(checkpoint)
+    architecture = resolve_checkpoint(payload, model_name, prefer_student=branch == "student")
+    recorded_size = resolve_training_image_size(payload)
+    size = int(image_size) if image_size else int(recorded_size)
+    encoder, architecture = load_checkpoint_encoder(
+        payload, architecture, image_size=size
+    )
+    validate_input_size(size, encoder, architecture.model_name)
+    encoder.eval().to(resolve)
+    for parameter in encoder.parameters():
+        parameter.requires_grad = False
+    assert not any(parameter.requires_grad for parameter in encoder.parameters()), (
+        "a frozen feature path must leave no trainable backbone parameter"
+    )
+
+    dataset = RecordImageDataset(
+        selection.records_bundle(), size, eval_transform=eval_transform
+    )
+    loader = DataLoader(
+        dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers
+    )
+    vectors: list[torch.Tensor] = []
+    ids: list[str] = []
+    with torch.no_grad():
+        for images, names in loader:
+            images = images.to(resolve)
+            features = encoder.backbone.forward_features(images)
+            if isinstance(features, dict):
+                features = features["x"]
+            vectors.append(features[:, 0].detach().cpu())
+            ids.extend(list(names))
+    if not vectors:
+        raise ValueError(f"selection {selection.path} produced no images to encode")
+    matrix = torch.cat(vectors, dim=0).to(torch.float64).numpy()
+    if list(ids) != list(selection.ids):
+        raise ValueError(
+            "the encoder returned ids that differ from the validated selection; "
+            f"expected {len(selection.ids)} rows and got {len(ids)}"
+        )
+    reference = build_feature_table(matrix, ids, checkpoint)
+    identity = FeatureIdentity(
+        mode="checkpoint",
+        checkpoint_sha256=_checkpoint_sha256(checkpoint),
+        branch=branch,
+        model_name=architecture.model_name,
+        embedding_head=architecture.embedding_head,
+        image_size=size,
+        eval_transform=eval_transform,
+        width=int(matrix.shape[1]),
+    )
+    settings = {
+        "checkpoint": str(checkpoint),
+        "branch": branch,
+        "model_name": architecture.model_name,
+        "model_name_from_metadata": architecture.model_name_from_metadata,
+        "source_key": architecture.source_key,
+        "checkpoint_image_size": int(recorded_size),
+        "requested_student": branch == "student",
+        "eval_transform": eval_transform,
+        "effective_image_size": size,
+        "batch_size": batch_size,
+        "device": str(resolve),
+        "register_tokens": {
+            "actual": architecture.actual_register_tokens,
+            "added": architecture.added_register_tokens,
+        },
+        "frozen_parameters": True,
+        "token_mode": "cls",
+        "feature_layer": None,
+        "use_projector_output": False,
+    }
+    return FeatureBatch(
+        selection=selection, table=reference, identity=identity, settings=settings
+    )
+
+
+def build_feature_table(matrix, ids: list[str], source: Path) -> FeatureTable:
+    """Wrap an in-memory matrix in the same shape a CSV table has."""
+    import hashlib
+
+    import numpy as np
+
+    array = np.asarray(matrix, dtype=np.float64)
+    if array.ndim != 2:
+        raise ValueError("feature matrix must be two-dimensional")
+    if array.shape[0] != len(ids):
+        raise ValueError("feature matrix rows must match the id count")
+    if len(set(ids)) != len(ids):
+        raise ValueError("feature ids must be unique")
+    identity = hashlib.sha256(
+        f"{source}|{'|'.join(ids)}|{array.shape}".encode("utf-8")
+    ).hexdigest()
+    return FeatureTable(
+        path=Path(source),
+        ids=tuple(ids),
+        matrix=array,
+        dimensions=int(array.shape[1]),
+        metadata={},
+        sha256=identity,
+    )
