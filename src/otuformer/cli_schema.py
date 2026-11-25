@@ -210,8 +210,14 @@ def _parameter_kind(parameter: Any) -> str:
 def _validate_supported_shape(parameter: Any) -> None:
     if getattr(parameter, "nargs", 1) not in (None, 1):
         raise ValueError(f"unsupported value arity on {parameter.name!r}")
-    if getattr(parameter, "multiple", False):
-        raise ValueError(f"unsupported repeating option {parameter.name!r}")
+    # A repeatable option is supported for ``nargs=1``: the value is a list and
+    # ``build_argv`` repeats the spelling once per element. Bare multi-value
+    # options (nargs>1) stay unsupported.
+    if getattr(parameter, "multiple", False) and getattr(parameter, "is_flag", False):
+        raise ValueError(
+            f"unsupported repeating flag {parameter.name!r}; only valued options "
+            "may repeat"
+        )
     if getattr(parameter, "count", False):
         raise ValueError(f"unsupported counting flag {parameter.name!r}")
     flag_value = getattr(parameter, "flag_value", None)
@@ -534,6 +540,21 @@ def _check_path_constraints(
 
 def _coerce(entry: Mapping[str, Any], value: Any, key: str) -> Any:
     """Convert one explicit JSON value into the CLI's accepted representation."""
+    if entry.get("multiple"):
+        # A repeatable option takes a list; one element is not a one-item list.
+        if not isinstance(value, (list, tuple)):
+            raise ValueError(
+                f"{key} is a repeatable option and expects a list of values, got "
+                f"{value!r}"
+            )
+        if not value:
+            raise ValueError(f"{key} is a repeatable option and expects at least one value")
+        return [_coerce_single(entry, item, f"{key}[{index}]") for index, item in enumerate(value)]
+    return _coerce_single(entry, value, key)
+
+
+def _coerce_single(entry: Mapping[str, Any], value: Any, key: str) -> Any:
+    """Convert one scalar value for a non-repeating option."""
     type_name = entry["type"]
     if entry["is_flag"]:
         if not isinstance(value, bool):
@@ -799,6 +820,10 @@ def build_argv(
             argv.append(str(value))
             continue
         option = entry["opts"][0]
+        if entry.get("multiple"):
+            for item in value:
+                argv.extend([option, str(item)])
+            continue
         if entry["is_flag"]:
             if value:
                 argv.append(option)

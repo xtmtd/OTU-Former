@@ -205,10 +205,17 @@ def test_schema_unknown_and_unsupported_shapes_fail() -> None:
     with pytest.raises(ValueError):
         module.serialize_parameter(with_nargs)
 
+    # A repeatable *valued* option is supported (the downstream feature tables
+    # need it); a repeatable flag is not.
     repeated = FakeOption()
     repeated.multiple = True
+    assert module.serialize_parameter(repeated)["multiple"] is True
+
+    repeated_flag = FakeOption()
+    repeated_flag.multiple = True
+    repeated_flag.is_flag = True
     with pytest.raises(ValueError):
-        module.serialize_parameter(repeated)
+        module.serialize_parameter(repeated_flag)
 
     class UnknownType:
         name = "unsupported"

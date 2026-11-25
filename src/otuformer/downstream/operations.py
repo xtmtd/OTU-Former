@@ -13,11 +13,8 @@ from typing import Any, Callable, Mapping
 
 #: Operations whose implementation arrives with a later plan task.
 _PENDING = {
-    "train": "Task 3",
-    "predict": "Task 5",
-    "retrieve": "Task 4",
-    "knn": "Task 4",
-    "calibrate": "Task 5",
+    "retrieve": "Task 6",
+    "knn": "Task 6",
     "evaluate": "Task 6",
 }
 
@@ -37,4 +34,26 @@ def execute(
     handler(command, values, Path(out_dir))
 
 
-_HANDLERS: dict[str, Callable[[str, Mapping[str, Any], Path], None]] = {}
+def _train(command: str, values: Mapping[str, Any], out_dir: Path) -> None:
+    from .commands import run_train
+
+    run_train(values, out_dir)
+
+
+def _predict(command: str, values: Mapping[str, Any], out_dir: Path) -> None:
+    from .commands import run_predict
+
+    run_predict(values, out_dir)
+
+
+def _calibrate(command: str, values: Mapping[str, Any], out_dir: Path) -> None:
+    from .commands import run_calibrate
+
+    run_calibrate(values, out_dir)
+
+
+_HANDLERS: dict[str, Callable[[str, Mapping[str, Any], Path], None]] = {
+    "train": _train,
+    "predict": _predict,
+    "calibrate": _calibrate,
+}

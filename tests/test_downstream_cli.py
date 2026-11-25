@@ -170,7 +170,7 @@ def test_build_argv_splits_a_leaf_key_into_separate_tokens() -> None:
         {
             "head": "h.bin",
             "input_data": "q.csv",
-            "embeddings": "f.csv",
+            "embeddings": ["f.csv"],
             "feature_id": "f1",
             "out_dir": "runs/x",
         },
@@ -188,7 +188,7 @@ def test_proposal_card_renders_an_executable_leaf_command() -> None:
         {
             "head": "h.bin",
             "input_data": "q.csv",
-            "embeddings": "f.csv",
+            "embeddings": ["f.csv"],
             "feature_id": "f1",
             "out_dir": "runs/x",
         },

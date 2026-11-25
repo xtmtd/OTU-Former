@@ -238,6 +238,53 @@ def load_feature_table(path: Path) -> FeatureTable:
     )
 
 
+def load_feature_tables(paths: Iterable[Path]) -> FeatureTable:
+    """Read one or more feature tables into a single table, by exact id.
+
+    The design allows "one CSV covering multiple requested selections or separate
+    CSVs in the same feature space"; either way the run binds one identity, and a
+    repeated id across files is an error rather than a silent overwrite.
+    """
+    import numpy as np
+
+    listed = [Path(path) for path in paths]
+    if not listed:
+        raise ValueError("at least one --embeddings feature table is required")
+    tables = [load_feature_table(path) for path in listed]
+    widths = {table.dimensions for table in tables}
+    if len(widths) > 1:
+        raise ValueError(
+            "feature tables disagree on width: "
+            + ", ".join(f"{table.path}={table.dimensions}" for table in tables)
+        )
+    ids: list[str] = []
+    seen: set[str] = set()
+    vectors: list["Any"] = []
+    metadata: dict[str, dict[str, str]] = {}
+    for table in tables:
+        repeated = seen & set(table.ids)
+        if repeated:
+            raise ValueError(
+                "feature tables repeat id(s) "
+                + ", ".join(sorted(repeated)[:3])
+                + "; one run binds one row per sample id"
+            )
+        seen.update(table.ids)
+        ids.extend(table.ids)
+        vectors.extend(table.matrix)
+        metadata.update(table.metadata)
+    return FeatureTable(
+        path=listed[0],
+        ids=tuple(ids),
+        matrix=np.asarray(vectors, dtype=np.float64),
+        dimensions=widths.pop(),
+        metadata=metadata,
+        sha256=hashlib.sha256(
+            "|".join(table.sha256 for table in tables).encode("utf-8")
+        ).hexdigest(),
+    )
+
+
 # ------------------------------------------------------------------ selection
 
 

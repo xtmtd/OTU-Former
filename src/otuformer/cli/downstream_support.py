@@ -7,6 +7,7 @@ an artifact before :func:`validate_downstream` accepted the invocation.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -58,7 +59,7 @@ def run_leaf(
         io_utils.prepare_output_dir(
             out_dir,
             overwrite=bool(values.get("overwrite")),
-            protected_paths=[Path(supplied[name]) for name in PROTECTED_INPUTS if name in supplied],
+            protected_paths=_protected(supplied),
         )
     except ValueError as error:
         typer.echo(f"Error: {error}", err=True)
@@ -68,13 +69,40 @@ def run_leaf(
         raise typer.Exit(code=2) from error
 
     command = f"downstream classify {operation}"
+    # Same log handover as the existing commands: TeeLogger is installed as
+    # sys.stdout/stderr for the duration of the run and closed in `finally`.
     tee = TeeLogger(log_file)
-    with tee:
+    original_stdout = sys.stdout
+    original_stderr = sys.stderr
+    sys.stdout = tee
+    sys.stderr = tee
+    try:
         tee.write(f"Command: {format_user_command(ctx, dict(values), command)}\n")
         tee.write("Parameters: " + _parameters(ctx, values) + "\n")
         from otuformer.downstream.operations import execute
 
         execute(operation, command, dict(values), out_dir)
+    except ValueError as error:
+        # An input or identity problem discovered against real data is still a
+        # user-facing CLI error, not a traceback.
+        typer.echo(f"Error: {error}", err=True)
+        raise typer.Exit(code=2) from error
+    finally:
+        sys.stdout = original_stdout
+        sys.stderr = original_stderr
+        tee.close()
+
+
+def _protected(supplied: Mapping[str, Any]) -> list[Path]:
+    """Every input path this invocation reads, including repeated ones."""
+    paths: list[Path] = []
+    for name in PROTECTED_INPUTS:
+        if name not in supplied:
+            continue
+        value = supplied[name]
+        entries = value if isinstance(value, (list, tuple)) else [value]
+        paths.extend(Path(item) for item in entries if item not in (None, ""))
+    return paths
 
 
 def _explicit(ctx: typer.Context, values: Mapping[str, Any]) -> list[str]:
