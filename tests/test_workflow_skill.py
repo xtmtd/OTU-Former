@@ -89,10 +89,17 @@ def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
 
 
 def runtime_commands() -> list[str]:
-    import importlib
+    """Root navigation names, i.e. what the launcher's ``--help`` lists.
 
-    schema = importlib.import_module("otuformer.cli_schema").export_cli_schema()
-    return list(schema["commands"])
+    The schema keys are executable leaves (``downstream classify train``); the
+    workflow manual is organized by root command with a task section for the
+    nested leaves.
+    """
+    from typer.main import get_command
+
+    from otuformer.cli.main import app
+
+    return list(get_command(app).commands)
 
 
 def test_skill_portable_frontmatter_and_links() -> None:
@@ -131,16 +138,47 @@ def test_skill_portable_frontmatter_and_links() -> None:
         assert (SKILL / referenced).is_file(), referenced
 
 
+TASK_GUIDANCE_HEADINGS = {"downstream": "downstream classify"}
+TASK_LEAVES = {
+    "downstream": (
+        "downstream classify train",
+        "downstream classify predict",
+        "downstream classify retrieve",
+        "downstream classify knn",
+        "downstream classify calibrate",
+        "downstream classify evaluate",
+    )
+}
+
+
 def test_workflow_guidance_covers_live_commands() -> None:
     headings = [
         line[3:].strip()
         for line in (REFERENCES / "workflow.md").read_text(encoding="utf-8").splitlines()
         if line.startswith("## ")
     ]
-    assert headings == runtime_commands()
+    # Root navigation names, with a task root presented as its single task
+    # section; the six leaves are documented inside that section instead of as
+    # their own root headings.
+    # Root navigation is presented in order, with a task root shown as its single
+    # task section instead of a heading of its own.
+    expected = [
+        TASK_GUIDANCE_HEADINGS.get(name, name) for name in runtime_commands()
+    ]
+    assert headings == expected
+
+    body = (REFERENCES / "workflow.md").read_text(encoding="utf-8")
+    for task, leaves in TASK_LEAVES.items():
+        section = body.split(f"## {TASK_GUIDANCE_HEADINGS[task]}", 1)[1]
+        for leaf in leaves:
+            assert leaf in section, f"workflow.md does not document {leaf}"
 
     def missing_guidance(commands: list[str]) -> set[str]:
-        return set(commands) - set(headings)
+        documented = set(expected)
+        return {
+            TASK_GUIDANCE_HEADINGS.get(command, command)
+            for command in commands
+        } - documented
 
     assert missing_guidance(runtime_commands()) == set()
     assert missing_guidance([*runtime_commands(), "brand-new-command"]) == {

@@ -216,3 +216,33 @@ explain that embedding ONNX extraction supports only `--token-mode cls`; spatial
 Environment maintenance, not an analysis step: `update --check` is read-only but
 contacts GitHub, and installation requires separate environment-change approval.
 Never add `--yes` to bypass consent, and never treat `--check` as an install.
+
+## downstream classify
+
+Frozen-feature image identification, one leaf per step. Confirm the feature
+source before proposing anything: `--checkpoint` with `--input-images-dir`
+(backbone frozen, final normalized CLS) or `--embeddings` tables plus one
+`--feature-id` shared by every role. The two modes never mix in one command.
+
+- `downstream classify train` — one affine head over frozen features, selected by
+  known-validation balanced accuracy. Artifacts: `head.pt`, `validation.json`,
+  `training.json`. `--train-data` is also the reference gallery; there is no
+  separate `--gallery-data` here.
+- `downstream classify predict` — applies the head and, only when asked, a
+  rejection rule: one manual threshold, both as AND, or a saved `--calibration`
+  artifact. A rejected row keeps its candidate class but has no final label.
+- `downstream classify retrieve` — deterministic cosine ranking of an explicit
+  gallery for explicit queries; `--top-k` (default 10) or `--full-ranking`.
+- `downstream classify knn` — equal-vote kNN from the same ranking primitive;
+  classes rank by votes, then closest voting neighbour, then stable class order.
+- `downstream classify calibrate` — known-only or known+unknown threshold search
+  for `max-softmax`, `gallery-cosine`, or a jointly searched `both` pair. It
+  warns when the requested cap is finer than the empirical `1/n` resolution.
+- `downstream classify evaluate` — scores saved evidence only; it accepts
+  `--predictions` plus truth selectors and never loads a model, image or feature
+  table.
+
+Each leaf writes its own `--out-dir`, refuses to clear a directory holding its own
+inputs, and logs to `logs/downstream-classify-<operation>.log`. Overlap is
+rejected by sample id in every required role pair, and by group only when
+`--group-column` is supplied; without it, specimen disjointness stays unverified.

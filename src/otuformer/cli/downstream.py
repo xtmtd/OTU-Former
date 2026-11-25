@@ -9,12 +9,16 @@ from __future__ import annotations
 
 import typer
 
+from otuformer.cli import docs_url
+
 app = typer.Typer(
     help=(
         "Downstream task workflows built on existing representations.\n\n"
         "Run 'otuformer downstream classify --help' for the image identification\n"
         "workflow (train, predict, retrieve, knn, calibrate, evaluate).\n\n"
-        "This group is navigation only; it never runs an analysis by itself."
+        "This group is navigation only; it never runs an analysis by itself.\n\n"
+        "Docs:\n"
+        f"  {docs_url('downstream-classify')}"
     ),
     no_args_is_help=True,
     context_settings={"help_option_names": ["-h", "--help"]},

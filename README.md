@@ -121,8 +121,7 @@ do not require Hugging Face access.
 
 ### Logging
 
-All commands write a log file (`pretrain.log`, `finetune.log`, `extract.log`, `cluster.log`, `annotate.log`, `diversity.log`, `cam.log`, `export.log`) to the `logs/` subdirectory of the output directory, recording the full command line, a timestamp, all parameter values, and runtime output.
-
+All commands write a log file (`pretrain.log`, `finetune.log`, `extract.log`, `cluster.log`, `annotate.log`, `diversity.log`, `cam.log`, `export.log`, `downstream-classify-<operation>.log`) to the `logs/` subdirectory of the output directory, recording the full command line, a timestamp, all parameter values, and runtime output.
 ### Graceful Shutdown
 
 Press `Ctrl+C` — the current image finishes before exiting; partial results are saved.
@@ -172,6 +171,7 @@ architectural responsibilities.
 | `otuformer diversity` | Compute community alpha diversity indices. | [docs/commands/diversity.md](docs/commands/diversity.md) |
 | `otuformer cam` | Generate GradCAM and other heatmaps. | [docs/commands/cam.md](docs/commands/cam.md) |
 | `otuformer export` | Export model to ONNX format. | [docs/commands/export.md](docs/commands/export.md) |
+| `otuformer downstream classify` | Frozen-feature image identification. | [docs/commands/downstream-classify.md](docs/commands/downstream-classify.md) |
 
 Two cross-command contracts have their own documents: [Training Augmentation](docs/commands/training-augmentation.md) for the `--augmentation` and `--orientation-policy` behaviour shared by `pretrain` and `finetune`, and [Embedding Metrics](docs/commands/embedding-metrics.md) for the metrics shared by `pretrain`, `finetune`, and `extract`. A new `pretrain` run also starts from a synchronized student/teacher encoder pair and, by default, uses weak teacher global views, `cross` pairing and `0.08`–`0.11` teacher temperatures. That default adds two weak crops per sample and, with a patch objective active, four teacher forwards per step instead of two; `--relational-teacher-views ordinary` restores the historical cost. The relational loss is batch-only unless you opt in with `--relational-queue-size`: a positive capacity keeps recent teacher observations, hashes the selected dataset before startup, and locks the batch size and RNG state on resume, so such checkpoints need a queue-capable version to continue pretraining. Resumes inherit the recorded recipe, so changing it needs a new run. `otuformer extract` also accepts the shared v2 data path (`--label-csv`, `--coco-*`): one strict selector parse plus `data_records.jsonl`, `data_validation.json` and `run_provenance.json` ([details](docs/commands/extract.md)). `--output-kind spatial` writes complete backbone-block feature grids with realized geometry, coverage/validity support and diagnostics as a separate product, and `--spatial-input` reopens a completed product for numeric diagnostics without loading a model or the original images.
 

@@ -202,6 +202,27 @@ behavioural contract and links back to the affected command documents without
 duplicating their tabular definitions (Section 4.4). The parameter tables remain
 owned by those command documents; no extra anchor is required for them.
 
+4.1.2 **One manual may own several executable leaves.** A nested task group
+(`otuformer downstream classify`) is documented in one task manual,
+`docs/commands/downstream-classify.md` and its `.cn.md` twin, whose `Parameters`
+section groups each leaf's options under that leaf's own sub-heading. The README
+command table keeps one row for the task, linking that manual; neither the
+help-only groups nor each leaf get their own manual. Parameter coverage is then
+checked leaf-by-leaf against the runtime command tree: every leaf's options must
+appear, and no documented option may belong to no leaf. The schema keys a nested
+leaf by its full space-separated path, while the executable argv carries one token
+per CLI component.
+
+4.1.1 **Use consistent names for genuinely shared options.** New commands use
+named long options in `--kebab-case` and do not add single-letter aliases by
+default. Reuse established names when the meaning is the same, including
+`--checkpoint`, `--batch-size`, `--num-workers`, `--device`, `--seed`,
+`--out-dir`, and `--overwrite`. Use distinct task-scoped names when concepts or
+provenance differ; do not unify legacy names mechanically or change their
+meaning for consistency. The feature's design specifies each option's spelling,
+type, default, choices, conflicts, and applicability before the command is
+implemented; command docs state the resolved CLI contract.
+
 4.2 **Headings never carry a version number**, in command and reference documents
 alike. `### Embedding Metrics (v0.7.1)` becomes `## Embedding Metrics` in the
 metrics reference document, with the version recorded in that document's

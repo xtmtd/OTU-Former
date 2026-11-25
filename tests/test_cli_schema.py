@@ -2000,3 +2000,35 @@ def test_cli_surface_check_ignores_ansi_colour(tmp_path):
     launcher.chmod(0o755)
     with pytest.raises(ValueError, match="does not expose"):
         module._verify_cli_surface([str(launcher)])
+
+
+def test_leaf_cards_render_copyable_argv_and_keep_the_groups_out() -> None:
+    """The proposal card for a leaf must be directly executable text."""
+    import shlex
+
+    from otuformer import cli_schema as module
+
+    card = module.render_parameter_card(
+        "downstream classify predict",
+        {
+            "head": "head.pt",
+            "embeddings": ["features.csv"],
+            "feature_id": "f1",
+            "input_data": "query.csv",
+            "out_dir": "runs/predict",
+        },
+        executable=["otuformer"],
+    )
+
+    rendered = next(
+        line.split("Proposed command:", 1)[1].strip()
+        for line in card.splitlines()
+        if line.startswith("Proposed command:")
+    )
+    tokens = shlex.split(rendered)
+    assert tokens[:4] == ["otuformer", "downstream", "classify", "predict"]
+    assert "--embeddings" in tokens
+
+    schema = module.export_cli_schema()
+    for group in ("downstream", "downstream classify"):
+        assert group not in schema["commands"]

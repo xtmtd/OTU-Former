@@ -122,7 +122,7 @@ otuformer update --yes
 
 ### 日志
 
-所有命令会在输出目录的 `logs/` 子目录中写入日志文件（`pretrain.log`、`finetune.log`、`extract.log`、`cluster.log`、`annotate.log`、`diversity.log`、`cam.log`、`export.log`），记录完整命令行、时间戳、所有参数值与运行时输出。
+所有命令会在输出目录的 `logs/` 子目录中写入日志文件（`pretrain.log`、`finetune.log`、`extract.log`、`cluster.log`、`annotate.log`、`diversity.log`、`cam.log`、`export.log`，嵌套叶子为 `downstream-classify-<operation>.log`），记录完整命令行、时间戳、所有参数值与运行时输出。
 
 ### 优雅退出
 
@@ -146,12 +146,7 @@ otuformer --install-completion
 
 当前版本：`0.12.0`。
 
-查看已安装版本：
-
-```bash
-otuformer --version
-otuformer -v
-```
+查看已安装版本：`otuformer --version`（或 `-v`）。
 
 ## 项目结构
 
@@ -172,8 +167,9 @@ otuformer -v
 | `otuformer diversity` | 计算群落 alpha 多样性指数。 | [docs/commands/diversity.cn.md](docs/commands/diversity.cn.md) |
 | `otuformer cam` | 生成 GradCAM 等热图。 | [docs/commands/cam.cn.md](docs/commands/cam.cn.md) |
 | `otuformer export` | 导出 ONNX 模型。 | [docs/commands/export.cn.md](docs/commands/export.cn.md) |
+| `otuformer downstream classify` | 冻结特征上的图像鉴定。 | [docs/commands/downstream-classify.cn.md](docs/commands/downstream-classify.cn.md) |
 
-两份跨命令契约有独立文档：[训练数据增强](docs/commands/training-augmentation.cn.md)（`pretrain` 与 `finetune` 共享的 `--augmentation` 与 `--orientation-policy` 行为）与 [嵌入指标](docs/commands/embedding-metrics.cn.md)（`pretrain`、`finetune` 与 `extract` 共享的指标）。新的 `pretrain` 运行还会从同步的学生/教师编码器配对出发，默认使用弱增强教师全局视图、`cross` 配对与 `0.08`–`0.11` 教师温度。该默认每个样本多两组弱增强裁剪，且在补丁目标激活时每步执行四次教师前向而不是两次；`--relational-teacher-views ordinary` 可恢复历史成本。关系损失默认只使用当前 batch；需要显式开启 `--relational-queue-size` 才会保留最近的教师观测、在启动前哈希已选数据集，并在续训时锁定 batch 大小与 RNG 状态，因此这类检查点需要支持队列的版本才能继续预训练。断点续训沿用记录中的配方，因此改变配方需要重新开跑。`otuformer extract` 还支持 v2 共享数据路径（`--label-csv`、`--coco-*`）：选择器只严格解析一次，并新增 `data_records.jsonl`、`data_validation.json` 与 `run_provenance.json`（[详见](docs/commands/extract.cn.md)）。`--output-kind spatial` 会把完整 backbone 块特征网格、实际执行的几何、覆盖/有效性支撑与诊断写成独立产物；`--spatial-input` 可在不加载模型、也不需要原始图像的情况下重开已完成产物做数值诊断。
+两份跨命令契约有独立文档：[训练数据增强](docs/commands/training-augmentation.cn.md)（`pretrain` 与 `finetune` 共享的 `--augmentation` 与 `--orientation-policy` 行为）与 [嵌入指标](docs/commands/embedding-metrics.cn.md)（`pretrain`、`finetune` 与 `extract` 共享的指标）。新的 `pretrain` 运行还会从同步的学生/教师编码器配对出发，默认使用弱增强教师全局视图、`cross` 配对与 `0.08`–`0.11` 教师温度。该默认每个样本多两组弱增强裁剪，且在补丁目标激活时每步执行四次教师前向而不是两次；`--relational-teacher-views ordinary` 可恢复历史成本。关系损失默认只使用当前 batch；需要显式开启 `--relational-queue-size` 才会保留最近的教师观测、在启动前哈希已选数据集，并在续训时锁定 batch 大小与 RNG 状态，因此这类检查点需要支持队列的版本才能继续预训练。断点续训沿用记录中的配方，因此改变配方需要重新开跑。`otuformer extract` 还支持 v2 共享数据路径（`--label-csv`、`--coco-*`）：选择器只严格解析一次，并新增 `data_records.jsonl`、`data_validation.json` 与 `run_provenance.json`（[详见](docs/commands/extract.cn.md)）。`--output-kind spatial` 写出完整特征网格、实际几何、覆盖与诊断；`--spatial-input` 无需模型或原图即可重开产物做数值诊断。
 
 ## 许可证
 

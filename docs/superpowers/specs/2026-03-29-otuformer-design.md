@@ -120,6 +120,11 @@ checkpoints store differs per command:
 - `finetune` saves no top-level `args`; its `config` carries the resolved model,
   loss, optimizer, and register settings instead.
 
+For a nested CLI path, the log filename replaces the spaces with hyphens:
+`otuformer downstream classify predict` logs to
+`logs/downstream-classify-predict.log`. The flattened stem is a filename, never a
+CLI path, and the space-separated leaf path remains the command identity.
+
 Nothing outside `cluster` parses the log block, so neither form is a
 compatibility surface there; `cluster` is the exception: its `Parameters:` block
 is parsed by `annotate`, so its keys and value spelling must stay stable.
@@ -524,10 +529,20 @@ how changes are expected to be shaped, not a file map.
 2. **Reuse.** Share demonstrated behavior, not hypothetical extension points.
    Separate method-specific state from reusable objectives and reporting. Avoid
    a universal training engine and avoid dumping-ground `common` modules.
-3. **Configuration.** Keep requested, effective, inherited, and inactive
-   settings distinct. Resolve once per invocation and validate before any
-   output mutation. A new flag needs a real user decision, documented
-   applicability, and explicit recovery semantics.
+3. **Configuration and CLI naming.** Keep requested, effective, inherited,
+   and inactive settings distinct. Resolve once per invocation and validate
+   before any output mutation. A new flag needs a real user decision,
+   documented applicability, and explicit recovery semantics. Use named long
+   options in `--kebab-case`; do not add single-letter aliases by default. For
+   concepts shared across commands, reuse the established spelling by default
+   (`--checkpoint`, `--batch-size`, `--num-workers`, `--device`, `--seed`,
+   `--out-dir`, `--overwrite`). Prefer a task-specific name over reusing a
+   spelling when the concepts differ or reuse would obscure provenance. Within
+   a command group, one concept has one name. New defaults and applicability
+   must be explicit; do not rename or change historical flags without a separate
+   compatibility decision. Each command design specifies exact flags, types,
+   defaults, choices, conflicts, and mode applicability; its command document
+   and generated `--help` must agree.
 4. **Help.** Expose every option, group it by user task, keep safety and
    recovery warnings at the point of use, and approve specific compressions.
    The CLI owns executable declarations, command documents own the full prose,

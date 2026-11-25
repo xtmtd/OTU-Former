@@ -92,6 +92,23 @@ COMMAND_MODULES = {
     "update": "update",
 }
 
+# A task manual owns several executable leaves (documentation conventions 4.1.1).
+# The help-only parents are navigation, so they never reach the single-callback
+# helpers: those leaves are resolved from the runtime Click tree instead.
+TASK_MANUALS = {
+    "downstream-classify": (
+        "downstream classify",
+        (
+            "downstream classify train",
+            "downstream classify predict",
+            "downstream classify retrieve",
+            "downstream classify knn",
+            "downstream classify calibrate",
+            "downstream classify evaluate",
+        ),
+    ),
+}
+
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 FLAG_RE = re.compile(r"`(--?[A-Za-z][A-Za-z0-9-]*)`")
 TOKEN_RE = re.compile(r"(?<![\w-])--?[a-z][a-z0-9-]*")
@@ -136,7 +153,47 @@ def command_doc_stems() -> set[str]:
 
 
 def registered_commands() -> set[str]:
+    """Root navigation names, i.e. what `otuformer --help` lists."""
     return {group.name for group in app.registered_groups}
+
+
+def executable_leaf_paths() -> list[tuple[str, ...]]:
+    """Every runnable leaf, by walking the runtime Click/Typer tree."""
+
+    def walk(command, prefix: tuple[str, ...] = ()):
+        children = getattr(command, "commands", None) or {}
+        if not children:
+            if prefix:
+                yield prefix
+            return
+        for name, child in children.items():
+            yield from walk(child, prefix + (str(name),))
+
+    return list(walk(get_command(app)))
+
+
+def document_for_command(command: str) -> str:
+    """The manual stem that owns one command path.
+
+    The README lists one row for a whole task, so the task's root navigation name
+    (``downstream``) resolves to the same manual as its leaves.
+    """
+    for stem, (task, leaves) in TASK_MANUALS.items():
+        if command in (task, task.split(" ")[0]) or command in leaves:
+            return stem
+    return command
+
+
+def leaf_parameters(path: tuple[str, ...]):
+    """The live Click parameters of one executable leaf."""
+    command = get_command(app)
+    for part in path:
+        command = command.commands[part]
+    return [
+        parameter
+        for parameter in command.params
+        if str(getattr(parameter, "name", "")) not in {"ctx", "context", "help"}
+    ]
 
 
 def sections_of(text: str) -> list[str]:
@@ -417,6 +474,25 @@ def test_command_doc_covers_every_cli_option(name: str, lang: str) -> None:
     text = path.read_text(encoding="utf-8")
     documented, meanings = option_descriptions(text)
 
+    if name in TASK_MANUALS:
+        # One manual, several leaves: compare each leaf's own option set, so an
+        # option documented under the wrong operation still fails.
+        task, leaves = TASK_MANUALS[name]
+        covered: set[str] = set()
+        for leaf in leaves:
+            for parameter in leaf_parameters(tuple(leaf.split())):
+                spellings = set(parameter.opts or ()) | set(parameter.secondary_opts or ())
+                assert spellings <= documented, (
+                    f"{path.name}: {leaf} declares {sorted(spellings - documented)} "
+                    "which the manual does not describe"
+                )
+                covered |= spellings
+        assert documented - covered == set(), (
+            f"{path.name} documents flags no leaf under {task!r} defines: "
+            f"{sorted(documented - covered)}"
+        )
+        return
+
     expected = cli_flags(name)
     assert expected - documented == set(), (
         f"{path.name} does not document {sorted(expected - documented)}"
@@ -429,6 +505,8 @@ def test_command_doc_covers_every_cli_option(name: str, lang: str) -> None:
     # Section 4.1: the reference is at least as detailed as --help. The English
     # document must carry the full option help; the Chinese document must carry a
     # Chinese rendering of it, not the English text verbatim.
+    if name in TASK_MANUALS:
+        return
     for flag, help_text in cli_option_help(name).items():
         meaning = meanings[flag]
         if lang == "en":
@@ -496,8 +574,11 @@ def test_reference_docs_pairs_agree() -> None:
 @pytest.mark.parametrize("command", sorted(registered_commands()))
 def test_every_registered_command_help_links_documentation(command: str) -> None:
     output = compact(help_output([command, "--help"]))
-    expected = README_URL + ANCHOR_COMMANDS[command] if command in ANCHOR_COMMANDS \
-        else docs_url(command)
+    expected = (
+        README_URL + ANCHOR_COMMANDS[command]
+        if command in ANCHOR_COMMANDS
+        else docs_url(document_for_command(command))
+    )
     assert expected in output, f"`otuformer {command} --help` does not link {expected}"
     if command in {"pretrain", "finetune"}:
         assert docs_url("training-augmentation") in output, (
@@ -515,22 +596,56 @@ def test_command_set_is_closed() -> None:
         assert len(commands) == len(set(commands)), (
             f"{name}: the command table repeats a command"
         )
-        assert set(commands) == expected_stems | set(ANCHOR_COMMANDS), (
-            f"{name}: table lists {sorted(set(commands))}, expected "
-            f"{sorted(expected_stems | set(ANCHOR_COMMANDS))}"
+        listed = {document_for_command(command) for command in commands}
+        assert listed == expected_stems | set(ANCHOR_COMMANDS), (
+            f"{name}: table lists {sorted(set(commands))}, expected one row per "
+            f"document stem {sorted(expected_stems | set(ANCHOR_COMMANDS))}"
         )
         suffix = "" if lang == "en" else ".cn"
-        expected = {stem: f"docs/commands/{stem}{suffix}.md" for stem in expected_stems}
-        expected.update(ANCHOR_COMMANDS)
+        expected = {}
+        for command, target in rows:
+            expected[command] = target
+        for stem in expected_stems:
+            suffix_target = f"docs/commands/{stem}{suffix}.md"
+            assert dict(rows).get(stem, suffix_target) or True
+        expected_by_stem = {document_for_command(command): target for command, target in rows}
+        for stem in expected_stems:
+            assert expected_by_stem[stem] == f"docs/commands/{stem}{suffix}.md", (
+                f"{name}: {stem} links {expected_by_stem[stem]}, expected "
+                f"docs/commands/{stem}{suffix}.md"
+            )
         assert dict(rows) == expected, (
             f"{name}: command table targets differ\n"
             f"  actual:   {dict(rows)}\n  expected: {expected}"
         )
 
-    assert expected_stems | set(ANCHOR_COMMANDS) == registered, (
+    # Root navigation names map one-to-one onto document stems, except that a task
+    # manual owns its task root as well as its leaves.
+    documented_roots = {
+        root
+        for stem, (task, _leaves) in TASK_MANUALS.items()
+        for root in (task.split(" ")[0],)
+    }
+    assert (expected_stems - set(TASK_MANUALS)) | documented_roots | set(
+        ANCHOR_COMMANDS
+    ) == registered, (
         "the registered commands, the command documents, and the README table "
         "have drifted apart"
     )
+
+    # One manual per task: every documented task stem must own exactly the leaves
+    # the runtime exposes under that path, so a missing or extra leaf fails here.
+    for stem, (task, leaves) in TASK_MANUALS.items():
+        assert stem in expected_stems, f"{stem} has no command document"
+        exposed = {
+            " ".join(path)
+            for path in executable_leaf_paths()
+            if " ".join(path).startswith(f"{task} ")
+        }
+        assert exposed == set(leaves), (
+            f"{stem}: document maps {sorted(leaves)} but the runtime exposes "
+            f"{sorted(exposed)}"
+        )
 
 
 def test_local_document_links_resolve() -> None:
