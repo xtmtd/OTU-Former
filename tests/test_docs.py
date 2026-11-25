@@ -79,10 +79,12 @@ CANONICAL = {
 }
 
 # Section 4.3: Version Notes is required whenever a command document has
-# recoverable command-specific history, which is always the case for a new
-# command. Only the migrated documents listed here may omit the section.
+# recoverable command-specific history. A command whose documentation has no
+# behaviour change to record yet omits the section rather than announcing its own
+# arrival.
 COMMANDS_WITHOUT_HISTORY = {
     "cluster", "annotate", "diversity", "cam", "export", "extract",
+    "downstream-classify",
 }
 
 COMMAND_MODULES = {

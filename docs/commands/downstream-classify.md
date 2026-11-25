@@ -467,8 +467,3 @@ is the empirical resolution, not a sample-size requirement.
   `--group-column` is supplied. Reusing the known validation selection for
   calibration is intentional and recorded; it makes the operating point
   optimistic for new known samples.
-
-## Version Notes
-
-- Added `otuformer downstream classify` with six leaves, additive schema
-  version 1 leaf keys, and unchanged legacy command paths.

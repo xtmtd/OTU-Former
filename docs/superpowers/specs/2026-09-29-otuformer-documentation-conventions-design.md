@@ -184,11 +184,12 @@ Every command document uses this fixed order and never reorders it:
 Three sections are required in every command document: `Purpose`, `Usage`, and
 `Parameters`. `Inputs`, `Outputs`, `Examples`, and `Notes` are omitted when
 genuinely inapplicable. `Version Notes` is required whenever the document has
-recoverable command-specific history: always for a new command, and for a
-migrated document from its first post-v0.10.1 change (Section 4.3). A migrated
-document with none — `cluster`, `annotate`, `diversity`, `cam`, and `export`
-today — omits the section rather than inventing entries. Section 7.4 checks the
-required set.
+recoverable command-specific history: for a migrated document from its first
+post-v0.10.1 change (Section 4.3), and for a new command from its first
+behaviour change. A document with none — `cluster`, `annotate`, `diversity`,
+`cam`, `export`, and a newly added command's initial documentation — omits the
+section rather than inventing an entry for its own arrival. Section 7.4 checks
+the required set.
 
 4.1 **Each command document's `Parameters` section is authoritative for that
 command's CLI syntax, defaults, and allowed values, and is at least as detailed
