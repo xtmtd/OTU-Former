@@ -546,64 +546,20 @@ def _resolved_finetune_identity(
     }
 
 
-CB_DRW_BETA = 0.99
-
-
-CB_DRW_MAX_CLASS_WEIGHT = 3.0
-
-
-CB_DRW_START_FRACTION = 0.5
-
-
-CB_DRW_RAMP_FRACTION = 0.1
-
-
-def _effective_number_class_weights(
-    expert_counts, *, beta: float = CB_DRW_BETA, cap: float = CB_DRW_MAX_CLASS_WEIGHT
-) -> torch.Tensor:
-    """Class-Balanced effective-number weights, sample-mean normalized then capped.
-
-    Normalization uses expert training rows, and the cap applies to the target
-    class weight before the manifest-wide denominator, so the final effective
-    coefficient can exceed ``cap``.
-    """
-    # Compute in CPU float64: MPS has no float64, and the tiny class-weight
-    # vector never needs to live on the accelerator.
-    counts = torch.as_tensor(expert_counts).cpu().to(torch.float64)
-    raw = (1.0 - beta) / (1.0 - torch.pow(beta, counts))
-    row_mean = float((raw * counts).sum() / counts.sum())
-    return torch.clamp(raw / row_mean, max=cap)
-
-
-def _drw_lambda(completed_steps: int, total_steps: int) -> float:
-    """Deferred-reweighting interpolation: 0 before start, 1 after the ramp."""
-    start = int(total_steps * CB_DRW_START_FRACTION)
-    ramp = int(total_steps * CB_DRW_RAMP_FRACTION)
-    if ramp <= 0:
-        return 1.0 if completed_steps >= start else 0.0
-    return min(max((completed_steps - start) / ramp, 0.0), 1.0)
-
-
-def _cb_drw_class_weights(
-    target: torch.Tensor, completed_steps: int, total_steps: int
-) -> torch.Tensor:
-    lam = _drw_lambda(completed_steps, total_steps)
-    return 1.0 + lam * (target - 1.0)
-
-
-def _cb_drw_r_bar(class_weights: torch.Tensor, training_counts) -> float:
-    """Manifest-wide mean row weight; never depends on the current batch."""
-    counts = torch.as_tensor(
-        training_counts, dtype=class_weights.dtype, device=class_weights.device
-    )
-    return float((class_weights * counts).sum() / counts.sum())
-
-
-def _weighted_ce(
-    per_row: torch.Tensor, labels: torch.Tensor, class_weights: torch.Tensor, r_bar: float
-) -> torch.Tensor:
-    """``sum_i(w[label_i] * CE_i) / (actual_batch_size * r_bar)``."""
-    return (class_weights[labels] * per_row).sum() / (per_row.numel() * r_bar)
+# The CB-DRW arithmetic itself lives in one named module so a downstream
+# consumer can reuse the numbers without importing the finetune pipeline
+# (design 2026-11-24 §3). Re-exported here for the existing callers.
+from otuformer.training.class_weights import (  # noqa: E402
+    CB_DRW_BETA,
+    CB_DRW_MAX_CLASS_WEIGHT,
+    CB_DRW_RAMP_FRACTION,
+    CB_DRW_START_FRACTION,
+    _cb_drw_class_weights,
+    _cb_drw_r_bar,
+    _drw_lambda,
+    _effective_number_class_weights,
+    _weighted_ce,
+)
 
 
 REQUIRED_PSEUDO_SOURCE_KEYS = (

@@ -742,3 +742,61 @@ def test_patch_head_is_pointwise_so_row_selection_commutes():
     mask = _irregular_patch_mask(rows=2)
 
     torch.testing.assert_close(head(tokens)[mask], head(tokens[mask]))
+
+
+@pytest.mark.parametrize(
+    "completed,total,expected",
+    [
+        (0, 1000, 0.0),
+        (499, 1000, 0.0),
+        (500, 1000, 0.0),
+        (550, 1000, 0.5),
+        (599, 1000, 0.99),
+        (600, 1000, 1.0),
+        (1000, 1000, 1.0),
+    ],
+)
+def test_cb_drw_lambda_ramp_points(completed, total, expected):
+    """The ramp is evaluated at the pre-update index the update will use."""
+    from otuformer.training.class_weights import drw_lambda
+
+    assert drw_lambda(completed, total) == pytest.approx(expected, abs=1e-6)
+
+
+def test_cb_drw_shared_helper_matches_the_finetune_exports():
+    """One implementation: the finetune names must be the same objects."""
+    from otuformer.training import class_weights, finetune_support
+
+    for name in (
+        "_cb_drw_class_weights",
+        "_cb_drw_r_bar",
+        "_effective_number_class_weights",
+        "_drw_lambda",
+        "_weighted_ce",
+    ):
+        assert getattr(finetune_support, name) is getattr(class_weights, name), name
+    for name in (
+        "CB_DRW_BETA",
+        "CB_DRW_MAX_CLASS_WEIGHT",
+        "CB_DRW_START_FRACTION",
+        "CB_DRW_RAMP_FRACTION",
+    ):
+        assert getattr(finetune_support, name) == getattr(class_weights, name), name
+
+
+def test_cb_drw_cap_bounds_the_target_not_the_effective_weight():
+    """The cap applies before the denominator, so an effective weight may exceed it."""
+    from otuformer.training.class_weights import (
+        CB_DRW_MAX_CLASS_WEIGHT,
+        cb_drw_class_weights,
+        cb_drw_r_bar,
+        effective_number_class_weights,
+    )
+
+    counts = torch.tensor([1.0, 400.0])
+    target = effective_number_class_weights(counts)
+    assert float(target.max()) <= CB_DRW_MAX_CLASS_WEIGHT + 1e-9
+
+    final = cb_drw_class_weights(target, completed_steps=1000, total_steps=1000)
+    r_bar = cb_drw_r_bar(final, counts)
+    assert float(final[0] / r_bar) > CB_DRW_MAX_CLASS_WEIGHT
