@@ -12,11 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 #: Operations whose implementation arrives with a later plan task.
-_PENDING = {
-    "retrieve": "Task 6",
-    "knn": "Task 6",
-    "evaluate": "Task 6",
-}
+_PENDING: dict[str, str] = {}
 
 
 def execute(
@@ -52,8 +48,29 @@ def _calibrate(command: str, values: Mapping[str, Any], out_dir: Path) -> None:
     run_calibrate(values, out_dir)
 
 
+def _retrieve(command: str, values: Mapping[str, Any], out_dir: Path) -> None:
+    from .commands import run_retrieve
+
+    run_retrieve(values, out_dir)
+
+
+def _knn(command: str, values: Mapping[str, Any], out_dir: Path) -> None:
+    from .commands import run_knn
+
+    run_knn(values, out_dir)
+
+
+def _evaluate(command: str, values: Mapping[str, Any], out_dir: Path) -> None:
+    from .commands import run_evaluate
+
+    run_evaluate(values, out_dir)
+
+
 _HANDLERS: dict[str, Callable[[str, Mapping[str, Any], Path], None]] = {
     "train": _train,
     "predict": _predict,
+    "retrieve": _retrieve,
+    "knn": _knn,
     "calibrate": _calibrate,
+    "evaluate": _evaluate,
 }

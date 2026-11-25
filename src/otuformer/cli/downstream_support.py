@@ -52,10 +52,9 @@ def run_leaf(
     """Validate, then hand the invocation to the operation implementation."""
     out_dir = Path(values["out_dir"])
     supplied = _present(values)
+    explicit = frozenset(_explicit(ctx, values))
     try:
-        validate_downstream(
-            operation, supplied, explicit_options=frozenset(_explicit(ctx, values))
-        )
+        validate_downstream(operation, supplied, explicit_options=explicit)
         io_utils.prepare_output_dir(
             out_dir,
             overwrite=bool(values.get("overwrite")),
@@ -106,14 +105,16 @@ def _protected(supplied: Mapping[str, Any]) -> list[Path]:
 
 
 def _explicit(ctx: typer.Context, values: Mapping[str, Any]) -> list[str]:
-    from typer.core import TyperOption  # noqa: F401  (documentation-only import)
+    """Option names the user actually typed.
 
+    Click reports this as ``ParameterSource.COMMANDLINE``; comparing the enum by
+    name keeps this free of a direct Click import, which the schema-export
+    coupling guard covers.
+    """
     explicit: list[str] = []
     for name in values:
         source = ctx.get_parameter_source(name)
-        if source is None:
-            continue
-        if str(source).endswith("COMMANDLINE"):
+        if source is not None and getattr(source, "name", "") == "COMMANDLINE":
             explicit.append(name)
     return explicit
 
@@ -124,7 +125,7 @@ def _parameters(ctx: typer.Context, values: Mapping[str, Any]) -> str:
     requested = {}
     for name, value in values.items():
         source = ctx.get_parameter_source(name)
-        if source is not None and "DEFAULT" in str(source):
+        if source is not None and getattr(source, "name", "") in ("DEFAULT", "DEFAULT_MAP"):
             continue
         if isinstance(value, Path):
             requested[name] = str(value)

@@ -17,8 +17,11 @@ import numpy as np
 from .artifacts import sha256_file, write_json, write_rows
 from .context import (
     CALIBRATION_FILE,
+    EVIDENCE_FILE,
     HEAD_FILE,
+    METRICS_FILE,
     PREDICTIONS_FILE,
+    RANKING_FILE,
     RUN_RECORD_FILE,
     feature_identity,
     load_features,
@@ -29,7 +32,7 @@ from .context import (
 )
 from .data import check_role_pair
 from .head import fit_linear_head, load_head, save_head
-from .neighbors import gallery_scores, rank_gallery
+from .neighbors import gallery_scores, predict_knn, rank_gallery
 from .records import build_downstream_record, write_record
 from .rejection import (
     CalibrationArtifact,
@@ -452,6 +455,176 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             ),
             "known_validation_reuse": True,
         },
+    )
+    write_record(out_dir / RUN_RECORD_FILE, record)
+    return record
+
+# --------------------------------------------------------------- retrieve
+
+
+def run_retrieve(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
+    out_dir = Path(out_dir)
+    gallery = selection(values, "gallery_data", "gallery")
+    query = selection(values, "query_data", "query")
+    check_role_pair(gallery, query)
+
+    gallery_table, settings = load_features(values, role_selection=gallery)
+    query_table, _ = load_features(values, role_selection=query)
+    check_role_pair(gallery, query)
+
+    full = bool(values.get("full_ranking"))
+    requested = int(values.get("top_k", 10)) if not full else max(len(gallery.ids), 1)
+    ranking = rank_gallery(
+        gallery_table,
+        gallery,
+        query_table,
+        query,
+        requested_k=requested,
+        full=full,
+    )
+    summary = {
+        "queries": len(ranking.queries),
+        "gallery": len(ranking.gallery_ids),
+        "requested_k": ranking.requested_k,
+        "effective_k": ranking.effective_k,
+        "full": ranking.full,
+    }
+    artifacts = [
+        write_rows(out_dir / RANKING_FILE, ranking.evidence_rows()),
+        write_json(out_dir / "summary.json", summary),
+    ]
+    record = build_downstream_record(
+        command="downstream classify retrieve",
+        operation="retrieve",
+        artifact_type="retrieval_ranking",
+        requested=dict(values),
+        effective={"feature": settings, **summary},
+        roles={"gallery": role_record(gallery), "query": role_record(query)},
+        artifacts=artifacts,
+        split={
+            "status": "declared",
+            "roles": {"gallery": str(gallery.path), "query": str(query.path)},
+        },
+        diagnostics={"role_pairs": pair_records([(gallery, query)])},
+    )
+    write_record(out_dir / RUN_RECORD_FILE, record)
+    return record
+
+
+# -------------------------------------------------------------------- knn
+
+
+def run_knn(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
+    out_dir = Path(out_dir)
+    gallery = selection(values, "gallery_data", "gallery")
+    query = selection(values, "query_data", "query")
+    check_role_pair(gallery, query)
+
+    gallery_table, settings = load_features(values, role_selection=gallery)
+    query_table, _ = load_features(values, role_selection=query)
+    check_role_pair(gallery, query)
+
+    result = predict_knn(
+        gallery_table,
+        gallery,
+        query_table,
+        query,
+        requested_k=int(values["k"]),
+    )
+    prediction_rows = [
+        {
+            "sample_id": prediction.query_id,
+            "predicted": prediction.predicted,
+            "candidates": len(prediction.candidates),
+            "candidate_labels": "|".join(
+                candidate.label for candidate in prediction.candidates
+            ),
+        }
+        for prediction in result.predictions
+    ]
+    summary = {
+        "queries": len(result.predictions),
+        "gallery": len(result.gallery_ids),
+        "requested_k": result.requested_k,
+        "effective_k": result.effective_k,
+        "queries_with_five_candidates": sum(
+            1 for prediction in result.predictions if len(prediction.candidates) >= 5
+        ),
+    }
+    artifacts = [
+        write_rows(out_dir / PREDICTIONS_FILE, prediction_rows),
+        write_rows(out_dir / EVIDENCE_FILE, result.evidence_rows()),
+        write_json(out_dir / "summary.json", summary),
+    ]
+    record = build_downstream_record(
+        command="downstream classify knn",
+        operation="knn",
+        artifact_type="knn_predictions",
+        requested=dict(values),
+        effective={"feature": settings, **summary},
+        roles={"gallery": role_record(gallery), "query": role_record(query)},
+        artifacts=artifacts,
+        split={
+            "status": "declared",
+            "roles": {"gallery": str(gallery.path), "query": str(query.path)},
+        },
+        diagnostics={"role_pairs": pair_records([(gallery, query)])},
+    )
+    write_record(out_dir / RUN_RECORD_FILE, record)
+    return record
+
+
+# ---------------------------------------------------------------- evaluate
+
+
+def run_evaluate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
+    from .evaluation import evaluate_artifact
+
+    out_dir = Path(out_dir)
+    truth = (
+        selection(values, "truth_data", "truth")
+        if values.get("truth_data") is not None
+        else None
+    )
+    query = (
+        selection(values, "query_data", "query")
+        if values.get("query_data") is not None
+        else None
+    )
+    gallery = (
+        selection(values, "gallery_data", "gallery")
+        if values.get("gallery_data") is not None
+        else None
+    )
+    result = evaluate_artifact(
+        Path(values["predictions"]), truth=truth, query=query, gallery=gallery
+    )
+    artifacts = [write_json(out_dir / METRICS_FILE, result["metrics"])]
+    if result.get("per_class"):
+        artifacts.append(write_rows(out_dir / "per_class.csv", result["per_class"]))
+    if result.get("coverage"):
+        artifacts.append(write_rows(out_dir / "confusion.csv", result["coverage"]))
+    if result.get("per_species"):
+        artifacts.append(write_rows(out_dir / "per_species.csv", result["per_species"]))
+
+    record = build_downstream_record(
+        command="downstream classify evaluate",
+        operation="evaluate",
+        artifact_type=f"{result['task']}_evaluation",
+        requested=dict(values),
+        effective={"task": result["task"]},
+        roles={
+            name: role_record(sel)
+            for name, sel in (("truth", truth), ("query", query), ("gallery", gallery))
+            if sel is not None
+        },
+        artifacts=artifacts,
+        held_out_test=(
+            {"status": "declared", "selection": str(truth.path)}
+            if truth is not None
+            else None
+        ),
+        diagnostics={"unavailable": result.get("unavailable", {})},
     )
     write_record(out_dir / RUN_RECORD_FILE, record)
     return record

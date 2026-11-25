@@ -281,3 +281,183 @@ def test_predict_refuses_to_overwrite_its_own_input(trained, tmp_path: Path) -> 
     assert result.exit_code == 2
     assert "holds the input" in result.output
     assert source.is_file()
+
+# ------------------------------------------------------- retrieval round trips
+
+def test_retrieve_writes_a_bounded_ranking(trained, tmp_path: Path) -> None:
+    fx = trained["fx"]
+    out = tmp_path / "retrieve"
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "retrieve",
+            "--embeddings", str(fx["test_features"]),
+            "--embeddings", str(fx["train_features"]),
+            "--feature-id", "fx",
+            "--gallery-data", str(fx["train"]),
+            "--query-data", str(fx["test"]),
+            "--top-k", "2",
+            "--out-dir", str(out),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    rows = list(csv.DictReader((out / "ranking.csv").open()))
+    assert len(rows) == 2 * len(list(csv.DictReader(fx["test"].open())))
+    record = json.loads((out / "run_provenance.json").read_text())
+    assert record["effective"]["requested_k"] == 2
+    assert record["artifact_type"] == "retrieval_ranking"
+
+
+def test_full_ranking_and_explicit_top_k_conflict(trained, tmp_path: Path) -> None:
+    fx = trained["fx"]
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "retrieve",
+            "--embeddings", str(fx["test_features"]),
+            "--embeddings", str(fx["train_features"]),
+            "--feature-id", "fx",
+            "--gallery-data", str(fx["train"]),
+            "--query-data", str(fx["test"]),
+            "--full-ranking",
+            "--top-k", "3",
+            "--out-dir", str(tmp_path / "retrieve"),
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "mutually exclusive" in result.output
+
+
+def test_retrieve_then_evaluate_reports_hit_and_recall(trained, tmp_path: Path) -> None:
+    fx = trained["fx"]
+    ranking_dir = tmp_path / "retrieve"
+    RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "retrieve",
+            "--embeddings", str(fx["test_features"]),
+            "--embeddings", str(fx["train_features"]),
+            "--feature-id", "fx",
+            "--gallery-data", str(fx["train"]),
+            "--query-data", str(fx["test"]),
+            "--full-ranking",
+            "--out-dir", str(ranking_dir),
+        ],
+    )
+
+    out = tmp_path / "evaluate"
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "evaluate",
+            "--predictions", str(ranking_dir / "ranking.csv"),
+            "--query-data", str(fx["test"]),
+            "--gallery-data", str(fx["train"]),
+            "--out-dir", str(out),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    metrics = json.loads((out / "metrics.json").read_text())
+    assert "hit@1" in metrics and "recall@1" in metrics and "mAP" in metrics
+
+
+def test_knn_then_evaluate_reports_classification_metrics(trained, tmp_path: Path) -> None:
+    fx = trained["fx"]
+    knn_dir = tmp_path / "knn"
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "knn",
+            "--embeddings", str(fx["test_features"]),
+            "--embeddings", str(fx["train_features"]),
+            "--feature-id", "fx",
+            "--gallery-data", str(fx["train"]),
+            "--query-data", str(fx["test"]),
+            "--k", "3",
+            "--out-dir", str(knn_dir),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert (knn_dir / "evidence.csv").is_file()
+
+    out = tmp_path / "evaluate"
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "evaluate",
+            "--predictions", str(knn_dir / "predictions.csv"),
+            "--query-data", str(fx["test"]),
+            "--gallery-data", str(fx["train"]),
+            "--out-dir", str(out),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    metrics = json.loads((out / "metrics.json").read_text())
+    assert metrics["samples"] == len(list(csv.DictReader(fx["test"].open())))
+    assert "queries_with_five_candidates" in metrics
+
+
+def test_train_predict_evaluate_needs_only_saved_evidence(trained, tmp_path: Path) -> None:
+    fx = trained["fx"]
+    predict_dir = tmp_path / "predict"
+    RUNNER.invoke(app, predict_args(trained, predict_dir))
+
+    out = tmp_path / "evaluate"
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "evaluate",
+            "--predictions", str(predict_dir / "predictions.csv"),
+            "--truth-data", str(fx["test"]),
+            "--out-dir", str(out),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    metrics = json.loads((out / "metrics.json").read_text())
+    assert metrics["top1_accuracy"] > 0.5
+
+
+def test_evaluate_fails_on_mismatched_truth_without_writing_output(
+    trained, tmp_path: Path
+) -> None:
+    fx = trained["fx"]
+    predict_dir = tmp_path / "predict"
+    RUNNER.invoke(app, predict_args(trained, predict_dir))
+    other = _write_csv(
+        tmp_path / "other.csv", ["image", "label"], [["unknown.png", "alpha"]]
+    )
+    out = tmp_path / "evaluate"
+
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "evaluate",
+            "--predictions", str(predict_dir / "predictions.csv"),
+            "--truth-data", str(other),
+            "--out-dir", str(out),
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "no truth row" in result.output
+    assert not (out / "metrics.json").exists()
+
+
+def test_evaluate_accepts_no_model_or_image_options(trained, tmp_path: Path) -> None:
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "evaluate",
+            "--predictions", "x.csv",
+            "--checkpoint", "m.pth",
+            "--out-dir", str(tmp_path / "evaluate"),
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "No such option" in result.output or "--checkpoint" in result.output
