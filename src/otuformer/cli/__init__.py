@@ -137,5 +137,11 @@ def format_user_command(
             continue
         if value in (None, ""):
             continue
+        if isinstance(value, (list, tuple)):
+            # A repeatable option replays once per element (master design §2.3:
+            # the line must be copy-runnable, so it cannot render a list repr).
+            for item in value:
+                parts.extend([option, shlex.quote(str(item))])
+            continue
         parts.extend([option, shlex.quote(str(value))])
     return " ".join(parts)
