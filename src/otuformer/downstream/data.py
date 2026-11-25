@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from otuformer.data.paths import ReferenceError, resolve_reference
-from otuformer.data.provenance import SnapshotDriftError, read_verified_bytes
 from otuformer.data.reader import (
     LEGACY_SELECTION,
     read_dataset,
