@@ -35,6 +35,7 @@ PROTECTED_INPUTS = (
     "head",
     "calibration",
     "predictions",
+    "input_images_dir",
 )
 
 

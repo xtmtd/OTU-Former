@@ -666,7 +666,9 @@ def _require_same(
         if key in requested and recorded.get(key) != requested.get(key)
     }
     if mismatch:
+        kinds = ", ".join(sorted(mismatch))
         raise CalibrationError(
-            f"the calibration artifact is stale for {name}: {mismatch}; "
-            "calibrate again or use a new manual threshold"
+            f"the calibration artifact is stale for a different {name} "
+            f"({kinds}: recorded vs current = {mismatch}); a {name} change needs a "
+            "new calibration or a manual threshold"
         )

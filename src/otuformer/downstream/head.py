@@ -262,6 +262,13 @@ def fit_linear_head(
     bias = np.zeros(len(classes), dtype=np.float64)
     history: list[EpochRecord] = []
     selected: EpochRecord | None = None
+    # The selected epoch's parameters and reweighting state, snapshotted when it
+    # wins: returning the last epoch's arrays would persist epoch N's metrics
+    # beside epoch max_epochs-1's weights (design §5.1).
+    best_weights = np.zeros_like(weights)
+    best_bias = np.zeros_like(bias)
+    best_steps = 0
+    best_lambda = 0.0
     completed_steps = 0
     last_lambda = 0.0
 
@@ -320,24 +327,28 @@ def fit_linear_head(
         # Earlier epoch wins an exact tie: a later epoch must be strictly better.
         if selected is None or balanced > selected.balanced_accuracy:
             selected = record
+            best_weights = weights.copy()
+            best_bias = bias.copy()
+            best_steps = completed_steps
+            best_lambda = last_lambda
 
     assert selected is not None
     cb_drw = None
     if use_cb_drw:
         assert target_weights is not None
         final_weights = cb_drw_class_weights(
-            torch.as_tensor(target_weights), completed_steps, total_steps
+            torch.as_tensor(target_weights), best_steps, total_steps
         )
         r_bar = cb_drw_r_bar(final_weights, training_counts)
         cb_drw = CbDrwRecord(
             beta=CB_DRW_BETA,
             max_class_weight=CB_DRW_MAX_CLASS_WEIGHT,
             total_steps=total_steps,
-            completed_steps=completed_steps,
-            pre_step_index=completed_steps - 1,
-            last_lambda=last_lambda,
-            used_non_uniform_weights=last_lambda > 0.0,
-            selected_before_effective_reweighting=last_lambda <= 0.0,
+            completed_steps=best_steps,
+            pre_step_index=best_steps - 1,
+            last_lambda=best_lambda,
+            used_non_uniform_weights=best_lambda > 0.0,
+            selected_before_effective_reweighting=best_lambda <= 0.0,
             train_counts=tuple(int(value) for value in counts),
             target_weights=tuple(float(value) for value in target_weights),
             r_bar=r_bar,
@@ -365,8 +376,8 @@ def fit_linear_head(
     }
     return HeadFitResult(
         classes=classes,
-        weights=weights,
-        bias=bias,
+        weights=best_weights,
+        bias=best_bias,
         selected_epoch=selected.epoch,
         history=tuple(history),
         validation_support=dict(selected.validation_support),

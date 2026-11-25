@@ -379,3 +379,44 @@ def test_evaluation_reads_a_directory_artifact(tmp_path: Path) -> None:
     result = evaluate_artifact(artifact_dir, truth=truth)
 
     assert result["metrics"]["top1_accuracy"] == pytest.approx(1.0)
+
+def test_a_closed_set_artifact_is_not_scored_as_a_rejection_artifact(tmp_path: Path) -> None:
+    """A no-rejection run must not report rejection metrics it never produced."""
+    truth = truth_selection(tmp_path, [["a1", "alpha"], ["b1", "beta"]])
+    predictions = write_rows(
+        tmp_path / "predictions.csv",
+        [
+            {"sample_id": "a1", "candidate": "alpha", "final_label": "alpha"},
+            {"sample_id": "b1", "candidate": "beta", "final_label": "beta"},
+        ],
+    )
+
+    result = evaluate_artifact(predictions, truth=truth)
+
+    assert result["task"] == "classification"
+    assert "known_false_rejection" not in result["metrics"]
+
+
+def test_rejection_artifact_with_a_decision_column_is_scored_as_rejection(tmp_path: Path) -> None:
+    truth = truth_selection(tmp_path, [["a1", "alpha"]])
+    (tmp_path / "summary.json").write_text(
+        json.dumps({"classes": ["alpha"]}), encoding="utf-8"
+    )
+    predictions = write_rows(
+        tmp_path / "predictions.csv",
+        [
+            {
+                "sample_id": "a1",
+                "candidate": "alpha",
+                "final_label": "alpha",
+                "accepted": True,
+                "method": "max-softmax",
+                "max_softmax": 0.9,
+            }
+        ],
+    )
+
+    result = evaluate_artifact(predictions, truth=truth)
+
+    assert result["task"] == "classification_with_rejection"
+    assert "known_false_rejection" in result["metrics"]

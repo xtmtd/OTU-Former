@@ -42,6 +42,20 @@ def feature_identity(
     return identity
 
 
+def declared_feature_identity(
+    values: Mapping[str, Any], table: FeatureTable | None = None
+) -> dict[str, Any]:
+    """The part of the identity that decides comparability, without role hashes.
+
+    ``feature_identity`` also records the consumed table's hash as provenance; a
+    different selection legitimately has different bytes, so that hash must not
+    be part of a reuse check (design §4.2).
+    """
+    identity = feature_identity(values, table)
+    identity.pop("sha256", None)
+    return identity
+
+
 def selection(
     values: Mapping[str, Any],
     key: str,
@@ -159,6 +173,7 @@ def rows_for(table: FeatureTable, sel: Selection):
 
 __all__ = [
     "CALIBRATION_FILE",
+    "declared_feature_identity",
     "EVIDENCE_FILE",
     "HEAD_FILE",
     "METRICS_FILE",

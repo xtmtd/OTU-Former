@@ -18,6 +18,7 @@ from .artifacts import sha256_file, write_json, write_rows
 from .context import (
     CALIBRATION_FILE,
     EVIDENCE_FILE,
+    declared_feature_identity,
     HEAD_FILE,
     METRICS_FILE,
     PREDICTIONS_FILE,
@@ -203,16 +204,23 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     }
 
     if values.get("calibration") is not None:
-        payload = json.loads(Path(values["calibration"]).read_text(encoding="utf-8"))
-        method = str(payload["method"])
-        if method in ("max-softmax", "both"):
-            recorded = dict(payload.get("head_identity") or {})
-            if recorded.get("head_sha256") not in (None, sha256_file(head_path)):
-                raise ValueError(
-                    "the calibration artifact was fitted on a different head: a "
-                    "softmax threshold requires the same head — calibrate again "
-                    "or use a manual threshold"
-                )
+        artifact = _calibration_artifact(Path(values["calibration"]))
+        method = artifact.method
+        # The same reuse rule the artifact declares: softmax needs the head,
+        # cosine needs the gallery, and both need the feature space and the
+        # scoring algorithm (design §5.3).
+        gallery_identity = None
+        if method in ("gallery-cosine", "both"):
+            gallery = selection(values, "gallery_data", "gallery")
+            gallery_table, _ = load_features(values, role_selection=gallery)
+            gallery_identity = {"gallery_sha256": gallery_table.sha256}
+        artifact.check_compatible(
+            head_identity=_head_identity(head_path),
+            feature_identity=declared_feature_identity(values, features),
+            gallery_identity=gallery_identity,
+            scoring_algorithm="exact-cosine",
+        )
+        payload = artifact.record
         policy = _policy_from_record(payload["policy"], method)
         calibration_record = {
             "status": "applied",
@@ -235,12 +243,13 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     rows_out: list[dict[str, Any]] = []
     if policy is None:
         for position, sample_id in enumerate(input_selection.ids):
+            # No ``accepted`` column: a closed-set run made no rejection
+            # decision, and the evaluator must not score one (design §3).
             rows_out.append(
                 {
                     "sample_id": sample_id,
                     "candidate": candidates[position],
                     "final_label": candidates[position],
-                    "accepted": True,
                     "max_softmax": float(probabilities[position].max()),
                 }
             )
@@ -283,8 +292,12 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         "classes": list(head.classes),
         "candidate_count": {label: candidates.count(label) for label in sorted(set(candidates))},
         "rejection_method": decisions.method if decisions is not None else None,
-        "accepted": sum(1 for row in rows_out if row["accepted"]),
-        "rejected": sum(1 for row in rows_out if not row["accepted"]),
+        "accepted": (
+            sum(1 for row in rows_out if row["accepted"]) if decisions is not None else len(rows_out)
+        ),
+        "rejected": (
+            sum(1 for row in rows_out if not row["accepted"]) if decisions is not None else 0
+        ),
         "feature_identity": feature_identity(values, features),
         "head_identity": _head_identity(head_path),
     }
@@ -309,6 +322,22 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     )
     write_record(out_dir / RUN_RECORD_FILE, record)
     return record
+
+
+def _calibration_artifact(path: Path) -> CalibrationArtifact:
+    """Rebuild a saved artifact so its own compatibility rule can be applied."""
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    method = str(payload["method"])
+    return CalibrationArtifact(
+        method=method,
+        policy=_policy_from_record(payload["policy"], method),
+        head_identity=payload.get("head_identity"),
+        feature_identity=payload.get("feature_identity"),
+        gallery_identity=payload.get("gallery_identity"),
+        scoring_algorithm=str(payload.get("scoring_algorithm") or "exact-cosine"),
+        protocol=str(payload.get("protocol") or "known_only"),
+        record=payload,
+    )
 
 
 def _policy_from_record(record: Mapping[str, Any], method: str) -> ThresholdPolicy:
@@ -394,6 +423,12 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         unknown_cosine=unknown_cosine,
     )
 
+    # Score-shape diagnostics: distinct boundaries and saturation at the top of
+    # the range decide whether a threshold can be told apart at all (§5.3).
+    from .rejection import summarise_scores
+
+    known_summary = summarise_scores(primary_known, method if method != "both" else "max-softmax")
+
     gallery_identity = None
     if method in ("gallery-cosine", "both"):
         gallery = selection(values, "gallery_data", "gallery")
@@ -416,6 +451,18 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         protocol=calibration.protocol,
         record=calibration.as_record(),
     )
+    calibration_record = calibration.as_record()
+    calibration_record["diagnostics"] = {
+        **calibration_record.get("diagnostics", {}),
+        "known_score_summary": {
+            "method": known_summary.method,
+            "samples": known_summary.samples,
+            "distinct": known_summary.distinct,
+            "at_top_of_range": known_summary.at_top_of_range,
+            "low": known_summary.low,
+            "high": known_summary.high,
+        },
+    }
     payload = {
         "artifact_type": "threshold_calibration",
         "method": method,
@@ -425,7 +472,7 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         "feature_identity": artifact.feature_identity,
         "gallery_identity": artifact.gallery_identity,
         "scoring_algorithm": artifact.scoring_algorithm,
-        "calibration": calibration.as_record(),
+        "calibration": calibration_record,
     }
     artifacts = [write_json(out_dir / CALIBRATION_FILE, payload)]
 
@@ -447,7 +494,7 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
                 **({"unknown": str(unknown.path)} if unknown is not None else {}),
             },
         },
-        calibration=calibration.as_record(),
+        calibration=calibration_record,
         thresholds=calibration.policy.as_record(),
         diagnostics={
             "role_pairs": pair_records(

@@ -77,7 +77,9 @@ def test_predict_without_rejection_is_closed_set(trained, tmp_path: Path) -> Non
 
     assert result.exit_code == 0, result.output
     rows = list(csv.DictReader((out / "predictions.csv").open()))
-    assert rows and all(row["accepted"] == "True" for row in rows)
+    assert rows
+    # A closed-set run makes no rejection decision, so it records none.
+    assert "accepted" not in rows[0]
     assert all(row["final_label"] == row["candidate"] for row in rows)
     record = json.loads((out / "run_provenance.json").read_text())
     assert record["artifact_type"] == "closed_set_predictions"
@@ -420,6 +422,8 @@ def test_train_predict_evaluate_needs_only_saved_evidence(trained, tmp_path: Pat
     assert result.exit_code == 0, result.output
     metrics = json.loads((out / "metrics.json").read_text())
     assert metrics["top1_accuracy"] > 0.5
+    # The artifact of a no-rejection run is scored as closed-set classification.
+    assert "known_false_rejection" not in metrics
 
 
 def test_evaluate_fails_on_mismatched_truth_without_writing_output(
@@ -486,3 +490,93 @@ def test_run_log_replays_a_repeatable_option_once_per_file(trained, tmp_path: Pa
     assert command.count("--embeddings") == 2
     assert "PosixPath(" not in command
     assert "[" not in command.split("Command:", 1)[1]
+
+
+def test_predict_rejects_a_cosine_artifact_from_another_gallery(trained, tmp_path: Path) -> None:
+    """A cosine threshold stays bound to the gallery it was calibrated on."""
+    fx = trained["fx"]
+    calibration_dir = tmp_path / "calibrate"
+    RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "calibrate",
+            "--head", str(trained["head"]),
+            "--embeddings", str(fx["val_features"]),
+            "--embeddings", str(fx["train_features"]),
+            "--feature-id", "fx",
+            "--known-data", str(fx["val"]),
+            "--gallery-data", str(fx["train"]),
+            "--score-method", "gallery-cosine",
+            "--max-known-frr", "0.5",
+            "--out-dir", str(calibration_dir),
+        ],
+    )
+    payload = json.loads((calibration_dir / "calibration.json").read_text())
+    payload["gallery_identity"]["gallery_sha256"] = "0" * 64
+    tampered = tmp_path / "tampered.json"
+    tampered.write_text(json.dumps(payload), encoding="utf-8")
+
+    out = tmp_path / "predict"
+    result = RUNNER.invoke(
+        app,
+        predict_args(
+            trained, out, "--calibration", str(tampered), "--gallery-data", str(fx["train"])
+        ),
+    )
+
+    assert result.exit_code == 2
+    assert "gallery" in result.output
+    assert not (out / "predictions.csv").exists()
+
+
+def test_predict_refuses_to_overwrite_its_image_root(trained, tmp_path: Path) -> None:
+    """--overwrite must never clear the images this run is about to read."""
+    images = tmp_path / "images"
+    images.mkdir()
+    (images / "keep.png").write_bytes(b"x")
+    fx = trained["fx"]
+
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "train",
+            "--checkpoint", str(fx["checkpoint"]),
+            "--input-images-dir", str(images),
+            "--train-data", str(fx["train"]),
+            "--val-data", str(fx["val"]),
+            "--out-dir", str(images),
+            "--overwrite",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert (images / "keep.png").is_file()
+
+
+def test_calibration_artifact_reports_distinct_and_saturated_scores(
+    trained, tmp_path: Path
+) -> None:
+    """Design §5.3 asks for the distinct-score count and how many hit the top."""
+    fx = trained["fx"]
+    out = tmp_path / "calibrate"
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "calibrate",
+            "--head", str(trained["head"]),
+            "--embeddings", str(fx["val_features"]),
+            "--embeddings", str(fx["train_features"]),
+            "--feature-id", "fx",
+            "--known-data", str(fx["val"]),
+            "--score-method", "max-softmax",
+            "--max-known-frr", "0.5",
+            "--out-dir", str(out),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    artifact = json.loads((out / "calibration.json").read_text())
+    summary = artifact["calibration"]["diagnostics"]["known_score_summary"]
+    assert summary["distinct"] > 0
+    assert summary["at_top_of_range"] >= 0
+    assert summary["samples"] == 3

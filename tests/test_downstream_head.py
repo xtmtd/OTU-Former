@@ -144,7 +144,7 @@ def test_requested_and_effective_settings_are_reported() -> None:
 
 # ------------------------------------------------------------------- CB-DRW
 
-def test_cb_drw_records_the_lambda_used_by_the_last_successful_update() -> None:
+def test_cb_drw_records_the_lambda_used_by_the_selected_epoch() -> None:
     features, labels = separable(rows_per_class=4)
 
     result = fit_linear_head(
@@ -158,10 +158,11 @@ def test_cb_drw_records_the_lambda_used_by_the_last_successful_update() -> None:
 
     record = result.cb_drw
     assert record is not None
-    assert record.total_steps >= 1
-    assert record.completed_steps == record.total_steps
+    # The record describes the selected epoch, so the step count can be at most
+    # the full horizon and the lambda is the one that epoch actually applied.
+    assert 1 <= record.completed_steps <= record.total_steps
     assert 0.0 <= record.last_lambda <= 1.0
-    assert record.used_non_uniform_weights is True
+    assert record.used_non_uniform_weights is (record.last_lambda > 0.0)
     assert record.pre_step_index == record.completed_steps - 1
 
 
@@ -295,3 +296,81 @@ def test_feature_table_can_back_a_fit(tmp_path: Path) -> None:
     )
 
     assert result.classes == tuple(dict.fromkeys(labels))
+
+def test_saved_head_is_the_selected_epoch_not_the_last_one(monkeypatch) -> None:
+    """The head must carry the weights that scored best, not the final epoch's."""
+    from otuformer.downstream import head as module
+
+    features, labels = separable(rows_per_class=4)
+    train_x, val_x = features[::2], features[1::2]
+    train_y, val_y = labels[::2], labels[1::2]
+
+    # Epoch 0 scores best, later epochs score worse: selection must win.
+    scores = iter([0.9, 0.5, 0.4, 0.3])
+    monkeypatch.setattr(module, "_balanced_accuracy", lambda *a, **k: next(scores))
+
+    result = fit_linear_head(
+        train_x, train_y, val_x, val_y, {**SETTINGS, "max_epochs": 4}
+    )
+
+    assert result.selected_epoch == 0
+    # Predicting with a head trained for four epochs would differ from epoch 0's
+    # own logits; recompute epoch 0 by fitting exactly one epoch.
+    monkeypatch.setattr(module, "_balanced_accuracy", lambda *a, **k: 0.9)
+    reference = fit_linear_head(
+        train_x,
+        train_y,
+        val_x,
+        val_y,
+        {**SETTINGS, "max_epochs": 1},
+    )
+    assert np.allclose(result.weights, reference.weights), (
+        "the saved head is not the selected epoch's weights"
+    )
+    assert np.allclose(result.bias, reference.bias)
+
+
+def test_head_round_trip_predicts_with_the_selected_epoch(monkeypatch, tmp_path: Path) -> None:
+    from otuformer.downstream import head as module
+
+    features, labels = separable(rows_per_class=4)
+    scores = iter([0.9, 0.2, 0.1])
+    monkeypatch.setattr(module, "_balanced_accuracy", lambda *a, **k: next(scores))
+
+    result = fit_linear_head(
+        features, labels, features, labels, {**SETTINGS, "max_epochs": 3}
+    )
+    path = tmp_path / "head.pt"
+    save_head(path, result, feature_identity=identity(), label_schema=result.classes)
+    head = load_head(path, feature_identity=identity())
+
+    assert head.validation["selected_epoch"] == 0
+    assert np.allclose(head.weights, result.weights)
+
+
+def test_cb_drw_records_describe_the_selected_epoch_not_the_last(monkeypatch) -> None:
+    """A head selected before the ramp must not report post-ramp weighting."""
+    from otuformer.downstream import head as module
+
+    features, labels = separable(rows_per_class=4)
+    # Epoch 0 wins; the ramp only becomes effective in a later epoch.
+    scores = iter([0.9, 0.1, 0.1, 0.1])
+    monkeypatch.setattr(module, "_balanced_accuracy", lambda *a, **k: next(scores))
+
+    result = fit_linear_head(
+        features,
+        labels,
+        features,
+        labels,
+        {**SETTINGS, "max_epochs": 4},
+        long_tail="cb-drw",
+        steps_override=400,
+    )
+
+    record = result.cb_drw
+    assert result.selected_epoch == 0
+    # Epoch 0 ends well before start(0.5)*400 = 200, so it saw lambda 0 only.
+    assert record.last_lambda == 0.0
+    assert record.used_non_uniform_weights is False
+    assert record.selected_before_effective_reweighting is True
+    assert record.completed_steps < 400
