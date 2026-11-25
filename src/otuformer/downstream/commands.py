@@ -8,6 +8,7 @@ the run record is written last, after every artifact it lists exists.
 
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
 from typing import Any, Mapping
@@ -49,6 +50,107 @@ from .rejection import (
 
 # --------------------------------------------------------------------- train
 
+#: Per-epoch training diagnostics, appended and flushed as the fit progresses.
+EPOCH_METRICS_FILE = Path("logs") / "epoch_metrics.classify.csv"
+TRAINING_CURVES_FILE = Path("logs") / "training_curves_classify.pdf"
+EPOCH_METRIC_COLUMNS = (
+    "epoch",
+    "mean_loss",
+    "accuracy",
+    "balanced_accuracy",
+    "mean_class_recall_1_9",
+    "mean_class_recall_10_19",
+    "mean_class_recall_20_plus",
+    "completed_steps",
+    "last_lambda",
+)
+
+
+def _epoch_cell(record, name: str):
+    """Unavailable or inapplicable values stay blank, never a fabricated zero."""
+    value = getattr(record, name)
+    return "" if value is None else value
+
+
+def _open_epoch_metrics(path: Path):
+    """Open the epoch CSV and return the handle plus a flushing row writer."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("w", newline="", encoding="utf-8")
+    writer = csv.writer(handle)
+    writer.writerow(EPOCH_METRIC_COLUMNS)
+    handle.flush()
+
+    def write(record) -> None:
+        writer.writerow([_epoch_cell(record, name) for name in EPOCH_METRIC_COLUMNS])
+        handle.flush()
+
+    return handle, write
+
+
+def _render_training_curves(path: Path, result) -> bool:
+    """Render the fit history to one headless PDF page; skip if matplotlib is absent."""
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from matplotlib.backends.backend_pdf import PdfPages
+    except ImportError:
+        print("[Warning] matplotlib is missing -> skip downstream training curves.")
+        return False
+    epochs = [row.epoch for row in result.history]
+    figure, (loss_axis, metric_axis) = plt.subplots(
+        2, 1, figsize=(8, 7), sharex=True
+    )
+    loss_axis.plot(epochs, [row.mean_loss for row in result.history], label="mean training loss")
+    loss_axis.set_ylabel("mean training loss")
+    metric_axis.plot(epochs, [row.accuracy for row in result.history], label="validation Top-1")
+    metric_axis.plot(
+        epochs,
+        [row.balanced_accuracy for row in result.history],
+        label="validation balanced accuracy",
+    )
+    for field, label in (
+        ("mean_class_recall_1_9", "band 1-9"),
+        ("mean_class_recall_10_19", "band 10-19"),
+        ("mean_class_recall_20_plus", "band 20+"),
+    ):
+        values = [
+            np.nan if getattr(row, field) is None else getattr(row, field)
+            for row in result.history
+        ]
+        if not np.isnan(values).all():
+            metric_axis.plot(epochs, values, label=f"mean class recall {label}")
+    for axis in (loss_axis, metric_axis):
+        axis.axvline(
+            result.selected_epoch,
+            color="black",
+            linestyle="--",
+            label=f"selected epoch {result.selected_epoch}",
+        )
+        axis.grid(True, alpha=0.3)
+        axis.legend(fontsize=7)
+    metric_axis.set_xlabel("epoch")
+    metric_axis.set_ylabel("validation metric")
+    loss_axis.set_title("Downstream classify linear head")
+    figure.tight_layout()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with PdfPages(path) as pdf:
+        pdf.savefig(figure, dpi=300, bbox_inches="tight")
+    plt.close(figure)
+    print(f"[Info] Saved training curves to {TRAINING_CURVES_FILE}")
+    return True
+
+
+def _log_artifact(out_dir: Path, path: Path, *, rows: int | None = None) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "path": str(Path(path).relative_to(out_dir)),
+        "sha256": sha256_file(path),
+    }
+    if rows is not None:
+        record["rows"] = rows
+    return record
+
 
 def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     out_dir = Path(out_dir)
@@ -69,20 +171,26 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             "training and validation need labelled rows present in the feature table"
         )
 
-    result = fit_linear_head(
-        train_table.matrix[[train_index[s] for s in train.ids]],
-        train_labels,
-        val_table.matrix[[val_index[s] for s in val.ids]],
-        val_labels,
-        {
-            "max_epochs": int(values.get("max_epochs", 50)),
-            "learning_rate": float(values.get("learning_rate", 0.001)),
-            "weight_decay": float(values.get("weight_decay", 0.0001)),
-            "seed": int(values.get("seed", 42)),
-            "batch_size": int(values.get("batch_size", 32)),
-        },
-        long_tail=str(values.get("long_tail", "none")),
-    )
+    epoch_path = out_dir / EPOCH_METRICS_FILE
+    epoch_handle, write_epoch = _open_epoch_metrics(epoch_path)
+    try:
+        result = fit_linear_head(
+            train_table.matrix[[train_index[s] for s in train.ids]],
+            train_labels,
+            val_table.matrix[[val_index[s] for s in val.ids]],
+            val_labels,
+            {
+                "max_epochs": int(values.get("max_epochs", 50)),
+                "learning_rate": float(values.get("learning_rate", 0.001)),
+                "weight_decay": float(values.get("weight_decay", 0.0001)),
+                "seed": int(values.get("seed", 42)),
+                "batch_size": int(values.get("batch_size", 32)),
+            },
+            long_tail=str(values.get("long_tail", "none")),
+            on_epoch=write_epoch,
+        )
+    finally:
+        epoch_handle.close()
 
     head_record = save_head(
         out_dir / HEAD_FILE,
@@ -99,9 +207,14 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
                 "history": [
                     {
                         "epoch": row.epoch,
-                        "balanced_accuracy": row.balanced_accuracy,
-                        "accuracy": row.accuracy,
                         "mean_loss": row.mean_loss,
+                        "accuracy": row.accuracy,
+                        "balanced_accuracy": row.balanced_accuracy,
+                        "mean_class_recall_1_9": row.mean_class_recall_1_9,
+                        "mean_class_recall_10_19": row.mean_class_recall_10_19,
+                        "mean_class_recall_20_plus": row.mean_class_recall_20_plus,
+                        "completed_steps": row.completed_steps,
+                        "last_lambda": row.last_lambda,
                     }
                     for row in result.history
                 ],
@@ -130,7 +243,11 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
                 ),
             },
         ),
+        _log_artifact(out_dir, epoch_path, rows=len(result.history)),
     ]
+    curves_path = out_dir / TRAINING_CURVES_FILE
+    if _render_training_curves(curves_path, result):
+        artifacts.append(_log_artifact(out_dir, curves_path))
     if result.cb_drw is not None and not result.cb_drw.used_non_uniform_weights:
         print(
             "[Warning] CB-DRW was requested but the selected head predates the "

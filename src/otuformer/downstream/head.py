@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
@@ -48,6 +48,14 @@ class EpochRecord:
     accuracy: float
     mean_loss: float
     validation_support: dict[str, int] = field(default_factory=dict)
+    #: Mean validation class recall inside each fixed training-support band.
+    mean_class_recall_1_9: float | None = None
+    mean_class_recall_10_19: float | None = None
+    mean_class_recall_20_plus: float | None = None
+    #: Cumulative optimizer updates after this epoch, and the lambda its last
+    #: update actually used (``None`` for plain CE).
+    completed_steps: int = 0
+    last_lambda: float | None = None
 
 
 @dataclass(frozen=True)
@@ -140,14 +148,26 @@ def _class_order(labels: Sequence[str]) -> tuple[str, ...]:
 def _balanced_accuracy(
     predictions: Sequence[str], truth: Sequence[str], classes: Sequence[str]
 ) -> float:
-    recalls = []
+    recalls = [
+        value for value in _class_recalls(predictions, truth, classes).values()
+        if value is not None
+    ]
+    return float(np.mean(recalls)) if recalls else 0.0
+
+
+def _class_recalls(
+    predictions: Sequence[str], truth: Sequence[str], classes: Sequence[str]
+) -> dict[str, float | None]:
+    """Per-class recall; a class absent from the truth rows stays unavailable."""
+    recalls: dict[str, float | None] = {}
     for label in classes:
         indices = [i for i, value in enumerate(truth) if value == label]
-        if not indices:
-            continue
-        hits = sum(1 for i in indices if predictions[i] == label)
-        recalls.append(hits / len(indices))
-    return float(np.mean(recalls)) if recalls else 0.0
+        recalls[label] = (
+            None
+            if not indices
+            else sum(1 for i in indices if predictions[i] == label) / len(indices)
+        )
+    return recalls
 
 
 def _validate_support(
@@ -167,12 +187,17 @@ def _validate_support(
         )
 
 
+#: Fixed training-support bands (design §5.1); a band is assigned from training
+#: counts only.
+SUPPORT_BANDS = (("1-9", 1, 9), ("10-19", 10, 19), ("20+", 20, None))
+
+
 def _support_bands(
     labels: Sequence[str], classes: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
     counts = {label: sum(1 for value in labels if value == label) for label in classes}
     bands: dict[str, dict[str, Any]] = {}
-    for name, low, high in (("1-9", 1, 9), ("10-19", 10, 19), ("20+", 20, None)):
+    for name, low, high in SUPPORT_BANDS:
         members = {
             label: count
             for label, count in counts.items()
@@ -180,6 +205,24 @@ def _support_bands(
         }
         bands[name] = {"classes": len(members), "train_images": int(sum(members.values()))}
     return bands
+
+
+def _support_band_recalls(
+    counts: Mapping[str, int],
+    recalls: Mapping[str, float | None],
+    classes: Sequence[str],
+) -> dict[str, float | None]:
+    """Mean validation recall per band; a band without support is unavailable."""
+    values: dict[str, float | None] = {}
+    for name, low, high in SUPPORT_BANDS:
+        members = [
+            label
+            for label in classes
+            if counts[label] >= low and (high is None or counts[label] <= high)
+        ]
+        available = [recalls[label] for label in members if recalls[label] is not None]
+        values[name] = float(np.mean(available)) if available else None
+    return values
 
 
 def _one_hot(labels: Sequence[str], classes: Sequence[str]) -> np.ndarray:
@@ -208,11 +251,14 @@ def fit_linear_head(
     *,
     long_tail: str = "none",
     steps_override: int | None = None,
+    on_epoch: Callable[[EpochRecord], None] | None = None,
 ) -> HeadFitResult:
     """Fit one affine head over frozen features and select the best epoch.
 
     ``steps_override`` exists for tests that need a different CB-DRW horizon than
     the real training length; production callers never pass it.
+    ``on_epoch`` receives each completed epoch record so a caller can persist
+    progress; it runs after the record exists and before the next epoch.
     """
     if long_tail not in LONG_TAIL_MODES:
         raise ValueError(
@@ -248,6 +294,9 @@ def fit_linear_head(
     batch_size = int(requested.get("batch_size", 32)) or 32
 
     counts = np.asarray([sum(1 for value in train_labels if value == c) for c in classes])
+    counts_by_class = {
+        label: int(count) for label, count in zip(classes, counts)
+    }
     steps_per_epoch = max(1, int(np.ceil(len(train_labels) / batch_size)))
     total_steps = steps_override if steps_override is not None else steps_per_epoch * max_epochs
     use_cb_drw = long_tail == "cb-drw"
@@ -316,6 +365,11 @@ def fit_linear_head(
         predictions = [classes[int(i)] for i in val_probabilities.argmax(axis=1)]
         accuracy = float(np.mean([p == t for p, t in zip(predictions, val_labels)]))
         balanced = _balanced_accuracy(predictions, val_labels, classes)
+        bands = _support_band_recalls(
+            counts_by_class,
+            _class_recalls(predictions, val_labels, classes),
+            classes,
+        )
         record = EpochRecord(
             epoch=epoch,
             balanced_accuracy=balanced,
@@ -324,8 +378,15 @@ def fit_linear_head(
             validation_support={
                 label: sum(1 for value in val_labels if value == label) for label in classes
             },
+            mean_class_recall_1_9=bands["1-9"],
+            mean_class_recall_10_19=bands["10-19"],
+            mean_class_recall_20_plus=bands["20+"],
+            completed_steps=completed_steps,
+            last_lambda=last_lambda if use_cb_drw else None,
         )
         history.append(record)
+        if on_epoch is not None:
+            on_epoch(record)
         # Earlier epoch wins an exact tie: a later epoch must be strictly better.
         if selected is None or balanced > selected.balanced_accuracy:
             selected = record
@@ -439,6 +500,11 @@ def save_head(
                     "accuracy": row.accuracy,
                     "mean_loss": row.mean_loss,
                     "support": dict(row.validation_support),
+                    "mean_class_recall_1_9": row.mean_class_recall_1_9,
+                    "mean_class_recall_10_19": row.mean_class_recall_10_19,
+                    "mean_class_recall_20_plus": row.mean_class_recall_20_plus,
+                    "completed_steps": row.completed_steps,
+                    "last_lambda": row.last_lambda,
                 }
                 for row in result.history
             ],

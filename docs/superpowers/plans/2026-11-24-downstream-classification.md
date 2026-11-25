@@ -169,6 +169,17 @@ No edits to `runs/downstream/lucaninae-v2-benchmark.md`, its pinned manifest, or
 - [ ] **Step 4: Independently inspect artifacts and compatibility.** Recompute tiny fixture scores/metrics from saved rows, verify requested/effective fields, ordered labels, identities and threshold boundaries, confirm existing finetune outputs remain unchanged, and inspect `git diff --check` plus explicit changed paths.
 - [ ] **Step 5: Report software acceptance separately from research results.** Mention the local benchmark record only as optional research context if available. The 1,206 dHash candidate inventory, source-label review, taxonomy mapping and checkpoint training-exposure audit remain dataset research work; do not regenerate split or publish open-set quality from it without their separately recorded clearance.
 
+## Task 9: Add downstream epoch diagnostics (follow-up)
+
+**Prerequisites:** Separate execution approval. First resolve and verify the audited training-metric contract gaps in §5.1, including band-level class recall and the distinction between nonzero λ and actual nonuniform weighting. Do not use new plots as evidence that Task 8 passed.
+
+**Files:** Modify `src/otuformer/downstream/head.py` and `src/otuformer/downstream/commands.py`; add a small task-specific reporting module only if needed. Extend `tests/test_downstream_head.py`, `tests/test_downstream_commands.py`, and the bilingual `docs/commands/downstream-classify{,.cn}.md` manuals. Do not change the existing pretrain or finetune reporters, filenames, or CSV schemas.
+
+- [ ] **Step 1: Add focused tests.** With a tiny deterministic selection, hand-check per-band validation recall, an unavailable band, and CE versus CB-DRW epoch fields. Verify one readable CSV row per completed epoch, including if a later epoch is interrupted. Cover a best epoch before the last; assert the plot receives that epoch as its marker and writes a nonempty PDF on success. Round-trip CSV values against `validation.json` history by epoch, including blank vs. `null`, and assert both emitted files are recorded in provenance.
+- [ ] **Step 2: Capture and write completed epochs.** Derive the fields from the existing fit/validation results and expose completed epoch records to the train operation so it can append and flush the CSV under `logs/`. Keep the same records for the JSON history; do not change selection or run extra inference. Reuse the repository's CSV/logging conventions rather than `InstantMetricsLogger`'s SSL/metric-learning schema.
+- [ ] **Step 3: Render and document the report.** After a successful fit, use existing headless Matplotlib conventions to render the epoch history with the selected-epoch marker. Preserve prior JSON fields and checkpoint compatibility. Document filenames, columns, availability, and the meaning of partial CSV output in both command manuals; do not add options.
+- [ ] **Step 4: Verify the follow-up.** Run `pytest tests/test_downstream_head.py tests/test_downstream_commands.py tests/test_docs.py -q` plus `pytest tests/training/test_ssl_metrics.py::test_epoch_and_finetune_headers_remain_unchanged tests/training/test_ssl_metrics.py::test_metric_panels_with_no_data_plot_without_an_empty_legend_warning -q`. Confirm the legacy output names, schemas and reporting code are unchanged. Report the exact checks run; a commit requires separate approval and is not covered by the Task 1–7 authorization.
+
 ## Implementation boundaries
 
 The commit instruction at the end of each Task 1–7 is subject to the following authorization gate.

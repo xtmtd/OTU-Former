@@ -73,6 +73,163 @@ def test_train_writes_a_head_and_a_provenance_record(trained) -> None:
     assert record["split"]["status"] == "declared"
 
 
+def test_train_writes_epoch_metrics_and_training_curves(trained) -> None:
+    """Design §6: the epoch CSV round-trips the JSON history; both are listed."""
+    head_dir = trained["head"].parent
+    metrics_path = head_dir / "logs" / "epoch_metrics.classify.csv"
+    curves_path = head_dir / "logs" / "training_curves_classify.pdf"
+
+    with metrics_path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        assert reader.fieldnames == [
+            "epoch",
+            "mean_loss",
+            "accuracy",
+            "balanced_accuracy",
+            "mean_class_recall_1_9",
+            "mean_class_recall_10_19",
+            "mean_class_recall_20_plus",
+            "completed_steps",
+            "last_lambda",
+        ]
+        rows = list(reader)
+
+    validation = json.loads((head_dir / "validation.json").read_text())
+    assert [int(row["epoch"]) for row in rows] == [
+        entry["epoch"] for entry in validation["history"]
+    ]
+    for row, entry in zip(rows, validation["history"]):
+        for name in ("mean_loss", "accuracy", "balanced_accuracy"):
+            assert float(row[name]) == entry[name]
+        assert row["completed_steps"] == str(entry["completed_steps"])
+        for name in (
+            "mean_class_recall_1_9",
+            "mean_class_recall_10_19",
+            "mean_class_recall_20_plus",
+            "last_lambda",
+        ):
+            assert (row[name] == "") is (entry[name] is None)
+            if row[name] != "":
+                assert float(row[name]) == entry[name]
+
+    assert curves_path.is_file()
+    assert curves_path.stat().st_size > 0
+    record = json.loads((head_dir / "run_provenance.json").read_text())
+    listed = {item["path"] for item in record["artifacts"]}
+    assert "logs/epoch_metrics.classify.csv" in listed
+    assert "logs/training_curves_classify.pdf" in listed
+
+
+def test_epoch_metrics_flush_each_completed_epoch(tmp_path: Path) -> None:
+    """A later failure keeps the rows of the epochs that did complete."""
+    from otuformer.downstream.commands import EPOCH_METRIC_COLUMNS, _open_epoch_metrics
+    from otuformer.downstream.head import fit_linear_head
+
+    features = np.asarray([[1.0, 0.0], [1.1, 0.0], [0.0, 1.0], [0.0, 1.1]])
+    labels = ["alpha", "alpha", "beta", "beta"]
+    path = tmp_path / "logs" / "epoch_metrics.classify.csv"
+    handle, write = _open_epoch_metrics(path)
+
+    def interrupt_after_two(record) -> None:
+        write(record)
+        if record.epoch == 1:
+            raise RuntimeError("interrupted")
+
+    try:
+        with pytest.raises(RuntimeError, match="interrupted"):
+            fit_linear_head(
+                features,
+                labels,
+                features,
+                labels,
+                {"max_epochs": 4, "seed": 0},
+                on_epoch=interrupt_after_two,
+            )
+    finally:
+        handle.close()
+
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        assert reader.fieldnames == list(EPOCH_METRIC_COLUMNS)
+        assert [row["epoch"] for row in reader] == ["0", "1"]
+
+
+def test_training_curves_mark_the_selected_epoch(tmp_path: Path, monkeypatch) -> None:
+    """The marker follows the finalized selection, not the last epoch."""
+    from otuformer.downstream import commands as module
+
+    markers: list[float] = []
+
+    class _Axis:
+        def plot(self, *args, **kwargs) -> None:
+            pass
+
+        def axvline(self, value, **kwargs) -> None:
+            markers.append(value)
+
+        def grid(self, *args, **kwargs) -> None:
+            pass
+
+        def legend(self, *args, **kwargs) -> None:
+            pass
+
+        def set_xlabel(self, *args, **kwargs) -> None:
+            pass
+
+        def set_ylabel(self, *args, **kwargs) -> None:
+            pass
+
+        def set_title(self, *args, **kwargs) -> None:
+            pass
+
+    class _Figure:
+        def tight_layout(self) -> None:
+            pass
+
+    class _Pages:
+        def __init__(self, path) -> None:
+            self.path = Path(path)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args) -> bool:
+            return False
+
+        def savefig(self, figure, **kwargs) -> None:
+            self.path.write_bytes(b"%PDF-1.4\n")
+
+    pyplot = types.ModuleType("matplotlib.pyplot")
+    pyplot.subplots = lambda *args, **kwargs: (_Figure(), (_Axis(), _Axis()))
+    pyplot.close = lambda figure: None
+    matplotlib = types.ModuleType("matplotlib")
+    matplotlib.use = lambda backend: None
+    backend_pdf = types.ModuleType("matplotlib.backends.backend_pdf")
+    backend_pdf.PdfPages = _Pages
+    monkeypatch.setitem(sys.modules, "matplotlib", matplotlib)
+    monkeypatch.setitem(sys.modules, "matplotlib.pyplot", pyplot)
+    monkeypatch.setitem(sys.modules, "matplotlib.backends", types.ModuleType("matplotlib.backends"))
+    monkeypatch.setitem(sys.modules, "matplotlib.backends.backend_pdf", backend_pdf)
+
+    history = [
+        types.SimpleNamespace(
+            epoch=epoch,
+            mean_loss=1.0 - epoch / 10,
+            accuracy=0.5,
+            balanced_accuracy=0.4 + epoch / 10,
+            mean_class_recall_1_9=0.3,
+            mean_class_recall_10_19=None,
+            mean_class_recall_20_plus=None,
+        )
+        for epoch in range(4)
+    ]
+    result = types.SimpleNamespace(history=history, selected_epoch=1)
+
+    path = tmp_path / "curves.pdf"
+    assert module._render_training_curves(path, result) is True
+    assert markers and set(markers) == {1}
+
+
 def test_predict_without_rejection_is_closed_set(trained, tmp_path: Path) -> None:
     out = tmp_path / "predict"
 

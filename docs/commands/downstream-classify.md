@@ -353,7 +353,7 @@ different directories must fail the join rather than guess.
 
 | Operation | Files |
 | --- | --- |
-| `train` | `head.pt`, `validation.json`, `training.json`, `run_provenance.json` |
+| `train` | `head.pt`, `validation.json`, `training.json`, `logs/epoch_metrics.classify.csv`, `logs/training_curves_classify.pdf`, `run_provenance.json` |
 | `predict` | `predictions.csv`, `summary.json`, `run_provenance.json` |
 | `retrieve` | `ranking.csv`, `summary.json`, `run_provenance.json` |
 | `knn` | `predictions.csv`, `evidence.csv`, `summary.json`, `run_provenance.json` |
@@ -363,6 +363,24 @@ different directories must fail the join rather than guess.
 `run_provenance.json` reuses the existing envelope: requested options are kept
 separate from effective settings, and the `split`, `held_out_test`, `task_head`,
 `calibration` and `thresholds` fields are filled when the operation defines them.
+
+### Training diagnostics
+
+`train` appends one row per completed epoch to
+`logs/epoch_metrics.classify.csv` and flushes it immediately. The columns are
+`epoch`, `mean_loss`, `accuracy`, `balanced_accuracy`,
+`mean_class_recall_1_9`, `mean_class_recall_10_19`,
+`mean_class_recall_20_plus`, `completed_steps` and `last_lambda`; the epoch rows
+are the same records as `validation.json`'s `history`, with `null` there where a
+cell is blank. A band is assigned from training counts only, so a band without
+validation-supported classes is blank, never a zero. `last_lambda` is the
+reweighting coefficient the epoch's last update actually used and is blank for
+plain CE. On normal completion the same history renders
+`logs/training_curves_classify.pdf`, marking the selected epoch rather than the
+last one. The CSV is flushed per epoch, but the output directory is staged, so a
+run that exits with an error commits no partial CSV; an abruptly killed process
+may leave only a staging directory. A CSV alone never proves the head was
+finalized.
 
 ## Examples
 

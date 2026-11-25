@@ -77,6 +77,63 @@ def test_class_order_follows_first_appearance_not_sorting() -> None:
     assert set(result.classes) == set(SPECIES)
 
 
+def test_support_band_recalls_are_hand_computed_and_never_zero_filled() -> None:
+    """Design §5.1: bands come from training counts; no support means unavailable."""
+    from otuformer.downstream.head import _support_band_recalls
+
+    counts = {"low": 5, "mid": 15, "high": 25}
+    recalls = {"low": 1.0, "mid": 0.5, "high": 0.0}
+
+    assert _support_band_recalls(counts, recalls, ("low", "mid", "high")) == {
+        "1-9": 1.0,
+        "10-19": 0.5,
+        "20+": 0.0,
+    }
+    missing = _support_band_recalls(
+        counts, {"low": 1.0, "mid": None, "high": None}, ("low", "mid", "high")
+    )
+    assert missing["1-9"] == 1.0
+    assert missing["10-19"] is None
+    assert missing["20+"] is None
+    empty_band = _support_band_recalls({"low": 3}, {"low": 0.7}, ("low",))
+    assert empty_band == {"1-9": 0.7, "10-19": None, "20+": None}
+
+
+def test_epoch_records_carry_bands_steps_and_a_ce_lambda_is_unavailable() -> None:
+    features, labels = separable(rows_per_class=4)
+
+    result = fit_linear_head(
+        features, labels, features, labels, {**SETTINGS, "max_epochs": 3}
+    )
+
+    assert result.effective["steps_per_epoch"] == 1
+    for index, row in enumerate(result.history):
+        assert row.completed_steps == index + 1
+        assert row.last_lambda is None  # plain CE applies no lambda
+        assert row.mean_class_recall_1_9 is not None
+        assert row.mean_class_recall_10_19 is None
+        assert row.mean_class_recall_20_plus is None
+
+
+def test_epoch_records_carry_the_lambda_used_by_their_last_update() -> None:
+    features, labels = separable(rows_per_class=4)
+
+    result = fit_linear_head(
+        features,
+        labels,
+        features,
+        labels,
+        {**SETTINGS, "max_epochs": 4},
+        long_tail="cb-drw",
+    )
+
+    lambdas = [row.last_lambda for row in result.history]
+    assert all(value is not None for value in lambdas)
+    assert lambdas == sorted(lambdas)  # nondecreasing along the ramp
+    assert lambdas[-1] > 0.0
+    assert [row.completed_steps for row in result.history] == [1, 2, 3, 4]
+
+
 def test_fit_records_per_epoch_validation_metrics_and_support() -> None:
     features, labels = separable(rows_per_class=4)
     train_x, val_x = features[::2], features[1::2]
