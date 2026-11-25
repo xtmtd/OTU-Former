@@ -956,6 +956,25 @@ def _unknown_species_check(
     return {"status": "verified", "calibration_species": len(species)}
 
 
+def _metric_rows(evaluation: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Aggregate metrics as rows; an unavailable metric keeps a blank value."""
+    metrics = {
+        str(name): value
+        for name, value in (evaluation.get("metrics") or {}).items()
+        if not isinstance(value, (dict, list))
+    }
+    rows = [
+        {"metric": name, "value": value, "unavailable_reason": ""}
+        for name, value in metrics.items()
+    ]
+    for name, reason in (evaluation.get("unavailable_metrics") or {}).items():
+        if name in metrics:
+            continue
+        rows.append({"metric": str(name), "value": "", "unavailable_reason": reason})
+    rows.sort(key=lambda row: row["metric"])
+    return rows
+
+
 def run_evaluate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     from .evaluation import evaluate_artifact
 
@@ -993,7 +1012,10 @@ def run_evaluate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         prior_roles,
         {str(row["label"]) for row in result.get("per_class") or []},
     )
-    artifacts = [write_json(out_dir / METRICS_FILE, result["metrics"])]
+    artifacts = [
+        write_json(out_dir / METRICS_FILE, result["metrics"]),
+        write_rows(out_dir / "metrics.csv", _metric_rows(result)),
+    ]
     if result.get("per_class"):
         artifacts.append(write_rows(out_dir / "per_class.csv", result["per_class"]))
     if result.get("coverage"):

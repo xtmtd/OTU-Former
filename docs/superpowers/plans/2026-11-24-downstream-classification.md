@@ -180,6 +180,16 @@ No edits to `runs/downstream/lucaninae-v2-benchmark.md`, its pinned manifest, or
 - [ ] **Step 3: Render and document the report.** After a successful fit, use existing headless Matplotlib conventions to render the epoch history with the selected-epoch marker. Preserve prior JSON fields and checkpoint compatibility. Document filenames, columns, availability, and the meaning of partial CSV output in both command manuals; do not add options.
 - [ ] **Step 4: Verify the follow-up.** Run `pytest tests/test_downstream_head.py tests/test_downstream_commands.py tests/test_docs.py -q` plus `pytest tests/training/test_ssl_metrics.py::test_epoch_and_finetune_headers_remain_unchanged tests/training/test_ssl_metrics.py::test_metric_panels_with_no_data_plot_without_an_empty_legend_warning -q`. Confirm the legacy output names, schemas and reporting code are unchanged. Report the exact checks run; a commit requires separate approval and is not covered by the Task 1–7 authorization.
 
+## Task 10: Export aggregate evaluation metrics as CSV (follow-up)
+
+**Prerequisites:** Separate execution approval and verified offline evaluator correctness (Task 6 and the relevant Task 8 checks). This change exports results; it does not redefine or fix metric calculations.
+
+**Files:** Modify `src/otuformer/downstream/commands.py` and, only as needed to expose aggregate availability, `src/otuformer/downstream/evaluation.py`. Extend `tests/test_downstream_commands.py` and update both `docs/commands/downstream-classify{,.cn}.md` manuals.
+
+- [ ] **Step 1: Add focused output tests.** Run `evaluate` on controlled saved evidence and parse both output files. Assert the exact `metric,value,unavailable_reason` header, unique metric names in stable order, numeric parity with `metrics.json`, numeric zero versus a blank unavailable value, and a reason for an unavailable aggregate such as `mAP` on truncated rankings. Cover at least classification and retrieval, including a depth-specific metric and an unavailable diagnostic that must not become a metric row. Assert the existing detail CSVs and JSON output still work and provenance lists the new file.
+- [ ] **Step 2: Export the same evaluated results.** In `run_evaluate`, serialize the aggregate metrics and their unavailable reasons to `metrics.csv` using the existing CSV artifact writer. Use the same evaluator result as `metrics.json`, not a second evaluation or a blind dump of diagnostic keys; keep metric names identical to the available form and exclude per-class/per-species diagnostics. Preserve the existing JSON schema, detailed CSVs, and CLI options.
+- [ ] **Step 3: Document and verify.** Add `metrics.csv`, its columns, and blank-value semantics to both manuals. Run `pytest tests/test_downstream_commands.py tests/test_downstream_evaluation.py tests/test_docs.py -q`; report the results and check the diff. A commit requires separate approval and is not covered by the Task 1–7 authorization.
+
 ## Implementation boundaries
 
 The commit instruction at the end of each Task 1–7 is subject to the following authorization gate.

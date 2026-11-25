@@ -47,6 +47,8 @@ class Evaluation:
     per_species: list[dict[str, Any]] = field(default_factory=list)
     unavailable: dict[str, str] = field(default_factory=dict)
     coverage: list[dict[str, Any]] = field(default_factory=list)
+    #: Applicable aggregate metrics keyed by the name they would carry.
+    unavailable_metrics: dict[str, str] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -56,6 +58,7 @@ class Evaluation:
             "per_species": self.per_species,
             "unavailable": self.unavailable,
             "coverage": self.coverage,
+            "unavailable_metrics": self.unavailable_metrics,
         }
 
 
@@ -266,9 +269,12 @@ def _retrieval_metrics(
     *,
     depths: Sequence[int],
     complete: bool,
-) -> tuple[dict[str, Any], dict[str, str], dict[str, list[dict[str, Any]]]]:
+) -> tuple[
+    dict[str, Any], dict[str, str], dict[str, str], dict[str, list[dict[str, Any]]]
+]:
     metrics: dict[str, Any] = {}
     unavailable: dict[str, str] = {}
+    unavailable_metrics: dict[str, str] = {}
     per_species: dict[str, list[dict[str, Any]]] = {}
     no_relevant = [query for query in per_query if not _eligible_relevant(query, truth, gallery_labels, gallery_ids)]
     if no_relevant:
@@ -279,15 +285,22 @@ def _retrieval_metrics(
         )
     scored = [query for query in per_query if query not in no_relevant]
     if not scored:
-        unavailable["hit_at_k"] = "no query has an eligible relevant reference"
-        return metrics, unavailable, per_species
+        reason = "no query has an eligible relevant reference"
+        unavailable["hit_at_k"] = reason
+        for depth in depths:
+            for name in (f"hit@{depth}", f"recall@{depth}", f"mAP@{depth}"):
+                unavailable_metrics[name] = reason
+        if complete:
+            unavailable_metrics["mAP"] = reason
+        return metrics, unavailable, unavailable_metrics, per_species
 
     known_depth = min(len(ranked) for ranked in per_query.values())
     for depth in depths:
         if depth > known_depth:
-            unavailable[f"hit@{depth}"] = (
-                f"the saved ranking depth is {known_depth}; {depth} cannot be scored"
-            )
+            reason = f"the saved ranking depth is {known_depth}; {depth} cannot be scored"
+            unavailable[f"hit@{depth}"] = reason
+            for name in (f"hit@{depth}", f"recall@{depth}", f"mAP@{depth}"):
+                unavailable_metrics[name] = reason
             continue
         hits: list[float] = []
         recalls: list[float] = []
@@ -330,10 +343,10 @@ def _retrieval_metrics(
     if complete:
         metrics["mAP"] = metrics.get(f"mAP@{known_depth}")
     else:
-        unavailable["mAP"] = (
-            "complete mAP needs a full ranking; the saved artifact is truncated"
-        )
-    return metrics, unavailable, per_species
+        reason = "complete mAP needs a full ranking; the saved artifact is truncated"
+        unavailable["mAP"] = reason
+        unavailable_metrics["mAP"] = reason
+    return metrics, unavailable, unavailable_metrics, per_species
 
 
 # ---------------------------------------------------------------- rejection
@@ -359,9 +372,12 @@ def _rejection_metrics(
     rows: Sequence[Mapping[str, Any]],
     truth: Mapping[str, str],
     known_universe: set[str] | None,
-) -> tuple[dict[str, Any], dict[str, str], dict[str, list[dict[str, Any]]]]:
+) -> tuple[
+    dict[str, Any], dict[str, str], dict[str, str], dict[str, list[dict[str, Any]]]
+]:
     metrics: dict[str, Any] = {}
     unavailable: dict[str, str] = {}
+    unavailable_metrics: dict[str, str] = {}
     per_species: dict[str, list[dict[str, Any]]] = {}
 
     def accepted(row) -> bool:
@@ -382,11 +398,15 @@ def _rejection_metrics(
             known_rows.append((row, label))
 
     if not unknown_rows:
-        unavailable["unknown_false_acceptance"] = (
-            "no unknown truth supplied; unknown-dependent values are unavailable"
-        )
+        reason = "no unknown truth supplied; unknown-dependent values are unavailable"
+        unavailable["unknown_false_acceptance"] = reason
         for key in ("sample_weighted_unknown_false_acceptance", "species_equal_unknown_false_acceptance", "auroc"):
             unavailable[key] = "no unknown truth supplied"
+        unavailable_metrics["unknown_false_acceptance"] = reason
+        unavailable_metrics["species_equal_unknown_false_acceptance"] = reason
+        for score_name in ("max_softmax", "gallery_cosine"):
+            if any(score_name in row for row in rows):
+                unavailable_metrics[f"auroc_{score_name}"] = reason
     else:
         accepted_unknown = sum(1 for row, _ in unknown_rows if accepted(row))
         metrics["unknown_false_acceptance"] = accepted_unknown / len(unknown_rows)
@@ -416,9 +436,9 @@ def _rejection_metrics(
                 [label in (known_universe or set()) for _, label in scored],
             )
             if value is None:
-                unavailable[f"auroc:{score_name}"] = (
-                    "AUROC needs both a known and an unknown population"
-                )
+                reason = "AUROC needs both a known and an unknown population"
+                unavailable[f"auroc:{score_name}"] = reason
+                unavailable_metrics[f"auroc_{score_name}"] = reason
             else:
                 metrics[f"auroc_{score_name}"] = value
 
@@ -433,7 +453,9 @@ def _rejection_metrics(
         metrics["correct_known_acceptance"] = correct_accepted / len(known_rows)
     else:
         unavailable["known_false_rejection"] = "no known truth supplied"
-    return metrics, unavailable, per_species
+        unavailable_metrics["known_false_rejection"] = "no known truth supplied"
+        unavailable_metrics["correct_known_acceptance"] = "no known truth supplied"
+    return metrics, unavailable, unavailable_metrics, per_species
 
 
 # ------------------------------------------------------------------- entry
@@ -520,18 +542,24 @@ def _evaluate_classification(kind, rows, truth, predictions: Path) -> dict[str, 
     }
     candidate_lists = _candidate_lists(predictions, rows)
     hits, reason = _top5(rows, truth_labels, candidate_lists)
+    unavailable_metrics: dict[str, str] = {}
     if hits is None:
         unavailable["top5"] = reason or "unavailable"
+        unavailable_metrics["top5_accuracy"] = unavailable["top5"]
     else:
         metrics["top5_accuracy"] = hits / len(ids)
 
     if kind == "with_rejection":
         known_universe = set(modeled)
-        rejection, rejection_unavailable, per_species = _rejection_metrics(
-            rows, truth_labels, known_universe
-        )
+        (
+            rejection,
+            rejection_unavailable,
+            rejection_unavailable_metrics,
+            per_species,
+        ) = _rejection_metrics(rows, truth_labels, known_universe)
         metrics.update(rejection)
         unavailable.update(rejection_unavailable)
+        unavailable_metrics.update(rejection_unavailable_metrics)
     else:
         per_species = {}
 
@@ -552,6 +580,7 @@ def _evaluate_classification(kind, rows, truth, predictions: Path) -> dict[str, 
         per_species=[dict(item) for item in per_species.get("unknown", [])],
         unavailable=unavailable,
         coverage=_confusion(actual, guessed, modeled),
+        unavailable_metrics=unavailable_metrics,
     )
     return evaluation.as_dict()
 
@@ -593,7 +622,7 @@ def _evaluate_ranking(kind, rows, query, gallery, predictions: Path) -> dict[str
 
     depths = sorted({rank for ranked in per_query.values() for rank, _, _ in ranked})
     complete = depths == list(range(1, len(gallery.ids) + 1))
-    metrics, unavailable, per_species = _retrieval_metrics(
+    metrics, unavailable, unavailable_metrics, per_species = _retrieval_metrics(
         per_query,
         truth,
         gallery_labels,
@@ -614,6 +643,7 @@ def _evaluate_ranking(kind, rows, query, gallery, predictions: Path) -> dict[str
         metrics=metrics,
         per_species=species_rows,
         unavailable=unavailable,
+        unavailable_metrics=unavailable_metrics,
     ).as_dict()
 
 
@@ -630,12 +660,12 @@ def _evaluate_knn(rows, query, gallery, predictions: Path) -> dict[str, Any]:
         for sample_id in query.ids
         if sample_id in query.labels
     }
+    prediction_ids = [str(row["sample_id"]) for row in rows]
     for row in rows:
         if str(row["sample_id"]) not in truth:
             raise EvaluationError(
                 f"kNN prediction id {row['sample_id']!r} has no truth label"
             )
-    prediction_ids = [str(row["sample_id"]) for row in rows]
     unpredicted = [sample_id for sample_id in query.ids if sample_id not in set(prediction_ids)]
     if unpredicted:
         raise EvaluationError(
@@ -665,8 +695,10 @@ def _evaluate_knn(rows, query, gallery, predictions: Path) -> dict[str, Any]:
     }
     candidate_lists = _candidate_lists(predictions, rows)
     hits, reason = _top5(rows, truth, candidate_lists)
+    unavailable_metrics: dict[str, str] = {}
     if hits is None:
         class_unavailable["top5"] = reason or "unavailable"
+        unavailable_metrics["top5_accuracy"] = class_unavailable["top5"]
     else:
         metrics["top5_accuracy"] = hits / len(rows)
     return Evaluation(
@@ -685,4 +717,5 @@ def _evaluate_knn(rows, query, gallery, predictions: Path) -> dict[str, Any]:
         ],
         unavailable=class_unavailable,
         coverage=_confusion(actual, guessed, modeled),
+        unavailable_metrics=unavailable_metrics,
     ).as_dict()

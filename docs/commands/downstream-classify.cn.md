@@ -336,13 +336,17 @@ checkpoint 模式按既有路径策略把 `image` 解析到 `--input-images-dir`
 | `retrieve` | `ranking.csv`, `summary.json`, `run_provenance.json` |
 | `knn` | `predictions.csv`, `evidence.csv`, `summary.json`, `run_provenance.json` |
 | `calibrate` | `calibration.json`, `run_provenance.json` |
-| `evaluate` | `metrics.json`, `per_class.csv`, `confusion.csv`, `per_species.csv`, `run_provenance.json` |
+| `evaluate` | `metrics.json`, `metrics.csv`, `per_class.csv`, `confusion.csv`, `per_species.csv`, `run_provenance.json` |
 
 `run_provenance.json` 复用既有信封：请求参数与实际生效设置分开保存，并在操作定义时填充 `split`、`held_out_test`、`task_head`、`calibration` 与 `thresholds` 字段。
 
 ### 训练诊断
 
 `train` 为每个完成的轮次向 `logs/epoch_metrics.classify.csv` 追加一行并立即落盘。列为 `epoch`、`mean_loss`、`accuracy`、`balanced_accuracy`、`mean_class_recall_1_9`、`mean_class_recall_10_19`、`mean_class_recall_20_plus`、`completed_steps` 与 `last_lambda`；这些轮次记录与 `validation.json` 的 `history` 相同，其中的不可用值写作 `null`。分档只按训练计数划分，因此没有验证支撑类的分档留空，绝不计为零。`last_lambda` 是该轮最后一次更新实际使用的重加权系数，普通交叉熵留空。正常完成后，同一份历史会渲染为 `logs/training_curves_classify.pdf`，并标记被选中的轮次而不是最后一轮。CSV 按轮次落盘，但输出目录采用暂存机制，因此以错误退出的运行不会提交部分 CSV；进程被强行杀死时可能只留下暂存目录。CSV 本身从不能证明线性头已经定稿。
+
+### 汇总指标导出
+
+`evaluate` 在 `metrics.json` 旁写出 `metrics.csv`，固定表头为 `metric,value,unavailable_reason`，每个汇总指标一行，按指标名稳定排序。数值与 `metrics.json` 一致；真实的零写作 `0`。无法计算的适用汇总指标（例如截断排序上的完整 `mAP`）`value` 留空并给出评估器的原因；逐类、逐物种与自由文本诊断不会作为行输出。
 
 ## 示例
 

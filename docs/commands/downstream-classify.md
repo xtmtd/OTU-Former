@@ -358,7 +358,7 @@ different directories must fail the join rather than guess.
 | `retrieve` | `ranking.csv`, `summary.json`, `run_provenance.json` |
 | `knn` | `predictions.csv`, `evidence.csv`, `summary.json`, `run_provenance.json` |
 | `calibrate` | `calibration.json`, `run_provenance.json` |
-| `evaluate` | `metrics.json`, `per_class.csv`, `confusion.csv`, `per_species.csv`, `run_provenance.json` |
+| `evaluate` | `metrics.json`, `metrics.csv`, `per_class.csv`, `confusion.csv`, `per_species.csv`, `run_provenance.json` |
 
 `run_provenance.json` reuses the existing envelope: requested options are kept
 separate from effective settings, and the `split`, `held_out_test`, `task_head`,
@@ -381,6 +381,15 @@ last one. The CSV is flushed per epoch, but the output directory is staged, so a
 run that exits with an error commits no partial CSV; an abruptly killed process
 may leave only a staging directory. A CSV alone never proves the head was
 finalized.
+
+### Aggregate metrics export
+
+`evaluate` writes `metrics.csv` beside `metrics.json`, with the fixed header
+`metric,value,unavailable_reason` and one row per aggregate metric in stable
+metric-name order. Values match `metrics.json`; a real zero stays `0`. An
+applicable aggregate that cannot be computed (for example complete `mAP` from a
+truncated ranking) has a blank `value` and the evaluator's reason; per-class,
+per-species and free-form diagnostics are not emitted as rows.
 
 ## Examples
 

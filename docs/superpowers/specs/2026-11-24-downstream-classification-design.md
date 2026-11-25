@@ -129,6 +129,10 @@ For a valid `train` run, append and flush each completed epoch to `logs/epoch_me
 
 On normal completion, render `logs/training_curves_classify.pdf` from the same history. Show the training objective, validation Top-1 and balanced accuracy, and available band recalls; mark the selected epoch from the finalized training summary, not the final epoch by default. Do not re-run inference or render a PDF from an unfinished run. Use the existing headless plotting conventions without changing `pretrain` or `finetune` outputs. Keep the epoch CSV and PDF additive, with no new CLI options; list the emitted files in run provenance.
 
+For each successful `evaluate` run, write an aggregate `metrics.csv` beside the existing `metrics.json`. The CSV has a fixed header `metric,value,unavailable_reason` and one row per aggregate metric reported by the evaluator, in stable metric-name order. Available rows use the same metric names and numeric values as `metrics.json` (including depth suffixes such as `recall@10`) and leave the reason blank. An applicable aggregate metric that cannot be computed has a blank value and the evaluator's reason; a real zero is written as zero. Use the metric name the evaluator would emit if the value were available, not the key of a diagnostic message. Do not add rows for metrics that do not apply to the task, per-class or per-species results, or free-form diagnostics.
+
+Generate both files from the same evaluation result without recomputing metrics or changing the existing JSON contract. Keep existing detail CSVs and structured artifacts unchanged, including `calibration.json` and `run_provenance.json`; record `metrics.csv` in the run's artifact list. No new CLI option is needed.
+
 | Artifact | Default evaluation and interpretation |
 | --- | --- |
 | Linearly predicted labels / kNN | Top-1, Top-5 where applicable, balanced accuracy (mean class recall), macro-F1, class precision/recall/F1/support, and confusion matrix with true rows and predicted columns. Where a benchmark uses training-support bands, report mean class recall against pinned training counts and fix the bands before test evaluation. |

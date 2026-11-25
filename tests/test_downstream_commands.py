@@ -576,6 +576,103 @@ def test_knn_then_evaluate_reports_classification_metrics(trained, tmp_path: Pat
     assert "queries_with_five_candidates" in metrics
 
 
+def _read_metrics_csv(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        assert reader.fieldnames == ["metric", "value", "unavailable_reason"]
+        return list(reader)
+
+
+def test_metric_rows_keep_a_real_zero_and_blank_an_unavailable_metric() -> None:
+    from otuformer.downstream.commands import _metric_rows
+
+    rows = _metric_rows(
+        {
+            "metrics": {"zero_metric": 0.0},
+            "unavailable_metrics": {"truncated_metric": "truncated ranking"},
+        }
+    )
+
+    assert rows == [
+        {"metric": "truncated_metric", "value": "", "unavailable_reason": "truncated ranking"},
+        {"metric": "zero_metric", "value": 0.0, "unavailable_reason": ""},
+    ]
+
+
+def test_evaluate_writes_metrics_csv_matching_metrics_json(
+    trained, tmp_path: Path
+) -> None:
+    """Task 10: one stable-order row per aggregate metric, values in parity."""
+    fx = trained["fx"]
+    predict_dir = tmp_path / "predict"
+    RUNNER.invoke(app, predict_args(trained, predict_dir))
+    out = tmp_path / "evaluate"
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "evaluate",
+            "--predictions", str(predict_dir / "predictions.csv"),
+            "--truth-data", str(fx["test"]),
+            "--out-dir", str(out),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+    rows = _read_metrics_csv(out / "metrics.csv")
+    names = [row["metric"] for row in rows]
+    assert names == sorted(names)
+    assert len(names) == len(set(names))
+
+    metrics = json.loads((out / "metrics.json").read_text())
+    by_name = {row["metric"]: row for row in rows}
+    for name, value in metrics.items():
+        assert by_name[name]["value"] != "", name
+        assert float(by_name[name]["value"]) == float(value)
+        assert by_name[name]["unavailable_reason"] == ""
+    assert "ranking" not in by_name
+    assert "auroc" not in by_name
+    record = json.loads((out / "run_provenance.json").read_text())
+    assert any(item["path"] == "metrics.csv" for item in record["artifacts"])
+
+
+def test_evaluate_metrics_csv_reports_unavailable_map_as_a_blank_row(
+    trained, tmp_path: Path
+) -> None:
+    fx = trained["fx"]
+    ranking_dir = tmp_path / "retrieve"
+    RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "retrieve",
+            "--embeddings", str(fx["test_features"]),
+            "--embeddings", str(fx["train_features"]),
+            "--feature-id", "fx",
+            "--gallery-data", str(fx["train"]),
+            "--query-data", str(fx["test"]),
+            "--top-k", "2",
+            "--out-dir", str(ranking_dir),
+        ],
+    )
+    out = tmp_path / "evaluate"
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "evaluate",
+            "--predictions", str(ranking_dir / "ranking.csv"),
+            "--query-data", str(fx["test"]),
+            "--gallery-data", str(fx["train"]),
+            "--out-dir", str(out),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+    rows = {row["metric"]: row for row in _read_metrics_csv(out / "metrics.csv")}
+    assert rows["hit@2"]["value"] != ""
+    assert rows["mAP"]["value"] == ""
+    assert rows["mAP"]["unavailable_reason"]
+    assert "ranking" not in rows
+
+
 def test_train_predict_evaluate_needs_only_saved_evidence(trained, tmp_path: Path) -> None:
     fx = trained["fx"]
     predict_dir = tmp_path / "predict"
