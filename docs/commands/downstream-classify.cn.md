@@ -19,20 +19,20 @@ otuformer downstream classify train --help
 ## 用法
 
 ```bash
-# One affine head over frozen CLS features, selected by validation balanced accuracy
+# 在冻结 CLS 特征上训练一个仿射头，按验证集平衡准确率选模
 otuformer downstream classify train \
     --checkpoint runs/finetune/finetune_latest.pth \
     --input-images-dir ./images \
     --train-data train.csv --val-data val.csv \
     --out-dir runs/downstream/train
 
-# Closed-set prediction from an embedding table
+# 用嵌入表做闭集预测
 otuformer downstream classify predict \
     --head runs/downstream/train/head.pt \
     --embeddings embeddings.csv --feature-id lucaninae-v2 \
     --input-data query.csv --out-dir runs/downstream/predict
 
-# Rank reference specimens, then score saved evidence without re-running inference
+# 排序参考标本，再对已保存证据打分（不重跑推理）
 otuformer downstream classify retrieve \
     --embeddings gallery.csv --embeddings query.csv --feature-id lucaninae-v2 \
     --gallery-data gallery.csv --query-data query.csv \
@@ -368,17 +368,11 @@ otuformer downstream classify predict \
 
 ### 分类
 
- Top-1, Top-5 (an exact hit among the first up to five
-candidates; reported only when the artifact carries a candidate list), balanced
-accuracy (mean per-class recall), macro-F1, per-class precision/recall/F1/support
-and a confusion matrix with true rows and predicted columns. A class with no test
-support has unavailable recall and is not counted as a miss. When a benchmark
-uses training-support bands, the bands are fixed before test evaluation.
+Top-1、Top-5（前五个实际候选中是否命中；仅当产物带有候选列表时报告）、平衡准确率（各类召回均值）、macro-F1、逐类 precision/recall/F1/support，以及行为真值、列为预测的混淆矩阵。没有测试支撑的类别召回记为不可用，且不计为漏判。基准若使用训练支撑分档，分档必须在测试评价之前固定。
 
 ### 检索
 
- Relevance means the same ground-truth species and an eligible
-distinct gallery specimen. At each saved depth `k`:
+相关性指同一真值物种且为不同的合格参考标本。在每个已保存深度 `k` 上：
 
 - `Hit@k` — 前 `k` 中至少有一个相关参考（每个查询为 1 或 0）；
 - `Recall@k` — 前 `k` 中命中的相关参考数除以固定参考库中*全部*合格相关参考数；
@@ -396,32 +390,15 @@ distinct gallery specimen. At each saved depth `k`:
 
 ### kNN
 
- Scored with the classification metrics above, plus the number of queries
-that actually had at least five candidates: a Top-5 over a shorter candidate list
-is not the same evidence.
+用上面的分类指标评价，并额外报告真正拥有至少五个候选的查询数：更短候选列表上的 Top-5 不是同等证据。
 
 ### 拒判
 
- At the applied operating point: sample-weighted unknown false
-acceptance, known false rejection and correct known acceptance, each with its
-counts and denominators; per-unknown-species and species-equal false acceptance;
-and pooled AUROC per active score, with higher scores indicating known. AND has
-operating-point metrics but no fused score, so it has no joint AUROC. AUROC and
-pooled false acceptance both depend on which unknown species happen to be in the
-population, so neither is a guarantee for a future mixture.
+在应用的工作点上报告：样本加权的未知误收、已知误拒、以及正确的已知接受，各自带计数与分母；逐未知物种与物种等权的误收；以及每个启用分数的汇总 AUROC（分数越高代表已知）。AND 只有工作点指标、没有融合分数，因此没有联合 AUROC。AUROC 与汇总误收都取决于群体里恰有哪些未知物种，二者都不是对未来混合分布的保证。
 
 ### 校准协议
 
- *Known only* picks the highest eligible boundary whose
-empirical known false rejection stays at or below the cap; it says nothing about
-unknown false acceptance. *Known plus unknown* minimises known false rejection
-subject to the unknown false-acceptance cap. Boundaries are the sorted distinct
-observed scores (a Cartesian product for `both`), plus one global reject-all
-policy ranked above every numeric boundary. Reject-all is a policy, not a
-sentinel number. The lowest observed threshold accepts every *observed*
-calibration row but stays a numeric boundary; unconditional accept-all is never
-substituted for it. If the requested cap is finer than `1/n`, the run warns: that
-is the empirical resolution, not a sample-size requirement.
+*仅已知*在最保守且经验已知误拒不超过上限的可用边界中取最高者；它对未知误收不作任何陈述。*已知加未知*在未知误收上限约束下最小化已知误拒。边界是排序后的观测分位值（`both` 为笛卡尔积），再加上一个排在所有数值边界之后的全局 reject-all 策略。reject-all 是一种策略，不是哨兵数值。最低观测阈值接受所有*已观测*校准行，但它仍是数值边界；绝不会用无条件 accept-all 代替它。如果请求的上限比 `1/n` 更细，运行会给出警告：那是经验分辨率，不是样本量要求。
 
 
 
@@ -432,4 +409,4 @@ is the empirical resolution, not a sample-size requirement.
 
 ## 版本注记
 
-- 首次发布：`otuformer downstream classify` 下的六个叶子，schema 版本 1，使用完整空格分隔的叶子键，并采用增量手册映射，保持所有既有命令路径不变。
+- 新增 `otuformer downstream classify`，含六个叶子与增量 schema 版本 1 叶子键；既有命令路径不变。

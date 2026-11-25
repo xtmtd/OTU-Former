@@ -390,7 +390,7 @@ otuformer downstream classify predict \
 
 ### Classification
 
- Top-1, Top-5 (an exact hit among the first up to five
+Top-1, Top-5 (an exact hit among the first up to five
 candidates; reported only when the artifact carries a candidate list), balanced
 accuracy (mean per-class recall), macro-F1, per-class precision/recall/F1/support
 and a confusion matrix with true rows and predicted columns. A class with no test
@@ -399,7 +399,7 @@ uses training-support bands, the bands are fixed before test evaluation.
 
 ### Retrieval
 
- Relevance means the same ground-truth species and an eligible
+Relevance means the same ground-truth species and an eligible
 distinct gallery specimen. At each saved depth `k`:
 
 - `Hit@k` — at least one relevant reference in the first `k` (1 or 0 per query);
@@ -426,13 +426,13 @@ per-species `mean_AP@k` and its query counts.
 
 ### kNN
 
- Scored with the classification metrics above, plus the number of queries
+Scored with the classification metrics above, plus the number of queries
 that actually had at least five candidates: a Top-5 over a shorter candidate list
 is not the same evidence.
 
 ### Rejection
 
- At the applied operating point: sample-weighted unknown false
+At the applied operating point: sample-weighted unknown false
 acceptance, known false rejection and correct known acceptance, each with its
 counts and denominators; per-unknown-species and species-equal false acceptance;
 and pooled AUROC per active score, with higher scores indicating known. AND has
@@ -442,7 +442,7 @@ population, so neither is a guarantee for a future mixture.
 
 ### Calibration protocols
 
- *Known only* picks the highest eligible boundary whose
+*Known only* picks the highest eligible boundary whose
 empirical known false rejection stays at or below the cap; it says nothing about
 unknown false acceptance. *Known plus unknown* minimises known false rejection
 subject to the unknown false-acceptance cap. Boundaries are the sorted distinct
@@ -470,6 +470,5 @@ is the empirical resolution, not a sample-size requirement.
 
 ## Version Notes
 
-- Initial release: six leaves under `otuformer downstream classify`, schema
-  version 1 with full space-separated leaf keys, and an additive manual mapping
-  that keeps every legacy command path unchanged.
+- Added `otuformer downstream classify` with six leaves, additive schema
+  version 1 leaf keys, and unchanged legacy command paths.
