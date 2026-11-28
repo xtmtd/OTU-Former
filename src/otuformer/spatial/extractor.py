@@ -1020,9 +1020,12 @@ def _artifact_rows(out_dir: Path, *, include_log: bool) -> list[dict[str, Any]]:
     """
     root = Path(out_dir)
     resolved_root = root.resolve()
+    from .visualization import DIRECTORY as VISUALIZATION_DIRECTORY
+    from .visualization import FILENAME_MANIFEST as FILENAME_VISUALIZATION
+
     owned = {
         FILENAME_RESULTS, FILENAME_DIAGNOSTICS, FILENAME_EVALUATION,
-        FILENAME_MATCHES, FILENAME_MODEL_LAYERS,
+        FILENAME_MATCHES, FILENAME_MODEL_LAYERS, FILENAME_VISUALIZATION,
     }
     if include_log:
         owned.add(FILENAME_LOG)
@@ -1039,7 +1042,9 @@ def _artifact_rows(out_dir: Path, *, include_log: bool) -> list[dict[str, Any]]:
         if not path.is_file():
             continue
         relative = path.relative_to(root).as_posix()
-        if relative not in owned and not relative.startswith(f"{FILENAME_OVERLAYS}/"):
+        if relative not in owned and not relative.startswith(
+            (f"{FILENAME_OVERLAYS}/", f"{VISUALIZATION_DIRECTORY}/")
+        ):
             continue
         try:
             resolved = path.resolve()
@@ -1120,6 +1125,7 @@ def extract_spatial(
         evaluation_summary = None
         if prepared.values.get("spatial_eval"):
             evaluation_summary = _evaluate_sealed_product(prepared, writer, manifest)
+        visualizations = _render_visualizations(prepared, writer.reader(), out_dir)
         effective = (
             _effective_onnx(prepared)
             if prepared.mode == MODE_ONNX
@@ -1137,6 +1143,8 @@ def extract_spatial(
             ended_at=_utc_now(),
             artifacts=[],
         )
+        if visualizations is not None:
+            record["visualizations"] = visualizations
         if defer_publication:
             return {
                 "status": "completed",
@@ -1186,6 +1194,9 @@ def reevaluate_spatial(
         _record_spatial_failure(out_dir, prepared, started, error)
         raise
     rows, summary, evaluation_summary, record = written
+    visualizations = _render_visualizations(prepared, reader, out_dir)
+    if visualizations is not None:
+        record["visualizations"] = visualizations
     if defer_publication:
         return {
             "status": "completed",
@@ -1214,6 +1225,45 @@ def reevaluate_spatial(
     }
 
 
+def _visualization_settings(values: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Requested spatial visualization products, or None when nothing was asked."""
+    if not (
+        values.get("spatial_pca_map")
+        or values.get("spatial_query_csv")
+        or values.get("spatial_attention_map")
+    ):
+        return None
+    return {
+        "pca_map": bool(values.get("spatial_pca_map")),
+        "query_csv": values.get("spatial_query_csv"),
+        "attention_map": bool(values.get("spatial_attention_map")),
+        "masks": bool(values.get("spatial_masks")),
+        "mask_geometry": values.get("spatial_mask_geometry") or "segmentation",
+        "mask_categories": values.get("spatial_mask_categories"),
+        "mask_display": values.get("spatial_mask_display") or "overlay",
+        "cpus": int(values.get("cpus") or 0),
+    }
+
+
+def _render_visualizations(prepared, reader, out_dir: Path) -> dict[str, Any] | None:
+    """Render requested maps; a visualization failure never fails the product."""
+    settings = _visualization_settings(prepared.values)
+    if settings is None:
+        return None
+    from .visualization import render_spatial_visualizations
+
+    try:
+        status = render_spatial_visualizations(reader, out_dir, settings)
+    except Exception as error:  # noqa: BLE001 - auxiliary product
+        print(f"[Warning] spatial visualizations failed: {error}")
+        return {"status": "failed", "reason": str(error)[:200], "files": []}
+    print(
+        f"Spatial visualizations: {status['status']} "
+        f"({len(status['maps'])} map(s)) -> {out_dir / 'visualizations'}"
+    )
+    return status
+
+
 def _claim_report_directory(out_dir: Path) -> None:
     """Refuse a report directory that already holds this attempt's outputs.
 
@@ -1224,6 +1274,9 @@ def _claim_report_directory(out_dir: Path) -> None:
     on disk.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
+    from .visualization import DIRECTORY as VISUALIZATION_DIRECTORY
+    from .visualization import FILENAME_MANIFEST as FILENAME_VISUALIZATION
+
     claimed = (
         FILENAME_RESULTS,
         FILENAME_DIAGNOSTICS,
@@ -1233,6 +1286,8 @@ def _claim_report_directory(out_dir: Path) -> None:
         f"{Path(FILENAME_PROVENANCE).stem}.json.part",
         FILENAME_OVERLAYS,
         FILENAME_MODEL_LAYERS,
+        FILENAME_VISUALIZATION,
+        VISUALIZATION_DIRECTORY,
     )
     occupied: list[str] = []
     for name in claimed:

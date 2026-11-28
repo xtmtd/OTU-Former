@@ -91,6 +91,48 @@ Spatial only: evaluate frozen same-image cross-view correspondence (spatial-geom
 
 Spatial evaluation only. Maximum number of deterministically selected images for correspondence. Rejected in read mode; use --label-csv there.
 
+### `--spatial-pca-map`
+
+**Default:** `No`
+
+Spatial only. Per-image, per-selected-layer PCA RGB map of that image's patch features; each component is scaled independently to [0,1].
+
+### `--spatial-query-csv`
+
+**Default:** `None`
+
+Spatial only. Coordinate CSV with image,x,y rows (at most one per selected image, original-image pixel coordinates). Requests a query-patch cosine similarity map per image and layer.
+
+### `--spatial-attention-map`
+
+**Default:** `No`
+
+Spatial only. CLS-to-patch attention map averaged over heads for each selected layer. Layers without exposed attention weights are reported unavailable; no substitute signal is rendered.
+
+### `--spatial-masks`
+
+**Default:** `No`
+
+Spatial only. Overlay or filter rendered maps with stored COCO annotation masks (union of all valid instances unless categories are selected). Requires an annotation source.
+
+### `--spatial-mask-geometry`
+
+**Default:** `segmentation` · **Allowed:** segmentation / bbox
+
+Spatial mask source: segmentation (polygon/RLE, default) or bbox. Bbox is never used as a fallback for missing or invalid segmentation.
+
+### `--spatial-mask-categories`
+
+**Default:** `None`
+
+Optional comma-separated category ids or names; annotations are filtered before the union mask is built.
+
+### `--spatial-mask-display`
+
+**Default:** `overlay` · **Allowed:** overlay / filter
+
+Spatial mask display: overlay outlines the mapped support, filter neutralizes unsupported patches. Neither changes feature values.
+
 ### `--dump-model-structure`
 
 **Default:** `No`
@@ -255,6 +297,12 @@ Batch size.
 
 DataLoader workers.
 
+### `--cpus`
+
+**Default:** `12`
+
+CPU threads for PyTorch/MKL, and the bound on bounded spatial visualization workers. <=0 leaves PyTorch threads unchanged and uses one visualization worker.
+
 ### `--device`
 
 **Default:** `auto` · **Allowed:** auto / cpu / cuda / mps
@@ -317,6 +365,8 @@ continuing on a path that is no longer the checked one.
 - `similarity_ids.csv` — Stable image IDs for the matrix rows/columns, in the same order
 - `similarity_heatmap.pdf` — Heatmap of that matrix when the selected count is at or below the display cap
 - `similarity_heatmap_order.csv` — Display order of the heatmap (the matrix itself keeps `embeddings.csv` order)
+- `spatial_visualization.json` — Spatial visualization manifest: requested/resolved settings, coordinate and mask status, per-map availability
+- `visualizations/` — Per-image/per-view/per-layer PCA, query-similarity and attention figures (spatial output only)
 
 Embedding-quality metrics use the shared [embedding metrics](embedding-metrics.md) definitions and field names.
 
@@ -395,6 +445,16 @@ One row is an image × view × layer, including base and stored evaluation views
 | `coverage_min`, `coverage_mean`, `coverage_full_valid_fraction` | Pixel-level geometric coverage and fraction fully covered. Not foreground occupancy. |
 | `pixel_valid_fraction`, `patch_valid_fraction` | Conservative sampling-valid pixels / fully valid patch footprints. Filling/interpolation can reduce support. |
 | `support_version` | Version of coverage/validity rules; compare compatible contracts. |
+
+### Spatial feature visualization
+
+Requested maps are rendered after the product is sealed, from stored feature grids, geometry and annotations; no image reading or inference is repeated. Each map is one image × view × selected layer, and `spatial_visualization.json` records requested vs resolved settings, every map's status, the coordinate resolution and the mask outcomes.
+
+- **PCA RGB.** Fitted per image on all of that image's patch vectors, then each of the first three components is min-max scaled to `[0, 1]`. A constant component maps to a neutral `0.5` channel. Fewer than three patches or non-finite features are reported degenerate instead of producing a misleading map. Colors are comparable within one fit only, not across images or checkpoints.
+- **Query-patch cosine.** `--spatial-query-csv` supplies `image,x,y` in original-image pixels (upper-left origin), at most one row per selected image. The point is mapped through the stored crop/pad/resize geometry and patch lattice; the manifest records `mapped` with the original coordinate and resolved patch row/column, or `missing`, `invalid`, `out_of_view`. Points are never projected by direct resize, and no query point is invented.
+- **Attention.** CLS-to-patch weights averaged over heads. A feature source or stored product that does not expose weights is reported `unavailable` per layer; PCA and cosine maps still complete, and no substitute signal is labeled attention.
+- **Masks.** Optional `--spatial-masks` unions the selected stored annotations into one mask, mapped through the same geometry and patch-lattice sampling as points; masks never change feature values or the PCA fit. Default source is polygon/RLE segmentation; `bbox` is explicit only. `no_matching_annotation`, `dimension_mismatch`, `invalid_segmentation` and `empty_mapped_support` are distinct statuses, and an empty mapped mask is never applied as an all-false filter. Filters display only; they are not segmentation predictions.
+- **CPU bound.** `--cpus` caps PyTorch/MKL threads and the number of in-flight per-image/layer render jobs; `<=0` leaves threads unchanged and uses one worker. Model inference is never parallelized, and manifests/artifacts stay in deterministic input-ID/layer order.
 
 ### Spatial correspondence: `spatial_matches.csv` and `spatial_evaluation.json`
 

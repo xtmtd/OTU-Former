@@ -96,6 +96,14 @@ SPATIAL_LOG_PARAMETERS = (
     "spatial_layout",
     "spatial_eval",
     "spatial_eval_sample_size",
+    "spatial_pca_map",
+    "spatial_query_csv",
+    "spatial_attention_map",
+    "spatial_masks",
+    "spatial_mask_geometry",
+    "spatial_mask_categories",
+    "spatial_mask_display",
+    "cpus",
     "dump_model_structure",
     "extract_size",
     "eval_transform",
@@ -225,6 +233,11 @@ def _run_spatial(ctx: typer.Context, values: dict) -> None:
             print("Parameters:")
             print(json.dumps(log_values, ensure_ascii=False, indent=2, sort_keys=True))
             print("-" * 80)
+            cpus = int(values.get("cpus") or 0)
+            if cpus > 0:
+                import torch
+
+                torch.set_num_threads(cpus)
             runner = reevaluate_spatial if request.mode == "read" else extract_spatial
             result = runner(request, defer_publication=True)
             print("Resolved:")
@@ -576,10 +589,86 @@ def extract(
         ),
         rich_help_panel="Spatial evaluation and diagnostics",
     ),
+    spatial_pca_map: bool = typer.Option(
+        False,
+        "--spatial-pca-map",
+        help=(
+            "Spatial only. Per-image, per-selected-layer PCA RGB map of that image's "
+            "patch features; each component is scaled independently to [0,1]."
+        ),
+        rich_help_panel="Spatial visualization",
+    ),
+    spatial_query_csv: Path | None = typer.Option(
+        None,
+        "--spatial-query-csv",
+        help=(
+            "Spatial only. Coordinate CSV with image,x,y rows (at most one per "
+            "selected image, original-image pixel coordinates). Requests a "
+            "query-patch cosine similarity map per image and layer."
+        ),
+        rich_help_panel="Spatial visualization",
+    ),
+    spatial_attention_map: bool = typer.Option(
+        False,
+        "--spatial-attention-map",
+        help=(
+            "Spatial only. CLS-to-patch attention map averaged over heads for each "
+            "selected layer. Layers without exposed attention weights are reported "
+            "unavailable; no substitute signal is rendered."
+        ),
+        rich_help_panel="Spatial visualization",
+    ),
+    spatial_masks: bool = typer.Option(
+        False,
+        "--spatial-masks",
+        help=(
+            "Spatial only. Overlay or filter rendered maps with stored COCO "
+            "annotation masks (union of all valid instances unless categories are "
+            "selected). Requires an annotation source."
+        ),
+        rich_help_panel="Spatial visualization",
+    ),
+    spatial_mask_geometry: str = typer.Option(
+        "segmentation",
+        "--spatial-mask-geometry",
+        help=(
+            "Spatial mask source: segmentation (polygon/RLE, default) or bbox. "
+            "Bbox is never used as a fallback for missing or invalid segmentation."
+        ),
+        rich_help_panel="Spatial visualization",
+    ),
+    spatial_mask_categories: str | None = typer.Option(
+        None,
+        "--spatial-mask-categories",
+        help=(
+            "Optional comma-separated category ids or names; annotations are "
+            "filtered before the union mask is built."
+        ),
+        rich_help_panel="Spatial visualization",
+    ),
+    spatial_mask_display: str = typer.Option(
+        "overlay",
+        "--spatial-mask-display",
+        help=(
+            "Spatial mask display: overlay outlines the mapped support, filter "
+            "neutralizes unsupported patches. Neither changes feature values."
+        ),
+        rich_help_panel="Spatial visualization",
+    ),
     batch_size: int = typer.Option(32, "--batch-size", help="Batch size.",
         rich_help_panel="Runtime and reproducibility",
     ),
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers.",
+        rich_help_panel="Runtime and reproducibility",
+    ),
+    cpus: int = typer.Option(
+        12,
+        "--cpus",
+        help=(
+            "CPU threads for PyTorch/MKL, and the bound on bounded spatial "
+            "visualization workers. <=0 leaves PyTorch threads unchanged and uses "
+            "one visualization worker."
+        ),
         rich_help_panel="Runtime and reproducibility",
     ),
     device: str = typer.Option(
@@ -646,6 +735,14 @@ def extract(
                 "spatial_layout": spatial_layout,
                 "spatial_eval": spatial_eval,
                 "spatial_eval_sample_size": spatial_eval_sample_size,
+                "spatial_pca_map": spatial_pca_map,
+                "spatial_query_csv": spatial_query_csv,
+                "spatial_attention_map": spatial_attention_map,
+                "spatial_masks": spatial_masks,
+                "spatial_mask_geometry": spatial_mask_geometry,
+                "spatial_mask_categories": spatial_mask_categories,
+                "spatial_mask_display": spatial_mask_display,
+                "cpus": cpus,
                 "dump_model_structure": dump_model_structure,
                 "extract_size": extract_size,
                 "eval_transform": eval_transform,

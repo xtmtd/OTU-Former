@@ -91,6 +91,48 @@ Spatial 可用逗号分隔多个完整块，例如 `blocks.5,blocks.11`，保留
 
 仅空间评测。用于对应的按确定性规则抽取的最大图像数。读取模式拒绝该选项；请改用 `--label-csv`。
 
+### `--spatial-pca-map`
+
+**默认值：** `No`
+
+仅 spatial 输出。对每个图像、每个选中层，用该图像的 patch 特征拟合 PCA 并输出 RGB 图；每个分量独立缩放到 [0,1]。
+
+### `--spatial-query-csv`
+
+**默认值：** `None`
+
+仅 spatial 输出。坐标 CSV，列为 image,x,y（每个选中图像最多一行，使用原图像素坐标）。为每个图像与层请求查询 patch 余弦相似度图。
+
+### `--spatial-attention-map`
+
+**默认值：** `No`
+
+仅 spatial 输出。每个选中层的 CLS-to-patch 注意力图，先对各 head 取平均。无非暴露注意力权重的层会报告不可用；不会渲染替代信号。
+
+### `--spatial-masks`
+
+**默认值：** `No`
+
+仅 spatial 输出。用已存储的 COCO 标注 mask 叠加或过滤渲染图（默认取全部有效实例的并集，可按类别筛选）。需要标注来源。
+
+### `--spatial-mask-geometry`
+
+**默认值：** `segmentation` · **允许值：** segmentation / bbox
+
+mask 来源：segmentation（多边形/RLE，默认）或 bbox。segmentation 缺失或无效时绝不回退到 bbox。
+
+### `--spatial-mask-categories`
+
+**默认值：** `None`
+
+可选，逗号分隔的类别 id 或名称；在构建并集 mask 之前先筛选标注。
+
+### `--spatial-mask-display`
+
+**默认值：** `overlay` · **允许值：** overlay / filter
+
+mask 显示方式：overlay 勾出映射支持区域，filter 把不支持区域置灰。两者都不改变特征值。
+
 ### `--dump-model-structure`
 
 **默认值：** `No`
@@ -255,6 +297,12 @@ UMAP 图中显示的最大类别数。
 
 DataLoader 工作线程数。
 
+### `--cpus`
+
+**默认值：** `12`
+
+PyTorch/MKL 的 CPU 线程数，同时是有界 spatial 可视化 worker 的上限。`<=0` 时不改动 PyTorch 线程数，并使用一个可视化 worker。
+
 ### `--device`
 
 **默认值：** `auto` · **允许值：** auto / cpu / cuda / mps
@@ -310,6 +358,8 @@ ONNX Runtime 模型来源。Embedding 读取固定 CLS 图输出，保留旧的 
 - `similarity_ids.csv` — 矩阵行列对应的稳定图像 ID，顺序相同
 - `similarity_heatmap.pdf` — 选择图像数不超过显示上限时的矩阵热图
 - `similarity_heatmap_order.csv` — 热图显示顺序（矩阵本身仍保持 `embeddings.csv` 顺序）
+- `spatial_visualization.json` — spatial 可视化清单：请求/解析设置、坐标与 mask 状态、各图可用性
+- `visualizations/` — 按图像/视图/层输出的 PCA、查询相似度与注意力图（仅 spatial 输出）
 
 嵌入质量指标使用共享的 [嵌入指标](embedding-metrics.cn.md) 定义与字段名。
 
@@ -388,6 +438,16 @@ KMeans 输入 L2 归一化向量，簇数等于观察到的标签类别数。CV 
 | `coverage_min`、`coverage_mean`、`coverage_full_valid_fraction` | 像素级几何覆盖及完全覆盖比例，不是前景比例。 |
 | `pixel_valid_fraction`、`patch_valid_fraction` | 保守采样有效像素／整个 footprint 有效的 patch 比例；填充、插值会减少 support。 |
 | `support_version` | 覆盖／有效性规则版本，应按兼容契约比较。 |
+
+### Spatial 特征可视化
+
+请求的图在产物封装完成之后渲染，只使用已存储的特征网格、几何与标注；不重复读图，也不重复推理。每张图对应一个图像 × 视图 × 选中层，`spatial_visualization.json` 记录请求值与解析值、每张图的状态、坐标解析结果和 mask 结果。
+
+- **PCA RGB。** 对每个图像的全部 patch 向量拟合，然后把前三个分量各自 min-max 缩放到 `[0, 1]`；常量分量映射为中性的 `0.5` 通道。patch 少于 3 个或特征非有限时报退化，不输出误导性图。颜色只在同一次拟合内可比，不能跨图像或 checkpoint 比较。
+- **查询 patch 余弦。** `--spatial-query-csv` 提供原图像素坐标（左上原点）的 `image,x,y`，每个选中图像最多一行。坐标经已存储的 crop/pad/resize 几何与 patch 网格映射；清单记录 `mapped`（原始坐标与解析出的 patch 行列）或 `missing`、`invalid`、`out_of_view`。绝不按直接 resize 投射，也不凭空生成查询点。
+- **注意力。** CLS-to-patch 权重按 head 平均。特征来源或已存储产物没有暴露权重时，按层报告 `unavailable`；PCA 与余弦图仍会完成，且不会把替代信号标成注意力。
+- **Mask。** 可选 `--spatial-masks` 把选中的已存储标注合并为一个 mask，并与坐标映射共享同一几何和 patch 网格采样规则；mask 不改变特征值或 PCA 拟合。默认来源是多边形/RLE segmentation；`bbox` 只能显式选择。`no_matching_annotation`、`dimension_mismatch`、`invalid_segmentation`、`empty_mapped_support` 是四种不同状态，空的映射 mask 绝不当成全 False 过滤器使用。过滤只影响显示，不是分割预测。
+- **CPU 上限。** `--cpus` 限制 PyTorch/MKL 线程数与并发的每图像/层渲染任务；`<=0` 不改线程数并使用一个 worker。模型推理从不并行，清单与产物按输入 ID/层顺序确定。
 
 ### Spatial 对应：`spatial_matches.csv` 与 `spatial_evaluation.json`
 

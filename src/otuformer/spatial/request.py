@@ -15,6 +15,8 @@ from ..constants import (
     OUTPUT_KIND_CHOICES,
     SPATIAL_EVAL_SAMPLE_SIZE,
     SPATIAL_LAYOUT_CHOICES,
+    SPATIAL_MASK_DISPLAY_CHOICES,
+    SPATIAL_MASK_GEOMETRY_CHOICES,
 )
 
 #: Options that only ever describe an embedding vector or its evaluation.
@@ -40,6 +42,13 @@ SPATIAL_ONLY_OPTIONS = (
     "spatial_layout",
     "spatial_eval",
     "spatial_eval_sample_size",
+    "spatial_pca_map",
+    "spatial_query_csv",
+    "spatial_attention_map",
+    "spatial_masks",
+    "spatial_mask_geometry",
+    "spatial_mask_categories",
+    "spatial_mask_display",
 )
 
 #: Rejected in artifact read mode: a stored product fixes these contracts.
@@ -95,6 +104,65 @@ def _explicit(explicit_options: frozenset[str] | set[str], name: str) -> bool:
 
 def _option(name: str) -> str:
     return f"--{name.replace('_', '-')}"
+
+
+_MASK_OPTIONS = (
+    "spatial_mask_geometry",
+    "spatial_mask_categories",
+    "spatial_mask_display",
+)
+
+
+def _validate_visualization_options(
+    values: Mapping[str, object], explicit_options: frozenset[str]
+) -> list[str]:
+    """Applicability of the spatial visualization switches."""
+    from pathlib import Path
+
+    notes: list[str] = []
+    geometry = values.get("spatial_mask_geometry") or "segmentation"
+    if geometry not in SPATIAL_MASK_GEOMETRY_CHOICES:
+        raise ValueError(
+            f"unknown --spatial-mask-geometry {geometry!r}; expected one of "
+            f"{SPATIAL_MASK_GEOMETRY_CHOICES}"
+        )
+    display = values.get("spatial_mask_display") or "overlay"
+    if display not in SPATIAL_MASK_DISPLAY_CHOICES:
+        raise ValueError(
+            f"unknown --spatial-mask-display {display!r}; expected one of "
+            f"{SPATIAL_MASK_DISPLAY_CHOICES}"
+        )
+    mask_options = [name for name in _MASK_OPTIONS if _explicit(explicit_options, name)]
+    if mask_options and not bool(values.get("spatial_masks")):
+        raise ValueError(
+            "these options only describe mask display and need --spatial-masks: "
+            + ", ".join(_option(name) for name in mask_options)
+        )
+    maps = (
+        bool(values.get("spatial_pca_map")),
+        values.get("spatial_query_csv") is not None,
+        bool(values.get("spatial_attention_map")),
+    )
+    if bool(values.get("spatial_masks")):
+        if not any(maps):
+            raise ValueError(
+                "--spatial-masks annotates a rendered map; add --spatial-pca-map, "
+                "--spatial-query-csv or --spatial-attention-map"
+            )
+        if spatial_mode(values) == MODE_READ:
+            notes.append(
+                "mask support comes from the stored annotations; a product without "
+                "annotations reports masks unavailable"
+            )
+        elif not (values.get("coco_instances") or values.get("coco_panoptic")):
+            raise ValueError(
+                "--spatial-masks needs an annotation source for image extraction: "
+                "--coco-instances or --coco-panoptic"
+            )
+    query = values.get("spatial_query_csv")
+    if query is not None and not Path(str(query)).is_file():
+        raise ValueError(f"--spatial-query-csv does not exist: {query}")
+    return notes
 
 
 def validate_extract_mode_options(
@@ -158,6 +226,7 @@ def validate_extract_mode_options(
             f"unknown --spatial-layout {layout!r}; expected one of "
             f"{SPATIAL_LAYOUT_CHOICES}"
         )
+    notes.extend(_validate_visualization_options(values, explicit_options))
     norm = values.get("feature_norm")
     if norm is not None and norm not in FEATURE_NORM_CHOICES:
         raise ValueError(

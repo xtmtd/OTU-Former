@@ -24,11 +24,11 @@ def flat(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", text.lower())
 
 
-def write_images(root: Path, keys=("a.png", "nested/b.png")) -> Path:
+def write_images(root: Path, keys=("a.png", "nested/b.png"), size=(48, 40)) -> Path:
     for key in keys:
         path = root / key
         path.parent.mkdir(parents=True, exist_ok=True)
-        Image.new("RGB", (48, 40), (20, 60, 90)).save(path)
+        Image.new("RGB", size, (20, 60, 90)).save(path)
     return root
 
 
@@ -577,3 +577,248 @@ def test_cli_records_a_failed_publication_instead_of_leaving_it_open(tmp_path, m
         assert result.exit_code == 130
     else:
         assert "simulated publication failure" in json.dumps(envelope)
+
+
+def write_points(path: Path, rows) -> Path:
+    path.write_text(
+        "image,x,y\n" + "".join(f"{image},{x},{y}\n" for image, x, y in rows),
+        encoding="utf-8",
+    )
+    return path
+
+
+def write_coco(path: Path, file_name="a.png") -> Path:
+    path.write_text(
+        json.dumps(
+            {
+                "images": [
+                    {"id": 1, "file_name": file_name, "width": 64, "height": 64}
+                ],
+                "categories": [{"id": 4, "name": "Head"}],
+                "annotations": [
+                    {
+                        "id": 1,
+                        "image_id": 1,
+                        "category_id": 4,
+                        "bbox": [4, 4, 28, 28],
+                        "area": 784,
+                        "iscrowd": 0,
+                        "segmentation": [[4, 4, 32, 4, 32, 32, 4, 32]],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def square_images(tmp_path: Path) -> tuple[Path, Path]:
+    images = write_images(tmp_path / "square", keys=("a.png",), size=(64, 64))
+    checkpoint = write_checkpoint(tmp_path / "square.pt", image_size=32)
+    return images, checkpoint
+
+
+def test_spatial_visualization_products_are_published(tmp_path):
+    images, checkpoint = square_images(tmp_path)
+    points = write_points(tmp_path / "points.csv", [("a.png", 32, 32)])
+    out = tmp_path / "product"
+
+    result = runner.invoke(
+        app,
+        spatial_argv(
+            tmp_path,
+            images,
+            checkpoint,
+            "--spatial-pca-map",
+            "--spatial-query-csv",
+            str(points),
+            "--spatial-attention-map",
+            "--cpus",
+            "2",
+        ),
+    )
+
+    assert result.exit_code == 0, result.output
+    manifest = json.loads((out / "spatial_visualization.json").read_text())
+    assert manifest["status"] == "completed"
+    assert manifest["requested"]["pca_map"] is True
+    assert manifest["requested"]["cpus"] == 2
+    assert manifest["resolved"]["workers"] == 2
+    assert manifest["coordinates"]["images"]["a.png"]["status"] == "mapped"
+    assert manifest["coordinates"]["images"]["a.png"]["row"] == 1
+    assert manifest["attention"]["status"] == "unavailable"
+    kinds = {entry["kind"]: entry["status"] for entry in manifest["maps"]}
+    assert kinds == {
+        "pca": "written",
+        "query_similarity": "written",
+        "attention": "unavailable",
+    }
+    for entry in manifest["maps"]:
+        if entry["status"] == "written":
+            assert (out / entry["path"]).is_file()
+
+    envelope = json.loads((out / "run_provenance.json").read_text())
+    assert envelope["status"] == "completed"
+    paths = {entry["path"] for entry in envelope["artifacts"]}
+    assert "spatial_visualization.json" in paths
+    assert any(path.startswith("visualizations/") for path in paths)
+    assert envelope["visualizations"]["status"] == "completed"
+
+
+def test_read_mode_renders_pca_from_stored_features(tmp_path):
+    images, checkpoint = square_images(tmp_path)
+    product = tmp_path / "product"
+    assert (
+        runner.invoke(app, spatial_argv(tmp_path, images, checkpoint)).exit_code == 0
+    )
+    report = tmp_path / "report"
+    points = write_points(tmp_path / "points.csv", [("a.png", 32, 32)])
+
+    result = runner.invoke(
+        app,
+        [
+            "extract",
+            "--output-kind",
+            "spatial",
+            "--spatial-input",
+            str(product),
+            "--out-dir",
+            str(report),
+            "--spatial-pca-map",
+            "--spatial-query-csv",
+            str(points),
+            "--spatial-attention-map",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    manifest = json.loads((report / "spatial_visualization.json").read_text())
+    kinds = {entry["kind"]: entry["status"] for entry in manifest["maps"]}
+    assert kinds == {
+        "pca": "written",
+        "query_similarity": "written",
+        "attention": "unavailable",
+    }
+    # A stored product cannot reconstruct attention weights.
+    assert manifest["attention"]["layers"]["blocks.11"]["status"] == "unavailable"
+
+
+def test_spatial_mask_options_need_a_map_and_an_annotation_source(tmp_path):
+    images, checkpoint = square_images(tmp_path)
+
+    result = runner.invoke(
+        app,
+        spatial_argv(tmp_path, images, checkpoint, "--spatial-masks"),
+    )
+    assert result.exit_code != 0
+    assert "spatialpcamap" in flat(result.output)
+
+    result = runner.invoke(
+        app,
+        spatial_argv(tmp_path, images, checkpoint, "--spatial-masks", "--spatial-pca-map"),
+    )
+    assert result.exit_code != 0
+    assert "annotionsource" in flat(result.output) or "coco" in flat(result.output)
+
+    result = runner.invoke(
+        app,
+        spatial_argv(
+            tmp_path, images, checkpoint, "--spatial-mask-display", "filter"
+        ),
+    )
+    assert result.exit_code != 0
+    assert "spatialmasks" in flat(result.output)
+
+    result = runner.invoke(
+        app,
+        spatial_argv(
+            tmp_path, images, checkpoint, "--spatial-mask-geometry", "polygons"
+        ),
+    )
+    assert result.exit_code != 0
+
+
+def test_spatial_masks_are_mapped_into_the_product(tmp_path):
+    images, checkpoint = square_images(tmp_path)
+    coco = write_coco(tmp_path / "coco.json")
+    out = tmp_path / "product"
+
+    result = runner.invoke(
+        app,
+        spatial_argv(
+            tmp_path,
+            images,
+            checkpoint,
+            "--coco-instances",
+            str(coco),
+            "--spatial-pca-map",
+            "--spatial-masks",
+        ),
+    )
+
+    assert result.exit_code == 0, result.output
+    manifest = json.loads((out / "spatial_visualization.json").read_text())
+    entry = manifest["masks"]["images"]["a.png"]["base"]
+    assert entry["status"] == "mapped"
+    assert manifest["masks"]["geometry"] == "segmentation"
+    assert manifest["masks"]["display"] == "overlay"
+
+
+def test_cpus_bounds_workers_and_sets_torch_threads(tmp_path, monkeypatch):
+    images, checkpoint = square_images(tmp_path)
+    calls: list[int] = []
+    monkeypatch.setattr(torch, "set_num_threads", lambda value: calls.append(value))
+
+    result = runner.invoke(
+        app,
+        spatial_argv(tmp_path, images, checkpoint, "--spatial-pca-map", "--cpus", "2"),
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == [2]
+    manifest = json.loads((tmp_path / "product" / "spatial_visualization.json").read_text())
+    assert manifest["resolved"]["workers"] == 2
+
+    zero_out = tmp_path / "zero"
+    result = runner.invoke(
+        app,
+        [
+            "extract",
+            "--output-kind",
+            "spatial",
+            "--checkpoint",
+            str(checkpoint),
+            "--input-images-dir",
+            str(images),
+            "--out-dir",
+            str(zero_out),
+            "--spatial-pca-map",
+            "--cpus",
+            "0",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == [2]  # <=0 leaves PyTorch threads unchanged (one worker)
+    manifest = json.loads((zero_out / "spatial_visualization.json").read_text())
+    assert manifest["resolved"]["workers"] == 1
+
+
+def test_spatial_visualization_options_are_rejected_for_embedding(tmp_path):
+    images, checkpoint = square_images(tmp_path)
+    out = tmp_path / "out"
+    result = runner.invoke(
+        app,
+        [
+            "extract",
+            "--checkpoint",
+            str(checkpoint),
+            "--input-images-dir",
+            str(images),
+            "--out-dir",
+            str(out),
+            "--spatial-pca-map",
+        ],
+    )
+    assert result.exit_code != 0
+    assert "spatialonly" in flat(result.output) or "spatial" in flat(result.output)
+    assert not out.exists()

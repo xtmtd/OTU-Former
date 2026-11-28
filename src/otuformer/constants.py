@@ -66,6 +66,8 @@ IMAGENET_STD = (0.229, 0.224, 0.225)
 OUTPUT_KIND_CHOICES = ("embedding", "spatial")
 FEATURE_NORM_CHOICES = ("backbone", "none")
 SPATIAL_LAYOUT_CHOICES = ("per-image", "sharded")
+SPATIAL_MASK_GEOMETRY_CHOICES = ("segmentation", "bbox")
+SPATIAL_MASK_DISPLAY_CHOICES = ("overlay", "filter")
 SPATIAL_VIEW_ROLES = ("base", "eval-reference", "eval-transform")
 
 SPATIAL_SCHEMA_VERSION = 1
