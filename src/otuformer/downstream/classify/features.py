@@ -50,6 +50,7 @@ class FeatureIdentity:
     eval_transform: str = "center-crop"
     feature_id: str | None = None
     width: int = 0
+    legacy_branch_aliases: tuple[str, ...] = ()
 
     def as_record(self) -> dict[str, Any]:
         return {
@@ -64,6 +65,7 @@ class FeatureIdentity:
             "eval_transform": self.eval_transform,
             "feature_id": self.feature_id,
             "width": self.width,
+            "legacy_branch_aliases": list(self.legacy_branch_aliases),
         }
 
 
@@ -86,6 +88,8 @@ def prepare_encoder(checkpoint, *, branch, eval_transform, model_name, image_siz
     data, snapshot = snapshot_bytes(checkpoint)
     payload = load_checkpoint_bytes(data)
     architecture = resolve_checkpoint(payload, model_name, prefer_student=branch == "student")
+    if ("teacher" in payload or "student" in payload) and architecture.source_key != branch:
+        raise ValueError(f"checkpoint has no requested SSL branch {branch!r}; available source is {architecture.source_key!r}")
     recorded_size = resolve_training_image_size(payload)
     size = int(image_size) if image_size else int(recorded_size)
     encoder, architecture = load_checkpoint_encoder(payload, architecture, image_size=size)
@@ -94,12 +98,16 @@ def prepare_encoder(checkpoint, *, branch, eval_transform, model_name, image_siz
     identity = FeatureIdentity(
         mode="checkpoint",
         checkpoint_sha256=snapshot.sha256,
-        branch=branch,
+        branch=architecture.source_key,
         model_name=architecture.model_name,
         embedding_head=architecture.embedding_head,
         image_size=size,
         eval_transform=eval_transform,
         width=int(encoder.backbone.num_features),
+        legacy_branch_aliases=("teacher", "student") if (
+            "teacher" not in payload and "student" not in payload
+            and architecture.source_key in ("model_state_dict", "model")
+        ) else (),
     )
     return encoder, architecture, recorded_size, identity
 

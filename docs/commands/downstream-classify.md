@@ -474,6 +474,8 @@ otuformer downstream classify predict \
     --gallery-data gallery.csv --out-dir runs/downstream/predict-calibrated
 ```
 
+`calibration.unknown_species` records accepted and total rows for each unknown species at the selected operating point; `calibration.species_equal_unknown_false_acceptance` averages their rates without reselecting thresholds. All score methods warn when the requested cap is finer than the empirical resolution.
+
 Read `calibration.json` before reuse: `protocol` identifies the calibration population, `policy` holds the thresholds or a reject-all rule, `calibration.counts` gives the numerators and denominators, and `calibration.achieved` gives known FRR (rejected / known) and unknown FAR (accepted / unknown). The joint AND policy accepts only when both thresholds pass. Known-only calibration cannot measure unknown FAR.
 
 ## Notes
@@ -559,6 +561,12 @@ is the empirical resolution, not a sample-size requirement.
 
 
 
+- New prediction artifacts encode `top5` / `candidate_labels` as JSON string lists with `candidate_encoding=json`, preserving labels containing `|`. Candidate and Top-5 ordering use the same logits, before softmax rounding. Evaluation requires the first listed label to match `candidate`/`predicted`, rejects duplicate/out-of-vocabulary labels, and reconstructs unique candidate ranks when reading legacy kNN neighbor evidence. Missing encoding explicitly means the historical pipe-separated format, which cannot recover embedded delimiters; regenerate such historical predictions.
+- Rejection artifacts include complete JSON `threshold_policy` on every row. Offline evaluation requires one method and operating point, valid booleans and finite in-range enabled scores, and verifies decisions and any `final_label` against that policy. Prediction preflight uses the same strict policy parser. Evaluation parses every distinct raw policy text before comparing normalized policies; boolean thresholds are invalid. Legacy rejection CSVs without threshold identity must be regenerated before computing rejection rates. Only enabled scores receive AUROC; an auxiliary softmax column in a cosine-only run is not an enabled score.
+- Retrieval and kNN evaluation require nonempty labels for every participating query and gallery row; ordinary unlabeled retrieval remains supported. Per-species tables retain total query counts and report `mean_AP@k`, `recall@k`, and eligible counts at every saved depth. Aggregate metrics include species-equal Recall@k; kNN includes class count, five-candidate count, total queries and `fraction_queries_with_five_candidates`.
+- In-place resume verifies the epoch and SHA-256 of the latest published snapshot against `training_run.json`. Renamed older snapshots, mismatches, and legacy run markers without this evidence require a new output directory. A crash between publishing the snapshot and its marker also requires branching to a new directory. Old CSV snapshots may acquire additive source evidence when branching, while original feature hashes, roles, classes and known source conflicts remain checked.
+- CSV feature inputs authenticate adjacent extract provenance only when its artifact hash matches the consumed CSV. Conflicting known source properties (checkpoint, consumed branch, preprocessing or feature operations) are rejected, including across head/calibration reuse; different selection CSV bytes alone are not a conflict. Missing, incomplete or unbound source evidence is recorded as `source_verification=user_declared_unverified`; `--feature-id` is then only a user declaration. Actual selected layers are part of source comparison. Fitted PCA and attention pooling remain unverified without bound fitted-parameter identity; operator names alone do not prove equivalence. All CSV-based leaves report this status, and consumed sidecars are protected against output cleanup. Verification requires meaningful typed metadata values; missing or null evidence is unverified. Known source facts from the head, calibration and current input are checked together and retained across resume; an unknown current source cannot hide an existing conflict.
+- Checkpoint feature identity records the consumed weight source; requested branches remain in requested settings. Explicitly requesting an absent SSL teacher/student branch fails in this workflow. Legacy commands retain their fallback behavior. An old head recording requested `teacher`/`student` can reuse a non-SSL checkpoint only when its digest matches and the consumed weight layout proves that alias. Without such proof, use the original checkpoint or refit the head; branch checks are not skipped.
 - A rejected row keeps its candidate class but has no final known label; it does
   not claim the image belongs to a novel species.
 - A cosine threshold may be reused with a different compatible candidate head,
@@ -572,9 +580,11 @@ is the empirical resolution, not a sample-size requirement.
   can report overlap between the test rows and that gallery.
 - `--train-data` is both the fitted training set and the reference gallery of the
   closed-set train/validation protocol, so `train` takes no `--gallery-data`.
-- Overlap is rejected by sample id in every required role pair, and by group when
+- Conflicting modeled class inventories or head identities in `summary.json` and completed provenance are errors; evaluation does not silently choose one to determine known/unknown populations.
+- Both roles having image records enables physical-file alias checks across roles, even with different explicit IDs. Cross-run groups require the same `group_column` namespace. Missing required training, head-selection validation or consumed calibration roles makes overall test independence unverified. ID and group evidence are independent: missing IDs do not suppress known group overlap, and an empty group list cannot verify a nonempty role.
+- Overlap is rejected by resolved physical image identity when both roles have image records, by sample id in every required role pair, and by group when
   `--group-column` is supplied. Role records keep the participating ids (and
-  explicit groups) so a later run can check them; a head also stores its
+  explicit groups) so a later run can check them; cross-run groups are compared only within the same `group_column` namespace; a head also stores its
   train/validation roles. Reusing the known validation selection for
   calibration is intentional and recorded, not assumed; it makes the operating
   point optimistic for new known samples. Without a verified group column the

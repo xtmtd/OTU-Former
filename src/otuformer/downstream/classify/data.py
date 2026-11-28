@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import json
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -41,6 +42,7 @@ class FeatureTable:
     sha256: str = ""
     #: Feature-source identity when the table was extracted (checkpoint mode).
     identity: dict[str, Any] | None = None
+    source_paths: tuple[Path, ...] = ()
 
     def row_index(self) -> dict[str, int]:
         return {sample_id: index for index, sample_id in enumerate(self.ids)}
@@ -105,6 +107,7 @@ class RolePairCheck:
     verified_by_group: bool
     overlap_ids: tuple[str, ...] = ()
     overlap_groups: tuple[str, ...] = ()
+    overlap_images: tuple[str, ...] = ()
     unverified: tuple[str, ...] = ()
     reused: bool = False
 
@@ -117,6 +120,89 @@ def _dim_column_index(name: str) -> int | None:
         return None
     suffix = name[len("dim_") :]
     return int(suffix) if suffix.isdigit() else None
+
+
+def _feature_source(path: Path, digest: str) -> dict[str, Any]:
+    """Trust adjacent extract metadata only when it authenticates these CSV bytes."""
+    unknown = {"source_verification": "user_declared_unverified"}
+    try:
+        record = json.loads((path.parent / "run_provenance.json").read_text())
+        if record.get("command") != "extract" or not any(
+            item.get("path") == path.name and item.get("sha256") == digest
+            for item in record.get("artifacts", [])
+        ):
+            return unknown
+        effective = record.get("effective") or {}
+        checkpoint = effective.get("checkpoint") or {}
+        requested_path = (record.get("requested") or {}).get("checkpoint")
+        hashes = {item["sha256"] for item in record.get("used_files", [])
+                  if requested_path and item.get("path")
+                  and Path(item["path"]).resolve() == Path(requested_path).resolve()
+                  and item.get("sha256")}
+        source = {key: effective[key] for key in (
+            "input_size", "preprocessing", "input_normalization", "feature_output",
+            "vector_normalization", "feature_chain", "post_feature_ops", "backbone_output_norm",
+            "feature_layer", "feature_layer_norm", "patch_topk_pca", "attention_pooling",
+        ) if key in effective}
+        source.update({key: checkpoint[key] for key in ("source_key", "model_name", "embedding_head") if key in checkpoint})
+        if len(hashes) == 1:
+            source["checkpoint_sha256"] = hashes.pop()
+        required = {"checkpoint_sha256", "source_key", "model_name", "input_size", "preprocessing",
+                    "input_normalization", "feature_output", "vector_normalization", "feature_chain", "backbone_output_norm"}
+        ops = (effective.get("feature_chain") or {}).get("ops") or []
+        learned = (effective.get("feature_output") == "attention_pooled_patch_tokens"
+                   or "attention_pool_forward" in ops or "pca" in ops or "standard_scaler" in ops)
+        layer_bound = "selected_complete_block" not in ops or (
+            isinstance(effective.get("feature_layer"), str) and bool(effective["feature_layer"].strip())
+        )
+        # Extract does not yet bind fitted PCA/pooling parameters in its source identity.
+        def text(value):
+            return isinstance(value, str) and bool(value.strip())
+
+        preprocessing = source.get("preprocessing")
+        normalization = source.get("input_normalization")
+        chain = source.get("feature_chain")
+        structure = (
+            all(text(source.get(key)) for key in ("checkpoint_sha256", "source_key", "model_name", "feature_output"))
+            and len(source["checkpoint_sha256"]) == 64
+            and all(char in "0123456789abcdef" for char in source["checkpoint_sha256"].lower())
+            and type(source.get("input_size")) is int and source["input_size"] > 0
+            and isinstance(preprocessing, dict) and text(preprocessing.get("eval_transform"))
+            and isinstance(normalization, dict)
+            and isinstance(chain, dict) and text(chain.get("token_mode"))
+            and isinstance(chain.get("ops"), list) and bool(chain["ops"]) and all(text(op) for op in chain["ops"])
+            and all(type(chain.get(key)) is int and chain[key] > 0 for key in ("input_dim", "output_dim"))
+            and all(isinstance(source.get(key), dict) and source[key].get("status") in ("applied", "none", "not_applied")
+                    for key in ("vector_normalization", "backbone_output_norm"))
+        )
+        if structure:
+            mean, std = normalization.get("mean"), normalization.get("std")
+            structure = (isinstance(mean, list) and isinstance(std, list) and bool(mean) and len(mean) == len(std)
+                         and all(type(x) in (int, float) and math.isfinite(x) for x in mean + std)
+                         and all(x > 0 for x in std))
+        verified = required <= source.keys() and layer_bound and not learned and structure
+        result = {"source_verification": "verified" if verified else "user_declared_unverified"}
+        if source:
+            result["source"] = source
+        return result
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return unknown
+
+
+def merge_feature_sources(identities) -> dict[str, Any]:
+    source: dict[str, Any] = {}
+    verified = True
+    for identity in identities:
+        identity = identity or {}
+        verified &= identity.get("source_verification") == "verified"
+        for key, value in (identity.get("source") or {}).items():
+            if key in source and source[key] != value:
+                raise ValueError(f"incompatible feature source: {key}")
+            source[key] = value
+    result = {"source_verification": "verified" if verified else "user_declared_unverified"}
+    if source:
+        result["source"] = source
+    return result
 
 
 def load_feature_table(path: Path) -> FeatureTable:
@@ -237,6 +323,8 @@ def load_feature_table(path: Path) -> FeatureTable:
         dimensions=width,
         metadata=metadata,
         sha256=sha256,
+        identity=_feature_source(path, sha256),
+        source_paths=(path.parent / "run_provenance.json",) if (path.parent / "run_provenance.json").is_file() else (),
     )
 
 
@@ -259,6 +347,7 @@ def load_feature_tables(paths: Iterable[Path]) -> FeatureTable:
             "feature tables disagree on width: "
             + ", ".join(f"{table.path}={table.dimensions}" for table in tables)
         )
+    source_identity = merge_feature_sources(table.identity for table in tables)
     ids: list[str] = []
     seen: set[str] = set()
     vectors: list["Any"] = []
@@ -281,6 +370,8 @@ def load_feature_tables(paths: Iterable[Path]) -> FeatureTable:
         matrix=np.asarray(vectors, dtype=np.float64),
         dimensions=widths.pop(),
         metadata=metadata,
+        identity=source_identity,
+        source_paths=tuple(dict.fromkeys(path for table in tables for path in table.source_paths)),
         sha256=hashlib.sha256(
             "|".join(table.sha256 for table in tables).encode("utf-8")
         ).hexdigest(),
@@ -290,7 +381,7 @@ def load_feature_tables(paths: Iterable[Path]) -> FeatureTable:
 # ------------------------------------------------------------------ selection
 
 
-def _read_selection_csv(path: Path) -> tuple[list[str], list[list[str]]]:
+def _read_selection_csv(path: Path) -> tuple[list[str], list[list[str]], str]:
     try:
         raw = path.read_bytes()
     except OSError as exc:
@@ -318,11 +409,7 @@ def _read_selection_csv(path: Path) -> tuple[list[str], list[list[str]]]:
     body = rows[1:]
     if not body:
         raise ValueError(f"selection {path} has no data rows")
-    return header, body
-
-
-def _hash(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return header, body, hashlib.sha256(raw).hexdigest()
 
 
 def validate_selection(
@@ -336,8 +423,7 @@ def validate_selection(
 ) -> Selection:
     """Validate one role selection and optionally bind it to a feature table."""
     path = Path(path)
-    header, body = _read_selection_csv(path)
-    source_sha256 = _hash(path)
+    header, body, source_sha256 = _read_selection_csv(path)
 
     id_policy = "id" if "id" in header else "image"
     id_position = header.index(id_policy)
@@ -441,6 +527,8 @@ def validate_selection(
             manifest=path,
             selection_policy=LEGACY_SELECTION,
         )
+        if bundle.selector is None or bundle.selector.sha256 != source_sha256:
+            raise ValueError(f"selection {path} changed while resolving image records")
         try:
             bundle.raise_for_errors()
         except DataValidationError as exc:
@@ -552,7 +640,14 @@ def inspect_role_pair(
         )
 
     shared = tuple(sorted(first_ids & second_ids))
+    from otuformer.utils.paths import path_identity
+
+    first_images = {path_identity(r.access_path): str(r.access_path) for r in first.records}
+    second_images = {path_identity(r.access_path) for r in second.records}
+    shared_images = tuple(sorted(first_images[key] for key in first_images.keys() & second_images))
     unverified: list[str] = []
+    if not first.records or not second.records:
+        unverified.append("resolved_image")
     shared_groups: tuple[str, ...] = ()
     if first.grouping_verified and second.grouping_verified:
         verified_by_group = True
@@ -574,8 +669,9 @@ def inspect_role_pair(
         verified_by_group=verified_by_group,
         overlap_ids=shared,
         overlap_groups=shared_groups,
+        overlap_images=shared_images,
         unverified=tuple(unverified),
-        reused=bool(allow_reuse and (shared or shared_groups)),
+        reused=bool(allow_reuse and (shared or shared_groups or shared_images)),
     )
 
 
@@ -602,6 +698,11 @@ def check_role_pair(
                 f"(e.g. {extra[0] if extra else '-'})"
             )
         return check
+    if check.overlap_images and not allow_reuse:
+        raise ValueError(
+            f"selection {first.path} ({first.role}) and {second.path} ({second.role}) "
+            f"share a resolved-image alias ({check.overlap_images[0]!r}); these roles must be disjoint"
+        )
     if check.overlap_ids and not allow_reuse:
         raise ValueError(
             f"selection {first.path} ({first.role}) and {second.path} "

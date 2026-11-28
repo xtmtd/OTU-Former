@@ -15,7 +15,32 @@ import torch
 from otuformer.constants import DOWNSTREAM_FIT_OPTIONS
 from otuformer.utils.io import write_json_atomic
 
-from .head import EpochRecord
+from .head import EpochRecord, compatible_legacy_branch
+
+
+def _compatible_binding(recorded, current):
+    """Keep original bytes/roles exact while allowing later additive source evidence."""
+    from .data import merge_feature_sources
+
+    old_feature = dict(recorded["feature_identity"])
+    new_feature = dict(current["feature_identity"])
+    merge_feature_sources([old_feature, new_feature])
+    for key in ("source", "source_verification", "legacy_branch_aliases"):
+        old_feature.pop(key, None)
+        new_feature.pop(key, None)
+    if compatible_legacy_branch(recorded["feature_identity"], current["feature_identity"]):
+        old_feature["branch"] = new_feature["branch"]
+    return {**recorded, "feature_identity": old_feature} == {**current, "feature_identity": new_feature}
+
+def _merge_binding(recorded, current):
+    from .data import merge_feature_sources
+
+    if not _compatible_binding(recorded, current):
+        raise ValueError("feature identity, training/validation data, or class order does not match")
+    feature = {**current["feature_identity"],
+               **merge_feature_sources([recorded["feature_identity"], current["feature_identity"]])}
+    return {**current, "feature_identity": feature}
+
 
 LATEST = "head_latest.pth"
 RUN_ID = "training_run.json"
@@ -32,8 +57,7 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
         required_snapshot = {"run_id", "binding", "settings", "fit", "lineage"}
         if not required_snapshot.issubset(snapshot):
             raise ValueError(f"incomplete snapshot fields: {sorted(required_snapshot - snapshot.keys())}")
-        if snapshot["binding"] != binding:
-            raise ValueError("feature identity, training/validation data, or class order does not match")
+        binding = _merge_binding(snapshot["binding"], binding)
         fit = snapshot["fit"]
         saved = snapshot["settings"]
         required_fit = {
@@ -133,7 +157,9 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
             run = json.loads((out_dir / RUN_ID).read_text(encoding="utf-8"))
             if snapshot["run_id"] != run["run_id"]:
                 raise ValueError("latest snapshot does not belong to this output directory")
-        return dict(settings=inherited, fit=fit, in_place=in_place,
+            if run.get("latest_epoch") != epoch or run.get("latest_sha256") != hashlib.sha256(data).hexdigest():
+                raise ValueError("latest snapshot does not match the latest published epoch and content; resume into a new output directory")
+        return dict(settings=inherited, fit=fit, binding=binding, in_place=in_place,
                     run_id=snapshot["run_id"] if in_place else uuid4().hex,
                     lineage={"path": str(path), "sha256": hashlib.sha256(data).hexdigest(),
                              "source_run_id": snapshot["run_id"], "epoch": epoch,
@@ -144,7 +170,10 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
 
 def begin_run(out_dir, resume):
     run_id = resume["run_id"] if resume else uuid4().hex
-    write_json_atomic({"run_id": run_id}, out_dir / RUN_ID)
+    marker = {"run_id": run_id}
+    if resume and resume.get("in_place"):
+        marker.update(latest_epoch=resume["lineage"]["epoch"], latest_sha256=resume["lineage"]["sha256"])
+    write_json_atomic(marker, out_dir / RUN_ID)
     return run_id
 
 
@@ -154,6 +183,10 @@ def save_snapshot(path, payload):
         temporary = Path(stream.name)
     try:
         torch.save(payload, temporary)
+        digest = hashlib.sha256(temporary.read_bytes()).hexdigest()
         temporary.replace(path)
+        if path.name == LATEST:
+            write_json_atomic({"run_id": payload["run_id"], "latest_epoch": payload["fit"]["epoch"],
+                               "latest_sha256": digest}, path.parent / RUN_ID)
     finally:
         temporary.unlink(missing_ok=True)

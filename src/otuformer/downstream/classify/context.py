@@ -42,12 +42,17 @@ def feature_identity(
             identity["sha256"] = table.sha256
         return identity
     identity: dict[str, Any] = {
+        **(table.identity if table is not None and table.identity else {"source_verification": "user_declared_unverified"}),
         "mode": "embedding_csv",
         "feature_id": values.get("feature_id"),
     }
     if table is not None:
         identity["width"] = table.dimensions
         identity["sha256"] = table.sha256
+    if values.get("_feature_identity"):
+        from .data import merge_feature_sources
+
+        identity.update(merge_feature_sources([identity, values["_feature_identity"]]))
     return identity
 
 
@@ -147,6 +152,7 @@ def load_features(
         "feature_tables": [str(Path(item)) for item in (entries if isinstance(entries, (list, tuple)) else [entries])],
         "feature_table_sha256": table.sha256,
         "feature_width": table.dimensions,
+        "feature_identity": feature_identity(values, table),
         "rows": len(table.ids),
     }
 
@@ -206,6 +212,7 @@ def overlap_report(
     test_ids: Sequence[str],
     test_groups: Sequence[str] | None,
     prior: Mapping[str, Any],
+    *, group_column: str | None = None,
 ) -> dict[str, Any]:
     """Compare one test selection with a recorded prior role, without guessing.
 
@@ -213,23 +220,34 @@ def overlap_report(
     identity type was unavailable instead of returning a pass (design §4.1).
     """
     prior_ids = prior.get("ids")
-    if not isinstance(prior_ids, list):
-        return {"verified_by_id": False, "unverified": ["id"]}
-    overlap_ids = sorted(set(test_ids) & {str(item) for item in prior_ids})
+    ids_present = isinstance(prior_ids, list)
+    prior_ids = prior_ids if ids_present else []
+    valid_ids = [item for item in prior_ids if isinstance(item, str) and item.strip()]
+    valid = (ids_present and bool(valid_ids) and len(valid_ids) == len(prior_ids) == len(set(valid_ids))
+             and type(prior.get("rows")) is int and prior["rows"] == len(valid_ids))
+    overlap_ids = sorted(set(test_ids) & set(valid_ids))
     report: dict[str, Any] = {
-        "verified_by_id": True,
+        "verified_by_id": valid,
         "overlap_ids": len(overlap_ids),
         "example_id": overlap_ids[0] if overlap_ids else None,
     }
+    if not valid:
+        report["unverified"] = ["id_inventory"]
     prior_groups = prior.get("groups")
-    if test_groups is not None and isinstance(prior_groups, list):
-        overlap_groups = sorted(set(test_groups) & {str(item) for item in prior_groups})
-        report["verified_by_group"] = True
+    groups_present = isinstance(prior_groups, list)
+    valid_groups = [item for item in (prior_groups if groups_present else []) if isinstance(item, str) and item.strip()]
+    if (test_groups is not None and groups_present
+            and group_column is not None and group_column == prior.get("group_column")):
+        overlap_groups = sorted(set(test_groups) & set(valid_groups))
+        report["verified_by_group"] = (bool(valid_groups) and len(valid_groups) == len(prior_groups)
+                                       and bool(test_groups) and all(isinstance(item, str) and item.strip() for item in test_groups))
+        if not report["verified_by_group"]:
+            report.setdefault("unverified", []).append("group_inventory")
         report["overlap_groups"] = len(overlap_groups)
         report["example_group"] = overlap_groups[0] if overlap_groups else None
     else:
         report["verified_by_group"] = False
-        report["unverified"] = ["group"]
+        report.setdefault("unverified", []).append("group")
     return report
 
 
@@ -247,6 +265,7 @@ def pair_records(
                 "verified_by_group": check.verified_by_group,
                 "overlap_ids": len(check.overlap_ids),
                 "overlap_groups": len(check.overlap_groups),
+                "overlap_images": len(check.overlap_images),
                 "unverified": list(check.unverified),
             }
         )

@@ -225,81 +225,11 @@ class CandidateOutcome:
         )
 
 
-def _acceptance_counts(
-    policy: ThresholdPolicy,
-    known: np.ndarray,
-    unknown: np.ndarray | None,
-    known_softmax: np.ndarray | None,
-    unknown_softmax: np.ndarray | None,
-    known_cosine: np.ndarray | None,
-    unknown_cosine: np.ndarray | None,
-) -> tuple[int, int]:
-    def accepted(scores_softmax, scores_cosine) -> int:
-        if policy.reject_all:
-            return 0
-        if policy.pair is None:
-            assert policy.threshold is not None
-            target = scores_cosine if policy.method == "gallery-cosine" else scores_softmax
-            assert target is not None
-            return int(np.sum(target >= policy.threshold))
-        assert scores_softmax is not None and scores_cosine is not None
-        return int(
-            np.sum((scores_softmax >= policy.pair[0]) & (scores_cosine >= policy.pair[1]))
-        )
-
-    known_accepted = accepted(known_softmax, known_cosine)
-    known_rejected = len(known) - known_accepted
-    unknown_accepted = 0
-    if unknown is not None:
-        unknown_accepted = accepted(unknown_softmax, unknown_cosine)
-    return known_rejected, unknown_accepted
-
-
 def _observed(*arrays: np.ndarray | None) -> np.ndarray:
     """Sorted distinct observed scores across every supplied population."""
     present = [np.asarray(array, dtype=np.float64) for array in arrays if array is not None]
     present = [array for array in present if array.size]
     return np.unique(np.concatenate(present)) if present else np.asarray([], float)
-
-
-def _candidates(
-    *,
-    method: str,
-    known_softmax: np.ndarray | None,
-    known_cosine: np.ndarray | None,
-    unknown_softmax: np.ndarray | None = None,
-    unknown_cosine: np.ndarray | None = None,
-    counts: tuple[int, int],
-) -> list[ThresholdPolicy]:
-    """Every observed boundary in ascending order, then the global reject_all.
-
-    With an unknown population the observed boundaries are the union of known
-    and unknown scores (design §5.3), not the known scores alone.
-    """
-    policies: list[ThresholdPolicy] = []
-    if method == "both":
-        softmax_values = _observed(known_softmax, unknown_softmax)
-        cosine_values = _observed(known_cosine, unknown_cosine)
-        pairs = sorted(
-            ((float(a), float(b)) for a in softmax_values for b in cosine_values)
-        )
-        for rank, pair in enumerate(pairs):
-            policies.append(
-                ThresholdPolicy(method="both", pair=pair, rank=rank)
-            )
-    else:
-        values = _observed(
-            known_cosine if method == "gallery-cosine" else known_softmax,
-            unknown_cosine if method == "gallery-cosine" else unknown_softmax,
-        )
-        for rank, value in enumerate(sorted(float(v) for v in values)):
-            policies.append(
-                ThresholdPolicy(method=method, threshold=value, rank=rank)
-            )
-    policies.append(
-        ThresholdPolicy(method=method, reject_all=True, rank=len(policies))
-    )
-    return policies
 
 
 @dataclass(frozen=True)
@@ -410,93 +340,92 @@ def calibrate_threshold(
             unknown if (unknown is not None and method == "gallery-cosine") else None
         )
 
+    for values, size, bounds in ((known_sm, len(known), SOFTMAX_RANGE), (known_cs, len(known), COSINE_RANGE),
+                                 (unknown_sm, len(unknown) if unknown is not None else 0, SOFTMAX_RANGE),
+                                 (unknown_cs, len(unknown) if unknown is not None else 0, COSINE_RANGE)):
+        if values is not None and (values.shape != (size,) or not np.isfinite(values).all()
+                                   or ((values < bounds[0]) | (values > bounds[1])).any()):
+            raise CalibrationError("calibration scores must match their population and be finite within the score range")
+    if method == "both" and unknown is not None and (unknown_sm is None or unknown_cs is None):
+        raise CalibrationError("joint unknown calibration needs both score coordinates")
     count_known = len(known)
     count_unknown = len(unknown) if unknown is not None else 0
-    policies = _candidates(
-        method=method,
-        known_softmax=known_sm,
-        known_cosine=known_cs,
-        unknown_softmax=unknown_sm,
-        unknown_cosine=unknown_cs,
-        counts=(count_known, count_unknown),
+    selected, feasible_count, candidate_count = _select_boundary(
+        method, target_rate, known_sm, known_cs, unknown_sm, unknown_cs, count_known, count_unknown,
+        unknown is not None,
     )
-    outcomes: list[CandidateOutcome] = []
-    for policy in policies:
-        known_rejected, unknown_accepted = _acceptance_counts(
-            policy,
-            known,
-            unknown,
-            known_sm,
-            unknown_sm,
-            known_cs,
-            unknown_cs,
-        )
-        if unknown is None:
-            feasible = (known_rejected / count_known) <= target_rate
-        else:
-            feasible = (unknown_accepted / count_unknown) <= target_rate
-        outcomes.append(
-            CandidateOutcome(
-                policy=policy,
-                known_rejected=known_rejected,
-                unknown_accepted=unknown_accepted,
-                known_total=count_known,
-                unknown_total=count_unknown,
-                feasible=feasible,
-            )
-        )
-    feasible = [outcome for outcome in outcomes if outcome.feasible]
-    if not feasible:
-        raise CalibrationError(
-            "no candidate satisfies the requested cap; the cap is not attainable "
-            f"for this population with method {method!r}"
-        )
-
-    if unknown is None:
-        protocol = "known_only"
-        # Highest boundary rank; ties cannot occur because rejection counts are
-        # monotone along the rank, and reject_all is ranked above every number.
-        selected = max(feasible, key=lambda outcome: outcome.policy.rank)
-    else:
-        protocol = "known_plus_unknown"
-        # Lowest known FRR, then lowest unknown FAR, then the higher boundary.
-        selected = min(
-            feasible,
-            key=lambda outcome: (
-                outcome.known_rejected,
-                outcome.unknown_accepted,
-                -outcome.policy.rank,
-            ),
-        )
+    protocol = "known_plus_unknown" if unknown is not None else "known_only"
 
     resolution = (
         1.0 / count_unknown if unknown is not None else 1.0 / count_known
     )
-    constrained_population = count_unknown if unknown is not None else count_known
     diagnostics = {
         "distinct_known_scores": int(np.unique(known).size),
         "boundary_policy": selected.policy.as_record(),
-        "feasible_candidates": len(feasible),
+        "feasible_candidates": feasible_count,
         "known_only_frr": selected.known_frr,
         "unknown_far": selected.unknown_far if unknown is not None else None,
     }
     return Calibration(
-        policy=selected.policy,
-        protocol=protocol,
-        method=method,
-        requested_cap=float(target_rate),
-        known_rejected=selected.known_rejected,
-        known_total=count_known,
-        unknown_accepted=selected.unknown_accepted,
-        unknown_total=count_unknown,
-        resolution=resolution,
-        insufficient_resolution=bool(
-            target_rate > 0 and target_rate < resolution / 2
-        )
-        or bool(target_rate < resolution),
-        candidates_evaluated=len(outcomes),
-        diagnostics=diagnostics,
+        policy=selected.policy, protocol=protocol, method=method, requested_cap=float(target_rate),
+        known_rejected=selected.known_rejected, known_total=count_known,
+        unknown_accepted=selected.unknown_accepted, unknown_total=count_unknown,
+        resolution=resolution, insufficient_resolution=bool(target_rate < resolution),
+        candidates_evaluated=candidate_count, diagnostics=diagnostics,
     )
+
+
+def _select_boundary(method, cap, known_sm, known_cs, unknown_sm, unknown_cs, nk, nu, has_unknown):
+    """Scan exact boundary rows with O(samples + coordinate values) live memory."""
+    selected = None
+    feasible_count = 0
+    candidate_count = 0
+
+    def consider(policy, kr, ua):
+        nonlocal selected, feasible_count, candidate_count
+        candidate_count += 1
+        if (ua / nu if has_unknown else kr / nk) > cap:
+            return
+        feasible_count += 1
+        outcome = CandidateOutcome(policy, int(kr), int(ua), nk, nu, True)
+        key = lambda item: (item.known_rejected, item.unknown_accepted, -item.policy.rank) if has_unknown else (-item.policy.rank,)
+        if selected is None or key(outcome) < key(selected):
+            selected = outcome
+
+    if method == "both":
+        sm = _observed(known_sm, unknown_sm)
+        cs = _observed(known_cs, unknown_cs)
+        for i, a in enumerate(sm):
+            known_sorted = np.sort(known_cs[known_sm >= a])
+            unknown_sorted = np.sort(unknown_cs[unknown_sm >= a]) if has_unknown else np.array([])
+            kr = nk - (len(known_sorted) - np.searchsorted(known_sorted, cs, side="left"))
+            ua = len(unknown_sorted) - np.searchsorted(unknown_sorted, cs, side="left")
+            feasible = (ua / nu if has_unknown else kr / nk) <= cap
+            indices = np.flatnonzero(feasible)
+            candidate_count += len(cs)
+            feasible_count += len(indices)
+            if len(indices):
+                if has_unknown:
+                    best = min(indices, key=lambda j: (kr[j], ua[j], -int(j)))
+                else:
+                    best = indices[-1]
+                # Only the best candidate of each row can win globally.
+                candidate_count -= 1
+                feasible_count -= 1
+                consider(ThresholdPolicy(method="both", pair=(float(a), float(cs[best])), rank=i*len(cs)+int(best)),
+                         kr[best], ua[best])
+    else:
+        known = known_cs if method == "gallery-cosine" else known_sm
+        unknown = unknown_cs if method == "gallery-cosine" else unknown_sm
+        values = _observed(known, unknown)
+        kr = np.searchsorted(np.sort(known), values, side="left")
+        ua = nu - np.searchsorted(np.sort(unknown), values, side="left") if has_unknown else np.zeros(len(values), dtype=int)
+        for rank, value in enumerate(values):
+            consider(ThresholdPolicy(method=method, threshold=float(value), rank=rank), kr[rank], ua[rank])
+    consider(ThresholdPolicy(method=method, reject_all=True, rank=candidate_count), nk, 0)
+    if selected is None:
+        raise CalibrationError("no candidate satisfies the requested cap")
+    return selected, feasible_count, candidate_count
 
 
 # --------------------------------------------------------------- application
@@ -573,6 +502,35 @@ def manual_policy(
     return ThresholdPolicy(method="gallery-cosine", threshold=float(gallery_cosine))
 
 
+def policy_from_record(record: Mapping[str, Any], method: str) -> ThresholdPolicy:
+    """Parse the same strict policy contract at prediction and evaluation boundaries."""
+    if not isinstance(record, Mapping) or method not in SCORE_METHODS or record.get("method") != method:
+        raise CalibrationError("policy method must match the declared score method")
+    kind = record.get("policy")
+    fields = {"numeric": {"threshold"}, "numeric_pair": {"max_softmax", "gallery_cosine"}, "reject_all": set()}
+    if kind not in fields:
+        raise CalibrationError(f"unknown threshold policy {kind!r}")
+    required = fields[kind]
+    if not required <= record.keys() or set(record) - {"method", "policy", "rank"} != required:
+        raise CalibrationError("invalid threshold policy field combination")
+    rank = record.get("rank", 0)
+    if type(rank) is not int or rank < 0:
+        raise CalibrationError("threshold boundary rank must be a nonnegative integer")
+    if any(type(record[key]) not in (int, float) for key in required):
+        raise CalibrationError("threshold values must be numbers, not booleans or strings")
+    if kind == "reject_all":
+        return ThresholdPolicy(method=method, reject_all=True, rank=rank)
+    if kind == "numeric_pair":
+        if method != "both":
+            raise CalibrationError("a threshold pair needs method 'both'")
+        policy = manual_policy(max_softmax=record["max_softmax"], gallery_cosine=record["gallery_cosine"])
+    else:
+        if method == "both":
+            raise CalibrationError("method 'both' needs a threshold pair")
+        policy = manual_policy(**{"max_softmax" if method == "max-softmax" else "gallery_cosine": record["threshold"]})
+    return ThresholdPolicy(method=policy.method, threshold=policy.threshold, pair=policy.pair, rank=rank)
+
+
 def apply_threshold(
     sample_ids: Sequence[str],
     candidates: Sequence[str],
@@ -597,6 +555,12 @@ def apply_threshold(
     if cosine_scores is not None and len(cosine_scores) != len(sample_ids):
         raise CalibrationError("cosine scores must match the sample count")
 
+    if softmax_scores is not None:
+        values = np.asarray(softmax_scores, dtype=float)
+        if not np.isfinite(values).all() or ((values < 0) | (values > 1)).any():
+            raise CalibrationError("max-softmax scores must be finite and in [0, 1]")
+    if cosine_scores is not None:
+        gallery_score(cosine_scores)
     decisions: list[RejectionDecision] = []
     record = policy.as_record()
     for index, (sample_id, candidate) in enumerate(zip(sample_ids, candidates)):
@@ -686,11 +650,24 @@ def _require_same(
 ) -> None:
     if not recorded or not requested:
         raise CalibrationError(f"the calibration artifact is missing required {name} identity")
+    if name == "feature":
+        from .data import merge_feature_sources
+
+        try:
+            merge_feature_sources([recorded, requested])
+        except ValueError as exc:
+            raise CalibrationError(str(exc)) from exc
     mismatch = {
         key: (recorded.get(key), requested.get(key))
         for key in requested
-        if key != "sha256" and (key not in recorded or recorded[key] != requested[key])
+        if key not in ("sha256", "source", "source_verification", "legacy_branch_aliases")
+        and (key not in recorded or recorded[key] != requested[key])
     }
+    if name == "feature" and "branch" in mismatch:
+        from .head import compatible_legacy_branch
+
+        if compatible_legacy_branch(recorded, requested):
+            mismatch.pop("branch")
     if mismatch:
         kinds = ", ".join(sorted(mismatch))
         hint = (

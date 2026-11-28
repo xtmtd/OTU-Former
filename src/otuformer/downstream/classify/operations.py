@@ -23,7 +23,7 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
 
     from .commands import _calibration_artifact, _head_identity, _role_reuse_checks
     from .context import gallery_identity, prepare_features, selection
-    from .data import check_role_pair
+    from .data import check_role_pair, merge_feature_sources
     from .head import _validate_support, load_head
     from .neighbors import normalized_rows
 
@@ -86,6 +86,11 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
     if operation in ("predict", "calibrate"):
         head_path = Path(values["head"])
         head = load_head(head_path, feature_identity=identity)
+        sources = [identity, head.feature_identity]
+        if artifact is not None:
+            sources.append(artifact.feature_identity)
+        identity = {**identity, **merge_feature_sources(sources)}
+        prepared["_feature_identity"] = identity
         prepared["_head"] = head
         if operation == "calibrate":
             from .commands import _check_calibration_classes
@@ -99,7 +104,7 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
                 else {"gallery_selection_sha256": gallery.source_sha256}
             )
             artifact.check_compatible(
-                head_identity=_head_identity(head_path),
+                head_identity=_head_identity(head_path, head),
                 feature_identity={name: value for name, value in identity.items() if name != "sha256"},
                 gallery_identity=gallery_record,
                 scoring_algorithm="exact-cosine",
@@ -113,8 +118,13 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
         prepared["_training_binding"] = binding
         if values.get("resume"):
             prepared["_resume"] = prepare_resume(values["resume"], values["out_dir"], values, explicit, binding)
+            binding = prepared["_resume"]["binding"]
+            prepared["_training_binding"] = binding
+            prepared["_feature_identity"] = binding["feature_identity"]
     prepared["_prepared_roles"] = roles
     prepared["_protected_paths"] = [record.access_path for role in roles.values() for record in role.records]
+    if table is not None:
+        prepared["_protected_paths"].extend(table.source_paths)
     return prepared
 
 

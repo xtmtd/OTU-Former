@@ -123,7 +123,7 @@ def normalized_rows(table: FeatureTable) -> np.ndarray:
             "ranking over them is undefined"
         )
     norms = np.linalg.norm(matrix, axis=1)
-    zero = np.flatnonzero(norms <= 1e-12)
+    zero = np.flatnonzero((norms <= 1e-12) | ~np.isfinite(norms))
     if zero.size:
         raise RankingError(
             f"feature table {table.path} has {zero.size} zero-norm row(s) "
@@ -191,7 +191,7 @@ def rank_gallery(
     effective_k = gallery_size if full else min(requested_k, gallery_size)
     if full:
         effective_k = gallery_size
-    similarities = query_matrix @ gallery_matrix.T
+    similarities = np.clip(query_matrix @ gallery_matrix.T, -1.0, 1.0)
     gallery_ids = list(gallery.ids)
     labels = gallery_labels if gallery_labels is not None else gallery.labels
 

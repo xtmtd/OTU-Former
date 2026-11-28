@@ -210,6 +210,12 @@ def test_train_resumes_latest_and_branches_from_earlier_snapshot(trained, tmp_pa
     bad = run(source, "--resume", str(earlier))
     assert bad.exit_code == 2 and "new output directory" in bad.output
     assert latest.read_bytes() == before
+    latest.write_bytes(earlier.read_bytes())
+    replaced_files = {path.relative_to(source): path.read_bytes() for path in source.rglob("*") if path.is_file()}
+    bad = run(source, "--resume", str(latest), "--max-epochs", "4")
+    assert bad.exit_code == 2 and "latest" in bad.output
+    assert {path.relative_to(source): path.read_bytes() for path in source.rglob("*") if path.is_file()} == replaced_files
+    latest.write_bytes(before)
     for field in ("best_score", "best_weight", "optimizer", "optimizer_betas"):
         payload = torch.load(latest, weights_only=True)
         if field == "optimizer":
@@ -800,6 +806,9 @@ def test_evaluate_does_not_verify_replaced_prediction_csv_from_old_provenance(tr
     predictions = output / "predictions.csv"
     rows = list(csv.DictReader(predictions.open(newline="")))
     rows[0]["candidate"] = rows[1]["candidate"]
+    labels = json.loads(rows[0]["top5"])
+    rows[0]["top5"] = json.dumps([rows[0]["candidate"], *[label for label in labels if label != rows[0]["candidate"]]])
+    rows[0]["final_label"] = rows[0]["candidate"]
     _write_csv(predictions, list(rows[0]), [list(row.values()) for row in rows])
     evaluated = tmp_path / "evaluation"
     result = RUNNER.invoke(app, [
@@ -1485,8 +1494,11 @@ def test_evaluate_exports_both_confusion_layouts(tmp_path):
     inputs = tmp_path / "inputs"
     inputs.mkdir()
     (inputs / "summary.json").write_text(json.dumps({"classes": ["beta", "alpha", "label"]}))
-    predictions = _write_csv(inputs / "predictions.csv", ["sample_id", "candidate", "accepted"], [
-        ["a1", "alpha", False], ["a2", "beta", True], ["u1", "alpha", False],
+    policy = json.dumps({"method": "max-softmax", "policy": "numeric", "threshold": 0.5})
+    predictions = _write_csv(inputs / "predictions.csv", ["sample_id", "candidate", "accepted", "method", "policy", "threshold_policy", "max_softmax"], [
+        ["a1", "alpha", False, "max-softmax", "numeric", policy, 0.1],
+        ["a2", "beta", True, "max-softmax", "numeric", policy, 0.9],
+        ["u1", "alpha", False, "max-softmax", "numeric", policy, 0.1],
     ])
     truth = _write_csv(inputs / "truth.csv", ["id", "label"], [
         ["a1", "alpha"], ["a2", "alpha"], ["u1", "unknown"],
@@ -1703,7 +1715,8 @@ def test_predict_saves_top5_and_evaluate_scores_it(trained, tmp_path: Path) -> N
     rows = list(csv.DictReader((predict_dir / "predictions.csv").open()))
     assert rows
     for row in rows:
-        labels = row["top5"].split("|")
+        labels = json.loads(row["top5"])
+        assert row["candidate_encoding"] == "json"
         assert 1 <= len(labels) <= 5
         assert labels[0] == row["candidate"]
 
@@ -1896,3 +1909,60 @@ def test_calibration_artifact_reports_distinct_and_saturated_scores(
     assert summary["distinct"] > 0
     assert summary["at_top_of_range"] >= 0
     assert summary["samples"] == 3
+
+
+def test_partial_prior_evidence_cannot_verify_head_fit_roles(tmp_path):
+    from otuformer.downstream.classify.commands import _held_out_check
+    from otuformer.downstream.classify.data import Selection
+    sel = Selection(tmp_path / "test.csv", "truth", ("test",), {}, "id", "", 1)
+    report = _held_out_check([("truth", sel)], {"predict:gallery": {"ids": ["g"]}}, [])
+    assert report["independence"] == "unverified"
+    assert any("head:train" in reason for reason in report["unverified"])
+
+
+def test_cross_run_group_namespaces_must_match():
+    from otuformer.downstream.classify.context import overlap_report
+    report = overlap_report(["test"], ["same"], {"ids": ["train"], "groups": ["same"], "group_column": "specimen"}, group_column="batch")
+    assert not report["verified_by_group"]
+    assert not report.get("overlap_groups")
+
+
+def test_softmax_calibration_reports_species_and_resolution_warning(trained, tmp_path):
+    fx = trained["fx"]
+    with fx["test"].open() as handle:
+        rows = list(csv.DictReader(handle))
+    for index, row in enumerate(rows):
+        row["label"] = "unknown_a" if index % 2 else "unknown_b"
+    unknown = _write_csv(tmp_path / "unknown.csv", list(rows[0]), [list(row.values()) for row in rows])
+    out = tmp_path / "calibration"
+    result = RUNNER.invoke(app, ["downstream", "classify", "calibrate", "--head", str(trained["head"]),
+        "--embeddings", str(fx["val_features"]), "--embeddings", str(fx["train_features"]),
+        "--embeddings", str(fx["test_features"]), "--feature-id", "fx",
+        "--known-data", str(fx["val"]), "--unknown-data", str(unknown),
+        "--score-method", "max-softmax", "--max-unknown-far", "0.001", "--out-dir", str(out)])
+    assert result.exit_code == 0, result.output
+    report = json.loads((out / "calibration.json").read_text())["calibration"]
+    species = report["unknown_species"]
+    assert sum(row["total"] for row in species) == len(rows)
+    assert sum(row["accepted"] for row in species) == report["counts"]["unknown_accepted"]
+    assert report["species_equal_unknown_false_acceptance"] == pytest.approx(sum(row["accepted"]/row["total"] for row in species)/len(species))
+    assert "empirical resolution" in result.output
+
+
+def test_evaluate_rejects_invalid_operating_point_before_overwrite(trained, tmp_path):
+    predicted = tmp_path / "predicted"
+    result = RUNNER.invoke(app, predict_args(trained, predicted, "--reject-max-softmax-threshold", "0.5"))
+    assert result.exit_code == 0, result.output
+    path = predicted / "predictions.csv"
+    with path.open() as handle:
+        rows = list(csv.DictReader(handle))
+    rows[0]["accepted"] = "nonsense"
+    _write_csv(path, list(rows[0]), [list(row.values()) for row in rows])
+    out = tmp_path / "evaluation"
+    out.mkdir()
+    (out / "keep.txt").write_bytes(b"unchanged")
+    result = RUNNER.invoke(app, ["downstream", "classify", "evaluate", "--predictions", str(path),
+        "--truth-data", str(trained["fx"]["test"]), "--out-dir", str(out), "--overwrite"])
+    assert result.exit_code == 2
+    assert (out / "keep.txt").read_bytes() == b"unchanged"
+    assert not (out / "metrics.json").exists()

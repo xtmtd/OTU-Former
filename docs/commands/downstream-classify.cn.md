@@ -439,6 +439,8 @@ otuformer downstream classify predict \
     --gallery-data gallery.csv --out-dir runs/downstream/predict-calibrated
 ```
 
+`calibration.unknown_species` 记录已选操作点下每个未知物种的接受数与总数；`calibration.species_equal_unknown_false_acceptance` 对这些物种的 FAR 等权平均，不重新选阈值。所有分数方法都会在目标上限细于经验分辨率时发出警告。
+
 复用前先读 `calibration.json`：`protocol` 指明校准使用哪些样本，`policy` 记录阈值或全部拒判规则，`calibration.counts` 给出分子和分母，`calibration.achieved` 给出已知误拒率（被拒的已知样本 / 已知样本）和未知误接受率（被接受的未知样本 / 未知样本）。联合 AND 要求两项都通过。仅用已知样本校准不能测量未知 FAR。
 
 ## 说明
@@ -484,6 +486,14 @@ Top-1、Top-5（前五个实际候选中是否命中；`predict` 会保存线性
 
 
 
+- 新预测的 `top5`／`candidate_labels` 使用 JSON 字符串列表，并写入 `candidate_encoding=json`，可保留含 `|` 的类别名。候选和 Top-5 都按同一份 logits 排序，先于 softmax 舍入。评估要求第一候选与 `candidate`／`predicted` 一致，并拒绝重复或词表外候选；读取旧 kNN 邻居证据时先还原唯一候选排名。缺少编码字段时明确按旧的竖线分隔格式读取；旧格式无法恢复类别名内部的分隔符，这类预测应重新生成。
+- 拒判产物逐行记录完整 JSON `threshold_policy`。离线评估要求方法和操作点一致、布尔值合法、启用分数有限且在范围内，并核对接受决定和提供的 `final_label` 与策略是否一致。预测 preflight 使用同一个严格策略解析入口。评估先严格解析每种不同的原始策略文本，再比较规范化结果；布尔阈值非法。缺少阈值身份的旧拒判 CSV 须重新生成，才能计算拒判率。仅为实际启用的分数报告 AUROC；cosine-only 中的辅助 softmax 列不算启用。
+- 检索和 kNN 评估要求全部参与的 query 和 gallery 行都有非空标签；普通无标签检索仍可用。逐物种表保留 query 总数，并按每个深度报告 `mean_AP@k`、`recall@k` 和有效 query 数；汇总增加物种等权 Recall@k。kNN 报告类别数、五候选 query 数、query 总数及 `fraction_queries_with_five_candidates`。
+- 原地恢复会核对 `training_run.json` 中最新已发布快照的 epoch 和 SHA-256。早期快照改名、身份不符或旧标记缺少这些证据时，须恢复到新目录。快照发布后、标记更新前发生中断时，也须分支到新目录。旧 CSV 快照分支时可增加来源证据，但仍核对原始特征哈希、角色、类别和已知来源冲突。
+- CSV 特征只在相邻 extract 记录的产物哈希匹配实际消费 CSV 时信任其来源。已知 checkpoint、实际分支、预处理或特征操作冲突时拒绝混用，也检查 head／校准复用；不同选择的 CSV 字节不同本身不是冲突。来源缺失、不完整或无法绑定时记录 `source_verification=user_declared_unverified`，此时 `--feature-id` 仅为用户声明。实际选择层也参与来源比较；拟合 PCA 和 attention pooling 在缺少拟合参数身份绑定时保持未验证，算子名本身不能证明等价。所有 CSV 叶子都报告此状态，实际消费的来源文件也受输出清理保护。已验证要求元数据具有有效的类型和值，缺失或 null 证据均为未验证。head、校准与当前输入的已知来源事实统一检查，续训会保留旧事实；当前来源未知不能掩盖已有冲突。
+- checkpoint 特征身份记录实际消费的权重来源，请求分支保留在 requested 设置中。本工作流显式请求不存在的 SSL teacher／student 分支时会失败，不改变旧命令的回退语义。旧 head 若记录请求值 `teacher`／`student`，仅在 checkpoint 摘要相同、实际非 SSL 权重布局能证明该别名时兼容；不能证明时须使用原 checkpoint 或重训 head，不跳过分支检查。
+- `summary.json` 与已完成 provenance 的类别清单或 head 身份冲突时会报错，不静默选择其中一份决定已知／未知分母。
+- 两个角色都有图像记录时额外检查物理文件身份，防止不同显式 ID 指向同图。跨运行 group 只在 `group_column` 命名空间一致时比较；缺少训练、选模验证或已用校准角色的证据时，整体测试独立性标为未验证。ID 和 group 独立判定：缺 ID 不抑制已知 group 重叠，空 group 清单不能验证非空角色。
 - 被拒判的行保留候选类别，但没有最终已知标签；它不声称图像属于新物种。
 - 余弦阈值可以在兼容的不同候选头下复用，但仍绑定同一个参考库选择与特征表、特征身份及打分算法；把 `--gallery-data` 指向同一张表的另一个子集会使其失效。softmax 阈值要求同一个线性头。两种情况都会重新报告实际部署头的闭集指标，而不是沿用校准运行的结果。
 - 只要用到余弦打分（校准产物或手动阈值），`predict` 都会记录它所依据的参考库角色，使 `evaluate` 能报告测试行与该参考库的重叠。

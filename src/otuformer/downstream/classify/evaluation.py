@@ -227,6 +227,8 @@ def _classification_result(task, rows, truth, guessed, modeled, predictions) -> 
         unavailable_metrics["mcc"] = "MCC needs variation in known truth and predictions"
 
     candidates = _candidate_lists(predictions, rows)
+    if candidates is not None and any(set(ranked) - universe for ranked in candidates):
+        raise EvaluationError("ranked candidates use classes outside the modeled vocabulary")
     top5, reason = _top5(rows, truth, candidates)
     if top5 is None:
         unavailable["top5"] = reason or "unavailable"
@@ -253,24 +255,28 @@ def _recorded_classes(prediction_path: Path) -> list[str] | None:
         payload = json.loads(summary.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         payload = {}
-    classes = payload.get("classes")
-    if isinstance(classes, list) and classes and all(isinstance(item, str) and item for item in classes):
-        return classes
+    def valid(value):
+        return (isinstance(value, list) and bool(value)
+                and all(isinstance(item, str) and item for item in value) and len(set(value)) == len(value))
+
+    classes = payload.get("classes") if isinstance(payload, dict) else None
+    if not valid(classes):
+        classes = None
     record_path = prediction_path.parent / "run_provenance.json"
     try:
         record = json.loads(record_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
-    if record.get("status") != "completed":
-        return None
+        return classes
+    if not isinstance(record, dict) or record.get("status") != "completed":
+        return classes
     task_head = record.get("task_head") or {}
     inventory = task_head.get("class_order")
-    if not isinstance(inventory, list) or not inventory or not all(isinstance(item, str) and item for item in inventory):
-        return None
+    if not valid(inventory):
+        return classes
     recorded_identity = task_head.get("identity")
-    summary_identity = payload.get("head_identity")
-    if summary_identity is not None and recorded_identity != summary_identity:
-        return None
+    summary_identity = payload.get("head_identity") if isinstance(payload, dict) else None
+    if (classes is not None and classes != inventory) or (summary_identity is not None and recorded_identity != summary_identity):
+        raise EvaluationError("conflicting modeled class inventories or head identities in summary and provenance")
     return inventory
 
 
@@ -279,12 +285,37 @@ def _candidate_lists(
 ) -> list[list[str]] | None:
     """Ranked candidate labels per prediction row, when the artifact saved them."""
     columns = set(rows[0].keys()) if rows else set()
+    vocabulary = _recorded_classes(prediction_path)
+
+    def validate(labels, row):
+        candidate = row.get("candidate") or row.get("predicted")
+        if labels and candidate is not None and labels[0] != candidate:
+            raise EvaluationError("first candidate must match candidate/predicted")
+        if len(labels) != len(set(labels)):
+            raise EvaluationError("candidate list contains duplicate labels")
+        if vocabulary is not None and set(labels) - set(vocabulary):
+            raise EvaluationError("ranked candidates use classes outside the modeled vocabulary")
+        return labels[:5]
+
     for column in ("top5", "candidate_labels"):
         if column in columns:
-            lists = [
-                [part for part in str(row.get(column) or "").split("|") if part][:5]
-                for row in rows
-            ]
+            lists = []
+            for row in rows:
+                encoding = row.get("candidate_encoding") or "legacy_pipe"
+                if encoding == "json":
+                    try:
+                        labels = json.loads(str(row.get(column) or ""))
+                    except (ValueError, TypeError) as exc:
+                        raise EvaluationError("invalid JSON candidate list") from exc
+                    if not isinstance(labels, list) or not labels or not all(isinstance(label, str) and label for label in labels):
+                        raise EvaluationError("candidate list must contain nonempty labels")
+                elif encoding == "legacy_pipe":
+                    if any("|" in label for label in (vocabulary or [])) or "|" in str(row.get("candidate") or row.get("predicted") or ""):
+                        return None
+                    labels = [part for part in str(row.get(column) or "").split("|") if part]
+                else:
+                    raise EvaluationError(f"unsupported candidate encoding {encoding!r}")
+                lists.append(validate(labels, row))
             return lists if all(lists) else None
     # kNN also keeps its neighbour evidence in a sibling ``evidence.csv``.
     evidence = prediction_path.parent / "evidence.csv"
@@ -293,16 +324,26 @@ def _candidate_lists(
     header, evidence_rows = _read_csv(evidence)
     if "candidate_rank" not in header:
         return None
-    ordered: dict[str, list[tuple[int, str]]] = {}
+    ordered: dict[str, dict[int, str]] = {}
     for row in evidence_rows:
         rank = row.get("candidate_rank") or ""
         if rank == "":
             continue
-        ordered.setdefault(str(row["query_id"]), []).append((int(rank), str(row["label"])))
-    lists = [
-        [label for _, label in sorted(ordered.get(str(row["sample_id"]), []))][:5]
-        for row in rows
-    ]
+        try:
+            rank = int(rank)
+        except (ValueError, TypeError) as exc:
+            raise EvaluationError("invalid candidate rank in kNN evidence") from exc
+        label = str(row["label"])
+        candidates = ordered.setdefault(str(row["query_id"]), {})
+        if rank < 1 or not label or (rank in candidates and candidates[rank] != label):
+            raise EvaluationError("conflicting labels for one candidate rank in kNN evidence")
+        candidates[rank] = label
+    lists = []
+    for row in rows:
+        ranked = ordered.get(str(row["sample_id"]), {})
+        if sorted(ranked) != list(range(1, len(ranked) + 1)):
+            raise EvaluationError("candidate rank gap in kNN evidence")
+        lists.append(validate([ranked[rank] for rank in sorted(ranked)], row))
     return lists if all(lists) else None
 
 
@@ -367,7 +408,20 @@ def _retrieval_metrics(
     unavailable: dict[str, str] = {}
     unavailable_metrics: dict[str, str] = {}
     per_species: dict[str, list[dict[str, Any]]] = {}
-    no_relevant = [query for query in per_query if not _eligible_relevant(query, truth, gallery_labels, gallery_ids)]
+    references: dict[str, set[str]] = {}
+    for gid in gallery_ids:
+        references.setdefault(gallery_labels[gid], set()).add(gid)
+    # Callers require disjoint query/gallery IDs, so all same-species queries share one set.
+    relevant_by_query = {query: references.get(truth[query], set()) for query in per_query}
+    prefixes = {}
+    for query, ranked in per_query.items():
+        hits = np.asarray([gid in relevant_by_query[query] for _, gid, _ in sorted(ranked)], dtype=int)
+        counts = np.cumsum(hits)
+        precision_sum = np.cumsum(hits * counts / np.arange(1, len(hits) + 1))
+        prefixes[query] = (counts, precision_sum)
+        per_species.setdefault(truth[query], []).append({"query": query, "eligible": bool(relevant_by_query[query]), "depths": {}})
+    entries_by_query = {entry["query"]: entry for entries in per_species.values() for entry in entries}
+    no_relevant = [query for query in per_query if not relevant_by_query[query]]
     if no_relevant:
         metrics["queries_without_relevant_reference"] = len(no_relevant)
         unavailable["ranking"] = (
@@ -398,27 +452,16 @@ def _retrieval_metrics(
         average_precisions: list[float] = []
         depth_species: dict[str, list[dict[str, Any]]] = {}
         for query in scored:
-            relevant = set(_eligible_relevant(query, truth, gallery_labels, gallery_ids))
-            top = [gid for _, gid, _ in sorted(per_query[query])][:depth]
-            found = [1 if gid in relevant else 0 for gid in top]
-            hits.append(1.0 if any(found) else 0.0)
-            recalls.append(sum(found) / len(relevant))
-            running = 0
-            precisions = []
-            for position, hit in enumerate(found, start=1):
-                running += hit
-                if hit:
-                    precisions.append(running / position)
-            denominator = min(depth, len(relevant))
-            average_precisions.append(sum(precisions) / denominator if denominator else 0.0)
-            depth_species.setdefault(truth[query], []).append(
-                {
-                    "query": query,
-                    "hit": bool(any(found)),
-                    "recall": sum(found) / len(relevant),
-                    "ap": average_precisions[-1],
-                }
-            )
+            relevant = relevant_by_query[query]
+            counts, precision_sum = prefixes[query]
+            found = int(counts[depth - 1])
+            hits.append(float(found > 0))
+            recalls.append(found / len(relevant))
+            average_precisions.append(float(precision_sum[depth - 1]) / min(depth, len(relevant)))
+            entry = {"query": query, "hit": bool(found), "recall": recalls[-1], "ap": average_precisions[-1]}
+            depth_species.setdefault(truth[query], []).append(entry)
+            entries_by_query[query]["depths"][depth] = entry
+            entries_by_query[query].update(entry)
         metrics[f"hit@{depth}"] = float(np.mean(hits))
         metrics[f"recall@{depth}"] = float(np.mean(recalls))
         metrics[f"mAP@{depth}"] = float(np.mean(average_precisions))
@@ -429,8 +472,9 @@ def _retrieval_metrics(
         metrics[f"species_equal_mAP@{depth}"] = float(
             np.mean([np.mean([entry["ap"] for entry in entries]) for entries in depth_species.values()])
         )
-        # ``per_species`` keeps the deepest scored depth only: one row per species.
-        per_species = depth_species
+        metrics[f"species_equal_recall@{depth}"] = float(
+            np.mean([np.mean([entry["recall"] for entry in entries]) for entries in depth_species.values()])
+        )
     if complete:
         metrics["mAP"] = metrics.get(f"mAP@{known_depth}")
     else:
@@ -475,7 +519,41 @@ def _rejection_metrics(
     per_species: dict[str, list[dict[str, Any]]] = {}
 
     def accepted(row) -> bool:
-        return str(row.get("accepted", "")).lower() in ("true", "1", "yes")
+        value = str(row.get("accepted", "")).strip().lower()
+        if value not in ("true", "1", "yes", "false", "0", "no"):
+            raise EvaluationError(f"invalid accepted boolean {row.get('accepted')!r}")
+        return value in ("true", "1", "yes")
+
+    methods = {str(row.get("method", "")) for row in rows}
+    policies = {str(row.get("policy", "")) for row in rows}
+    if len(methods) != 1 or not methods <= {"max-softmax", "gallery-cosine", "both"} or len(policies) != 1:
+        raise EvaluationError("rejection rows must record one method and one operating-point policy")
+    method = next(iter(methods))
+    enabled_scores = {"max-softmax": ("max_softmax",), "gallery-cosine": ("gallery_cosine",),
+                      "both": ("max_softmax", "gallery_cosine")}[method]
+    try:
+        from .rejection import apply_threshold, policy_from_record
+
+        parsed = {}
+        for row in rows:
+            raw = str(row.get("threshold_policy", ""))
+            if raw not in parsed:
+                parsed[raw] = policy_from_record(json.loads(raw), method)
+        policy = next(iter(parsed.values()))
+        if any(item.as_record() != policy.as_record() for item in parsed.values()):
+            raise ValueError("mixed threshold identities")
+        if policy.as_record()["policy"] != next(iter(policies)):
+            raise ValueError("policy identity disagrees with policy column")
+        scores = {key: [float(row[key]) for row in rows] for key in enabled_scores}
+        decisions = apply_threshold([str(row["sample_id"]) for row in rows], [str(row["candidate"]) for row in rows],
+                                    policy=policy, softmax_scores=scores.get("max_softmax"), cosine_scores=scores.get("gallery_cosine"))
+        for row, decision in zip(rows, decisions.decisions):
+            if accepted(row) != decision.accepted:
+                raise ValueError("accepted decisions disagree with the recorded operating point")
+            if "final_label" in row and str(row["final_label"] or "") != (decision.final_label or ""):
+                raise ValueError("final_label disagrees with the rejection decision")
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise EvaluationError(f"invalid rejection operating point: {exc}") from exc
 
     known_rows = []
     unknown_rows = []
@@ -499,7 +577,7 @@ def _rejection_metrics(
         unavailable_metrics["unknown_false_acceptance"] = reason
         unavailable_metrics["species_equal_unknown_false_acceptance"] = reason
         for score_name in ("max_softmax", "gallery_cosine"):
-            if any(score_name in row for row in rows):
+            if score_name in enabled_scores and any(score_name in row for row in rows):
                 unavailable_metrics[f"auroc_{score_name}"] = reason
     else:
         accepted_unknown = sum(1 for row, _ in unknown_rows if accepted(row))
@@ -516,7 +594,7 @@ def _rejection_metrics(
         )
         per_species["unknown"] = species_rates
         for score_name in ("max_softmax", "gallery_cosine"):
-            if not any(score_name in row for row in rows):
+            if score_name not in enabled_scores:
                 continue
             scored = [
                 (float(row[score_name]), label)
@@ -620,6 +698,7 @@ def _evaluate_classification(kind, rows, truth, predictions: Path) -> dict[str, 
     # test set happens not to contain is reported unavailable, not as a miss.
     recorded = _recorded_classes(predictions)
     if kind == "with_rejection" and recorded is None:
+        _rejection_metrics(rows, truth_labels, set())
         task = "classification_with_rejection"
         unavailable_metrics = {
             "known_top1_accuracy": "the artifact has no trustworthy modeled class inventory",
@@ -644,7 +723,8 @@ def _evaluate_classification(kind, rows, truth, predictions: Path) -> dict[str, 
         metrics = {"samples": len(ids), "top1_accuracy": sum(a == b for a, b in zip(actual, guessed, strict=True)) / len(ids)}
         unavailable = {"known_class_metrics": "missing modeled class inventory"}
         for score_name in ("max_softmax", "gallery_cosine"):
-            if any(score_name in row for row in rows):
+            method = str(rows[0].get("method", ""))
+            if method == "both" or method.replace("-", "_") == score_name:
                 unavailable_metrics[f"auroc_{score_name}"] = "the artifact has no trustworthy modeled class inventory"
         unavailable["auroc"] = "the artifact has no trustworthy modeled class inventory"
         if top5 is None:
@@ -676,7 +756,15 @@ def _evaluate_classification(kind, rows, truth, predictions: Path) -> dict[str, 
     return evaluation.as_dict()
 
 
+def _require_relevance_labels(query, gallery) -> None:
+    for selection in (query, gallery):
+        missing = [sample_id for sample_id in selection.ids if not selection.labels.get(sample_id)]
+        if missing:
+            raise EvaluationError(f"{selection.role} evaluation needs a nonempty label for every participating row; missing {missing[0]!r}")
+
+
 def _evaluate_ranking(kind, rows, query, gallery, predictions: Path) -> dict[str, Any]:
+    _require_relevance_labels(query, gallery)
     if kind == "knn":
         return _evaluate_knn(rows, query, gallery, predictions)
     per_query = _ranking_rows(rows)
@@ -729,14 +817,17 @@ def _evaluate_ranking(kind, rows, query, gallery, predictions: Path) -> dict[str
         depths=depths,
         complete=complete,
     )
-    species_rows = [
-        {
-            "label": label,
-            "queries": len(entries),
-            "mean_ap": float(np.mean([entry["ap"] for entry in entries])),
-        }
-        for label, entries in sorted(per_species.items())
-    ]
+    species_rows = []
+    for label, entries in sorted(per_species.items()):
+        eligible = [entry for entry in entries if entry["eligible"]]
+        row = {"label": label, "queries": len(entries), "eligible_queries": len(eligible),
+               "mean_ap": float(np.mean([entry["ap"] for entry in eligible])) if eligible and "ap" in eligible[0] else None}
+        for depth in depths:
+            scored = [entry["depths"][depth] for entry in eligible if depth in entry["depths"]]
+            row.update({f"total_queries@{depth}": len(entries), f"eligible_queries@{depth}": len(scored),
+                        f"mean_AP@{depth}": float(np.mean([entry["ap"] for entry in scored])) if scored else None,
+                        f"recall@{depth}": float(np.mean([entry["recall"] for entry in scored])) if scored else None})
+        species_rows.append(row)
     return Evaluation(
         task="retrieval",
         metrics=metrics,
@@ -748,6 +839,7 @@ def _evaluate_ranking(kind, rows, query, gallery, predictions: Path) -> dict[str
 
 def _evaluate_knn(rows, query, gallery, predictions: Path) -> dict[str, Any]:
     """kNN is scored with classification metrics over the gallery class universe."""
+    _require_relevance_labels(query, gallery)
     _unique_ids(rows, "sample_id", str(predictions))
     overlap = sorted(set(query.ids) & set(gallery.ids))
     if overlap:
@@ -781,7 +873,10 @@ def _evaluate_knn(rows, query, gallery, predictions: Path) -> dict[str, Any]:
             + ", ".join(introduced)
         )
     evaluation = _classification_result("knn", rows, truth, guessed, modeled, predictions)
+    evaluation.metrics["classes"] = len(modeled)
     evaluation.metrics["queries_with_five_candidates"] = sum(
         int(row.get("candidates") or 0) >= 5 for row in rows
     )
+    evaluation.metrics["queries"] = len(rows)
+    evaluation.metrics["fraction_queries_with_five_candidates"] = evaluation.metrics["queries_with_five_candidates"] / len(rows) if rows else None
     return evaluation.as_dict()

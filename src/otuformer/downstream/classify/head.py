@@ -124,6 +124,7 @@ class LinearHead:
     validation: dict[str, Any]
     #: The train/validation role evidence the fit consumed, for later checks.
     fit_roles: dict[str, dict[str, Any]] = field(default_factory=dict)
+    source_sha256: str = ""
 
     def logits(self, features: np.ndarray) -> np.ndarray:
         matrix = np.asarray(features, dtype=np.float64)
@@ -650,6 +651,17 @@ def _identity_record(identity: Any) -> dict[str, Any]:
     raise TypeError(f"unsupported feature identity {type(identity).__name__}")
 
 
+def compatible_legacy_branch(recorded, expected) -> bool:
+    """Only aliases proved by the consumed non-SSL checkpoint layout are safe."""
+    digest = expected.get("checkpoint_sha256")
+    return bool(
+        digest and recorded.get("checkpoint_sha256") == digest
+        and expected.get("branch") in ("model", "model_state_dict")
+        and recorded.get("branch") in expected.get("legacy_branch_aliases", [])
+        and recorded.get("branch") in ("teacher", "student")
+    )
+
+
 def load_head(path: Path, *, feature_identity: Any) -> LinearHead:
     """Load a head and refuse a different feature space or class schema."""
     import torch
@@ -660,7 +672,12 @@ def load_head(path: Path, *, feature_identity: Any) -> LinearHead:
     try:
         # Head payloads hold only tensors and plain JSON-like values, so a
         # restricted deserialization is enough and avoids pickle code execution.
-        payload = torch.load(path, map_location="cpu", weights_only=True)
+        import hashlib
+        import io
+
+        raw = path.read_bytes()
+        source_sha256 = hashlib.sha256(raw).hexdigest()
+        payload = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
     except Exception as exc:  # noqa: BLE001 - any unreadable file is an input error
         raise ValueError(f"cannot read head checkpoint {path}: {exc}") from exc
     try:
@@ -689,6 +706,9 @@ def load_head(path: Path, *, feature_identity: Any) -> LinearHead:
             raise ValueError("downstream head classifier tensors must be finite")
         recorded = dict(payload["feature_identity"])
         expected = _identity_record(feature_identity)
+        from .data import merge_feature_sources
+
+        merge_feature_sources([recorded, expected])
         width = int(weight.shape[1])
         # ``sha256`` is provenance of the consumed table, not comparability: a
         # different selection legitimately has different bytes (design §4.2).
@@ -697,6 +717,8 @@ def load_head(path: Path, *, feature_identity: Any) -> LinearHead:
             for name in IDENTITY_FIELDS
             if expected.get(name) not in (None, recorded.get(name))
         ]
+        if "branch" in mismatches and compatible_legacy_branch(recorded, expected):
+            mismatches.remove("branch")
         if "width" not in mismatches and recorded.get("width") not in (None, width):
             mismatches.append("width")
         if expected.get("width") not in (None, width):
@@ -706,7 +728,7 @@ def load_head(path: Path, *, feature_identity: Any) -> LinearHead:
                 "the head was fitted on a different feature space: "
                 + ", ".join(sorted(set(mismatches)))
                 + f" (recorded={recorded}, requested={expected}); retrain the head "
-                "instead of reusing incompatible weights"
+                "instead of reusing incompatible weights; legacy branch aliases require the original checkpoint with a provable weight layout"
             )
         return LinearHead(
             classes=classes,
@@ -716,6 +738,7 @@ def load_head(path: Path, *, feature_identity: Any) -> LinearHead:
             settings=dict(payload["settings"]),
             validation=dict(payload["validation"]),
             fit_roles=dict(payload.get("fit_roles") or {}),
+            source_sha256=source_sha256,
         )
     except FeatureIdentityMismatch:
         raise

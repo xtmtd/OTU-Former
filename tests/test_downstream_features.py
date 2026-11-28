@@ -47,7 +47,7 @@ def test_identity_records_the_consumed_checkpoint_and_branch(fixture) -> None:
     identity = batch.identity
     assert isinstance(identity, FeatureIdentity)
     assert identity.mode == "checkpoint"
-    assert identity.branch == "teacher"
+    assert identity.branch == "model_state_dict"
     assert identity.layer == "backbone.final_norm.cls_token_0"
     assert identity.image_size == 32
     assert identity.checkpoint_sha256 and len(identity.checkpoint_sha256) == 64
@@ -187,7 +187,7 @@ def test_identity_and_hash_bind_the_consumed_checkpoint_and_values(fixture) -> N
         {"checkpoint": fixture["checkpoint"], "feature_id": None}, batch.table
     )
     assert identity["checkpoint_sha256"] == batch.identity.checkpoint_sha256
-    assert identity["branch"] == "teacher"
+    assert identity["branch"] == "model_state_dict"
     assert identity["image_size"] == 32
     assert identity["width"] == batch.table.dimensions
 
@@ -197,3 +197,13 @@ def test_identity_and_hash_bind_the_consumed_checkpoint_and_values(fixture) -> N
         changed, list(batch.table.ids), fixture["checkpoint"]
     )
     assert other.sha256 != batch.table.sha256
+
+def test_missing_explicit_ssl_branch_fails_without_shared_fallback(fixture, tmp_path):
+    import torch
+    from otuformer.downstream.classify.features import prepare_encoder
+    payload = torch.load(fixture["checkpoint"], weights_only=False)
+    payload["teacher"] = payload.pop("model_state_dict")
+    path = tmp_path / "teacher-only.pth"
+    torch.save(payload, path)
+    with pytest.raises(ValueError, match="no requested SSL branch"):
+        prepare_encoder(path, branch="student", eval_transform="center-crop", model_name="vit_tiny_patch16_224", image_size=None)

@@ -404,7 +404,7 @@ def test_grouping_is_only_reported_unverified_when_one_side_lacks_it(
 
     assert check.verified_by_id is True
     assert check.verified_by_group is False
-    assert check.unverified == ("group",)
+    assert set(check.unverified) == {"group", "resolved_image"}
 
 
 def test_intentional_train_gallery_reuse_is_allowed(tmp_path: Path) -> None:
@@ -472,3 +472,14 @@ def test_val_fixture_ids_differ_from_train_ids(tmp_path: Path) -> None:
     assert set(train.ids).isdisjoint(val.ids)
     assert f"{VAL_IDS['alpha']}.png" in val.ids
     assert set(train.labels.values()) == {"alpha", "beta", "gamma"}
+
+def test_cross_role_resolved_image_alias_rejected(tmp_path):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    image = tmp_path / "same.png"
+    image.write_bytes(b"image")
+    a = Selection(tmp_path / "train.csv", "train", ("train_1",), {}, "id", "", 1,
+                  records=(SimpleNamespace(access_path=image),))
+    b = replace(a, role="val", ids=("val_1",))
+    with pytest.raises(ValueError, match="resolved-image"):
+        check_role_pair(a, b)

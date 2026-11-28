@@ -18,6 +18,10 @@ def write_rows(path: Path, rows) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     fieldnames: list[str] = []
     for row in rows:
+        if "accepted" in row:
+            row.setdefault("method", "max-softmax")
+            row.setdefault("policy", "numeric")
+            row.setdefault("threshold_policy", json.dumps({"method": "max-softmax", "policy": "numeric", "threshold": 0.5}))
         for key in row:
             if key not in fieldnames:
                 fieldnames.append(key)
