@@ -8,9 +8,9 @@ import numpy as np
 import pytest
 
 from downstream_fixtures import CHECKPOINT_NAME, write_downstream_fixture
-from otuformer.downstream.context import feature_identity
-from otuformer.downstream.data import validate_selection
-from otuformer.downstream.features import (
+from otuformer.downstream.classify.context import feature_identity
+from otuformer.downstream.classify.data import validate_selection
+from otuformer.downstream.classify.features import (
     FeatureIdentity,
     build_feature_table,
     extract_final_cls,
@@ -66,8 +66,24 @@ def test_features_are_deterministic_across_runs(fixture) -> None:
     assert np.array_equal(first.table.matrix, second.table.matrix)
 
 
+@pytest.mark.parametrize("profile", ["conservative", "global-barcode"])
+def test_augmented_views_are_epoch_seeded_and_worker_independent(fixture, profile) -> None:
+    import torch
+    from torch.utils.data import DataLoader
+    from otuformer.downstream.classify.features import AugmentedImageDataset
+
+    selection = train_selection(fixture)
+    def views(epoch, workers):
+        rows = AugmentedImageDataset(selection, 32, profile, 42, epoch)
+        return list(DataLoader(rows, batch_size=len(rows), num_workers=workers))[0][0]
+
+    first = views(2, 0)
+    torch.testing.assert_close(first, views(2, 1), rtol=0, atol=0)
+    assert not torch.equal(first, views(3, 0))
+
+
 def test_backbone_parameters_stay_frozen(fixture, monkeypatch) -> None:
-    from otuformer.downstream import features as module
+    from otuformer.downstream.classify import features as module
 
     captured: dict[str, bool] = {}
     original = module.load_checkpoint_encoder

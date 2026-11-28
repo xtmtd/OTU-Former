@@ -211,12 +211,6 @@ ONNX export from a checkpoint, producing `encoder.onnx` (plus any observed repor
 files) in `--out-dir`. Confirm the actual opset and image size from the run, and
 explain that embedding ONNX extraction supports only `--token-mode cls`; spatial ONNX uses its fixed multi-layer feature contract.
 
-## update
-
-Environment maintenance, not an analysis step: `update --check` is read-only but
-contacts GitHub, and installation requires separate environment-change approval.
-Never add `--yes` to bypass consent, and never treat `--check` as an install.
-
 ## downstream classify
 
 Frozen-feature image identification, one leaf per step. Confirm the feature
@@ -224,13 +218,17 @@ source before proposing anything: `--checkpoint` with `--input-images-dir`
 (backbone frozen, final normalized CLS) or `--embeddings` tables plus one
 `--feature-id` shared by every role. The two modes never mix in one command.
 
-- `downstream classify train` — one affine head over frozen features, selected by
-  known-validation balanced accuracy. Artifacts: `head.pt`, `validation.json`,
-  `training.json`. `--train-data` is also the reference gallery; there is no
-  separate `--gallery-data` here.
+- `downstream classify train` — CPU AdamW linear head, selected by validation
+  accuracy by default or macro recall via `--monitor balanced-accuracy`. `head.pth`
+  is for inference; `head_latest.pth` and `head_epoch_NNNN.pth` are for resume.
+  Checkpoint-image augmentation re-encodes training images each epoch; do not
+  propose augmentation in embedding mode.
 - `downstream classify predict` — applies the head and, only when asked, a
   rejection rule: one manual threshold, both as AND, or a saved `--calibration`
-  artifact. A rejected row keeps its candidate class but has no final label.
+  artifact pinned to the head, feature identity and cosine gallery. A rejected
+  row keeps its candidate class but has no final label. `--save-probabilities`
+  exports all pre-rejection softmax values; `--include-input-column` copies selected
+  metadata for `predict` or `knn`, not evaluator truth.
 - `downstream classify retrieve` — deterministic cosine ranking of an explicit
   gallery for explicit queries; `--top-k` (default 10) or `--full-ranking`.
 - `downstream classify knn` — equal-vote kNN from the same ranking primitive;
@@ -240,9 +238,28 @@ source before proposing anything: `--checkpoint` with `--input-images-dir`
   warns when the requested cap is finer than the empirical `1/n` resolution.
 - `downstream classify evaluate` — scores saved evidence only; it accepts
   `--predictions` plus truth selectors and never loads a model, image or feature
-  table.
+  table. Class confusion uses known-truth candidates before abstention; report
+  all-row Top-1/5 and known-only rates with their different denominators.
 
 Each leaf writes its own `--out-dir`, refuses to clear a directory holding its own
 inputs, and logs to `logs/downstream-classify-<operation>.log`. Overlap is
 rejected by sample id in every required role pair, and by group only when
 `--group-column` is supplied; without it, specimen disjointness stays unverified.
+Missing role evidence is unverified, and reused test sweeps or combined
+train/validation/test figures cannot establish independent generalization.
+
+Example: after confirming matching splits, resume only the latest snapshot in
+its own output directory, or an earlier snapshot into a fresh sibling:
+
+```bash
+otuformer downstream classify train \
+    --embeddings train.features.csv --embeddings val.features.csv --feature-id f1 \
+    --train-data train.csv --val-data val.csv --max-epochs 60 \
+    --resume runs/probe/head_latest.pth --out-dir runs/probe
+```
+
+## update
+
+Environment maintenance, not an analysis step: `update --check` is read-only but
+contacts GitHub, and installation requires separate environment-change approval.
+Never add `--yes` to bypass consent, and never treat `--check` as an install.

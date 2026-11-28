@@ -124,6 +124,11 @@ For a nested CLI path, the log filename replaces the spaces with hyphens:
 `otuformer downstream classify predict` logs to
 `logs/downstream-classify-predict.log`. The flattened stem is a filename, never a
 CLI path, and the space-separated leaf path remains the command identity.
+Downstream classification validates inputs before altering the output directory,
+then writes logs and artifacts in place. A failure after execution starts may
+leave partial output without a success record; it does not roll back overwrite.
+The parameter block shows requested values; checkpoint encoding logs requested
+and resolved device (including fallback) separately from CPU head optimization.
 
 Nothing outside `cluster` parses the log block, so neither form is a
 compatibility surface there; `cluster` is the exception: its `Parameters:` block
@@ -543,10 +548,12 @@ how changes are expected to be shaped, not a file map.
    compatibility decision. Each command design specifies exact flags, types,
    defaults, choices, conflicts, and mode applicability; its command document
    and generated `--help` must agree.
-4. **Help.** Expose every option, group it by user task, keep safety and
-   recovery warnings at the point of use, and approve specific compressions.
-   The CLI owns executable declarations, command documents own the full prose,
-   README owns navigation, and schema/cards derive from the runtime truth.
+4. **Help.** Expose every option and explain command-specific meaning and
+   interactions clearly. For an option with the same meaning as an existing one,
+   copy its help wording by default; change it only where behavior or applicability
+   differs. Include a concise example; keep extended detail in the bilingual
+   command manual. The CLI owns declarations, manuals own full prose, README owns
+   navigation, and schema/cards derive from runtime truth.
 5. **Verification (§8.5).** Choose focused tests by affected behavior while
    iterating; widen at feature and contract boundaries and run the full suite at
    refactor, merge, and release gates. Report exact scope, failures, skips, and

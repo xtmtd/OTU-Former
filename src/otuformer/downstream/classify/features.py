@@ -8,16 +8,21 @@ Nothing here touches a projector, an ArcFace head or a spatial grid.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import hashlib
+import json
+import sys
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import torch
 from torch.utils.data import DataLoader
+from tqdm import tqdm
 
 from otuformer.embedding.record_dataset import RecordImageDataset
 from otuformer.utils.checkpoint import (
-    load_checkpoint,
+    load_checkpoint_bytes,
     load_checkpoint_encoder,
     resolve_checkpoint,
 )
@@ -72,11 +77,73 @@ class FeatureBatch:
     settings: dict[str, Any] = field(default_factory=dict)
 
 
-def _checkpoint_sha256(path: Path) -> str:
+def prepare_encoder(checkpoint, *, branch, eval_transform, model_name, image_size):
+    """Load one frozen encoder and resolve feature identity without inference."""
     from otuformer.data.provenance import snapshot_bytes
 
-    _data, snapshot = snapshot_bytes(path)
-    return snapshot.sha256
+    if branch not in ("teacher", "student"):
+        raise ValueError(f"unknown checkpoint branch {branch!r}; choose 'teacher' or 'student'")
+    data, snapshot = snapshot_bytes(checkpoint)
+    payload = load_checkpoint_bytes(data)
+    architecture = resolve_checkpoint(payload, model_name, prefer_student=branch == "student")
+    recorded_size = resolve_training_image_size(payload)
+    size = int(image_size) if image_size else int(recorded_size)
+    encoder, architecture = load_checkpoint_encoder(payload, architecture, image_size=size)
+    validate_input_size(size, encoder, architecture.model_name)
+    encoder.eval().requires_grad_(False)
+    identity = FeatureIdentity(
+        mode="checkpoint",
+        checkpoint_sha256=snapshot.sha256,
+        branch=branch,
+        model_name=architecture.model_name,
+        embedding_head=architecture.embedding_head,
+        image_size=size,
+        eval_transform=eval_transform,
+        width=int(encoder.backbone.num_features),
+    )
+    return encoder, architecture, recorded_size, identity
+
+
+def augmentation_config(profile, size):
+    from otuformer.training.dataset import (
+        build_finetune_augmentation_config, build_pretrain_augmentation_config,
+    )
+
+    if profile == "conservative":
+        return build_finetune_augmentation_config(profile, size)
+    if profile == "global-barcode":
+        return build_pretrain_augmentation_config(profile, size, size, 0)
+    return {"profile": "none"}
+
+
+class AugmentedImageDataset(RecordImageDataset):
+    def __init__(self, selection: Selection, size: int, profile: str, seed: int, epoch: int):
+        from otuformer.training.dataset import _ConservativeTransform, _build_pretrain_view_transform
+
+        super().__init__(selection.records_bundle(), size)
+        if len(self.records) != len(selection.ids):
+            raise ValueError("selected IDs do not align with the resolved image records")
+        self.ids = selection.ids
+        self.output_ids = tuple(record.output_id for record in self.records)
+        self.seed, self.epoch = seed, epoch
+        config = augmentation_config(profile, size)
+        self.view = (
+            _ConservativeTransform(config) if profile == "conservative"
+            else _build_pretrain_view_transform(config, "global", config["blur"]["probabilities"][0])
+        )
+        self.transform = self._augmented
+
+    def _augmented(self, image):
+        from otuformer.training.dataset import _estimate_background_color
+
+        return self.view(image, _estimate_background_color(image))
+
+    def __getitem__(self, index):
+        key = json.dumps([self.seed, self.epoch, self.ids[index]], ensure_ascii=False).encode("utf-8")
+        seed = int.from_bytes(hashlib.sha256(key).digest()[:8], "big")
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(seed)
+            return self._tensor(index), self.output_ids[index]
 
 
 def extract_final_cls(
@@ -90,12 +157,13 @@ def extract_final_cls(
     num_workers: int = 0,
     model_name: str = "vit_tiny_patch16_224",
     image_size: int | None = None,
+    prepared=None,
+    progress: bool = False,
+    augmentation: str = "none",
+    seed: int = 42,
+    epoch: int | None = None,
 ) -> FeatureBatch:
     """Extract frozen final-CLS features for one validated selection."""
-    if branch not in ("teacher", "student"):
-        raise ValueError(
-            f"unknown checkpoint branch {branch!r}; choose 'teacher' or 'student'"
-        )
     if selection.image_root is None:
         raise ValueError(
             "checkpoint feature mode needs an image root; pass --input-images-dir"
@@ -106,59 +174,57 @@ def extract_final_cls(
             "with an image root first"
         )
     checkpoint = Path(checkpoint)
-    if not checkpoint.is_file():
-        raise FileNotFoundError(f"checkpoint not found: {checkpoint}")
     resolve = resolve_device(device)
-
-    payload = load_checkpoint(checkpoint)
-    architecture = resolve_checkpoint(payload, model_name, prefer_student=branch == "student")
-    recorded_size = resolve_training_image_size(payload)
-    size = int(image_size) if image_size else int(recorded_size)
-    encoder, architecture = load_checkpoint_encoder(
-        payload, architecture, image_size=size
+    encoder, architecture, recorded_size, identity = prepared or prepare_encoder(
+        checkpoint, branch=branch, eval_transform=eval_transform,
+        model_name=model_name, image_size=image_size,
     )
-    validate_input_size(size, encoder, architecture.model_name)
-    encoder.eval().to(resolve)
-    for parameter in encoder.parameters():
-        parameter.requires_grad = False
-    assert not any(parameter.requires_grad for parameter in encoder.parameters()), (
-        "a frozen feature path must leave no trainable backbone parameter"
-    )
+    size = identity.image_size
+    encoder.to(resolve)
 
-    dataset = RecordImageDataset(
-        selection.records_bundle(), size, eval_transform=eval_transform
+    dataset = (
+        RecordImageDataset(selection.records_bundle(), size, eval_transform=eval_transform)
+        if augmentation == "none"
+        else AugmentedImageDataset(selection, size, augmentation, seed, epoch)
     )
     loader = DataLoader(
         dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers
     )
     vectors: list[torch.Tensor] = []
     ids: list[str] = []
+    started = monotonic()
+    phase = selection.role if epoch is None else f"{selection.role} epoch={epoch} augmentation={augmentation}"
+    if progress:
+        print(f"[Stage] Encoding {selection.row_count} {phase} images")
+    terminal = getattr(sys.stderr, "terminal", sys.stderr)
+    show_progress = progress and terminal.isatty()
     with torch.no_grad():
-        for images, names in loader:
+        for batch in tqdm(loader, desc=f"Encode {selection.role}", disable=not show_progress):
+            images, image_ids = batch[:2]
             images = images.to(resolve)
             features = encoder.backbone.forward_features(images)
             if isinstance(features, dict):
                 features = features["x"]
             vectors.append(features[:, 0].detach().cpu())
-            ids.extend(list(names))
+            offset = len(ids)
+            image_ids = list(image_ids)
+            expected_image_ids = tuple(
+                record.output_id for record in selection.records[offset:offset + len(image_ids)]
+            )
+            if tuple(image_ids) != expected_image_ids:
+                raise ValueError("the encoder returned image records in an unexpected order")
+            ids.extend(selection.ids[offset:offset + len(image_ids)])
     if not vectors:
         raise ValueError(f"selection {selection.path} produced no images to encode")
     matrix = torch.cat(vectors, dim=0).to(torch.float64).numpy()
-    if list(ids) != list(selection.ids):
+    if len(ids) != len(selection.ids):
         raise ValueError(
-            "the encoder returned ids that differ from the validated selection; "
+            "the encoder returned a different row count from the validated selection; "
             f"expected {len(selection.ids)} rows and got {len(ids)}"
         )
-    identity = FeatureIdentity(
-        mode="checkpoint",
-        checkpoint_sha256=_checkpoint_sha256(checkpoint),
-        branch=branch,
-        model_name=architecture.model_name,
-        embedding_head=architecture.embedding_head,
-        image_size=size,
-        eval_transform=eval_transform,
-        width=int(matrix.shape[1]),
-    )
+    if progress:
+        print(f"[Stage] Encoded {len(ids)} {phase} images in {monotonic() - started:.2f}s")
+    identity = replace(identity, width=int(matrix.shape[1]))
     reference = build_feature_table(
         matrix, ids, checkpoint, identity=identity.as_record()
     )
@@ -173,6 +239,8 @@ def extract_final_cls(
         "eval_transform": eval_transform,
         "effective_image_size": size,
         "batch_size": batch_size,
+        "num_workers": num_workers,
+        "requested_device": device,
         "device": str(resolve),
         "register_tokens": {
             "actual": architecture.actual_register_tokens,
@@ -196,8 +264,6 @@ def build_feature_table(
     identity: dict[str, Any] | None = None,
 ) -> FeatureTable:
     """Wrap an in-memory matrix in the same shape a CSV table has."""
-    import hashlib
-
     import numpy as np
 
     array = np.asarray(matrix, dtype=np.float64)

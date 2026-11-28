@@ -205,7 +205,9 @@ owned by those command documents; no extra anchor is required for them.
 
 4.1.2 **One manual may own several executable leaves.** A nested task group
 (`otuformer downstream classify`) is documented in one task manual,
-`docs/commands/downstream-classify.md` and its `.cn.md` twin, whose `Parameters`
+`docs/commands/downstream-classify.md` and its `.cn.md` twin. The manuals distinguish
+preflight from live output, requested from resolved checkpoint device, and
+inference heads from resume snapshots. Their `Parameters`
 section groups each leaf's options under that leaf's own sub-heading. The README
 command table keeps one row for the task, linking that manual; neither the
 help-only groups nor each leaf get their own manual. Parameter coverage is then

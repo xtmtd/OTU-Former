@@ -19,22 +19,36 @@ otuformer downstream classify train --help
 ## 用法
 
 ```bash
-# 在冻结 CLS 特征上训练一个仿射头，按验证集平衡准确率选模
+# 在冻结 CLS 特征上训练一个仿射头，按验证集准确率选模
 otuformer downstream classify train \
     --checkpoint runs/finetune/finetune_latest.pth \
     --input-images-dir ./images \
     --train-data train.csv --val-data val.csv \
     --out-dir runs/downstream/train
 
-# 用嵌入表做闭集预测
+# 在同一声明的嵌入空间上训练和续训
+otuformer downstream classify train \
+    --embeddings train.features.csv --embeddings val.features.csv --feature-id f1 \
+    --train-data train.csv --val-data val.csv --max-epochs 50 \
+    --out-dir runs/downstream/embedding-train
+otuformer downstream classify train \
+    --embeddings train.features.csv --embeddings val.features.csv --feature-id f1 \
+    --train-data train.csv --val-data val.csv --max-epochs 60 \
+    --resume runs/downstream/embedding-train/head_latest.pth \
+    --out-dir runs/downstream/embedding-train
+
+# 用嵌入表预测，并与独立留出的真值清单比较
 otuformer downstream classify predict \
-    --head runs/downstream/train/head.pt \
-    --embeddings embeddings.csv --feature-id lucaninae-v2 \
+    --head runs/downstream/embedding-train/head.pth \
+    --embeddings query.features.csv --feature-id f1 \
     --input-data query.csv --out-dir runs/downstream/predict
+otuformer downstream classify evaluate \
+    --predictions runs/downstream/predict --truth-data test-truth.csv \
+    --out-dir runs/downstream/predict-metrics
 
 # 排序参考标本，再对已保存证据打分（不重跑推理）
 otuformer downstream classify retrieve \
-    --embeddings gallery.csv --embeddings query.csv --feature-id lucaninae-v2 \
+    --embeddings gallery.features.csv --embeddings query.features.csv --feature-id f1 \
     --gallery-data gallery.csv --query-data query.csv \
     --full-ranking --out-dir runs/downstream/retrieve
 otuformer downstream classify evaluate \
@@ -53,25 +67,25 @@ otuformer downstream classify evaluate \
 
 **默认值：** `无`
 
-OTU-Former SSL 或微调 checkpoint；需要 --input-images-dir，与 --embeddings 互斥。
+OTU-Former SSL 或微调 checkpoint 路径，用于提取归一化 CLS 特征。需要 `--input-images-dir`，与 `--embeddings` 互斥。checkpoint 模式不要传 `--feature-id`。
 
 ### `--embeddings`
 
 **默认值：** `无`
 
-特征表（id,dim_0,...）。可为多个文件重复提供，需要 --feature-id。表按精确样本 id 绑定每个角色；文件名与相对路径是不同的 id。
+一个或多个 UTF-8 特征 CSV。每份必须有 `id` 列和按升序连续排列的有限数值列 `dim_0`、`dim_1` 等。需要多个文件覆盖所有选中 ID 时，重复传入 `--embeddings`。各表维数必须一致，ID 在所有表中必须唯一。须提供 `--feature-id`，不能同时传入 `--checkpoint` 或 `--input-images-dir`。
 
 ### `--feature-id`
 
 **默认值：** `无`
 
-本次运行所有特征表共享的声明式身份。宽度相同并不证明特征等价，因此拟合、查询、参考库与校准必须提供同一个值。
+本次运行所有表共用的非空特征空间名称。仅用于 `--embeddings` 模式。`predict` 和 `calibrate` 须使用训练线性头时声明的名称。维数相同不足以证明特征兼容。
 
 ### `--input-images-dir`
 
 **默认值：** `无`
 
-仅用于 checkpoint 模式的图像根目录；CSV 特征模式从不读取图像。
+图像根目录。使用 `--checkpoint` 时必填，使用 `--embeddings` 时不接受此参数。checkpoint 模式下，每份选择 CSV 都必须有 `image` 列，即使已经包含 `id` 列。图像引用必须能在该目录下解析。
 
 ### `--feature-branch`
 
@@ -83,7 +97,7 @@ OTU-Former SSL 或微调 checkpoint；需要 --input-images-dir，与 --embeddin
 
 **Default:** `center-crop` · **允许值：** center-crop / whole-specimen-pad
 
-checkpoint 模式使用的确定性评估预处理。
+评估预处理方式。`center-crop` 先缩放再中心裁剪，`whole-specimen-pad` 保持宽高比并填充为正方形。仅适用于 checkpoint 模式。复用以 checkpoint 特征训练的线性头时，使用训练时相同的预处理方式。
 
 ### 运行时参数（适用的叶子共享）
 
@@ -91,43 +105,43 @@ checkpoint 模式使用的确定性评估预处理。
 
 **Default:** `32`
 
-checkpoint 模式编码的批大小。
+正整数。用于 checkpoint 模式编码和 `train` 线性头更新；特征表模式只用于训练更新。
 
 ### `--num-workers`
 
 **Default:** `4`
 
-checkpoint 模式的 DataLoader 线程数；CSV 特征模式下不适用。
+非负整数，checkpoint 图像加载所用的 DataLoader worker 数；特征表 CSV 模式不适用。
 
 ### `--device`
 
 **Default:** `auto`
 
-计算设备；`auto` 遵循项目设备选择规则。
+checkpoint 图像编码设备：`auto`、`cpu`、`cuda` 或 `mps`。`auto` 依次尝试 CUDA、MPS 和 CPU；请求的加速设备不可用时回退到 CPU 并记录。线性头始终在 CPU 优化。
 
 ### `--seed`
 
 **Default:** `42`
 
-随机种子，随运行记录。
+随机种子，随运行记录。`train` 要求使用非负整数。
 
 ### `--group-column`
 
 **默认值：** `无`
 
-参与选择中的显式标本/分组列。未提供时，标本互斥记为未验证。
+参与的每份选择 CSV 中都必须存在且每行非空的标本/分组列名。用于检查分组重叠；未提供时，分组互斥记录为未验证。
 
 ### `--out-dir`
 
 **默认值：** `必填`
 
-本操作的输出目录。已存在的非空目录需要 --overwrite，而 --overwrite 绝不会清空包含本次输入的目录。
+本操作的输出目录。非空目录需要 `--overwrite` 或通过核验的原地 `train --resume`。覆盖不会清空包含本次输入的目录。
 
 ### `--overwrite`
 
 **默认值：** `false`
 
-在输入安全检查之后替换已有输出目录。产物先写入暂存目录，因此读取输入阶段失败的运行不会改动已有输出。
+安全和语义预检通过后才替换已有输出目录。一旦开始执行，日志和产物直接写入正式目录。执行期失败会保留部分产物、不写成功 provenance，也不会恢复旧运行；如需保留旧结果请先归档。
 
 ### `train`
 
@@ -135,37 +149,79 @@ checkpoint 模式的 DataLoader 线程数；CSV 特征模式下不适用。
 
 **默认值：** `必填`
 
-训练选择。必须含标签行；训练标签定义闭集类别词表及其稳定顺序。
+训练选择 CSV，必须有 `image` 列（特征 CSV 模式可用 `id`）和非空 `label`。至少提供两个类别。类别按照标签首次出现的顺序确定。训练和验证的样本 ID 必须互斥，指定分组时分组也必须互斥。
 
 ### `--val-data`
 
 **默认值：** `必填`
 
-已知验证选择。它必须覆盖训练类别，且不得引入训练词表中没有的类别。
+验证选择 CSV，必须有 `image` 列（特征 CSV 模式可用 `id`）和非空 `label`。验证集的类别必须与训练集完全一致。验证集用于选出最佳线性头，并计算早停指标。
 
 ### `--max-epochs`
 
 **Default:** `50`
 
-线性头的最大训练轮数。每轮结束后都会评估，因此更短的运行只是评估更少的候选。
+线性头训练的累计目标轮数，须为正整数，续训时包含已完成轮数。训练在 CPU 上使用带偏置的 PyTorch `Linear`、交叉熵和 AdamW，不额外归一化特征。
+
+### `--monitor`
+
+**默认值：** `accuracy`
+
+选最佳头与早停共用的验证指标：`accuracy`（Top-1）或 `balanced-accuracy`（类别平均召回）。两者均记录；同分保留更早的轮次。
+
+### `--early-stopping-patience`
+
+**默认值：** `无`
+
+连续多少轮未改善后停止，须为正整数。新运行省略此项即禁用早停。因早停而结束后续训时，须显式指定不同的等待轮数。重新计数时保留最佳线性头和训练历史。
+
+### `--save-every-epochs`
+
+**默认值：** `10`
+
+每 N 轮保存训练快照，N 须为正整数。最后一轮也会保存，包括提前停止的情况。
+
+### `--resume`
+
+**默认值：** `无`
+
+使用训练快照而非推理头。原地续训只允许 `head_latest.pth`，较早快照应分支到新目录。重新提供匹配的特征和划分输入；训练设置从快照继承。除更大的 `--max-epochs`、变更 `--save-every-epochs`，或因 patience 停止后指定不同 patience 外，其余拟合设置不可更改：包括 monitor、学习率、权重衰减、随机种子、批大小、设备、长尾模式、增强档及 CB-DRW 比例。省略 `--max-epochs` 仅在快照目标仍大于已完成轮数时可继续继承；达到目标后必须显式指定更大的目标。
+
+### `--augmentation`
+
+**默认值：** `none`
+
+仅适用于 checkpoint 图像训练：`conservative` 或 `global-barcode` 每轮以新采样的确定性随机视图重新编码训练图像，因此增加骨干计算量。`none` 只做一次确定性训练编码。验证与推理始终用确定性预处理；嵌入模式只支持 `none`。
+
+### `--drw-start-fraction`
+
+**默认值：** `0.2`
+
+CB-DRW 开始爬坡的位置，占计划优化器更新步数的比例。两个比例均须在 `[0,1]` 内，且总和不能超过 1。新运行中显式设置任一比例时须指定 `--long-tail cb-drw`。
+
+### `--drw-ramp-fraction`
+
+**默认值：** `0.1`
+
+CB-DRW 爬坡时长，占计划优化器更新步数的比例。为零时在爬坡起点直接应用完整权重。延长训练会沿用原有的 CB-DRW 调度。
 
 ### `--learning-rate`
 
 **Default:** `0.001`
 
-线性头的学习率。冻结线性探针不是微调配方，因此与 `otuformer finetune` 不同。
+线性头的 AdamW 学习率，须为有限正数。
 
 ### `--weight-decay`
 
 **Default:** `0.0001`
 
-线性头的权重衰减。
+线性头的 AdamW 权重衰减，须为有限非负数。
 
 ### `--long-tail`
 
 **Default:** `none` · **允许值：** none / cb-drw
 
-损失选项：普通交叉熵（`none`）或显式启用的类别平衡延迟重加权（`cb-drw`）。`cb-drw` 复用既有的有效数量权重、上限与斜坡，并记录选中的轮次是否真的收到过非均匀权重。
+损失选项：普通交叉熵（`none`）或显式启用的类别平衡延迟重加权（`cb-drw`）。`cb-drw` 复用既有的有效数量权重、上限与斜坡，并记录选中的 checkpoint 是否真的收到过非均匀权重（类别权重相等时即使 λ 为正也不构成重加权）、整个运行中是否有更新使用过非均匀权重，以及训练计数是否让每个类别得到相同权重。
 
 ### `predict`
 
@@ -179,31 +235,43 @@ checkpoint 模式的 DataLoader 线程数；CSV 特征模式下不适用。
 
 **默认值：** `必填`
 
-预测选择。标签可选；没有标签时，产物仍可对照单独的真值选择评价。
+预测选择 CSV。必须包含 `image` 或显式 `id` 列；`label` 可选。ID 必须与特征表中的 ID 精确匹配。未提供标签时，可在评估时另给真值选择。
 
 ### `--gallery-data`
 
 **默认值：** `无`
 
-带标签的参考库；gallery-cosine 打分或使用该分数的校准产物需要它。
+带标签的参考库选择 CSV；每行必须有 `image` 或显式 `id` 和非空 `label`。gallery-cosine 打分或使用该分数的校准产物需要它。
+
+### `--include-input-column`
+
+**默认值：** `无`
+
+可重复指定要从 `predict` 输入或 `knn` 查询选择 CSV 中复制的列名。按精确样本 ID 关联，以 `input_` 为前缀写出。有 `label` 列时自动复制为 `input_label`；它不作为评估真值。列必须存在；缺失列或重复/保留的输出列名会被拒绝。
+
+### `--save-probabilities`
+
+**默认值：** `false`
+
+仅 `predict` 支持。`probabilities.csv` 保存拒判前的完整 softmax 向量，包含被拒样本。列按线性头类别顺序，`summary.json` 记录类别到列名的映射。输出大小随样本数 × 类别数增长。
 
 ### `--reject-max-softmax-threshold`
 
 **默认值：** `无`
 
-手动 max-softmax 阈值，范围 `[0,1]`。接受判定含等号：分数不低于阈值即接受。
+手动 max-softmax 阈值，有限值范围 `[0,1]`。接受判定含等号：分数不低于阈值即接受。不能与 `--calibration` 同时使用。
 
 ### `--reject-gallery-cosine-threshold`
 
 **默认值：** `无`
 
-手动 gallery-cosine 阈值，范围 `[-1,1]`。同时给出两个手动阈值即按 AND 判定：启用的每个分数都必须通过。
+手动 gallery-cosine 阈值，有限值范围 `[-1,1]`，并需要带标签的 `--gallery-data`。同时给出两个手动阈值即按 AND 判定：启用的每个分数都必须通过。不能与 `--calibration` 同时使用。
 
 ### `--calibration`
 
 **默认值：** `无`
 
-`calibrate` 保存的阈值产物。它不能与手动阈值同时使用，softmax 产物还要求同一个线性头。
+`calibrate` 保存的 `calibration.json` 路径。不能与手动阈值同时使用。特征空间必须匹配，使用 softmax 时还须匹配线性头，使用余弦分数时还须匹配参考库。
 
 ### `retrieve`
 
@@ -211,19 +279,19 @@ checkpoint 模式的 DataLoader 线程数；CSV 特征模式下不适用。
 
 **默认值：** `必填`
 
-参考库选择。参考库与查询必须按样本 id 互斥；提供 `--group-column` 时还要按分组互斥。
+参考库选择 CSV，必须有 `image` 或显式 `id`。参考库和查询的样本 ID 必须互斥，指定分组时分组也必须互斥。只做排序时可省略标签。若需评估检索结果，请为两份选择 CSV 提供标签。
 
 ### `--query-data`
 
 **默认值：** `必填`
 
-查询选择。查询标签可以缺省，也可以包含参考库没有的类别。
+查询选择 CSV，必须有 `image` 或显式 `id`。只做排序时可省略标签，标签也可属于参考库之外的类别。评估检索结果时请提供标签。
 
 ### `--top-k`
 
 **Default:** `10`
 
-请求的排序深度，会被截断到参考库大小；请求值与实际值都会被记录。
+排序深度，须为正整数，实际深度最多为参考库大小。请求值和实际值均会记录。
 
 ### `--full-ranking`
 
@@ -237,19 +305,19 @@ checkpoint 模式的 DataLoader 线程数；CSV 特征模式下不适用。
 
 **默认值：** `必填`
 
-kNN 投票用的带标签参考库。
+kNN 投票用的带标签参考库 CSV；每行必须有 `image` 或显式 `id` 和非空 `label`。
 
 ### `--query-data`
 
 **默认值：** `必填`
 
-查询选择，与参考库互斥。
+查询选择 CSV，必须有 `image` 或显式 `id`，且与参考库互斥。只有评估 kNN 结果时才需要标签。
 
 ### `--k`
 
 **默认值：** `必填`
 
-请求的近邻数量，会被截断到参考库大小。类别先按票数、再按最近的有效近邻相似度、最后按稳定类别顺序排序；零票类别绝不会补位。
+近邻数，须为正整数，实际数量最多为参考库大小。类别先按票数、再按最近投票近邻的相似度、最后按稳定类别顺序排序。只返回获得票数的类别。
 
 ### `calibrate`
 
@@ -263,37 +331,37 @@ kNN 投票用的带标签参考库。
 
 **默认值：** `必填`
 
-已知校准选择。
+已知校准选择 CSV；每行必须有 `image` 或显式 `id` 和非空 `label`，且标签必须属于头部已知类别。
 
 ### `--unknown-data`
 
 **默认值：** `无`
 
-类别互斥的未知校准选择，不得与已知类别集合共享物种。
+可选的未知校准选择 CSV；必须包含 `image` 或显式 `id` 列，且每行 `label` 非空。标签不得属于头部已知类别，也不得与已知校准类别重叠。
 
 ### `--score-method`
 
 **默认值：** `必填` · **允许值：** max-softmax / gallery-cosine / both
 
-要校准的分数。`both` 在 AND 接受下联合搜索阈值对，绝不会拼接两个独立校准的阈值。
+要校准的分数。`both` 联合搜索一对阈值，两项分数都通过才接受。`gallery-cosine` 和 `both` 需要 `--gallery-data`。无论使用哪种分数，都须在 `--max-known-frr` 和 `--max-unknown-far` 中恰选一项。
 
 ### `--max-known-frr`
 
 **默认值：** `无`
 
-仅已知校准的经验已知误拒上限，`[0,1]` 内的小数。要求不提供 `--unknown-data`。
+仅已知校准的经验已知误拒上限，有限值范围 `[0,1]`。必须且只能在两个 cap 中选择此项；不得提供 `--unknown-data`。
 
 ### `--max-unknown-far`
 
 **默认值：** `无`
 
-已知+未知校准的经验未知误收上限，`[0,1]` 内的小数。需要 `--unknown-data`。
+已知+未知校准的经验未知误收上限，有限值范围 `[0,1]`。必须且只能在两个 cap 中选择此项，并需提供 `--unknown-data`。
 
 ### `--gallery-data`
 
 **默认值：** `无`
 
-余弦分数所需的带标签参考库；其身份会写入产物。
+当 `--score-method` 包含 `gallery-cosine` 时必须提供带标签参考库 CSV；每行必须有 `image` 或显式 `id` 和非空 `label`。其身份会写入产物。
 
 ### `evaluate`
 
@@ -301,73 +369,77 @@ kNN 投票用的带标签参考库。
 
 **默认值：** `必填`
 
-已保存的预测或证据产物（`predictions.csv`、`ranking.csv` 或运行目录）。该参数绝不指代特征表。
+已保存的 `predictions.csv` 或 `ranking.csv`，也可传入包含对应文件的运行目录。评估 kNN 时，传入其 `predictions.csv` 或运行目录。若旧版 kNN 预测缺少候选类别列表，请将 `evidence.csv` 保留在预测文件旁。
 
 ### `--truth-data`
 
 **默认值：** `无`
 
-分类与拒判指标使用的真值选择，必须与已保存行按精确样本 id 匹配。
+真值选择 CSV，必须有 `image` 或显式 `id`，且每行 `label` 非空。分类和拒判评估必填。真值与已保存的预测必须具有完全相同的样本 ID。
 
 ### `--query-data`
 
 **默认值：** `无`
 
-检索与 kNN 指标使用的查询选择，提供真值物种。
+原始查询选择 CSV，必须有 `image` 或显式 `id` 以及真值标签。评估检索和 kNN 时，须与 `--gallery-data` 一起提供。查询 ID 必须与已保存结果一致。
 
 ### `--gallery-data`
 
 **默认值：** `无`
 
-固定的参考库选择。相关性分母来自完整参考库与真值，而不是返回的行。
+原始参考库选择 CSV，须有 `image` 或显式 `id` 以及评分所需的标签。评估检索和 kNN 时，须与 `--query-data` 一起提供。检索分母和 kNN 类别词表由完整参考库确定。
 
 ## 输入
 
-选择文件是 CSV。每行用一个显式 `id` 列（存在时）或精确的 `image` 单元格命名样本。带标签的角色（`train`、`val`、`known`、`unknown`、`truth`）需要非空 `label`。`sample` 列只是元数据：它既不是 id，也不是标签，更不是隐式分组。
+选择 CSV 指定要使用哪些样本。文件须采用 UTF-8 编码，包含表头和至少一行数据。有 `id` 列时，每行的 `id` 必须非空且唯一。否则，使用 `image` 的值作为 ID。参数要求标签时，请为每行提供非空 `label`。`sample` 列只用于记录元数据。
 
-checkpoint 模式按既有路径策略把 `image` 解析到 `--input-images-dir` 下；CSV 模式从不打开图像。关联是精确的：文件名与相对路径是不同的 id，含两个不同目录下同名图像的表必须让关联失败，而不是猜测。
+checkpoint 模式始终要求 `image` 列，图像引用按 `--input-images-dir` 解析。特征 CSV 模式不会打开图像。每个选中的 ID 都必须与所提供特征 CSV 中的 `id` 精确匹配。例如，`beetle.jpg` 和 `set-a/beetle.jpg` 是不同的 ID。
 
 ## 输出
 
 | Operation | Files |
 | --- | --- |
-| `train` | `head.pt`, `validation.json`, `training.json`, `logs/epoch_metrics.classify.csv`, `logs/training_curves_classify.pdf`, `run_provenance.json` |
-| `predict` | `predictions.csv`, `summary.json`, `run_provenance.json` |
+| `train` | `head.pth`, `head_latest.pth`, `head_epoch_NNNN.pth`, `training_run.json`, `validation.json`, `training.json`, `logs/epoch_metrics.classify.csv`, `logs/training_curves_classify.pdf`, `run_provenance.json` |
+| `predict` | `predictions.csv`、可选的 `probabilities.csv`、`summary.json`, `run_provenance.json` |
 | `retrieve` | `ranking.csv`, `summary.json`, `run_provenance.json` |
 | `knn` | `predictions.csv`, `evidence.csv`, `summary.json`, `run_provenance.json` |
 | `calibrate` | `calibration.json`, `run_provenance.json` |
-| `evaluate` | `metrics.json`, `metrics.csv`, `per_class.csv`, `confusion.csv`, `per_species.csv`, `run_provenance.json` |
+| `evaluate` | `metrics.json`、`metrics.csv`，以及适用时的 `summary.json`、`per_class.csv`、`confusion.csv`、`confusion_matrix.csv`、`confusion_matrix_normalized.csv`、`confusion.pdf`、`per_species.csv`；`run_provenance.json` |
+
+`calibration.json` 记录已知、未知（提供时）与参考库（余弦模式）的角色证据。复用时特征身份必须一致；使用余弦分数时还须使用同一参考库，使用 softmax 时还须使用同一线性头。
 
 `run_provenance.json` 复用既有信封：请求参数与实际生效设置分开保存，并在操作定义时填充 `split`、`held_out_test`、`task_head`、`calibration` 与 `thresholds` 字段。
 
 ### 训练诊断
 
-`train` 为每个完成的轮次向 `logs/epoch_metrics.classify.csv` 追加一行并立即落盘。列为 `epoch`、`mean_loss`、`accuracy`、`balanced_accuracy`、`mean_class_recall_1_9`、`mean_class_recall_10_19`、`mean_class_recall_20_plus`、`completed_steps` 与 `last_lambda`；这些轮次记录与 `validation.json` 的 `history` 相同，其中的不可用值写作 `null`。分档只按训练计数划分，因此没有验证支撑类的分档留空，绝不计为零。`last_lambda` 是该轮最后一次更新实际使用的重加权系数，普通交叉熵留空。正常完成后，同一份历史会渲染为 `logs/training_curves_classify.pdf`，并标记被选中的轮次而不是最后一轮。CSV 按轮次落盘，但输出目录采用暂存机制，因此以错误退出的运行不会提交部分 CSV；进程被强行杀死时可能只留下暂存目录。CSV 本身从不能证明线性头已经定稿。
+`train` 为每个完成的轮次向 `logs/epoch_metrics.classify.csv` 追加一行并立即落盘。列为 `epoch`、`mean_loss`、`accuracy`、`balanced_accuracy`、`mean_class_recall_1_9`、`mean_class_recall_10_19`、`mean_class_recall_20_plus`、`completed_steps` 与 `last_lambda`；这些轮次记录与 `validation.json` 的 `history` 相同，其中的不可用值写作 `null`。分档只按训练计数划分，因此没有验证支撑类的分档留空，绝不计为零。`last_lambda` 是该轮最后一次更新实际使用的重加权系数，普通交叉熵留空。正常完成后，同一份历史会渲染为 `logs/training_curves_classify.pdf`，并标记选中的轮次和已达到的 CB-DRW 爬坡节点。中断后日志及已完成的 CSV 行仍可查看；从最后一份完整快照续训，不从 CSV 续训，快照保存的轮数可能少于日志轮数。CSV 不能证明线性头已定稿。
 
 ### 汇总指标导出
 
-`evaluate` 在 `metrics.json` 旁写出 `metrics.csv`，固定表头为 `metric,value,unavailable_reason`，每个汇总指标一行，按指标名稳定排序。数值与 `metrics.json` 一致；真实的零写作 `0`。无法计算的适用汇总指标（例如截断排序上的完整 `mAP`）`value` 留空并给出评估器的原因；逐类、逐物种与自由文本诊断不会作为行输出。
+`evaluate` 在 `metrics.json` 旁写出 `metrics.csv`，固定表头为 `metric,value,unavailable_reason`，每个汇总指标一行。分类报告先列 `classes`、`samples`、`known_samples`、`out_of_vocabulary_samples`，然后依次列整体/已知类 Top-1 与 Top-5、平衡准确率、precision、recall、F1、MCC、拒判率和逐分数 AUROC；其余指标按名称排序。`metrics.json` 中可用指标保持相同的相对顺序；真实的零写作 `0`。无法计算的适用汇总指标（例如截断排序上的完整 `mAP`）`value` 留空并给出评估器的原因；逐类、逐物种与自由文本诊断不会作为行输出。
 
 ## 示例
 
 ```bash
-# Reject weak evidence with a manual softmax threshold
+# 用手动 softmax 阈值拒判弱证据
 otuformer downstream classify predict \
-    --head head.pt --embeddings features.csv --feature-id f1 \
+    --head runs/downstream/embedding-train/head.pth --embeddings query.features.csv --feature-id f1 \
     --input-data query.csv --reject-max-softmax-threshold 0.8 \
     --out-dir runs/downstream/predict-rejected
 
-# Calibrate a joint AND pair, then apply it
+# 校准联合 AND 阈值，再应用校准产物
 otuformer downstream classify calibrate \
-    --head head.pt --embeddings val.csv --embeddings gallery.csv --feature-id f1 \
+    --head runs/downstream/embedding-train/head.pth --embeddings val.features.csv --embeddings unknown.features.csv --embeddings gallery.features.csv --feature-id f1 \
     --known-data val.csv --unknown-data unknown.csv --gallery-data gallery.csv \
     --score-method both --max-unknown-far 0.05 \
     --out-dir runs/downstream/calibrate
 otuformer downstream classify predict \
-    --head head.pt --embeddings query.csv --feature-id f1 --input-data query.csv \
+    --head runs/downstream/embedding-train/head.pth --embeddings query.features.csv --embeddings gallery.features.csv --feature-id f1 --input-data query.csv \
     --calibration runs/downstream/calibrate/calibration.json \
-    --gallery-data gallery.csv --out-dir runs/downstream/predict
+    --gallery-data gallery.csv --out-dir runs/downstream/predict-calibrated
 ```
+
+复用前先读 `calibration.json`：`protocol` 指明校准使用哪些样本，`policy` 记录阈值或全部拒判规则，`calibration.counts` 给出分子和分母，`calibration.achieved` 给出已知误拒率（被拒的已知样本 / 已知样本）和未知误接受率（被接受的未知样本 / 未知样本）。联合 AND 要求两项都通过。仅用已知样本校准不能测量未知 FAR。
 
 ## 说明
 
@@ -376,7 +448,9 @@ otuformer downstream classify predict \
 
 ### 分类
 
-Top-1、Top-5（前五个实际候选中是否命中；`predict` 会保存线性头的有序 Top-5，kNN 保存它的候选类别顺序）、平衡准确率（各类召回均值）、macro-F1、逐类 precision/recall/F1/support，以及行为真值、列为预测的混淆矩阵。真值中缺少预测行、或预测行缺少真值行都会让连接失败，而不是只给子集计分。没有测试支撑的类别召回记为不可用，且不计为漏判。基准若使用训练支撑分档，分档必须在测试评价之前固定。
+Top-1、Top-5（前五个实际候选中是否命中；`predict` 会保存线性头的有序 Top-5，kNN 保存它的候选类别顺序）、平衡准确率（各类召回均值）、macro-F1、逐类 precision/recall/F1/support，以及行为真值、列为预测的混淆矩阵。真值中缺少预测行、或预测行缺少真值行都会让连接失败，而不是只给子集计分。没有测试支撑的类别召回记为不可用，且不计为漏判；有测试支撑但从未被预测的类别 F1 记为 0，因此 macro-F1 不会因丢掉该类而虚高。基准若使用训练支撑分档，分档必须在测试评价之前固定。
+
+`top1_accuracy` 与可用的 `top5_accuracy` 以全部关联的真值行计；`known_samples`、`out_of_vocabulary_samples` 以及 `known_top{1,5}_accuracy` 则解释已知类分母。拒判评估的类别清单来自 `summary.json` 的 `classes`，或来自已完成且头身份与 summary（若存在）一致的 `run_provenance.json` 中的 `task_head.class_order`。如果两者都无法提供可信类别清单，已知类指标、拒判率和逐分数 AUROC 会标为不可用，并在 `metrics.csv` 中留空值和原因；整体 Top-1/Top-5 仍可计算。宏 precision/F1、加权 precision/recall/F1 与 MCC 只使用已知真值；未定义的 MCC 记为不可用。`confusion.csv` 保持长表计数；`confusion_matrix.csv` 与 `confusion_matrix_normalized.csv` 使用相同的有序类别轴，归一化表按行除以实际类别样本数，无支撑的行留空。`confusion.pdf` 是同一归一化矩阵的单页图，行为真值、列为预测，使用固定 0–1 的 Blues 色标；保留全部类别（包括超过 50 类），不逐格标数字，无支撑行留白，类别多时页面也会增大。拒判评估的矩阵用拒判前的 **candidate**，不是 `final_label`；摘要报告排除样本数及独立的拒判指标。
 
 ### 检索
 
@@ -394,7 +468,7 @@ Top-1、Top-5（前五个实际候选中是否命中；`predict` 会保存线性
 | 2 | 1 | 2/3 | (1/1 + 2/2) ÷ min(2,3) = 1 |
 | 4 | 1 | 3/3 | (1/1 + 2/2 + 3/4) ÷ min(4,3) = 0.9167 |
 
-只要某物种有多于一个合格参考，`Hit@k` 与 `Recall@k` 就会不同：前者问*有没有*，后者问*有多少*。被截断的产物无法报告完整 `mAP`；没有合格相关参考的查询其排序指标不可用——单独计数，绝不计为零。同一查询重复列出同一个参考库 id，或列出不在固定参考库中的 id，都会被拒绝：两者都会破坏相关性分母。查询加权与物种等权均值都会报告，并附逐物种 `mean_AP@k` 与其查询数。
+只要某物种有多于一个合格参考，`Hit@k` 与 `Recall@k` 就会不同：前者问*有没有*，后者问*有多少*。被截断的产物无法报告完整 `mAP`；深度不齐的产物也不能：完整 `mAP` 要求查询选择中的每个查询都存在，且 rank 从 1 起连续覆盖到固定参考库。缺少整条查询的排名行，或单个查询内部 rank 有空缺，都会被拒绝。没有合格相关参考的查询其排序指标不可用——单独计数，绝不计为零。同一查询重复列出同一个参考库 id，或列出不在固定参考库中的 id，都会被拒绝：两者都会破坏相关性分母。查询加权与物种等权均值都会报告，并附逐物种 `mean_AP@k` 与其查询数。
 
 ### kNN
 
@@ -411,9 +485,11 @@ Top-1、Top-5（前五个实际候选中是否命中；`predict` 会保存线性
 
 
 - 被拒判的行保留候选类别，但没有最终已知标签；它不声称图像属于新物种。
-- 余弦阈值可以在兼容的不同候选头下复用，但仍绑定同一个参考库、特征身份与打分算法。softmax 阈值要求同一个线性头。两种情况都会重新报告实际部署头的闭集指标，而不是沿用校准运行的结果。
+- 余弦阈值可以在兼容的不同候选头下复用，但仍绑定同一个参考库选择与特征表、特征身份及打分算法；把 `--gallery-data` 指向同一张表的另一个子集会使其失效。softmax 阈值要求同一个线性头。两种情况都会重新报告实际部署头的闭集指标，而不是沿用校准运行的结果。
+- 只要用到余弦打分（校准产物或手动阈值），`predict` 都会记录它所依据的参考库角色，使 `evaluate` 能报告测试行与该参考库的重叠。
 - `--train-data` 既是拟合训练集，也是闭集训练/验证协议中的参考库，因此 `train` 不需要 `--gallery-data`。
-- 每个必需的角色对都会按样本 id 拒绝重叠；提供 `--group-column` 时还会按分组拒绝。角色记录会保存参与样本 id（以及显式分组）供后续核对；线性头也会保存其训练/验证角色。把已知验证选择复用于校准是有意为之并会被记录，而不是默认假定；这会让工作点对新的已知样本偏乐观。
-- `evaluate` 会把真值/查询行与预测产物旁记录的先前角色（头的训练/验证、参考库、校准）作比较，在 `held_out_test` 中报告重叠或缺少证据，绝不把未经验证的结果标为独立留出证据。参考库/查询重叠以及未知/已知类别重叠仍然是错误；把已用于校准的未知物种当作未知测试真值同样是错误。
+- 每个必需的角色对都会按样本 id 拒绝重叠；提供 `--group-column` 时还会按分组拒绝。角色记录会保存参与样本 id（以及显式分组）供后续核对；线性头也会保存其训练/验证角色。把已知验证选择复用于校准是有意为之并会被记录，而不是默认假定；这会让工作点对新的已知样本偏乐观。没有经过核实的分组列时，运行只能证明 id 层面不重叠：声称标本级独立评估需要经过核实的分组列与固定 split，而本命令不会生成 split。
+- `evaluate` 会把真值/查询行与预测产物旁记录的先前角色（头的训练/验证、参考库、校准）作比较，在 `held_out_test` 中报告重叠或缺少证据，绝不把未经验证的结果标为独立留出证据。参考库/查询重叠以及未知/已知类别重叠仍然是错误；把已用于校准的未知物种当作未知测试真值同样是错误。只有 `run_provenance.json` 记录的被评估 CSV 的 SHA-256 与磁盘文件一致时，才使用先前角色证据；排序、加列、另存或其他字节改动都会使该证据降级为未验证，数值指标仍按当前 CSV 计算。
 - checkpoint 模式下记录的特征身份覆盖 checkpoint 内容哈希、分支、骨干、层与归一化约定、有效图像尺寸、预处理与宽度；绑定到其它 checkpoint、分支或尺寸的线性头或余弦阈值会被拒绝，而不是照常应用。
-- 参考库身份包含实际消费的特征值，因此重新提取或修改过的向量会让已固定的余弦阈值失效。
+- 参考库身份包含实际消费的特征值，因此重新提取或修改过的向量会让已固定的余弦阈值失效。绑定还包括参考库选择文件的字节和行序；应用校准产物预测、以及使用运行记录的参考库证据评估时，必须提供逐字节一致的原选择文件（包括格式）。仅重排行序或重新导出等价内容也不接受。
+- 近重复样本排查（例如 dHash）和完整的预训练暴露审计是可选研究工作，不是 CLI 的前置条件。

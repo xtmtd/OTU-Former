@@ -10,6 +10,7 @@ __pycache__/
 
 # Project runtime outputs
 runs/
+.tmp-probe-study/
 
 # Reference scripts (large, not part of main project)
 ref/

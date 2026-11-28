@@ -660,12 +660,20 @@ class CalibrationArtifact:
         gallery_identity: Mapping[str, Any] | None = None,
         scoring_algorithm: str | None = None,
     ) -> None:
-        """Reject a stale score source; a cosine-only artifact may change head."""
+        """Reject stale score sources; identity is mandatory for consumed inputs."""
+        if not self.feature_identity:
+            raise CalibrationError("the calibration artifact is missing required feature identity")
+        if self.method in ("max-softmax", "both") and not self.head_identity:
+            raise CalibrationError("the calibration artifact is missing required head identity")
+        if self.method in ("gallery-cosine", "both") and not self.gallery_identity:
+            raise CalibrationError("the calibration artifact is missing required gallery identity")
         if scoring_algorithm is not None and scoring_algorithm != self.scoring_algorithm:
             raise CalibrationError(
                 f"the artifact was calibrated with {self.scoring_algorithm!r} but "
                 f"this run uses {scoring_algorithm!r}"
             )
+        if self.method not in ("max-softmax", "gallery-cosine", "both"):
+            raise CalibrationError(f"unsupported calibration method: {self.method!r}")
         if self.method in ("max-softmax", "both"):
             _require_same("head", self.head_identity, head_identity)
         if self.method in ("gallery-cosine", "both"):
@@ -676,17 +684,22 @@ class CalibrationArtifact:
 def _require_same(
     name: str, recorded: Mapping[str, Any] | None, requested: Mapping[str, Any] | None
 ) -> None:
-    if requested is None or recorded is None:
-        return
+    if not recorded or not requested:
+        raise CalibrationError(f"the calibration artifact is missing required {name} identity")
     mismatch = {
         key: (recorded.get(key), requested.get(key))
-        for key in recorded
-        if key in requested and recorded.get(key) != requested.get(key)
+        for key in requested
+        if key != "sha256" and (key not in recorded or recorded[key] != requested[key])
     }
     if mismatch:
         kinds = ", ".join(sorted(mismatch))
+        hint = (
+            "; gallery binding includes selection-file bytes and row order; "
+            "reuse the original file byte-for-byte, including formatting"
+            if name == "gallery" else ""
+        )
         raise CalibrationError(
             f"the calibration artifact is stale for a different {name} "
             f"({kinds}: recorded vs current = {mismatch}); a {name} change needs a "
-            "new calibration or a manual threshold"
+            "new calibration or a manual threshold" + hint
         )

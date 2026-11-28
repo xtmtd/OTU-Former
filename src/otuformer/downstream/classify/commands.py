@@ -15,7 +15,9 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from .artifacts import sha256_file, write_json, write_rows
+from otuformer.constants import DOWNSTREAM_FIT_OPTIONS
+
+from .artifacts import sha256_file, write_csv_table, write_json, write_rows
 from .context import (
     CALIBRATION_FILE,
     EVIDENCE_FILE,
@@ -26,15 +28,18 @@ from .context import (
     RANKING_FILE,
     RUN_RECORD_FILE,
     feature_identity,
+    gallery_identity,
     load_features,
     overlap_report,
     pair_records,
     role_record,
+    requested_values,
     rows_for,
     selection,
 )
 from .data import check_role_pair
-from .head import fit_linear_head, load_head, save_head
+from .features import augmentation_config
+from .head import EpochRecord, fit_linear_head, load_head, save_head
 from .neighbors import gallery_scores, predict_knn, rank_gallery
 from .records import build_downstream_record, write_record
 from .rejection import (
@@ -46,6 +51,7 @@ from .rejection import (
     known_score,
     manual_policy,
 )
+from .snapshots import LATEST, RUN_ID, begin_run, save_snapshot
 
 
 # --------------------------------------------------------------------- train
@@ -121,7 +127,13 @@ def _render_training_curves(path: Path, result) -> bool:
         ]
         if not np.isnan(values).all():
             metric_axis.plot(epochs, values, label=f"mean class recall {label}")
+    drw_start = next((row.epoch for row in result.history if (row.last_lambda or 0.0) > 0), None)
+    drw_full = next((row.epoch for row in result.history if row.last_lambda == 1.0), None)
     for axis in (loss_axis, metric_axis):
+        if drw_start is not None and drw_start != drw_full:
+            axis.axvline(drw_start, color="gray", linestyle=":", label="CB-DRW active")
+        if drw_full is not None:
+            axis.axvline(drw_full, color="gray", linestyle=":", label="CB-DRW full weight")
         axis.axvline(
             result.selected_epoch,
             color="black",
@@ -152,18 +164,47 @@ def _log_artifact(out_dir: Path, path: Path, *, rows: int | None = None) -> dict
     return record
 
 
+def training_binding(identity, train, val):
+    return {
+        "feature_identity": identity,
+        "classes": list(train.ordered_labels),
+        "roles": {role.role: [role.source_sha256, role.data_content_sha256, role.group_column]
+                  for role in (train, val)},
+    }
+
+
 def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     out_dir = Path(out_dir)
     train = selection(values, "train_data", "train")
     val = selection(values, "val_data", "val")
     check_role_pair(train, val)
 
-    train_table, train_settings = load_features(values, role_selection=train)
-    val_table, _ = load_features(values, role_selection=val)
-    check_role_pair(train, val)
+    resume = values.get("_resume")
+    fit_settings = resume["settings"] if resume else {name: values.get(name) for name in DOWNSTREAM_FIT_OPTIONS}
+    if resume and resume["in_place"]:
+        for name in (RUN_RECORD_FILE, HEAD_FILE, "head.pt", "training.json", "validation.json", TRAINING_CURVES_FILE):
+            (out_dir / name).unlink(missing_ok=True)
+    run_id = begin_run(out_dir, resume)
+    run_values = {**values, **fit_settings}
+    val_table, val_settings = load_features(run_values, role_selection=val)
+    profile = fit_settings["augmentation"]
+    encode_epoch = None
+    train_matrix = None
+    identity = feature_identity(values, val_table)
+    if profile == "none":
+        train_table, train_settings = load_features(run_values, role_selection=train)
+        train_matrix = rows_for(train_table, train)
+        identity = feature_identity(values, train_table)
+    else:
+        config = augmentation_config(profile, val_settings["effective_image_size"])
+        train_settings = {**val_settings, "augmentation": config, "training_rows_per_epoch": train.row_count}
 
-    train_index = train_table.row_index()
-    val_index = val_table.row_index()
+        def encode_epoch(epoch):
+            table, _ = load_features(run_values, role_selection=train, epoch=epoch)
+            return rows_for(table, train)
+
+    binding = values.get("_training_binding") or training_binding(identity, train, val)
+    check_role_pair(train, val)
     train_labels = [train.labels[s] for s in train.ids]
     val_labels = [val.labels[s] for s in val.ids]
     if not train_labels or not val_labels:
@@ -172,22 +213,43 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         )
 
     epoch_path = out_dir / EPOCH_METRICS_FILE
-    epoch_handle, write_epoch = _open_epoch_metrics(epoch_path)
+    epoch_handle, append_epoch = _open_epoch_metrics(epoch_path)
+    if resume:
+        for row in resume["fit"]["history"]:
+            append_epoch(EpochRecord(**row))
+
+    def write_epoch(record):
+        append_epoch(record)
+        weight = "" if record.last_lambda is None else f" drw_lambda={record.last_lambda:.6g}"
+        print(f"[Epoch {record.epoch}/{fit_settings['max_epochs']}] "
+              f"loss={record.mean_loss:.6g} accuracy={record.accuracy:.6g} "
+              f"balanced_accuracy={record.balanced_accuracy:.6g}{weight}")
+
+    snapshots = []
+
+    def publish(state):
+        epoch = state["epoch"]
+        payload = dict(training_snapshot_version=1, run_id=run_id, binding=binding,
+                       settings=fit_settings, fit=state, lineage=resume["lineage"] if resume else None)
+        name = f"head_epoch_{epoch:04d}.pth"
+        save_snapshot(out_dir / name, payload)
+        save_snapshot(out_dir / LATEST, payload)
+        snapshots.append(name)
+        print(f"[Saved training snapshot] {out_dir / name}")
+
     try:
         result = fit_linear_head(
-            train_table.matrix[[train_index[s] for s in train.ids]],
+            train_matrix,
             train_labels,
-            val_table.matrix[[val_index[s] for s in val.ids]],
+            rows_for(val_table, val),
             val_labels,
-            {
-                "max_epochs": int(values.get("max_epochs", 50)),
-                "learning_rate": float(values.get("learning_rate", 0.001)),
-                "weight_decay": float(values.get("weight_decay", 0.0001)),
-                "seed": int(values.get("seed", 42)),
-                "batch_size": int(values.get("batch_size", 32)),
-            },
-            long_tail=str(values.get("long_tail", "none")),
+            fit_settings,
+            long_tail=fit_settings["long_tail"],
             on_epoch=write_epoch,
+            resume_state=resume["fit"] if resume else None,
+            on_snapshot=publish,
+            snapshot_interval=fit_settings["save_every_epochs"],
+            epoch_features=encode_epoch,
         )
     finally:
         epoch_handle.close()
@@ -195,12 +257,13 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     head_record = save_head(
         out_dir / HEAD_FILE,
         result,
-        feature_identity=feature_identity(values, train_table),
+        feature_identity=identity,
         label_schema=result.classes,
         fit_roles={"train": role_record(train), "val": role_record(val)},
     )
     artifacts = [
         head_record,
+        *(_log_artifact(out_dir, out_dir / name) for name in [RUN_ID, *snapshots, LATEST]),
         write_json(
             out_dir / "validation.json",
             {
@@ -227,10 +290,15 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             {
                 "classes": list(result.classes),
                 "selected_epoch": result.selected_epoch,
-                "balanced_accuracy": result.history[result.selected_epoch].balanced_accuracy,
+                "balanced_accuracy": result.history[result.selected_epoch - 1].balanced_accuracy,
+                "monitor": result.effective["monitor"],
+                "best_score": result.effective["best_score"],
+                "stop_reason": result.effective["stop_reason"],
                 "cb_drw": (
                     {
                         "used_non_uniform_weights": result.cb_drw.used_non_uniform_weights,
+                        "any_non_uniform_weights": result.cb_drw.any_non_uniform_weights,
+                        "uniform_class_weights": result.cb_drw.uniform_class_weights,
                         "last_lambda": result.cb_drw.last_lambda,
                         "completed_steps": result.cb_drw.completed_steps,
                         "pre_step_index": result.cb_drw.pre_step_index,
@@ -249,21 +317,27 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     if _render_training_curves(curves_path, result):
         artifacts.append(_log_artifact(out_dir, curves_path))
     if result.cb_drw is not None and not result.cb_drw.used_non_uniform_weights:
+        cause = (
+            "these training counts give every class the same effective weight"
+            if result.cb_drw.uniform_class_weights
+            else "the selected head predates the reweighting ramp"
+        )
         print(
-            "[Warning] CB-DRW was requested but the selected head predates the "
-            "reweighting ramp; this checkpoint has uniform effective weights and "
-            "is not evidence of CB-DRW behaviour."
+            f"[Warning] CB-DRW was requested but {cause}; this checkpoint has "
+            "uniform effective weights and is not evidence of CB-DRW behaviour."
         )
 
     record = build_downstream_record(
         command="downstream classify train",
         operation="train",
         artifact_type="linear_head",
-        requested=dict(values),
+        requested=requested_values(values),
         effective={
             "feature": train_settings,
             "class_order": list(result.classes),
             "fit": result.effective,
+            "run_id": run_id,
+            "resume": resume["lineage"] if resume else None,
         },
         roles={"train": role_record(train), "val": role_record(val)},
         artifacts=artifacts,
@@ -275,7 +349,7 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             "artifact": HEAD_FILE,
             "selected_epoch": result.selected_epoch,
             "classes": len(result.classes),
-            "feature_identity": feature_identity(values, train_table),
+            "feature_identity": identity,
             "fit_roles": {
                 "train": role_record(train),
                 "val": role_record(val),
@@ -304,9 +378,7 @@ def _top_labels(classes, probabilities: np.ndarray, position: int) -> str:
     return "|".join(str(classes[index]) for index in order)
 
 
-def _cosine_scores(values, sel, table, own_features: dict[str, Any]) -> np.ndarray:
-    gallery = selection(values, "gallery_data", "gallery")
-    gallery_table, _ = load_features(values, role_selection=gallery)
+def _cosine_scores(gallery, gallery_table, sel, table) -> np.ndarray:
     ranking = rank_gallery(
         gallery_table, gallery, table, sel, requested_k=1
     )
@@ -319,7 +391,7 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     input_selection = selection(values, "input_data", "input")
     features, settings = load_features(values, role_selection=input_selection)
     head_path = Path(values["head"])
-    head = load_head(head_path, feature_identity=feature_identity(values, features))
+    head = values.get("_head") or load_head(head_path, feature_identity=feature_identity(values, features))
 
     matrix = rows_for(features, input_selection)
     candidates = head.predict(matrix)
@@ -332,21 +404,33 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         "reason": "no rejection requested",
     }
 
-    if values.get("calibration") is not None:
-        artifact = _calibration_artifact(Path(values["calibration"]))
-        method = artifact.method
+    artifact = (
+        (values.get("_calibration") or _calibration_artifact(Path(values["calibration"])))
+        if values.get("calibration") is not None
+        else None
+    )
+    method = artifact.method if artifact is not None else None
+    uses_gallery = values.get("reject_gallery_cosine") is not None or method in (
+        "gallery-cosine",
+        "both",
+    )
+    gallery_sel = gallery_table = None
+    if uses_gallery:
+        gallery_sel = selection(values, "gallery_data", "gallery")
+        gallery_table, _ = load_features(values, role_selection=gallery_sel)
+
+    if artifact is not None:
         # The same reuse rule the artifact declares: softmax needs the head,
-        # cosine needs the gallery, and both need the feature space and the
-        # scoring algorithm (design §5.3).
-        gallery_identity = None
-        if method in ("gallery-cosine", "both"):
-            gallery = selection(values, "gallery_data", "gallery")
-            gallery_table, _ = load_features(values, role_selection=gallery)
-            gallery_identity = {"gallery_sha256": gallery_table.sha256}
+        # cosine needs the gallery selection and table, and both need the
+        # feature space and the scoring algorithm (design §5.3).
         artifact.check_compatible(
             head_identity=_head_identity(head_path),
             feature_identity=declared_feature_identity(values, features),
-            gallery_identity=gallery_identity,
+            gallery_identity=(
+                gallery_identity(gallery_table, gallery_sel)
+                if uses_gallery
+                else None
+            ),
             scoring_algorithm="exact-cosine",
         )
         payload = artifact.record
@@ -392,7 +476,7 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             else None
         )
         cosine_scores = (
-            _cosine_scores(values, input_selection, features, settings)
+            _cosine_scores(gallery_sel, gallery_table, input_selection, features)
             if policy.method in ("gallery-cosine", "both")
             else None
         )
@@ -418,7 +502,17 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
                 row[name.replace("-", "_")] = value
             rows_out.append(row)
 
+    for row in rows_out:
+        row.update(input_selection.input_metadata.get(row["sample_id"], {}))
     artifacts = [write_rows(out_dir / PREDICTIONS_FILE, rows_out)]
+    probability_columns = None
+    if values.get("save_probabilities"):
+        probability_columns = {label: f"prob_{label}" for label in head.classes}
+        columns = list(probability_columns.values())
+        artifacts.append(write_rows(out_dir / "probabilities.csv", [
+            {"sample_id": sample_id, **dict(zip(columns, map(float, row), strict=True))}
+            for sample_id, row in zip(input_selection.ids, probabilities, strict=True)
+        ]))
     summary = {
         "samples": len(rows_out),
         "classes": list(head.classes),
@@ -433,20 +527,26 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         "feature_identity": feature_identity(values, features),
         "head_identity": _head_identity(head_path),
     }
+    if probability_columns is not None:
+        summary["probability_columns"] = probability_columns
     artifacts.append(write_json(out_dir / "summary.json", summary))
+    roles = {"input": role_record(input_selection)}
+    if gallery_sel is not None:
+        roles["gallery"] = role_record(gallery_sel)
     record = build_downstream_record(
         command="downstream classify predict",
         operation="predict",
         artifact_type=(
             "predictions_with_rejection" if decisions is not None else "closed_set_predictions"
         ),
-        requested=dict(values),
+        requested=requested_values(values),
         effective={"feature": settings, "candidate_counts": summary["candidate_count"]},
-        roles={"input": role_record(input_selection)},
+        roles=roles,
         artifacts=artifacts,
         task_head={
             "artifact": head_path.name,
             "classes": len(head.classes),
+            "class_order": list(head.classes),
             "identity": _head_identity(head_path),
             "fit_roles": head.fit_roles,
         },
@@ -459,11 +559,19 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
 
 def _calibration_artifact(path: Path) -> CalibrationArtifact:
     """Rebuild a saved artifact so its own compatibility rule can be applied."""
-    payload = json.loads(Path(path).read_text(encoding="utf-8"))
-    method = str(payload["method"])
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        method = str(payload["method"])
+        policy = _policy_from_record(payload["policy"], method)
+        if policy.method != method:
+            raise ValueError(
+                f"calibration method {method!r} conflicts with policy method {policy.method!r}"
+            )
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"invalid calibration artifact {path}: {error}") from error
     return CalibrationArtifact(
         method=method,
-        policy=_policy_from_record(payload["policy"], method),
+        policy=policy,
         head_identity=payload.get("head_identity"),
         feature_identity=payload.get("feature_identity"),
         gallery_identity=payload.get("gallery_identity"),
@@ -560,6 +668,23 @@ def _role_reuse_checks(
 # -------------------------------------------------------------- calibrate
 
 
+def _check_calibration_classes(known, unknown, modeled_classes) -> None:
+    outside = set(known.ordered_labels) - set(modeled_classes)
+    if outside:
+        raise ValueError(
+            "known calibration classes must belong to the modeled vocabulary; "
+            "unmodeled species: " + ", ".join(sorted(outside))
+        )
+    if unknown is None:
+        return
+    overlapping = set(modeled_classes) & set(unknown.ordered_labels)
+    if overlapping:
+        raise ValueError(
+            "unknown calibration must be class-disjoint from the known "
+            "universe; overlapping species: " + ", ".join(sorted(overlapping))
+        )
+
+
 def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     out_dir = Path(out_dir)
     known = selection(values, "known_data", "known")
@@ -570,26 +695,23 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     )
     if unknown is not None:
         check_role_pair(known, unknown)
-        overlapping = set(known.ordered_labels) & set(unknown.ordered_labels)
-        if overlapping:
-            raise ValueError(
-                "unknown calibration must be class-disjoint from the known "
-                "universe; overlapping species: " + ", ".join(sorted(overlapping))
-            )
 
     known_features, settings = load_features(values, role_selection=known)
     head_path = Path(values["head"])
-    head = load_head(
+    head = values.get("_head") or load_head(
         head_path, feature_identity=feature_identity(values, known_features)
     )
+    _check_calibration_classes(known, unknown, head.classes)
     method = str(values["score_method"])
 
     gallery_sel = None
+    gallery_table = None
     if method in ("gallery-cosine", "both"):
         gallery_sel = selection(values, "gallery_data", "gallery")
         check_role_pair(known, gallery_sel)
         if unknown is not None:
             check_role_pair(unknown, gallery_sel)
+        gallery_table, _ = load_features(values, role_selection=gallery_sel)
 
     _known_validation_reuse, head_role_checks = _role_reuse_checks(
         head, known, unknown
@@ -601,7 +723,7 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         else None
     )
     known_cosine = (
-        _cosine_scores(values, known, known_features, settings)
+        _cosine_scores(gallery_sel, gallery_table, known, known_features)
         if method in ("gallery-cosine", "both")
         else None
     )
@@ -614,7 +736,7 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             else None
         )
         unknown_cosine = (
-            _cosine_scores(values, unknown, unknown_features, settings)
+            _cosine_scores(gallery_sel, gallery_table, unknown, unknown_features)
             if method in ("gallery-cosine", "both")
             else None
         )
@@ -646,10 +768,9 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
 
     known_summary = summarise_scores(primary_known, method if method != "both" else "max-softmax")
 
-    gallery_identity = None
+    gallery_identity_record = None
     if gallery_sel is not None:
-        gallery_table, _ = load_features(values, role_selection=gallery_sel)
-        gallery_identity = {"gallery_sha256": gallery_table.sha256}
+        gallery_identity_record = gallery_identity(gallery_table, gallery_sel)
         if calibration.insufficient_resolution:
             print(
                 "[Warning] the requested cap is finer than the empirical "
@@ -662,7 +783,7 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         policy=calibration.policy,
         head_identity=_head_identity(head_path),
         feature_identity=feature_identity(values, known_features),
-        gallery_identity=gallery_identity,
+        gallery_identity=gallery_identity_record,
         scoring_algorithm="exact-cosine",
         protocol=calibration.protocol,
         record=calibration.as_record(),
@@ -696,6 +817,11 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
                 if unknown is not None
                 else {}
             ),
+            **(
+                {"gallery": role_record(gallery_sel)}
+                if gallery_sel is not None
+                else {}
+            ),
         },
     }
     artifacts = [write_json(out_dir / CALIBRATION_FILE, payload)]
@@ -704,11 +830,16 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         command="downstream classify calibrate",
         operation="calibrate",
         artifact_type="threshold_calibration",
-        requested=dict(values),
+        requested=requested_values(values),
         effective={"feature": settings, "calibration": calibration.as_record()},
         roles={
             "known": role_record(known),
             **({"unknown": role_record(unknown)} if unknown is not None else {}),
+            **(
+                {"gallery": role_record(gallery_sel)}
+                if gallery_sel is not None
+                else {}
+            ),
         },
         artifacts=artifacts,
         split={
@@ -716,6 +847,11 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             "roles": {
                 "known": str(known.path),
                 **({"unknown": str(unknown.path)} if unknown is not None else {}),
+                **(
+                    {"gallery": str(gallery_sel.path)}
+                    if gallery_sel is not None
+                    else {}
+                ),
             },
         },
         calibration=calibration_record,
@@ -776,7 +912,7 @@ def run_retrieve(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         command="downstream classify retrieve",
         operation="retrieve",
         artifact_type="retrieval_ranking",
-        requested=dict(values),
+        requested=requested_values(values),
         effective={"feature": settings, **summary},
         roles={"gallery": role_record(gallery), "query": role_record(query)},
         artifacts=artifacts,
@@ -818,6 +954,7 @@ def run_knn(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             "candidate_labels": "|".join(
                 candidate.label for candidate in prediction.candidates
             ),
+            **query.input_metadata.get(prediction.query_id, {}),
         }
         for prediction in result.predictions
     ]
@@ -839,7 +976,7 @@ def run_knn(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         command="downstream classify knn",
         operation="knn",
         artifact_type="knn_predictions",
-        requested=dict(values),
+        requested=requested_values(values),
         effective={"feature": settings, **summary},
         roles={"gallery": role_record(gallery), "query": role_record(query)},
         artifacts=artifacts,
@@ -869,6 +1006,12 @@ def _prior_role_evidence(predictions: Path) -> tuple[dict[str, Any], list[str]]:
         record = json.loads(record_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         return {}, [f"cannot read {RUN_RECORD_FILE}: {error}"]
+    recorded = next(
+        (item for item in record.get("artifacts", []) if item.get("path") == base.name),
+        None,
+    )
+    if recorded is None or recorded.get("sha256") != sha256_file(base):
+        return {}, [f"{RUN_RECORD_FILE} does not authenticate {base.name}"]
     prior: dict[str, Any] = {}
     for name, role in (record.get("roles") or {}).items():
         # ``input``/``query`` are the artifact's own rows (a join, not a split).
@@ -956,6 +1099,16 @@ def _unknown_species_check(
     return {"status": "verified", "calibration_species": len(species)}
 
 
+CLASSIFICATION_METRIC_ORDER = (
+    "classes", "samples", "known_samples", "out_of_vocabulary_samples",
+    "top1_accuracy", "top5_accuracy", "known_top1_accuracy", "known_top5_accuracy",
+    "balanced_accuracy", "macro_precision", "weighted_precision", "weighted_recall",
+    "macro_f1", "weighted_f1", "mcc", "known_false_rejection",
+    "correct_known_acceptance", "unknown_false_acceptance",
+    "species_equal_unknown_false_acceptance", "auroc_max_softmax", "auroc_gallery_cosine",
+)
+
+
 def _metric_rows(evaluation: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Aggregate metrics as rows; an unavailable metric keeps a blank value."""
     metrics = {
@@ -963,22 +1116,44 @@ def _metric_rows(evaluation: Mapping[str, Any]) -> list[dict[str, Any]]:
         for name, value in (evaluation.get("metrics") or {}).items()
         if not isinstance(value, (dict, list))
     }
+    unavailable = evaluation.get("unavailable_metrics") or {}
     rows = [
-        {"metric": name, "value": value, "unavailable_reason": ""}
-        for name, value in metrics.items()
+        {"metric": name, "value": metrics.get(name, ""), "unavailable_reason": unavailable.get(name, "")}
+        for name in metrics.keys() | unavailable.keys()
     ]
-    for name, reason in (evaluation.get("unavailable_metrics") or {}).items():
-        if name in metrics:
-            continue
-        rows.append({"metric": str(name), "value": "", "unavailable_reason": reason})
-    rows.sort(key=lambda row: row["metric"])
+    order = {name: index for index, name in enumerate(CLASSIFICATION_METRIC_ORDER)}
+    rows.sort(key=lambda row: (order.get(row["metric"], len(order)), row["metric"]))
     return rows
 
 
-def run_evaluate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
-    from .evaluation import evaluate_artifact
+def _render_confusion_matrix(path: Path, classes, normalized) -> None:
+    """Render the CSV's row-normalized matrix without hiding large vocabularies."""
+    import matplotlib
 
-    out_dir = Path(out_dir)
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    count = len(classes)
+    figure, axis = plt.subplots(figsize=(max(6, count * 0.45 + 3), max(5, count * 0.45 + 1.5)))
+    try:
+        image = axis.imshow(np.ma.masked_invalid(np.asarray(normalized, dtype=float)),
+                            cmap="Blues", aspect="equal", vmin=0, vmax=1)
+        axis.set_xticks(range(count), classes, rotation=45, ha="right")
+        axis.set_yticks(range(count), classes)
+        axis.set_xlabel("Predicted label")
+        axis.set_ylabel("True label")
+        axis.set_title("Row-normalized confusion matrix (known truth)")
+        figure.colorbar(image, ax=axis, fraction=0.046, pad=0.04)
+        figure.tight_layout()
+        figure.savefig(path, format="pdf")
+    finally:
+        plt.close(figure)
+
+
+def prepare_evaluate(values: Mapping[str, Any]) -> dict[str, Any]:
+    """Load and validate saved evidence before a requested output is cleared."""
+    from .evaluation import evaluate_artifact, resolve_prediction_path
+
     truth = (
         selection(values, "truth_data", "truth")
         if values.get("truth_data") is not None
@@ -994,10 +1169,26 @@ def run_evaluate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         if values.get("gallery_data") is not None
         else None
     )
-    result = evaluate_artifact(
-        Path(values["predictions"]), truth=truth, query=query, gallery=gallery
-    )
-    prior_roles, missing_evidence = _prior_role_evidence(Path(values["predictions"]))
+    predictions = Path(values["predictions"])
+    consumed_predictions = resolve_prediction_path(predictions)
+    result = evaluate_artifact(predictions, truth=truth, query=query, gallery=gallery)
+    prior_roles, missing_evidence = _prior_role_evidence(predictions)
+    if query is not None and gallery is not None:
+        check_role_pair(query, gallery)
+        recorded_gallery = prior_roles.get("retrieve:gallery") or prior_roles.get("knn:gallery")
+        if recorded_gallery is not None and (
+            list(gallery.ids) != recorded_gallery.get("ids")
+            or gallery.source_sha256 != recorded_gallery.get("sha256")
+        ):
+            raise ValueError(
+                "the supplied gallery selection differs from the gallery recorded by the saved run; "
+                "use the original file byte-for-byte, including row order and formatting"
+            )
+    evidence_dir = predictions if predictions.is_dir() else predictions.parent
+    protected = [consumed_predictions, *[
+        evidence_dir / name for name in (RUN_RECORD_FILE, "summary.json", EVIDENCE_FILE)
+        if (evidence_dir / name).is_file()
+    ]]
     held_out = _held_out_check(
         [
             (name, sel)
@@ -1012,14 +1203,61 @@ def run_evaluate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         prior_roles,
         {str(row["label"]) for row in result.get("per_class") or []},
     )
+    return dict(truth=truth, query=query, gallery=gallery, result=result, prior_roles=prior_roles,
+                missing_evidence=missing_evidence, held_out=held_out, species_check=species_check,
+                _protected_paths=protected)
+
+
+def run_evaluate(
+    values: Mapping[str, Any], out_dir: Path, *, prepared: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    out_dir = Path(out_dir)
+    prepared = prepared or prepare_evaluate(values)
+    truth, query, gallery = (prepared[name] for name in ("truth", "query", "gallery"))
+    result = prepared["result"]
+    prior_roles = prepared["prior_roles"]
+    missing_evidence = prepared["missing_evidence"]
+    held_out = prepared["held_out"]
+    species_check = prepared["species_check"]
+    metric_rows = _metric_rows(result)
+    ordered_metrics = {row["metric"]: result["metrics"][row["metric"]]
+                       for row in metric_rows if row["metric"] in result["metrics"]}
     artifacts = [
-        write_json(out_dir / METRICS_FILE, result["metrics"]),
-        write_rows(out_dir / "metrics.csv", _metric_rows(result)),
+        write_json(out_dir / METRICS_FILE, ordered_metrics, sort_keys=False),
+        write_rows(out_dir / "metrics.csv", metric_rows),
     ]
     if result.get("per_class"):
         artifacts.append(write_rows(out_dir / "per_class.csv", result["per_class"]))
     if result.get("coverage"):
-        artifacts.append(write_rows(out_dir / "confusion.csv", result["coverage"]))
+        coverage = result["coverage"]
+        artifacts.append(write_rows(out_dir / "confusion.csv", coverage))
+        classes = [row["label"] for row in result["per_class"]]
+        by_pair = {(row["true"], row["predicted"]): row["count"] for row in coverage}
+        counts = []
+        normalized = []
+        for label in classes:
+            cells = [by_pair[label, prediction] for prediction in classes]
+            total = sum(cells)
+            counts.append([label, *cells])
+            normalized.append([label, *(count / total if total else None for count in cells)])
+        artifacts.extend([
+            write_csv_table(out_dir / "confusion_matrix.csv", ["label", *classes], counts),
+            write_csv_table(out_dir / "confusion_matrix_normalized.csv", ["label", *classes], normalized),
+        ])
+        pdf_path = out_dir / "confusion.pdf"
+        _render_confusion_matrix(pdf_path, classes, [row[1:] for row in normalized])
+        artifacts.append(_log_artifact(out_dir, pdf_path))
+        artifacts.append(write_json(out_dir / "summary.json", {
+            "task": result["task"],
+            "metrics": result["metrics"],
+            "unavailable_metrics": result["unavailable_metrics"],
+            "confusion": {
+                "classes": classes,
+                "truth": "known modeled classes only",
+                "prediction": "predicted" if result["task"] == "knn" else "candidate",
+                "excluded_out_of_vocabulary_samples": result["metrics"]["out_of_vocabulary_samples"],
+            },
+        }))
     if result.get("per_species"):
         artifacts.append(write_rows(out_dir / "per_species.csv", result["per_species"]))
 
@@ -1027,7 +1265,7 @@ def run_evaluate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         command="downstream classify evaluate",
         operation="evaluate",
         artifact_type=f"{result['task']}_evaluation",
-        requested=dict(values),
+        requested=requested_values(values),
         effective={"task": result["task"]},
         roles={
             name: role_record(sel)
@@ -1047,6 +1285,7 @@ def run_evaluate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         ),
         diagnostics={
             "unavailable": result.get("unavailable", {}),
+            "unavailable_metrics": result.get("unavailable_metrics", {}),
             "prior_roles": sorted(prior_roles),
             "held_out_unverified": list(missing_evidence),
             "unknown_species": species_check,

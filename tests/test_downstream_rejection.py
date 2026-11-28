@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from otuformer.downstream.rejection import (
+from otuformer.downstream.classify.rejection import (
     CalibrationArtifact,
     CalibrationError,
     REJECT_ALL,
@@ -418,6 +418,36 @@ def test_softmax_artifact_rejects_a_new_head():
         artifact.check_compatible(
             head_identity={"head_sha256": "h2"},
             feature_identity={"feature_id": "f1"},
+        )
+
+
+@pytest.mark.parametrize(("method", "field"), [
+    ("max-softmax", "head_identity"),
+    ("max-softmax", "feature_identity"),
+    ("gallery-cosine", "gallery_identity"),
+    ("gallery-cosine", "feature_identity"),
+    ("both", "head_identity"),
+    ("both", "gallery_identity"),
+    ("both", "feature_identity"),
+])
+def test_calibration_requires_method_specific_identity(method, field):
+    from dataclasses import replace
+
+    artifact = replace(_artifact(method), **{field: None})
+    with pytest.raises(CalibrationError, match=field.removesuffix("_identity")):
+        artifact.check_compatible(
+            head_identity={"head_sha256": "h1"},
+            feature_identity={"feature_id": "f1"},
+            gallery_identity={"gallery_sha256": "g1"},
+        )
+
+
+def test_calibration_rejects_missing_identity_fields():
+    artifact = _artifact("gallery-cosine")
+    with pytest.raises(CalibrationError, match="gallery"):
+        artifact.check_compatible(
+            feature_identity={"feature_id": "f1"},
+            gallery_identity={"gallery_selection_sha256": "selector"},
         )
 
 

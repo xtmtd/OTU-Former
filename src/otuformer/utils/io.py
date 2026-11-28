@@ -55,22 +55,6 @@ def prepare_output_dir(
     out_dir.mkdir(parents=True, exist_ok=True)
     return out_dir
 
-
-def replace_output_dir(
-    staging: Path, out_dir: Path, *, overwrite: bool = False
-) -> Path:
-    """Swap a completed staging run into place, clearing the target only now.
-
-    A run that fails while reading its inputs leaves the previous output intact,
-    because the target is not touched until every artifact exists.
-    """
-    check_output_dir(out_dir, overwrite=overwrite)
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    staging.rename(out_dir)
-    return out_dir
-
-
 def _refuse_clearing_inputs(out_dir: Path, protected_paths: Sequence[object]) -> None:
     """Reject an --overwrite target that is, or holds, one of the inputs."""
     targets = {out_dir, out_dir.expanduser().resolve()}

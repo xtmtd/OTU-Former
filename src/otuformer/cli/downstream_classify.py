@@ -1,7 +1,7 @@
 """``otuformer downstream classify`` - image identification leaves.
 
 This module owns parsing and orchestration only. Task behaviour lives in
-``otuformer.downstream.*``; no leaf imports another command's orchestration and
+``otuformer.downstream.classify.*``; no leaf imports another command's orchestration and
 no leaf writes anything before its inputs are validated (design §3, §8).
 
 Log stems follow the master design §2.3 naming rule with one documented
@@ -17,6 +17,7 @@ import typer
 
 from otuformer.cli import docs_url
 from otuformer.constants import (
+    DOWNSTREAM_DEVICE_CHOICES,
     DOWNSTREAM_FEATURE_BRANCHES,
     DOWNSTREAM_SCORE_METHODS,
     EVAL_TRANSFORM_CHOICES,
@@ -43,6 +44,11 @@ app = typer.Typer(
 )
 
 _LOG_PREFIX = "downstream-classify"
+_DEVICE_HELP = "Device: " + " | ".join(DOWNSTREAM_DEVICE_CHOICES) + "."
+_EVAL_TRANSFORM_HELP = (
+    "Evaluation preprocessing protocol: center-crop (Resize + CenterCrop) "
+    "or whole-specimen-pad (aspect-preserving square padding). Checkpoint mode only."
+)
 
 
 def log_path(out_dir: Path, operation: str) -> Path:
@@ -51,84 +57,6 @@ def log_path(out_dir: Path, operation: str) -> Path:
 
 
 # --------------------------------------------------------------- shared cards
-
-
-def _feature_options() -> list:
-    """Options shared by every leaf that consumes a feature source."""
-    return [
-        typer.Option(
-            None,
-            "--checkpoint",
-            help=(
-                "OTU-Former SSL or fine-tune checkpoint; requires "
-                "--input-images-dir and is mutually exclusive with --embeddings."
-            ),
-            path_type=Path,
-        ),
-        typer.Option(
-            None,
-            "--embeddings",
-            help=(
-                "Feature table (id,dim_0,...). Repeat for several files covering "
-                "different selections; requires --feature-id."
-            ),
-            path_type=Path,
-        ),
-        typer.Option(
-            None,
-            "--feature-id",
-            help=(
-                "Declared identity shared by every feature table in this run. Two "
-                "equal widths do not prove equal features."
-            ),
-        ),
-        typer.Option(
-            None,
-            "--input-images-dir",
-            help="Image root for checkpoint mode only; CSV feature mode never reads images.",
-            path_type=Path,
-        ),
-        typer.Option(
-            "teacher",
-            "--feature-branch",
-            help="Checkpoint branch to read: the EMA teacher (default) or the student.",
-            case_sensitive=False,
-        ),
-        typer.Option(
-            "center-crop",
-            "--eval-transform",
-            help="Deterministic evaluation preprocessing for checkpoint mode.",
-            case_sensitive=False,
-        ),
-    ]
-
-
-def _runtime_options() -> list:
-    return [
-        typer.Option(32, "--batch-size", help="Batch size for checkpoint-mode encoding."),
-        typer.Option(4, "--num-workers", help="DataLoader workers in checkpoint mode."),
-        typer.Option("auto", "--device", help="Compute device; 'auto' follows the project rule."),
-        typer.Option(42, "--seed", help="Random seed recorded with the run."),
-        typer.Option(
-            None,
-            "--group-column",
-            help=(
-                "Explicit specimen/group column in the participating selections. "
-                "Without it, specimen disjointness is recorded as unverified."
-            ),
-        ),
-    ]
-
-
-def _io_options() -> list:
-    return [
-        typer.Option(..., "--out-dir", help="Output directory for this operation.", path_type=Path),
-        typer.Option(
-            False,
-            "--overwrite",
-            help="Replace an existing output directory after the input-safety check.",
-        ),
-    ]
 
 
 def _reject_extra(option: Path | None, images: Path | None, feature_id: str | None) -> None:
@@ -142,37 +70,44 @@ def _reject_extra(option: Path | None, images: Path | None, feature_id: str | No
 @app.command(
     "train",
     help=(
-        "Fit one frozen-feature linear head and save it as an independent checkpoint.\n\n"
-        "Selects the head by known-validation balanced accuracy (earlier epoch wins an\n"
-        "exact tie) and writes per-epoch validation records.\n\n"
+        "Fit a linear classifier on frozen image features. Training labels define its\n"
+        "classes; validation selects the best head.\n\n"
         "Example:\n\n"
-        "  otuformer downstream classify train --checkpoint m.pth --input-images-dir ./images\n"
-        "      --train-data train.csv --val-data val.csv --max-epochs 50 --out-dir runs/d\n"
+        "  otuformer downstream classify train --checkpoint m.pth \\\n"
+        "      --input-images-dir ./images --train-data train.csv \\\n"
+        "      --val-data val.csv --out-dir runs/d/train\n"
         "\nDocs:\n"
         f"  {docs_url('downstream-classify')}#train"
     ),
 )
 def train_command(
     ctx: typer.Context,
-    train_data: Path = typer.Option(..., "--train-data", help="Training selection (image or id, label).", path_type=Path),
-    val_data: Path = typer.Option(..., "--val-data", help="Known-validation selection covering the training classes.", path_type=Path),
-    checkpoint: Path | None = typer.Option(None, "--checkpoint", help="Feature checkpoint (checkpoint mode).", path_type=Path),
-    embeddings: list[Path] | None = typer.Option(None, "--embeddings", help="Feature table (id,dim_0,...). Repeat for several files; requires --feature-id.", path_type=Path),
-    feature_id: str | None = typer.Option(None, "--feature-id", help="Declared identity shared by every feature table in this run."),
-    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", help="Image root for checkpoint mode only.", path_type=Path),
-    feature_branch: str = typer.Option("teacher", "--feature-branch", help="Checkpoint branch: teacher (default) or student.", case_sensitive=False),
-    eval_transform: str = typer.Option("center-crop", "--eval-transform", help="Deterministic evaluation preprocessing.", case_sensitive=False),
-    max_epochs: int = typer.Option(50, "--max-epochs", help="Maximum head epochs."),
-    learning_rate: float = typer.Option(1e-3, "--learning-rate", help="Learning rate for the linear head."),
-    weight_decay: float = typer.Option(1e-4, "--weight-decay", help="Weight decay for the linear head."),
-    long_tail: str = typer.Option("none", "--long-tail", help="Loss option: ordinary CE (none) or opt-in cb-drw.", case_sensitive=False),
-    batch_size: int = typer.Option(32, "--batch-size", help="Batch size for checkpoint-mode encoding."),
-    num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers in checkpoint mode."),
-    device: str = typer.Option("auto", "--device", help="Compute device; 'auto' follows the project rule."),
-    seed: int = typer.Option(42, "--seed", help="Random seed recorded with the run."),
-    group_column: str | None = typer.Option(None, "--group-column", help="Explicit specimen/group column in the selections."),
-    out_dir: Path = typer.Option(..., "--out-dir", help="Output directory for this operation.", path_type=Path),
-    overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing output directory after the input-safety check."),
+    train_data: Path = typer.Option(..., "--train-data", help="CSV with 'image' (or 'id' in feature CSV mode) and 'label' columns. Use non-empty labels from at least two classes.", path_type=Path, rich_help_panel="Input data"),
+    val_data: Path = typer.Option(..., "--val-data", help="CSV with 'image' (or 'id' in feature CSV mode) and 'label' columns. Use non-empty labels covering exactly the training classes.", path_type=Path, rich_help_panel="Input data"),
+    checkpoint: Path | None = typer.Option(None, "--checkpoint", help="OTU-Former SSL or fine-tune checkpoint. Requires --input-images-dir and excludes --embeddings.", path_type=Path, rich_help_panel="Feature source"),
+    embeddings: list[Path] | None = typer.Option(None, "--embeddings", help="Feature CSV with unique 'id' and consecutive numeric columns dim_0, dim_1, etc. Repeat to cover all selection IDs. Requires --feature-id.", path_type=Path, rich_help_panel="Feature source"),
+    feature_id: str | None = typer.Option(None, "--feature-id", help="Declared feature-space name for CSV mode.", rich_help_panel="Feature source"),
+    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", help="Root image directory. Required with --checkpoint. In this mode every selection CSV needs an 'image' column.", path_type=Path, rich_help_panel="Feature source"),
+    feature_branch: str = typer.Option("teacher", "--feature-branch", help="Checkpoint branch to read: the EMA teacher (default) or the student.", case_sensitive=False, rich_help_panel="Feature source"),
+    eval_transform: str = typer.Option("center-crop", "--eval-transform", help=_EVAL_TRANSFORM_HELP, case_sensitive=False, rich_help_panel="Feature source"),
+    max_epochs: int = typer.Option(50, "--max-epochs", help="Total head-training epochs, including completed epochs on resume. Must be positive.", rich_help_panel="Optimization"),
+    monitor: str = typer.Option("accuracy", "--monitor", help="Validation metric for best-head selection and early stopping: accuracy or balanced-accuracy (mean class recall).", rich_help_panel="Validation and checkpoints"),
+    early_stopping_patience: int | None = typer.Option(None, "--early-stopping-patience", help="Stop after this many epochs without validation improvement. Use a positive integer or omit to disable.", rich_help_panel="Validation and checkpoints"),
+    save_every_epochs: int = typer.Option(10, "--save-every-epochs", help="Save checkpoint every N epochs. Also save the final training snapshot.", rich_help_panel="Validation and checkpoints"),
+    resume: Path | None = typer.Option(None, "--resume", help="Training snapshot (.pth). Resupply matching inputs. Only the same run’s head_latest.pth can resume in place. Incompatible with --overwrite.", path_type=Path, rich_help_panel="Validation and checkpoints"),
+    augmentation: str = typer.Option("none", "--augmentation", help="Training image augmentation: none, conservative, or global-barcode. Augmented views require --checkpoint.", rich_help_panel="Optimization"),
+    learning_rate: float = typer.Option(1e-3, "--learning-rate", help="AdamW learning rate for the linear head. Must be finite and positive.", rich_help_panel="Optimization"),
+    weight_decay: float = typer.Option(1e-4, "--weight-decay", help="AdamW weight decay for the linear head. Must be finite and nonnegative.", rich_help_panel="Optimization"),
+    long_tail: str = typer.Option("none", "--long-tail", help="Loss weighting: none (ordinary cross-entropy) or cb-drw (class-balanced deferred reweighting).", case_sensitive=False, rich_help_panel="Optimization"),
+    drw_start_fraction: float = typer.Option(0.2, "--drw-start-fraction", help="Fraction of planned optimizer updates before the CB-DRW ramp. Both fractions must be in [0, 1] and sum to at most 1.", rich_help_panel="Optimization"),
+    drw_ramp_fraction: float = typer.Option(0.1, "--drw-ramp-fraction", help="Fraction of planned optimizer updates for the CB-DRW ramp. Zero applies full weights at the start. Both fractions require --long-tail cb-drw.", rich_help_panel="Optimization"),
+    batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for head updates and checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
+    num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading.", rich_help_panel="Runtime and reproducibility"),
+    device: str = typer.Option("auto", "--device", help=_DEVICE_HELP + " Used for checkpoint encoding. The linear head trains on CPU.", rich_help_panel="Runtime and reproducibility"),
+    seed: int = typer.Option(42, "--seed", help="Random seed. Must be nonnegative.", rich_help_panel="Runtime and reproducibility"),
+    group_column: str | None = typer.Option(None, "--group-column", help="Specimen or group column. If supplied, every participating selection CSV must contain it with a non-empty value in every row.", rich_help_panel="Input data"),
+    out_dir: Path = typer.Option(..., "--out-dir", help="Output directory.", path_type=Path, rich_help_panel="Output and safety"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
 ) -> None:
     from otuformer.cli.downstream_support import run_leaf
 
@@ -186,7 +121,10 @@ def train_command(
             input_images_dir=input_images_dir, feature_branch=feature_branch,
             eval_transform=eval_transform, max_epochs=max_epochs,
             learning_rate=learning_rate, weight_decay=weight_decay,
-            long_tail=long_tail, batch_size=batch_size, num_workers=num_workers,
+            monitor=monitor, early_stopping_patience=early_stopping_patience,
+            save_every_epochs=save_every_epochs, resume=resume,
+            drw_start_fraction=drw_start_fraction, drw_ramp_fraction=drw_ramp_fraction,
+            augmentation=augmentation, long_tail=long_tail, batch_size=batch_size, num_workers=num_workers,
             device=device, seed=seed, group_column=group_column,
             out_dir=out_dir, overwrite=overwrite,
         ),
@@ -196,37 +134,39 @@ def train_command(
 @app.command(
     "predict",
     help=(
-        "Apply a saved head to matching features and optionally reject weak evidence.\n\n"
-        "No rejection option means closed-set prediction. One manual threshold enables\n"
-        "that score; both enable AND. --calibration applies a saved threshold artifact.\n\n"
+        "Apply a trained head to matching feature rows, with optional rejection\n"
+        "using calibrated or manual thresholds.\n\n"
         "Example:\n\n"
-        "  otuformer downstream classify predict --head runs/d/head.pt --embeddings q.csv\n"
-        "      --feature-id f1 --input-data query.csv --out-dir runs/d/predict\n"
+        "  otuformer downstream classify predict --head runs/d/train/head.pth \\\n"
+        "      --checkpoint m.pth --input-images-dir ./images \\\n"
+        "      --input-data query.csv --out-dir runs/d/predict\n"
         "\nDocs:\n"
         f"  {docs_url('downstream-classify')}#predict"
     ),
 )
 def predict_command(
     ctx: typer.Context,
-    head: Path = typer.Option(..., "--head", help="Linear-head checkpoint from 'train'.", path_type=Path),
-    input_data: Path = typer.Option(..., "--input-data", help="Prediction selection (image or id).", path_type=Path),
-    checkpoint: Path | None = typer.Option(None, "--checkpoint", help="Feature checkpoint (checkpoint mode).", path_type=Path),
-    embeddings: list[Path] | None = typer.Option(None, "--embeddings", help="Feature table (id,dim_0,...). Repeat for several files; requires --feature-id.", path_type=Path),
-    feature_id: str | None = typer.Option(None, "--feature-id", help="Declared identity shared by every feature table in this run."),
-    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", help="Image root for checkpoint mode only.", path_type=Path),
-    gallery_data: Path | None = typer.Option(None, "--gallery-data", help="Labeled reference gallery for cosine scoring.", path_type=Path),
-    calibration: Path | None = typer.Option(None, "--calibration", help="Saved threshold artifact from 'calibrate'.", path_type=Path),
-    reject_max_softmax: float | None = typer.Option(None, "--reject-max-softmax-threshold", help="Manual max-softmax threshold in [0,1]."),
-    reject_gallery_cosine: float | None = typer.Option(None, "--reject-gallery-cosine-threshold", help="Manual gallery-cosine threshold in [-1,1]."),
-    feature_branch: str = typer.Option("teacher", "--feature-branch", help="Checkpoint branch: teacher (default) or student.", case_sensitive=False),
-    eval_transform: str = typer.Option("center-crop", "--eval-transform", help="Deterministic evaluation preprocessing.", case_sensitive=False),
-    batch_size: int = typer.Option(32, "--batch-size", help="Batch size for checkpoint-mode encoding."),
-    num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers in checkpoint mode."),
-    device: str = typer.Option("auto", "--device", help="Compute device; 'auto' follows the project rule."),
-    seed: int = typer.Option(42, "--seed", help="Random seed recorded with the run."),
-    group_column: str | None = typer.Option(None, "--group-column", help="Explicit specimen/group column in the selections."),
-    out_dir: Path = typer.Option(..., "--out-dir", help="Output directory for this operation.", path_type=Path),
-    overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing output directory after the input-safety check."),
+    head: Path = typer.Option(..., "--head", help="Trained linear-head checkpoint; its feature identity must match the supplied features.", path_type=Path, rich_help_panel="Input data"),
+    input_data: Path = typer.Option(..., "--input-data", help="Prediction CSV with 'image' or 'id'. Labels are optional.", path_type=Path, rich_help_panel="Input data"),
+    checkpoint: Path | None = typer.Option(None, "--checkpoint", help="OTU-Former SSL or fine-tune checkpoint. Requires --input-images-dir and excludes --embeddings.", path_type=Path, rich_help_panel="Feature source"),
+    embeddings: list[Path] | None = typer.Option(None, "--embeddings", help="Feature CSV with unique 'id' and consecutive numeric columns dim_0, dim_1, etc. Repeat to cover all selection IDs. Requires --feature-id.", path_type=Path, rich_help_panel="Feature source"),
+    feature_id: str | None = typer.Option(None, "--feature-id", help="Declared feature-space name for CSV mode. Must match the trained head.", rich_help_panel="Feature source"),
+    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", help="Root image directory. Required with --checkpoint. In this mode every selection CSV needs an 'image' column.", path_type=Path, rich_help_panel="Feature source"),
+    gallery_data: Path | None = typer.Option(None, "--gallery-data", help="Gallery CSV with 'image' or 'id' and non-empty 'label' for cosine rejection. IDs must be disjoint from input IDs.", path_type=Path, rich_help_panel="Input data"),
+    calibration: Path | None = typer.Option(None, "--calibration", help="calibration.json from calibrate. Match the feature space, the head for softmax, and the gallery for cosine. Incompatible with manual thresholds.", path_type=Path, rich_help_panel="Rejection"),
+    include_input_column: list[str] | None = typer.Option(None, "--include-input-column", help="Copy named columns from the selection CSV into predictions.csv as input_<name>; repeatable.", rich_help_panel="Output and safety"),
+    save_probabilities: bool = typer.Option(False, "--save-probabilities", help="Also save pre-rejection softmax probabilities in probabilities.csv (one column per head class).", rich_help_panel="Output and safety"),
+    reject_max_softmax: float | None = typer.Option(None, "--reject-max-softmax-threshold", help="Reject if the largest softmax probability is below this threshold (0 to 1).", rich_help_panel="Rejection"),
+    reject_gallery_cosine: float | None = typer.Option(None, "--reject-gallery-cosine-threshold", help="Reject if the best gallery cosine is below this threshold (-1 to 1). Requires --gallery-data. With both scores, acceptance requires both to pass.", rich_help_panel="Rejection"),
+    feature_branch: str = typer.Option("teacher", "--feature-branch", help="Checkpoint branch to read: the EMA teacher (default) or the student.", case_sensitive=False, rich_help_panel="Feature source"),
+    eval_transform: str = typer.Option("center-crop", "--eval-transform", help=_EVAL_TRANSFORM_HELP, case_sensitive=False, rich_help_panel="Feature source"),
+    batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
+    num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading.", rich_help_panel="Runtime and reproducibility"),
+    device: str = typer.Option("auto", "--device", help=_DEVICE_HELP + " Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
+    seed: int = typer.Option(42, "--seed", help="Random seed.", rich_help_panel="Runtime and reproducibility"),
+    group_column: str | None = typer.Option(None, "--group-column", help="Specimen or group column. If supplied, every participating selection CSV must contain it with a non-empty value in every row.", rich_help_panel="Input data"),
+    out_dir: Path = typer.Option(..., "--out-dir", help="Output directory.", path_type=Path, rich_help_panel="Output and safety"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
 ) -> None:
     from otuformer.cli.downstream_support import run_leaf
 
@@ -239,6 +179,7 @@ def predict_command(
             embeddings=embeddings, feature_id=feature_id,
             input_images_dir=input_images_dir, gallery_data=gallery_data,
             calibration=calibration, reject_max_softmax=reject_max_softmax,
+            include_input_column=include_input_column, save_probabilities=save_probabilities,
             reject_gallery_cosine=reject_gallery_cosine,
             feature_branch=feature_branch, eval_transform=eval_transform,
             batch_size=batch_size, num_workers=num_workers, device=device,
@@ -251,32 +192,35 @@ def predict_command(
 @app.command(
     "retrieve",
     help=(
-        "Rank the gallery by descending cosine similarity for every query.\n\n"
-        "Saves a bounded Top-k by default (10); --full-ranking saves the complete\n"
-        "ranking. Ties break by stable gallery sample id.\n\n"
+        "Rank gallery items for each query by cosine similarity.\n\n"
+        "Example:\n\n"
+        "  otuformer downstream classify retrieve --embeddings gallery.features.csv \\\n"
+        "      --embeddings query.features.csv --feature-id f1 \\\n"
+        "      --gallery-data gallery.csv --query-data query.csv \\\n"
+        "      --top-k 10 --out-dir runs/d/retrieve\n\n"
         "Docs:\n"
         f"  {docs_url('downstream-classify')}#retrieve"
     ),
 )
 def retrieve_command(
     ctx: typer.Context,
-    gallery_data: Path = typer.Option(..., "--gallery-data", help="Reference gallery selection.", path_type=Path),
-    query_data: Path = typer.Option(..., "--query-data", help="Query selection, disjoint from the gallery.", path_type=Path),
-    checkpoint: Path | None = typer.Option(None, "--checkpoint", help="Feature checkpoint (checkpoint mode).", path_type=Path),
-    embeddings: list[Path] | None = typer.Option(None, "--embeddings", help="Feature table (id,dim_0,...). Repeat for several files; requires --feature-id.", path_type=Path),
-    feature_id: str | None = typer.Option(None, "--feature-id", help="Declared identity shared by every feature table in this run."),
-    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", help="Image root for checkpoint mode only.", path_type=Path),
-    top_k: int = typer.Option(10, "--top-k", help="Requested ranking depth; capped to the gallery size."),
-    full_ranking: bool = typer.Option(False, "--full-ranking", help="Save the complete ranking instead of a bounded depth."),
-    feature_branch: str = typer.Option("teacher", "--feature-branch", help="Checkpoint branch: teacher (default) or student.", case_sensitive=False),
-    eval_transform: str = typer.Option("center-crop", "--eval-transform", help="Deterministic evaluation preprocessing.", case_sensitive=False),
-    batch_size: int = typer.Option(32, "--batch-size", help="Batch size for checkpoint-mode encoding."),
-    num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers in checkpoint mode."),
-    device: str = typer.Option("auto", "--device", help="Compute device; 'auto' follows the project rule."),
-    seed: int = typer.Option(42, "--seed", help="Random seed recorded with the run."),
-    group_column: str | None = typer.Option(None, "--group-column", help="Explicit specimen/group column in the selections."),
-    out_dir: Path = typer.Option(..., "--out-dir", help="Output directory for this operation.", path_type=Path),
-    overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing output directory after the input-safety check."),
+    gallery_data: Path = typer.Option(..., "--gallery-data", help="Gallery CSV with 'image' or 'id'. IDs must be disjoint from query IDs. Labels are optional for ranking.", path_type=Path, rich_help_panel="Input data"),
+    query_data: Path = typer.Option(..., "--query-data", help="Query CSV with 'image' or 'id'. Supply labels to score retrieval.", path_type=Path, rich_help_panel="Input data"),
+    checkpoint: Path | None = typer.Option(None, "--checkpoint", help="OTU-Former SSL or fine-tune checkpoint. Requires --input-images-dir and excludes --embeddings.", path_type=Path, rich_help_panel="Feature source"),
+    embeddings: list[Path] | None = typer.Option(None, "--embeddings", help="Feature CSV with unique 'id' and consecutive numeric columns dim_0, dim_1, etc. Repeat to cover all selection IDs. Requires --feature-id.", path_type=Path, rich_help_panel="Feature source"),
+    feature_id: str | None = typer.Option(None, "--feature-id", help="Declared feature-space name for CSV mode.", rich_help_panel="Feature source"),
+    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", help="Root image directory. Required with --checkpoint. In this mode every selection CSV needs an 'image' column.", path_type=Path, rich_help_panel="Feature source"),
+    top_k: int = typer.Option(10, "--top-k", help="Maximum ranking rows saved per query; positive integer, capped at gallery size.", rich_help_panel="Ranking"),
+    full_ranking: bool = typer.Option(False, "--full-ranking", help="Save every gallery match; mutually exclusive with explicitly passing --top-k.", rich_help_panel="Ranking"),
+    feature_branch: str = typer.Option("teacher", "--feature-branch", help="Checkpoint branch to read: the EMA teacher (default) or the student.", case_sensitive=False, rich_help_panel="Feature source"),
+    eval_transform: str = typer.Option("center-crop", "--eval-transform", help=_EVAL_TRANSFORM_HELP, case_sensitive=False, rich_help_panel="Feature source"),
+    batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
+    num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading.", rich_help_panel="Runtime and reproducibility"),
+    device: str = typer.Option("auto", "--device", help=_DEVICE_HELP + " Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
+    seed: int = typer.Option(42, "--seed", help="Random seed.", rich_help_panel="Runtime and reproducibility"),
+    group_column: str | None = typer.Option(None, "--group-column", help="Specimen or group column. If supplied, every participating selection CSV must contain it with a non-empty value in every row.", rich_help_panel="Input data"),
+    out_dir: Path = typer.Option(..., "--out-dir", help="Output directory.", path_type=Path, rich_help_panel="Output and safety"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
 ) -> None:
     from otuformer.cli.downstream_support import run_leaf
 
@@ -299,31 +243,35 @@ def retrieve_command(
 @app.command(
     "knn",
     help=(
-        "Classify queries by equal-vote kNN over the labeled gallery.\n\n"
-        "Order classes by vote count, then by the similarity of the closest voting\n"
-        "neighbor, then by stable class order. Zero-vote classes are never padded.\n\n"
+        "Classify each query by voting among its nearest labeled gallery items.\n\n"
+        "Example:\n\n"
+        "  otuformer downstream classify knn --embeddings gallery.features.csv \\\n"
+        "      --embeddings query.features.csv --feature-id f1 \\\n"
+        "      --gallery-data gallery.csv --query-data query.csv --k 5 \\\n"
+        "      --out-dir runs/d/knn\n\n"
         "Docs:\n"
         f"  {docs_url('downstream-classify')}#knn"
     ),
 )
 def knn_command(
     ctx: typer.Context,
-    gallery_data: Path = typer.Option(..., "--gallery-data", help="Labeled reference gallery selection.", path_type=Path),
-    query_data: Path = typer.Option(..., "--query-data", help="Query selection, disjoint from the gallery.", path_type=Path),
-    k: int = typer.Option(..., "--k", help="Requested neighbor count; capped to the gallery size."),
-    checkpoint: Path | None = typer.Option(None, "--checkpoint", help="Feature checkpoint (checkpoint mode).", path_type=Path),
-    embeddings: list[Path] | None = typer.Option(None, "--embeddings", help="Feature table (id,dim_0,...). Repeat for several files; requires --feature-id.", path_type=Path),
-    feature_id: str | None = typer.Option(None, "--feature-id", help="Declared identity shared by every feature table in this run."),
-    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", help="Image root for checkpoint mode only.", path_type=Path),
-    feature_branch: str = typer.Option("teacher", "--feature-branch", help="Checkpoint branch: teacher (default) or student.", case_sensitive=False),
-    eval_transform: str = typer.Option("center-crop", "--eval-transform", help="Deterministic evaluation preprocessing.", case_sensitive=False),
-    batch_size: int = typer.Option(32, "--batch-size", help="Batch size for checkpoint-mode encoding."),
-    num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers in checkpoint mode."),
-    device: str = typer.Option("auto", "--device", help="Compute device; 'auto' follows the project rule."),
-    seed: int = typer.Option(42, "--seed", help="Random seed recorded with the run."),
-    group_column: str | None = typer.Option(None, "--group-column", help="Explicit specimen/group column in the selections."),
-    out_dir: Path = typer.Option(..., "--out-dir", help="Output directory for this operation.", path_type=Path),
-    overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing output directory after the input-safety check."),
+    gallery_data: Path = typer.Option(..., "--gallery-data", help="Gallery CSV with 'image' or 'id' and non-empty 'label' for voting. IDs must be disjoint from query IDs.", path_type=Path, rich_help_panel="Input data"),
+    query_data: Path = typer.Option(..., "--query-data", help="Query CSV with 'image' or 'id'. Supply labels to evaluate predictions.", path_type=Path, rich_help_panel="Input data"),
+    k: int = typer.Option(..., "--k", help="Positive number of labeled gallery neighbors to vote; capped at gallery size.", rich_help_panel="Ranking"),
+    include_input_column: list[str] | None = typer.Option(None, "--include-input-column", help="Copy named columns from the selection CSV into predictions.csv as input_<name>; repeatable.", rich_help_panel="Output and safety"),
+    checkpoint: Path | None = typer.Option(None, "--checkpoint", help="OTU-Former SSL or fine-tune checkpoint. Requires --input-images-dir and excludes --embeddings.", path_type=Path, rich_help_panel="Feature source"),
+    embeddings: list[Path] | None = typer.Option(None, "--embeddings", help="Feature CSV with unique 'id' and consecutive numeric columns dim_0, dim_1, etc. Repeat to cover all selection IDs. Requires --feature-id.", path_type=Path, rich_help_panel="Feature source"),
+    feature_id: str | None = typer.Option(None, "--feature-id", help="Declared feature-space name for CSV mode.", rich_help_panel="Feature source"),
+    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", help="Root image directory. Required with --checkpoint. In this mode every selection CSV needs an 'image' column.", path_type=Path, rich_help_panel="Feature source"),
+    feature_branch: str = typer.Option("teacher", "--feature-branch", help="Checkpoint branch to read: the EMA teacher (default) or the student.", case_sensitive=False, rich_help_panel="Feature source"),
+    eval_transform: str = typer.Option("center-crop", "--eval-transform", help=_EVAL_TRANSFORM_HELP, case_sensitive=False, rich_help_panel="Feature source"),
+    batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
+    num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading.", rich_help_panel="Runtime and reproducibility"),
+    device: str = typer.Option("auto", "--device", help=_DEVICE_HELP + " Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
+    seed: int = typer.Option(42, "--seed", help="Random seed.", rich_help_panel="Runtime and reproducibility"),
+    group_column: str | None = typer.Option(None, "--group-column", help="Specimen or group column. If supplied, every participating selection CSV must contain it with a non-empty value in every row.", rich_help_panel="Input data"),
+    out_dir: Path = typer.Option(..., "--out-dir", help="Output directory.", path_type=Path, rich_help_panel="Output and safety"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
 ) -> None:
     from otuformer.cli.downstream_support import run_leaf
 
@@ -332,7 +280,7 @@ def knn_command(
         "knn",
         log_path(out_dir, "knn"),
         dict(
-            gallery_data=gallery_data, query_data=query_data, k=k,
+            gallery_data=gallery_data, query_data=query_data, k=k, include_input_column=include_input_column,
             checkpoint=checkpoint, embeddings=embeddings, feature_id=feature_id,
             input_images_dir=input_images_dir, feature_branch=feature_branch,
             eval_transform=eval_transform, batch_size=batch_size,
@@ -345,36 +293,40 @@ def knn_command(
 @app.command(
     "calibrate",
     help=(
-        "Search one score (or a joint AND pair) for a threshold artifact.\n\n"
-        "Known-only calibration caps empirical known false rejection; known+unknown\n"
-        "calibration adds a cap on empirical unknown false acceptance. Final test\n"
-        "partitions are never used for tuning.\n\n"
+        "Choose rejection thresholds on calibration data. Do not tune on final test\n"
+        "data.\n\n"
+        "Example:\n\n"
+        "  otuformer downstream classify calibrate \\\n"
+        "      --head runs/d/train/head.pth --checkpoint m.pth \\\n"
+        "      --input-images-dir ./images --known-data val.csv \\\n"
+        "      --score-method max-softmax --max-known-frr 0.05 \\\n"
+        "      --out-dir runs/d/calibration\n\n"
         "Docs:\n"
         f"  {docs_url('downstream-classify')}#calibrate"
     ),
 )
 def calibrate_command(
     ctx: typer.Context,
-    head: Path = typer.Option(..., "--head", help="Linear-head checkpoint from 'train'.", path_type=Path),
-    known_data: Path = typer.Option(..., "--known-data", help="Known calibration selection.", path_type=Path),
-    unknown_data: Path | None = typer.Option(None, "--unknown-data", help="Class-disjoint unknown calibration selection.", path_type=Path),
-    score_method: str = typer.Option(..., "--score-method", help="Score to calibrate: max-softmax, gallery-cosine or both.", case_sensitive=False),
-    max_known_frr: float | None = typer.Option(None, "--max-known-frr", help="Known-only cap on known false rejection, a fraction in [0,1]."),
-    max_unknown_far: float | None = typer.Option(None, "--max-unknown-far", help="Known+unknown cap on unknown false acceptance, a fraction in [0,1]."),
-    gallery_data: Path | None = typer.Option(None, "--gallery-data", help="Labeled gallery required for cosine scores.", path_type=Path),
-    checkpoint: Path | None = typer.Option(None, "--checkpoint", help="Feature checkpoint (checkpoint mode).", path_type=Path),
-    embeddings: list[Path] | None = typer.Option(None, "--embeddings", help="Feature table (id,dim_0,...). Repeat for several files; requires --feature-id.", path_type=Path),
-    feature_id: str | None = typer.Option(None, "--feature-id", help="Declared identity shared by every feature table in this run."),
-    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", help="Image root for checkpoint mode only.", path_type=Path),
-    feature_branch: str = typer.Option("teacher", "--feature-branch", help="Checkpoint branch: teacher (default) or student.", case_sensitive=False),
-    eval_transform: str = typer.Option("center-crop", "--eval-transform", help="Deterministic evaluation preprocessing.", case_sensitive=False),
-    batch_size: int = typer.Option(32, "--batch-size", help="Batch size for checkpoint-mode encoding."),
-    num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers in checkpoint mode."),
-    device: str = typer.Option("auto", "--device", help="Compute device; 'auto' follows the project rule."),
-    seed: int = typer.Option(42, "--seed", help="Random seed recorded with the run."),
-    group_column: str | None = typer.Option(None, "--group-column", help="Explicit specimen/group column in the selections."),
-    out_dir: Path = typer.Option(..., "--out-dir", help="Output directory for this operation.", path_type=Path),
-    overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing output directory after the input-safety check."),
+    head: Path = typer.Option(..., "--head", help="Linear-head checkpoint from train.", path_type=Path, rich_help_panel="Input data"),
+    known_data: Path = typer.Option(..., "--known-data", help="Known calibration CSV with 'image' or 'id' and non-empty 'label' from the head's classes.", path_type=Path, rich_help_panel="Input data"),
+    unknown_data: Path | None = typer.Option(None, "--unknown-data", help="Unknown calibration CSV with 'image' or 'id' and non-empty 'label' outside the modeled classes. Required with --max-unknown-far.", path_type=Path, rich_help_panel="Input data"),
+    score_method: str = typer.Option(..., "--score-method", help="Score to calibrate: max-softmax, gallery-cosine, or both (joint AND threshold). Supply exactly one rate cap.", case_sensitive=False, rich_help_panel="Calibration"),
+    max_known_frr: float | None = typer.Option(None, "--max-known-frr", help="Known-only calibration cap for false rejection (0–1); excludes --unknown-data and --max-unknown-far.", rich_help_panel="Calibration"),
+    max_unknown_far: float | None = typer.Option(None, "--max-unknown-far", help="Known+unknown calibration cap for false acceptance (0–1); requires --unknown-data and excludes --max-known-frr.", rich_help_panel="Calibration"),
+    gallery_data: Path | None = typer.Option(None, "--gallery-data", help="Gallery CSV with 'image' or 'id' and non-empty 'label'. Required for gallery-cosine and both.", path_type=Path, rich_help_panel="Input data"),
+    checkpoint: Path | None = typer.Option(None, "--checkpoint", help="OTU-Former SSL or fine-tune checkpoint. Requires --input-images-dir and excludes --embeddings.", path_type=Path, rich_help_panel="Feature source"),
+    embeddings: list[Path] | None = typer.Option(None, "--embeddings", help="Feature CSV with unique 'id' and consecutive numeric columns dim_0, dim_1, etc. Repeat to cover all selection IDs. Requires --feature-id.", path_type=Path, rich_help_panel="Feature source"),
+    feature_id: str | None = typer.Option(None, "--feature-id", help="Declared feature-space name for CSV mode. Must match the trained head.", rich_help_panel="Feature source"),
+    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", help="Root image directory. Required with --checkpoint. In this mode every selection CSV needs an 'image' column.", path_type=Path, rich_help_panel="Feature source"),
+    feature_branch: str = typer.Option("teacher", "--feature-branch", help="Checkpoint branch to read: the EMA teacher (default) or the student.", case_sensitive=False, rich_help_panel="Feature source"),
+    eval_transform: str = typer.Option("center-crop", "--eval-transform", help=_EVAL_TRANSFORM_HELP, case_sensitive=False, rich_help_panel="Feature source"),
+    batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
+    num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading.", rich_help_panel="Runtime and reproducibility"),
+    device: str = typer.Option("auto", "--device", help=_DEVICE_HELP + " Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
+    seed: int = typer.Option(42, "--seed", help="Random seed.", rich_help_panel="Runtime and reproducibility"),
+    group_column: str | None = typer.Option(None, "--group-column", help="Specimen or group column. If supplied, every participating selection CSV must contain it with a non-empty value in every row.", rich_help_panel="Input data"),
+    out_dir: Path = typer.Option(..., "--out-dir", help="Output directory.", path_type=Path, rich_help_panel="Output and safety"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
 ) -> None:
     from otuformer.cli.downstream_support import run_leaf
 
@@ -398,23 +350,25 @@ def calibrate_command(
 @app.command(
     "evaluate",
     help=(
-        "Score saved evidence against truth without running inference.\n\n"
-        "Reads a prediction/evidence artifact plus the matching truth selection and\n"
-        "writes task-specific metrics. No model, image or feature input is accepted.\n\n"
+        "Compute metrics from saved predictions or rankings; no inference is run.\n"
+        "Write ordered metrics CSV/JSON and, when class matrices are available, a normalized confusion.pdf.\n\n"
+        "Example:\n\n"
+        "  otuformer downstream classify evaluate --predictions runs/d/predict \\\n"
+        "      --truth-data test.csv --out-dir runs/d/evaluation\n\n"
         "Docs:\n"
         f"  {docs_url('downstream-classify')}#evaluate"
     ),
 )
 def evaluate_command(
     ctx: typer.Context,
-    predictions: Path = typer.Option(..., "--predictions", help="Saved prediction/evidence artifact from predict, retrieve or knn.", path_type=Path),
-    truth_data: Path | None = typer.Option(None, "--truth-data", help="Truth selection for classification or rejection metrics.", path_type=Path),
-    query_data: Path | None = typer.Option(None, "--query-data", help="Query selection for retrieval metrics.", path_type=Path),
-    gallery_data: Path | None = typer.Option(None, "--gallery-data", help="Pinned gallery selection for retrieval denominators.", path_type=Path),
-    group_column: str | None = typer.Option(None, "--group-column", help="Explicit specimen/group column in the truth selections."),
-    seed: int = typer.Option(42, "--seed", help="Random seed recorded with the run."),
-    out_dir: Path = typer.Option(..., "--out-dir", help="Output directory for this operation.", path_type=Path),
-    overwrite: bool = typer.Option(False, "--overwrite", help="Replace an existing output directory after the input-safety check."),
+    predictions: Path = typer.Option(..., "--predictions", help="Saved predictions.csv or ranking.csv, or a run directory containing one. For kNN, pass predictions.csv or its run directory.", path_type=Path, rich_help_panel="Input data"),
+    truth_data: Path | None = typer.Option(None, "--truth-data", help="Truth CSV with 'image' or 'id' and non-empty 'label'. Required for classification or rejection. IDs must match the predictions exactly.", path_type=Path, rich_help_panel="Input data"),
+    query_data: Path | None = typer.Option(None, "--query-data", help="Original query CSV with 'image' or 'id' and ground-truth labels. Required with --gallery-data for retrieval or kNN.", path_type=Path, rich_help_panel="Input data"),
+    gallery_data: Path | None = typer.Option(None, "--gallery-data", help="Original gallery CSV with 'image' or 'id' and labels for scoring. Required with --query-data for retrieval or kNN.", path_type=Path, rich_help_panel="Input data"),
+    group_column: str | None = typer.Option(None, "--group-column", help="Specimen or group column. If supplied, every participating selection CSV must contain it with a non-empty value in every row.", rich_help_panel="Input data"),
+    seed: int = typer.Option(42, "--seed", help="Random seed.", rich_help_panel="Runtime and reproducibility"),
+    out_dir: Path = typer.Option(..., "--out-dir", help="Output directory.", path_type=Path, rich_help_panel="Output and safety"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
 ) -> None:
     from otuformer.cli.downstream_support import run_leaf
 

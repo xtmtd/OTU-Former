@@ -28,22 +28,36 @@ of its own inputs, and logs to `logs/downstream-classify-<operation>.log`.
 ## Usage
 
 ```bash
-# One affine head over frozen CLS features, selected by validation balanced accuracy
+# One affine head over frozen CLS features, selected by validation accuracy
 otuformer downstream classify train \
     --checkpoint runs/finetune/finetune_latest.pth \
     --input-images-dir ./images \
     --train-data train.csv --val-data val.csv \
     --out-dir runs/downstream/train
 
-# Closed-set prediction from an embedding table
+# Train and resume on the same declared embedding space
+otuformer downstream classify train \
+    --embeddings train.features.csv --embeddings val.features.csv --feature-id f1 \
+    --train-data train.csv --val-data val.csv --max-epochs 50 \
+    --out-dir runs/downstream/embedding-train
+otuformer downstream classify train \
+    --embeddings train.features.csv --embeddings val.features.csv --feature-id f1 \
+    --train-data train.csv --val-data val.csv --max-epochs 60 \
+    --resume runs/downstream/embedding-train/head_latest.pth \
+    --out-dir runs/downstream/embedding-train
+
+# Predict and evaluate against a separate held-out truth selector
 otuformer downstream classify predict \
-    --head runs/downstream/train/head.pt \
-    --embeddings embeddings.csv --feature-id lucaninae-v2 \
+    --head runs/downstream/embedding-train/head.pth \
+    --embeddings query.features.csv --feature-id f1 \
     --input-data query.csv --out-dir runs/downstream/predict
+otuformer downstream classify evaluate \
+    --predictions runs/downstream/predict --truth-data test-truth.csv \
+    --out-dir runs/downstream/predict-metrics
 
 # Rank reference specimens, then score saved evidence without re-running inference
 otuformer downstream classify retrieve \
-    --embeddings gallery.csv --embeddings query.csv --feature-id lucaninae-v2 \
+    --embeddings gallery.features.csv --embeddings query.features.csv --feature-id f1 \
     --gallery-data gallery.csv --query-data query.csv \
     --full-ranking --out-dir runs/downstream/retrieve
 otuformer downstream classify evaluate \
@@ -67,25 +81,25 @@ recorded as unverified rather than assumed.
 
 **Default:** `None`
 
-OTU-Former SSL or fine-tune checkpoint; requires --input-images-dir and is mutually exclusive with --embeddings.
+Path to an OTU-Former SSL or fine-tune checkpoint whose encoder can provide normalized CLS features. Requires `--input-images-dir`; mutually exclusive with `--embeddings`. Do not pass `--feature-id` in checkpoint mode.
 
 ### `--embeddings`
 
 **Default:** `None`
 
-Feature table (id,dim_0,...). Repeat for several files; requires --feature-id. The table binds every role by exact sample id; a basename and a relative path are different ids.
+One or more UTF-8 feature CSVs with an `id` column and finite numeric `dim_0`, `dim_1`, … columns in ascending, gap-free order. Repeat `--embeddings` if needed to cover all selected IDs. Tables must have the same width and IDs must be unique across all tables. Supply `--feature-id` and use `--embeddings` without `--checkpoint` or `--input-images-dir`.
 
 ### `--feature-id`
 
 **Default:** `None`
 
-Declared identity shared by every feature table in this run. Two equal widths do not prove equal features, so the same value must be supplied to fit, query, gallery and calibration.
+Non-empty name of the feature space used by every table in the run. Use only with `--embeddings`. For `predict` or `calibrate`, it must match the name used to fit the head. Equal dimensions alone do not establish compatibility.
 
 ### `--input-images-dir`
 
 **Default:** `None`
 
-Image root for checkpoint mode only; CSV feature mode never reads images.
+Root image directory. Required with `--checkpoint` and unavailable with `--embeddings`. In checkpoint mode every selection CSV needs an `image` column, even when `id` is present. The image references must resolve under the root.
 
 ### `--feature-branch`
 
@@ -97,7 +111,7 @@ Checkpoint branch to read: the EMA teacher (default) or the student.
 
 **Default:** `center-crop` · **Allowed:** center-crop / whole-specimen-pad
 
-Deterministic evaluation preprocessing for checkpoint mode.
+Evaluation preprocessing protocol: `center-crop` (Resize + CenterCrop) or `whole-specimen-pad` (aspect-preserving square padding). Applies only to checkpoint mode. Use the same transform when reusing a head trained with checkpoint features.
 
 ### Runtime options, shared where they apply
 
@@ -105,45 +119,43 @@ Deterministic evaluation preprocessing for checkpoint mode.
 
 **Default:** `32`
 
-Batch size for checkpoint-mode encoding.
+Positive integer. Batch size for checkpoint-mode encoding and `train` head updates; in feature-table mode it applies only to `train`.
 
 ### `--num-workers`
 
 **Default:** `4`
 
-DataLoader workers in checkpoint mode; inapplicable to CSV feature mode.
+Non-negative integer number of DataLoader workers used for checkpoint-image loading. Inapplicable to feature-table CSV mode.
 
 ### `--device`
 
 **Default:** `auto`
 
-Compute device; `auto` follows the project device rule.
+Checkpoint image-encoding device: `auto`, `cpu`, `cuda`, or `mps`. `auto` tries CUDA, then MPS, then CPU. Unavailable requested accelerators fall back to CPU and are logged. Head optimization runs on CPU.
 
 ### `--seed`
 
 **Default:** `42`
 
-Random seed, recorded with the run.
+Random seed, recorded with the run. For `train`, use a non-negative integer.
 
 ### `--group-column`
 
 **Default:** `None`
 
-Explicit specimen/group column in the participating selections. Without it, specimen disjointness is recorded as unverified.
+Name of a column present and non-empty in every participating selection CSV. It is used to check group overlap in addition to exact sample-ID overlap. If omitted, group disjointness is recorded as unverified.
 
 ### `--out-dir`
 
 **Default:** `Required`
 
-Output directory for this operation. An existing non-empty directory needs --overwrite, and --overwrite never clears a directory that holds this run's inputs.
+Output directory for this operation. A non-empty directory requires `--overwrite` or verified in-place `train --resume`. Overwrite never clears a directory containing this run’s inputs.
 
 ### `--overwrite`
 
 **Default:** `false`
 
-Replace an existing output directory after the input-safety check. Artifacts are
-written to a staging directory first, so a run that fails while reading its
-inputs leaves the previous output untouched.
+Replace an existing output directory only after safety and semantic preflight. Once execution starts, artifacts and logs go directly to the final directory. A later failure leaves partial output and no success provenance; it does not restore the old run. Archive old results first if needed.
 
 ### `train`
 
@@ -151,37 +163,79 @@ inputs leaves the previous output untouched.
 
 **Default:** `Required`
 
-Training selection. Labeled rows are required; the training labels define the closed-set class vocabulary and its stable order.
+Training selection CSV with `image` (or `id` in feature CSV mode) and non-empty `label` values. Supply at least two classes. Labels define the head's classes in first-appearance order. Training and validation must be disjoint by ID and, when supplied, by group.
 
 ### `--val-data`
 
 **Default:** `Required`
 
-Known-validation selection. It must cover the training classes and must not introduce a class the training vocabulary lacks.
+Validation selection CSV with `image` (or `id` in feature CSV mode) and non-empty `label` values. It must contain exactly the training classes. Validation selects the best head and supplies the early-stopping metric.
 
 ### `--max-epochs`
 
 **Default:** `50`
 
-Maximum head epochs. Selection happens after every epoch, so a shorter run simply evaluates fewer candidates.
+Positive cumulative target for head-training epochs, counting any epochs already completed on resume. The CPU head uses PyTorch `Linear` with bias, cross-entropy and AdamW without extra feature normalization.
+
+### `--monitor`
+
+**Default:** `accuracy`
+
+Best-head and early-stopping metric: `accuracy` (Top-1) or `balanced-accuracy` (mean class recall). Both are recorded; exact ties keep the earlier epoch.
+
+### `--early-stopping-patience`
+
+**Default:** `None`
+
+Positive number of epochs without improvement before stopping. Omit on a fresh run to disable. After a patience stop, resume requires an explicitly different patience. The new window preserves the best head and training history.
+
+### `--save-every-epochs`
+
+**Default:** `10`
+
+Save a training snapshot every N epochs. N must be positive. The final epoch is also saved, including on early stop.
+
+### `--resume`
+
+**Default:** `None`
+
+Resume from a training snapshot, not the inference head. Use only `head_latest.pth` in the same directory, or branch a saved epoch into a new directory. Re-supply matching feature and split inputs. Head-fit settings are inherited. Except for a larger `--max-epochs`, a changed `--save-every-epochs`, or a different patience after patience-stop, fit settings are immutable: do not change the monitor, learning rate, weight decay, seed, batch size, device, long-tail mode, augmentation profile, or CB-DRW fractions. The inherited epoch target can be resumed without `--max-epochs` only while it is still ahead of the saved epoch; after the target is reached, specify a larger target.
+
+### `--augmentation`
+
+**Default:** `none`
+
+Checkpoint-image training only: `conservative` or `global-barcode` re-encodes training images with fresh seeded views every epoch (extra backbone work). `none` reuses one deterministic training encode. Validation and inference always use deterministic preprocessing; embedding mode only supports `none`.
+
+### `--drw-start-fraction`
+
+**Default:** `0.2`
+
+Start of the CB-DRW ramp as a fraction of planned optimizer updates. Both fractions must be in `[0,1]` and sum to at most 1. Explicit overrides on a fresh run require `--long-tail cb-drw`.
+
+### `--drw-ramp-fraction`
+
+**Default:** `0.1`
+
+Length of the CB-DRW ramp as a fraction of planned optimizer updates. Zero applies full weights at the start. Extending a run preserves the original CB-DRW schedule.
 
 ### `--learning-rate`
 
 **Default:** `0.001`
 
-Learning rate for the linear head. A frozen linear probe is not a fine-tuning recipe, which is why this differs from `otuformer finetune`.
+AdamW learning rate for the linear head. Must be finite and positive.
 
 ### `--weight-decay`
 
 **Default:** `0.0001`
 
-Weight decay for the linear head.
+AdamW weight decay for the linear head. Must be finite and non-negative.
 
 ### `--long-tail`
 
 **Default:** `none` · **Allowed:** none / cb-drw
 
-Loss option: ordinary cross-entropy (`none`) or opt-in class-balanced deferred reweighting (`cb-drw`). `cb-drw` reuses the existing effective-number weights, cap and ramp, and records whether the selected epoch had actually received non-uniform weights.
+Loss option: ordinary cross-entropy (`none`) or opt-in class-balanced deferred reweighting (`cb-drw`). `cb-drw` reuses the existing effective-number weights, cap and ramp, and records whether the selected checkpoint actually received non-uniform weights (a positive λ with equal class weights is not reweighting), whether any update in the run did, and whether the training counts gave every class the same weight.
 
 ### `predict`
 
@@ -195,31 +249,43 @@ Linear-head checkpoint from `train`.
 
 **Default:** `Required`
 
-Prediction selection. Labels are optional; without them the artifact still scores against a separate truth selection.
+Prediction selection CSV. It must contain an `image` or explicit `id` column; `label` is optional. IDs must exactly match the supplied feature-table IDs. Without labels, evaluate against a separate truth selection.
 
 ### `--gallery-data`
 
 **Default:** `None`
 
-Labeled reference gallery, required for gallery-cosine scoring or for a calibration artifact that uses it.
+Labeled gallery selection CSV (each row needs an `image` or explicit `id` and non-empty `label`), required for gallery-cosine scoring or a calibration artifact that uses it.
+
+### `--include-input-column`
+
+**Default:** `None`
+
+Repeatable names of columns to copy from the `predict` input or `knn` query selection CSV. Values are joined by exact sample ID and stored with the `input_` prefix. `label` is copied automatically when present; it is not evaluation truth. Each named column must exist, and duplicate or reserved output names are rejected.
+
+### `--save-probabilities`
+
+**Default:** `false`
+
+`predict` only. Save pre-rejection full softmax vectors in `probabilities.csv`, including rejected samples. `summary.json` maps modeled labels to columns; they appear in head order. Export size scales with samples × classes.
 
 ### `--reject-max-softmax-threshold`
 
 **Default:** `None`
 
-Manual max-softmax threshold in `[0,1]`. Acceptance is inclusive: a row is accepted when its score is at least the threshold.
+Finite manual max-softmax threshold in `[0,1]`. A score equal to the threshold passes. Incompatible with `--calibration`.
 
 ### `--reject-gallery-cosine-threshold`
 
 **Default:** `None`
 
-Manual gallery-cosine threshold in `[-1,1]`. Supplying both manual thresholds applies AND: every enabled score must pass.
+Finite manual gallery-cosine threshold in `[-1,1]`. Requires a labeled `--gallery-data` and is incompatible with `--calibration`. When both manual thresholds are supplied, both scores must pass.
 
 ### `--calibration`
 
 **Default:** `None`
 
-Saved threshold artifact from `calibrate`. It cannot be combined with manual thresholds, and a softmax artifact requires the same head.
+Path to `calibration.json` from `calibrate`. It cannot be combined with manual thresholds and must match the feature space; a softmax artifact must also match the head, while cosine scoring must match the gallery.
 
 ### `retrieve`
 
@@ -227,19 +293,19 @@ Saved threshold artifact from `calibrate`. It cannot be combined with manual thr
 
 **Default:** `Required`
 
-Reference gallery selection. Gallery and query must be disjoint by sample id, and by group when `--group-column` is supplied.
+Gallery selection CSV with `image` or explicit `id`. Gallery and query must be disjoint by sample ID and, when supplied, by group. Labels are optional for ranking. Supply labels in both selections if you plan to score retrieval.
 
 ### `--query-data`
 
 **Default:** `Required`
 
-Query selection. Query labels may be absent, or may name classes the gallery does not contain.
+Query selection CSV with `image` or explicit `id`. Labels are optional for ranking and can name classes outside the gallery. Supply labels for retrieval evaluation.
 
 ### `--top-k`
 
 **Default:** `10`
 
-Requested ranking depth, capped to the gallery size; both requested and effective values are recorded.
+Positive ranking depth, capped to the gallery size. Requested and effective values are recorded.
 
 ### `--full-ranking`
 
@@ -253,19 +319,19 @@ Save the complete ranking instead of a bounded depth. Mutually exclusive with an
 
 **Default:** `Required`
 
-Labeled reference gallery for the votes.
+Labeled gallery selection CSV; each row needs an `image` or explicit `id` and a non-empty `label` for voting.
 
 ### `--query-data`
 
 **Default:** `Required`
 
-Query selection, disjoint from the gallery.
+Query selection CSV with `image` or explicit `id`, disjoint from the gallery. Labels are optional unless evaluating kNN results.
 
 ### `--k`
 
 **Default:** `Required`
 
-Requested neighbor count, capped to the gallery size. Classes rank by vote count, then by the similarity of the closest voting neighbor, then by stable class order; zero-vote classes are never padded.
+Positive neighbor count, capped to the gallery size. Classes rank by vote count, then by the similarity of the closest voting neighbor, then by stable class order. Only classes receiving votes are returned.
 
 ### `calibrate`
 
@@ -279,37 +345,37 @@ Linear-head checkpoint; a softmax score comes from this head, so a later head ch
 
 **Default:** `Required`
 
-Known calibration selection.
+Known-calibration selection CSV; each row needs an `image` or explicit `id` and a non-empty `label` belonging to a class in the head.
 
 ### `--unknown-data`
 
 **Default:** `None`
 
-Class-disjoint unknown calibration selection. It must not share a species with the known universe.
+Optional unknown-calibration selection CSV; it must contain an `image` or explicit `id` column and a non-empty `label` for every row. Its labels must be absent from the head's known classes, and it must be class-disjoint from known calibration data.
 
 ### `--score-method`
 
 **Default:** `Required` · **Allowed:** max-softmax / gallery-cosine / both
 
-Score to calibrate. `both` jointly searches a threshold pair under AND acceptance; it never composes two independently calibrated thresholds.
+Score to calibrate. `both` jointly searches a threshold pair and accepts only when both scores pass. `gallery-cosine` and `both` require `--gallery-data`. With any method, supply exactly one of `--max-known-frr` and `--max-unknown-far`.
 
 ### `--max-known-frr`
 
 **Default:** `None`
 
-Known-only cap on empirical known false rejection, a fraction in `[0,1]`. Requires `--unknown-data` to be absent.
+Finite known-only cap on empirical known false rejection in `[0,1]`. Exactly one calibration cap is required; with this option, `--unknown-data` must be absent.
 
 ### `--max-unknown-far`
 
 **Default:** `None`
 
-Known+unknown cap on empirical unknown false acceptance, a fraction in `[0,1]`. Requires `--unknown-data`.
+Finite known+unknown cap on empirical unknown false acceptance in `[0,1]`. Exactly one calibration cap is required; this option requires `--unknown-data`.
 
 ### `--gallery-data`
 
 **Default:** `None`
 
-Labeled gallery required for cosine scores. Its identity is pinned into the artifact.
+Labeled gallery selection CSV required when `--score-method` includes `gallery-cosine`; each row needs an `image` or explicit `id` and non-empty `label`. Its identity is pinned into the artifact.
 
 ### `evaluate`
 
@@ -317,48 +383,44 @@ Labeled gallery required for cosine scores. Its identity is pinned into the arti
 
 **Default:** `Required`
 
-Saved prediction or evidence artifact (`predictions.csv`, `ranking.csv`, or a run directory). This flag never names a feature table.
+Saved `predictions.csv` or `ranking.csv`, or a run directory containing one. For kNN, pass its `predictions.csv` or its run directory. Keep `evidence.csv` alongside the predictions for compatibility with older kNN artifacts that lack candidate lists.
 
 ### `--truth-data`
 
 **Default:** `None`
 
-Truth selection for classification and rejection metrics. It must match the saved rows by exact sample id.
+Truth selection CSV with `image` or explicit `id` and a non-empty `label` for each row. Required for classification and rejection evaluation. Truth and saved predictions must have exactly the same sample IDs.
 
 ### `--query-data`
 
 **Default:** `None`
 
-Query selection for retrieval and kNN metrics; supplies the ground-truth species.
+Original query selection CSV with `image` or explicit `id` and ground-truth labels. Required together with `--gallery-data` for retrieval and kNN evaluation. Query IDs must match the saved results.
 
 ### `--gallery-data`
 
 **Default:** `None`
 
-Pinned gallery selection. Relevance denominators come from the whole gallery and truth, not from the returned rows.
+Original gallery selection CSV with `image` or explicit `id` and labels for scoring. Required together with `--query-data` for retrieval and kNN evaluation. Retrieval denominators and the kNN class vocabulary come from the full gallery.
 
 ## Inputs
 
-Selections are CSV files. Each row names one sample by an explicit `id` column
-when present, otherwise by the exact `image` cell. A labeled role (`train`,
-`val`, `known`, `unknown`, `truth`) needs a nonempty `label`. A `sample` column
-is metadata: it is never an id, a label, or an implicit group.
+Selection CSVs describe which samples to use. Write them in UTF-8 with a header and at least one data row. If the file has an `id` column, every row needs a unique, non-empty `id`. Otherwise, the `image` value is the ID. Supply non-empty `label` values where the parameter requires labels. The `sample` column is metadata.
 
-Checkpoint mode resolves `image` against `--input-images-dir` under the existing
-path policy; CSV mode never opens an image. Joins are exact: a basename and a
-relative path are different ids, and a table holding two same-named images from
-different directories must fail the join rather than guess.
+In checkpoint mode, `image` is always required and resolves against `--input-images-dir`. In feature CSV mode, no images are opened. Every selected ID must match an `id` in the supplied feature CSVs exactly. For example, `beetle.jpg` and `set-a/beetle.jpg` are different IDs.
 
 ## Outputs
 
 | Operation | Files |
 | --- | --- |
-| `train` | `head.pt`, `validation.json`, `training.json`, `logs/epoch_metrics.classify.csv`, `logs/training_curves_classify.pdf`, `run_provenance.json` |
-| `predict` | `predictions.csv`, `summary.json`, `run_provenance.json` |
+| `train` | `head.pth`, `head_latest.pth`, `head_epoch_NNNN.pth`, `training_run.json`, `validation.json`, `training.json`, `logs/epoch_metrics.classify.csv`, `logs/training_curves_classify.pdf`, `run_provenance.json` |
+| `predict` | `predictions.csv`, optional `probabilities.csv`, `summary.json`, `run_provenance.json` |
 | `retrieve` | `ranking.csv`, `summary.json`, `run_provenance.json` |
 | `knn` | `predictions.csv`, `evidence.csv`, `summary.json`, `run_provenance.json` |
 | `calibrate` | `calibration.json`, `run_provenance.json` |
-| `evaluate` | `metrics.json`, `metrics.csv`, `per_class.csv`, `confusion.csv`, `per_species.csv`, `run_provenance.json` |
+| `evaluate` | `metrics.json`, `metrics.csv`, and where applicable `summary.json`, `per_class.csv`, `confusion.csv`, `confusion_matrix.csv`, `confusion_matrix_normalized.csv`, `confusion.pdf`, `per_species.csv`; `run_provenance.json` |
+
+`calibration.json` records known, unknown (when supplied), and gallery (for cosine) role evidence. Reuse requires the same feature identity and, for cosine, the same gallery. A policy using softmax also requires the same head.
 
 `run_provenance.json` reuses the existing envelope: requested options are kept
 separate from effective settings, and the `split`, `held_out_test`, `task_head`,
@@ -377,16 +439,16 @@ validation-supported classes is blank, never a zero. `last_lambda` is the
 reweighting coefficient the epoch's last update actually used and is blank for
 plain CE. On normal completion the same history renders
 `logs/training_curves_classify.pdf`, marking the selected epoch rather than the
-last one. The CSV is flushed per epoch, but the output directory is staged, so a
-run that exits with an error commits no partial CSV; an abruptly killed process
-may leave only a staging directory. A CSV alone never proves the head was
-finalized.
+last one and showing any reached CB-DRW ramp markers. Logs and completed CSV rows remain readable after interruption. Resume from the last complete snapshot (not from the CSV); fewer epochs may have been snapshotted than logged. A CSV alone never proves the head was finalized.
 
 ### Aggregate metrics export
 
 `evaluate` writes `metrics.csv` beside `metrics.json`, with the fixed header
-`metric,value,unavailable_reason` and one row per aggregate metric in stable
-metric-name order. Values match `metrics.json`; a real zero stays `0`. An
+`metric,value,unavailable_reason` and one row per aggregate metric. Classification
+reports start with `classes`, `samples`, `known_samples`, `out_of_vocabulary_samples`,
+then overall/known Top-1 and Top-5, balanced accuracy, precision, recall, F1, MCC,
+rejection rates and per-score AUROC. Additional metrics follow in metric-name order.
+`metrics.json` preserves this relative order for available values; a real zero stays `0`. An
 applicable aggregate that cannot be computed (for example complete `mAP` from a
 truncated ranking) has a blank `value` and the evaluator's reason; per-class,
 per-species and free-form diagnostics are not emitted as rows.
@@ -396,21 +458,23 @@ per-species and free-form diagnostics are not emitted as rows.
 ```bash
 # Reject weak evidence with a manual softmax threshold
 otuformer downstream classify predict \
-    --head head.pt --embeddings features.csv --feature-id f1 \
+    --head runs/downstream/embedding-train/head.pth --embeddings query.features.csv --feature-id f1 \
     --input-data query.csv --reject-max-softmax-threshold 0.8 \
     --out-dir runs/downstream/predict-rejected
 
 # Calibrate a joint AND pair, then apply it
 otuformer downstream classify calibrate \
-    --head head.pt --embeddings val.csv --embeddings gallery.csv --feature-id f1 \
+    --head runs/downstream/embedding-train/head.pth --embeddings val.features.csv --embeddings unknown.features.csv --embeddings gallery.features.csv --feature-id f1 \
     --known-data val.csv --unknown-data unknown.csv --gallery-data gallery.csv \
     --score-method both --max-unknown-far 0.05 \
     --out-dir runs/downstream/calibrate
 otuformer downstream classify predict \
-    --head head.pt --embeddings query.csv --feature-id f1 --input-data query.csv \
+    --head runs/downstream/embedding-train/head.pth --embeddings query.features.csv --embeddings gallery.features.csv --feature-id f1 --input-data query.csv \
     --calibration runs/downstream/calibrate/calibration.json \
-    --gallery-data gallery.csv --out-dir runs/downstream/predict
+    --gallery-data gallery.csv --out-dir runs/downstream/predict-calibrated
 ```
+
+Read `calibration.json` before reuse: `protocol` identifies the calibration population, `policy` holds the thresholds or a reject-all rule, `calibration.counts` gives the numerators and denominators, and `calibration.achieved` gives known FRR (rejected / known) and unknown FAR (accepted / unknown). The joint AND policy accepts only when both thresholds pass. Known-only calibration cannot measure unknown FAR.
 
 ## Notes
 
@@ -425,8 +489,11 @@ candidate labels), balanced accuracy (mean per-class recall), macro-F1, per-clas
 precision/recall/F1/support and a confusion matrix with true rows and predicted
 columns. A truth id without a prediction row, or a prediction id without a truth
 row, fails the join instead of scoring a subset. A class with no test support has
-unavailable recall and is not counted as a miss. When a benchmark uses
-training-support bands, the bands are fixed before test evaluation.
+unavailable recall and is not counted as a miss; a supported class that is never
+predicted keeps F1 = 0, so macro-F1 never rises by dropping it. When a benchmark
+uses training-support bands, the bands are fixed before test evaluation.
+
+The `top1_accuracy` and available `top5_accuracy` cover all joined truth rows. `known_samples`, `out_of_vocabulary_samples` and `known_top{1,5}_accuracy` explain the modeled-class denominator. For rejection evaluation, the modeled class inventory comes from `summary.json` (`classes`) or a completed `run_provenance.json` (`task_head.class_order`) whose head identity agrees with the summary when present. If neither provides a trustworthy inventory, known-class metrics, rejection rates and per-score AUROC are unavailable and appear as blank rows with reasons in `metrics.csv`; overall Top-1/Top-5 remain computable. Macro precision/F1, weighted precision/recall/F1 and MCC also use known truth only; undefined MCC is unavailable. `confusion.csv` retains long counts; `confusion_matrix.csv` and `confusion_matrix_normalized.csv` have the same ordered modeled class axes, with row-normalized fractions and blank no-support rows. `confusion.pdf` is a single-page view of that normalized matrix, with true labels on rows, predicted labels on columns and a fixed 0–1 Blues scale. It retains all classes, including more than 50, omits cell numbers and leaves no-support rows blank; large vocabularies produce a larger page. For rejection, these matrices count **candidate** labels before abstention, not `final_label`; the summary reports excluded truth rows and independent rejection metrics.
 
 ### Retrieval
 
@@ -450,12 +517,15 @@ Worked example, one query, gallery ranks `r1` (relevant), `r2` (relevant),
 
 `Hit@k` and `Recall@k` differ as soon as a species has more than one eligible
 reference: the first asks *whether*, the second asks *how many*. A truncated
-artifact cannot report complete `mAP`, and a query with no eligible relevant
-reference has unavailable ranking measures — it is counted separately, never
-scored as zero. A ranking that names the same gallery id twice for one query, or
-names a gallery id absent from the pinned gallery, is rejected: either would
-break the relevance denominator. Query-weighted and species-equal means are both
-reported, with per-species `mean_AP@k` and its query counts.
+artifact cannot report complete `mAP`, and neither can an uneven one: complete
+`mAP` requires every query in the query selection, with ranks contiguous from 1
+through the pinned gallery. A query without ranking rows, or a rank gap inside
+one query, is rejected. A query with no eligible relevant reference has
+unavailable ranking measures — it is counted separately, never scored as zero.
+A ranking that names the same gallery id twice for one query, or names a gallery
+id absent from the pinned gallery, is rejected: either would break the relevance
+denominator. Query-weighted and species-equal means are both reported, with
+per-species `mean_AP@k` and its query counts.
 
 ### kNN
 
@@ -492,9 +562,14 @@ is the empirical resolution, not a sample-size requirement.
 - A rejected row keeps its candidate class but has no final known label; it does
   not claim the image belongs to a novel species.
 - A cosine threshold may be reused with a different compatible candidate head,
-  but it stays bound to the same gallery, feature identity and scoring algorithm.
-  A softmax threshold requires the same head. Both cases re-report the deployed
-  head's closed-set metrics instead of carrying over the calibration run's.
+  but it stays bound to the same gallery selection and feature table, feature
+  identity and scoring algorithm; pointing `--gallery-data` at another subset of
+  the same table invalidates it. A softmax threshold requires the same head. Both
+  cases re-report the deployed head's closed-set metrics instead of carrying over
+  the calibration run's.
+- When cosine scoring is used, whether from a calibration artifact or a manual
+  threshold, `predict` records the gallery role it scored against so `evaluate`
+  can report overlap between the test rows and that gallery.
 - `--train-data` is both the fitted training set and the reference gallery of the
   closed-set train/validation protocol, so `train` takes no `--gallery-data`.
 - Overlap is rejected by sample id in every required role pair, and by group when
@@ -502,16 +577,26 @@ is the empirical resolution, not a sample-size requirement.
   explicit groups) so a later run can check them; a head also stores its
   train/validation roles. Reusing the known validation selection for
   calibration is intentional and recorded, not assumed; it makes the operating
-  point optimistic for new known samples.
+  point optimistic for new known samples. Without a verified group column the
+  run only proves ID-level disjointness: a specimen-independent claim needs a
+  verified grouping column and a fixed split, which this command does not create.
 - `evaluate` compares the truth/query rows with the prior roles recorded beside
   the prediction artifact (head train/validation, gallery, calibration). It
   reports overlap or missing evidence in `held_out_test` and never marks an
   unverified result as independent held-out evidence. Gallery/query overlap and
   unknown/known class overlap stay errors, as does reusing an unknown
-  calibration species as unknown test truth.
+  calibration species as unknown test truth. Prior role evidence is used only when
+  `run_provenance.json` records a matching SHA-256 for the evaluated CSV. Sorting,
+  adding columns, re-exporting or otherwise changing its bytes makes that evidence
+  unverified; numerical metrics still use the current CSV.
 - In checkpoint mode the recorded feature identity covers the checkpoint content
   hash, branch, backbone, layer/norm contract, effective image size, preprocessing
   and width; a head or cosine threshold pinned to another checkpoint, branch or
   size is rejected instead of applied.
 - The gallery identity includes the consumed feature values, so re-extracted or
-  edited vectors invalidate a pinned cosine threshold.
+  edited vectors invalidate a pinned cosine threshold. The binding also includes
+  gallery selection-file bytes and row order; calibrated prediction and evaluation
+  against recorded gallery evidence require the original selection file byte-for-byte,
+  including formatting. Reordering or re-exporting equivalent rows is not accepted.
+- Near-duplicate inventory (e.g. dHash) and full pretraining-exposure auditing
+  are optional research follow-ups, not CLI prerequisites.

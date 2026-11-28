@@ -38,12 +38,23 @@ def write_rows(
     return {"path": path.name, "rows": len(rows), "sha256": sha256_file(path)}
 
 
-def write_json(path: Path, payload: Mapping[str, Any]) -> dict[str, Any]:
+def write_csv_table(path: Path, header: Sequence[str], rows: Sequence[Sequence[Any]]) -> dict[str, Any]:
+    """Write positional cells so a modeled class named 'label' is not lost."""
+    temporary = path.with_name(path.name + ".part")
+    with temporary.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        writer.writerows(rows)
+    temporary.replace(path)
+    return {"path": path.name, "rows": len(rows), "sha256": sha256_file(path)}
+
+
+def write_json(path: Path, payload: Mapping[str, Any], *, sort_keys: bool = True) -> dict[str, Any]:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".part")
     temporary.write_text(
-        json.dumps(payload, indent=2, sort_keys=True, default=str) + "\n",
+        json.dumps(payload, indent=2, sort_keys=sort_keys, default=str) + "\n",
         encoding="utf-8",
     )
     temporary.replace(path)

@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import csv
 import json
-from dataclasses import dataclass, field
+import math
+from collections import Counter
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -117,10 +119,6 @@ def _detect_kind(header: Sequence[str]) -> str:
 # ------------------------------------------------------------ classification
 
 
-def _balanced_accuracy(recalls: Sequence[float]) -> float | None:
-    return float(np.mean(recalls)) if recalls else None
-
-
 def _class_rows(
     truth_labels: Sequence[str], predicted_labels: Sequence[str], modeled: Sequence[str]
 ) -> tuple[list[ClassMetric], dict[str, Any]]:
@@ -140,8 +138,13 @@ def _class_rows(
             )
             unavailable[f"recall:{label}"] = "no test support for this class"
             continue
-        precision = hits / predicted if predicted else None
         recall = hits / support
+        if predicted == 0:
+            # A supported class that is never predicted always misses: F1 is 0,
+            # not undefined, or macro-F1 would silently drop it.
+            rows.append(ClassMetric(label, support, None, recall, 0.0))
+            continue
+        precision = hits / predicted
         f1 = (
             2 * precision * recall / (precision + recall)
             if precision and recall and (precision + recall)
@@ -177,17 +180,98 @@ def _top5(
     return hits, None
 
 
+def _classification_result(task, rows, truth, guessed, modeled, predictions) -> Evaluation:
+    actual = [truth[str(row["sample_id"])] for row in rows]
+    universe = set(modeled)
+    known_pairs = [(label, guess) for label, guess in zip(actual, guessed, strict=True) if label in universe]
+    known_truth = [label for label, _ in known_pairs]
+    known_guesses = [guess for _, guess in known_pairs]
+    known = len(known_truth)
+    hits = sum(label == guess for label, guess in known_pairs)
+    class_rows, unavailable = _class_rows(known_truth, known_guesses, modeled)
+    metrics = {
+        "samples": len(rows),
+        "top1_accuracy": hits / len(rows),
+        "known_samples": known,
+        "out_of_vocabulary_samples": len(rows) - known,
+    }
+    unavailable_metrics = {}
+    if known:
+        supported = [row for row in class_rows if row.support]
+        metrics["known_top1_accuracy"] = hits / known
+        for name, attribute, weighted in (
+            ("balanced_accuracy", "recall", False),
+            ("macro_precision", "precision", False),
+            ("macro_f1", "f1", False),
+            ("weighted_precision", "precision", True),
+            ("weighted_recall", "recall", True),
+            ("weighted_f1", "f1", True),
+        ):
+            metrics[name] = sum((getattr(row, attribute) or 0.0) * (row.support if weighted else 1)
+                                for row in supported) / (known if weighted else len(supported))
+    else:
+        unavailable_metrics.update(dict.fromkeys((
+            "known_top1_accuracy", "balanced_accuracy", "macro_precision", "macro_f1",
+            "weighted_precision", "weighted_recall", "weighted_f1",
+        ), "no known truth samples"))
+
+    truth_counts = Counter(known_truth)
+    guess_counts = Counter(known_guesses)
+    denominator = (known**2 - sum(n**2 for n in truth_counts.values())) * (
+        known**2 - sum(n**2 for n in guess_counts.values())
+    )
+    if denominator:
+        expected = sum(count * guess_counts[label] for label, count in truth_counts.items())
+        metrics["mcc"] = (hits * known - expected) / math.sqrt(denominator)
+    else:
+        unavailable_metrics["mcc"] = "MCC needs variation in known truth and predictions"
+
+    candidates = _candidate_lists(predictions, rows)
+    top5, reason = _top5(rows, truth, candidates)
+    if top5 is None:
+        unavailable["top5"] = reason or "unavailable"
+        unavailable_metrics["top5_accuracy"] = unavailable["top5"]
+        unavailable_metrics["known_top5_accuracy"] = unavailable["top5"]
+    else:
+        metrics["top5_accuracy"] = top5 / len(rows)
+        if known:
+            metrics["known_top5_accuracy"] = sum(
+                label in ranked[:5] for label, ranked in zip(actual, candidates, strict=True) if label in universe
+            ) / known
+        else:
+            unavailable_metrics["known_top5_accuracy"] = "no known truth samples"
+
+    return Evaluation(task, metrics, per_class=[asdict(row) for row in class_rows],
+                      unavailable=unavailable, coverage=_confusion(known_truth, known_guesses, modeled),
+                      unavailable_metrics=unavailable_metrics)
+
+
 def _recorded_classes(prediction_path: Path) -> list[str] | None:
     """The class order an operation recorded beside its predictions."""
     summary = prediction_path.parent / "summary.json"
-    if not summary.is_file():
-        return None
     try:
         payload = json.loads(summary.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
+        payload = {}
     classes = payload.get("classes")
-    return [str(item) for item in classes] if isinstance(classes, list) and classes else None
+    if isinstance(classes, list) and classes and all(isinstance(item, str) and item for item in classes):
+        return classes
+    record_path = prediction_path.parent / "run_provenance.json"
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if record.get("status") != "completed":
+        return None
+    task_head = record.get("task_head") or {}
+    inventory = task_head.get("class_order")
+    if not isinstance(inventory, list) or not inventory or not all(isinstance(item, str) and item for item in inventory):
+        return None
+    recorded_identity = task_head.get("identity")
+    summary_identity = payload.get("head_identity")
+    if summary_identity is not None and recorded_identity != summary_identity:
+        return None
+    return inventory
 
 
 def _candidate_lists(
@@ -247,6 +331,13 @@ def _ranking_rows(rows: Sequence[Mapping[str, Any]]) -> dict[str, list[tuple[int
                 f"query {query!r} ranks gallery id(s) more than once: "
                 + ", ".join(repeated[:3])
                 + "; a reference is one gallery row"
+            )
+        expected = list(range(1, len(ranks) + 1))
+        if ranks != expected:
+            missing = sorted(set(expected) - set(ranks))
+            raise EvaluationError(
+                f"query {query!r} has a rank gap: ranks must be contiguous from 1 "
+                f"(missing: {', '.join(str(value) for value in missing[:3])})"
             )
     return per_query
 
@@ -343,7 +434,10 @@ def _retrieval_metrics(
     if complete:
         metrics["mAP"] = metrics.get(f"mAP@{known_depth}")
     else:
-        reason = "complete mAP needs a full ranking; the saved artifact is truncated"
+        reason = (
+            "complete mAP needs every query ranked through the whole gallery; "
+            "the saved artifact is truncated or uneven"
+        )
         unavailable["mAP"] = reason
         unavailable_metrics["mAP"] = reason
     return metrics, unavailable, unavailable_metrics, per_species
@@ -461,6 +555,17 @@ def _rejection_metrics(
 # ------------------------------------------------------------------- entry
 
 
+def resolve_prediction_path(predictions: Path) -> Path:
+    """Resolve the actual saved CSV consumed by directory-mode evaluation."""
+    predictions = Path(predictions)
+    if predictions.is_dir():
+        candidate = predictions / "predictions.csv"
+        if not candidate.is_file():
+            candidate = predictions / "ranking.csv"
+        return candidate
+    return predictions
+
+
 def evaluate_artifact(
     predictions: Path,
     *,
@@ -469,12 +574,7 @@ def evaluate_artifact(
     gallery=None,
 ) -> dict[str, Any]:
     """Score one saved artifact against its truth, without any inference."""
-    predictions = Path(predictions)
-    if predictions.is_dir():
-        candidate = predictions / "predictions.csv"
-        if not candidate.is_file():
-            candidate = predictions / "ranking.csv"
-        predictions = candidate
+    predictions = resolve_prediction_path(predictions)
     if not predictions.is_file():
         raise EvaluationError(f"saved artifact not found: {predictions}")
     header, rows = _read_csv(predictions)
@@ -506,7 +606,8 @@ def _evaluate_classification(kind, rows, truth, predictions: Path) -> dict[str, 
             f"{len(missing)} prediction id(s) have no truth row (e.g. {missing[0]!r}); "
             "predictions and truth must match by id"
         )
-    unpredicted = [sample_id for sample_id in truth_ids if sample_id not in set(ids)]
+    predicted_ids = set(ids)
+    unpredicted = [sample_id for sample_id in truth_ids if sample_id not in predicted_ids]
     if unpredicted:
         # Scoring the overlap would silently drop truth rows from the recall
         # denominator, so a truth id without a prediction is an error.
@@ -514,11 +615,45 @@ def _evaluate_classification(kind, rows, truth, predictions: Path) -> dict[str, 
             f"{len(unpredicted)} truth id(s) have no prediction row "
             f"(e.g. {unpredicted[0]!r}); predictions and truth must match by id"
         )
-    actual = [truth_labels[sample_id] for sample_id in ids]
     guessed = [str(row.get("candidate") or row.get("predicted")) for row in rows]
     # Modeled classes come from the artifact when it recorded them, so a class the
     # test set happens not to contain is reported unavailable, not as a miss.
     recorded = _recorded_classes(predictions)
+    if kind == "with_rejection" and recorded is None:
+        task = "classification_with_rejection"
+        unavailable_metrics = {
+            "known_top1_accuracy": "the artifact has no trustworthy modeled class inventory",
+            "known_top5_accuracy": "the artifact has no trustworthy modeled class inventory",
+            "balanced_accuracy": "the artifact has no trustworthy modeled class inventory",
+            "macro_precision": "the artifact has no trustworthy modeled class inventory",
+            "macro_f1": "the artifact has no trustworthy modeled class inventory",
+            "weighted_precision": "the artifact has no trustworthy modeled class inventory",
+            "weighted_recall": "the artifact has no trustworthy modeled class inventory",
+            "weighted_f1": "the artifact has no trustworthy modeled class inventory",
+            "mcc": "the artifact has no trustworthy modeled class inventory",
+            "known_samples": "the artifact has no trustworthy modeled class inventory",
+            "out_of_vocabulary_samples": "the artifact has no trustworthy modeled class inventory",
+            "correct_known_acceptance": "the artifact has no trustworthy modeled class inventory",
+            "known_false_rejection": "the artifact has no trustworthy modeled class inventory",
+            "unknown_false_acceptance": "the artifact has no trustworthy modeled class inventory",
+            "species_equal_unknown_false_acceptance": "the artifact has no trustworthy modeled class inventory",
+        }
+        candidate_lists = _candidate_lists(predictions, rows)
+        top5, reason = _top5(rows, truth_labels, candidate_lists)
+        actual = [truth_labels[sample_id] for sample_id in ids]
+        metrics = {"samples": len(ids), "top1_accuracy": sum(a == b for a, b in zip(actual, guessed, strict=True)) / len(ids)}
+        unavailable = {"known_class_metrics": "missing modeled class inventory"}
+        for score_name in ("max_softmax", "gallery_cosine"):
+            if any(score_name in row for row in rows):
+                unavailable_metrics[f"auroc_{score_name}"] = "the artifact has no trustworthy modeled class inventory"
+        unavailable["auroc"] = "the artifact has no trustworthy modeled class inventory"
+        if top5 is None:
+            unavailable["top5"] = reason or "unavailable"
+            unavailable_metrics["top5_accuracy"] = reason or "unavailable"
+        else:
+            metrics["top5_accuracy"] = top5 / len(ids)
+        return Evaluation(task, metrics, unavailable=unavailable,
+                          unavailable_metrics=unavailable_metrics).as_dict()
     modeled = recorded or list(dict.fromkeys(truth.ordered_labels))
     introduced = sorted(set(guessed) - set(modeled))
     if introduced:
@@ -529,59 +664,15 @@ def _evaluate_classification(kind, rows, truth, predictions: Path) -> dict[str, 
             + ", ".join(introduced)
         )
 
-    class_rows, unavailable = _class_rows(actual, guessed, modeled)
-    recalls = [row.recall for row in class_rows if row.recall is not None]
-    f1s = [row.f1 for row in class_rows if row.f1 is not None]
-    top1 = sum(1 for a, b in zip(actual, guessed) if a == b) / len(ids)
-    metrics: dict[str, Any] = {
-        "samples": len(ids),
-        "classes": len(modeled),
-        "top1_accuracy": top1,
-        "balanced_accuracy": _balanced_accuracy(recalls),
-        "macro_f1": float(np.mean(f1s)) if f1s else None,
-    }
-    candidate_lists = _candidate_lists(predictions, rows)
-    hits, reason = _top5(rows, truth_labels, candidate_lists)
-    unavailable_metrics: dict[str, str] = {}
-    if hits is None:
-        unavailable["top5"] = reason or "unavailable"
-        unavailable_metrics["top5_accuracy"] = unavailable["top5"]
-    else:
-        metrics["top5_accuracy"] = hits / len(ids)
-
+    task = "classification" if kind == "closed_set" else "classification_with_rejection"
+    evaluation = _classification_result(task, rows, truth_labels, guessed, modeled, predictions)
+    evaluation.metrics["classes"] = len(modeled)
     if kind == "with_rejection":
-        known_universe = set(modeled)
-        (
-            rejection,
-            rejection_unavailable,
-            rejection_unavailable_metrics,
-            per_species,
-        ) = _rejection_metrics(rows, truth_labels, known_universe)
-        metrics.update(rejection)
-        unavailable.update(rejection_unavailable)
-        unavailable_metrics.update(rejection_unavailable_metrics)
-    else:
-        per_species = {}
-
-    evaluation = Evaluation(
-        task="classification" if kind == "closed_set" else "classification_with_rejection",
-        metrics=metrics,
-        per_class=[
-            {
-                "label": row.label,
-                "support": row.support,
-                "precision": row.precision,
-                "recall": row.recall,
-                "f1": row.f1,
-                "unavailable": row.unavailable,
-            }
-            for row in class_rows
-        ],
-        per_species=[dict(item) for item in per_species.get("unknown", [])],
-        unavailable=unavailable,
-        coverage=_confusion(actual, guessed, modeled),
-        unavailable_metrics=unavailable_metrics,
-    )
+        rejection, unavailable, unavailable_metrics, per_species = _rejection_metrics(rows, truth_labels, set(modeled))
+        evaluation.metrics.update(rejection)
+        evaluation.unavailable.update(unavailable)
+        evaluation.unavailable_metrics.update(unavailable_metrics)
+        evaluation.per_species.extend(per_species.get("unknown", []))
     return evaluation.as_dict()
 
 
@@ -594,6 +685,12 @@ def _evaluate_ranking(kind, rows, query, gallery, predictions: Path) -> dict[str
         raise EvaluationError(
             f"the saved ranking has query id(s) absent from the query selection "
             f"(e.g. {unknown_queries[0]!r})"
+        )
+    missing_queries = sorted(set(query.ids) - set(per_query))
+    if missing_queries:
+        raise EvaluationError(
+            f"the saved ranking has no rows for {len(missing_queries)} query id(s) "
+            f"(e.g. {missing_queries[0]!r}); every query needs its ranking"
         )
     invalid_references = sorted(
         {gallery_id for ranked in per_query.values() for _, gallery_id, _ in ranked}
@@ -621,7 +718,9 @@ def _evaluate_ranking(kind, rows, query, gallery, predictions: Path) -> dict[str
     per_species: dict[str, list[dict[str, Any]]] = {}
 
     depths = sorted({rank for ranked in per_query.values() for rank, _, _ in ranked})
-    complete = depths == list(range(1, len(gallery.ids) + 1))
+    # Complete mAP needs every query ranked through the whole pinned gallery, not
+    # just one query that happens to reach the deepest rank.
+    complete = all(len(ranked) == len(gallery.ids) for ranked in per_query.values())
     metrics, unavailable, unavailable_metrics, per_species = _retrieval_metrics(
         per_query,
         truth,
@@ -649,6 +748,7 @@ def _evaluate_ranking(kind, rows, query, gallery, predictions: Path) -> dict[str
 
 def _evaluate_knn(rows, query, gallery, predictions: Path) -> dict[str, Any]:
     """kNN is scored with classification metrics over the gallery class universe."""
+    _unique_ids(rows, "sample_id", str(predictions))
     overlap = sorted(set(query.ids) & set(gallery.ids))
     if overlap:
         raise EvaluationError(
@@ -672,7 +772,6 @@ def _evaluate_knn(rows, query, gallery, predictions: Path) -> dict[str, Any]:
             f"{len(unpredicted)} query id(s) have no kNN prediction row "
             f"(e.g. {unpredicted[0]!r}); predictions and query must match by id"
         )
-    actual = [truth[str(row["sample_id"])] for row in rows]
     guessed = [str(row.get("predicted") or "") for row in rows]
     modeled = list(dict.fromkeys(gallery.ordered_labels))
     introduced = sorted(set(guessed) - set(modeled))
@@ -681,41 +780,8 @@ def _evaluate_knn(rows, query, gallery, predictions: Path) -> dict[str, Any]:
             "the saved kNN predictions use classes outside the gallery vocabulary: "
             + ", ".join(introduced)
         )
-    class_rows, class_unavailable = _class_rows(actual, guessed, modeled)
-    recalls = [row.recall for row in class_rows if row.recall is not None]
-    f1s = [row.f1 for row in class_rows if row.f1 is not None]
-    metrics: dict[str, Any] = {
-        "samples": len(rows),
-        "top1_accuracy": sum(1 for a, b in zip(actual, guessed) if a == b) / len(rows),
-        "balanced_accuracy": _balanced_accuracy(recalls),
-        "macro_f1": float(np.mean(f1s)) if f1s else None,
-        "queries_with_five_candidates": sum(
-            1 for row in rows if int(row.get("candidates") or 0) >= 5
-        ),
-    }
-    candidate_lists = _candidate_lists(predictions, rows)
-    hits, reason = _top5(rows, truth, candidate_lists)
-    unavailable_metrics: dict[str, str] = {}
-    if hits is None:
-        class_unavailable["top5"] = reason or "unavailable"
-        unavailable_metrics["top5_accuracy"] = class_unavailable["top5"]
-    else:
-        metrics["top5_accuracy"] = hits / len(rows)
-    return Evaluation(
-        task="knn",
-        metrics=metrics,
-        per_class=[
-            {
-                "label": row.label,
-                "support": row.support,
-                "precision": row.precision,
-                "recall": row.recall,
-                "f1": row.f1,
-                "unavailable": row.unavailable,
-            }
-            for row in class_rows
-        ],
-        unavailable=class_unavailable,
-        coverage=_confusion(actual, guessed, modeled),
-        unavailable_metrics=unavailable_metrics,
-    ).as_dict()
+    evaluation = _classification_result("knn", rows, truth, guessed, modeled, predictions)
+    evaluation.metrics["queries_with_five_candidates"] = sum(
+        int(row.get("candidates") or 0) >= 5 for row in rows
+    )
+    return evaluation.as_dict()

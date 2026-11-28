@@ -7,9 +7,8 @@ an artifact before :func:`validate_downstream` accepted the invocation.
 
 from __future__ import annotations
 
-import shutil
 import sys
-import tempfile
+import time
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -20,8 +19,6 @@ from otuformer.cli.constraints import validate_downstream
 from otuformer.utils import io as io_utils
 from otuformer.utils.logging import TeeLogger
 
-#: Operations that accept a feature source at all.
-FEATURE_OPERATIONS = ("train", "predict", "retrieve", "knn", "calibrate")
 #: Options whose value is a filesystem path an output must never overwrite.
 PROTECTED_INPUTS = (
     "train_data",
@@ -37,6 +34,7 @@ PROTECTED_INPUTS = (
     "head",
     "calibration",
     "predictions",
+    "resume",
     "input_images_dir",
 )
 
@@ -45,33 +43,14 @@ def _present(values: Mapping[str, Any]) -> dict[str, Any]:
     return {
         name: value
         for name, value in values.items()
-        if value not in (None, "", False) or name == "out_dir"
+        if (value is not None and value != "" and value is not False) or name == "out_dir"
     }
-
-
-def _staging_dir(out_dir: Path) -> Path:
-    """A sibling directory the run writes into before the target is touched."""
-    out_dir = Path(out_dir).expanduser()
-    out_dir.parent.mkdir(parents=True, exist_ok=True)
-    return Path(tempfile.mkdtemp(prefix=f".{out_dir.name}.tmp-", dir=out_dir.parent))
-
-
-def _staged_log(log_file: Path, out_dir: Path, staging: Path) -> Path:
-    """Keep the log in the same relative place under the staging directory."""
-    try:
-        return staging / Path(log_file).relative_to(out_dir)
-    except ValueError:
-        return staging / "logs" / Path(log_file).name
 
 
 def run_leaf(
     ctx: typer.Context, operation: str, log_file: Path, values: Mapping[str, Any]
 ) -> None:
-    """Validate, run into a staging directory and only then replace the output.
-
-    Nothing under ``--out-dir`` is cleared before the operation read and joined
-    its real inputs, so a validation failure leaves previous results intact.
-    """
+    """Preflight safely, then run directly into the final output directory."""
     out_dir = Path(values["out_dir"])
     supplied = _present(values)
     explicit = frozenset(_explicit(ctx, values))
@@ -82,6 +61,7 @@ def run_leaf(
             out_dir,
             overwrite=overwrite,
             protected_paths=_protected(supplied),
+            allow_existing=bool(values.get("resume")),
         )
     except ValueError as error:
         typer.echo(f"Error: {error}", err=True)
@@ -90,38 +70,65 @@ def run_leaf(
         typer.echo(f"Error: {error}", err=True)
         raise typer.Exit(code=2) from error
 
+    from otuformer.downstream.classify.operations import execute, prepare
+
     try:
-        staging = _staging_dir(out_dir)
-    except OSError as error:
-        typer.echo(f"Error: cannot create a staging directory beside {out_dir}: {error}", err=True)
+        prepared = prepare(operation, values, explicit=explicit)
+        in_place = bool((prepared.get("_resume") or {}).get("in_place"))
+        protected = [*_protected(supplied), *prepared.get("_protected_paths", ())]
+        if in_place:
+            # Resume rewrites files in place; only its verified latest snapshot
+            # may also be an input from this output directory.
+            other_inputs = {name: value for name, value in supplied.items() if name != "resume"}
+            io_utils.check_output_dir(
+                out_dir, overwrite=True,
+                protected_paths=[*_protected(other_inputs), *prepared.get("_protected_paths", ())],
+            )
+        io_utils.prepare_output_dir(
+            out_dir, overwrite=overwrite, allow_existing=in_place, protected_paths=protected,
+        )
+    except (ValueError, OSError) as error:
+        typer.echo(f"Error: {error}", err=True)
         raise typer.Exit(code=2) from error
     command = f"downstream classify {operation}"
-    # Same log handover as the existing commands: TeeLogger is installed as
-    # sys.stdout/stderr for the duration of the run and closed in `finally`.
-    tee = TeeLogger(_staged_log(log_file, out_dir, staging))
+    started = time.monotonic()
+    # Log and artifacts are live in the final directory as soon as execution starts.
+    tee = TeeLogger(log_file, append=in_place)
     original_stdout = sys.stdout
     original_stderr = sys.stderr
     sys.stdout = tee
     sys.stderr = tee
     try:
+        if prepared.get("_resume"):
+            tee.write(f"[Resume] from {values['resume']}\n")
         tee.write(f"Command: {format_user_command(ctx, dict(values), command)}\n")
         tee.write("Parameters: " + _parameters(ctx, values) + "\n")
-        from otuformer.downstream.operations import execute
+        tee.write("[Stage] execution started\n")
+        if values.get("checkpoint"):
+            from otuformer.utils.device import resolve_device
 
-        execute(operation, command, dict(values), staging)
-        io_utils.replace_output_dir(staging, out_dir, overwrite=overwrite)
-    except ValueError as error:
-        # An input or identity problem discovered against real data is still a
-        # user-facing CLI error, not a traceback.
-        typer.echo(f"Error: {error}", err=True)
-        raise typer.Exit(code=2) from error
+            effective = {**values, **(prepared.get("_resume") or {}).get("settings", {})}
+            requested_device = str(effective.get("device") or "auto").lower()
+            resolved_device = str(resolve_device(requested_device))
+            tee.write(
+                f"[Info] Device requested={requested_device} resolved={resolved_device}"
+                + (" (fallback)" if requested_device != "auto" and requested_device != resolved_device else "")
+                + f"; batch_size={effective['batch_size']}; num_workers={effective['num_workers']}\n"
+            )
+        record = execute(operation, command, dict(values), out_dir, prepared)
+        tee.write(f"[Stage] completed in {time.monotonic() - started:.2f}s\n")
+        for artifact in record.get("artifacts", []):
+            tee.write(f"[Saved] {out_dir / artifact['path']}\n")
+    except (Exception, KeyboardInterrupt) as error:
+        tee.write(f"[Stage] failed after {time.monotonic() - started:.2f}s\n")
+        tee.write(f"Error: {error or type(error).__name__}\n")
+        if isinstance(error, (ValueError, OSError)):
+            raise typer.Exit(code=2) from error
+        raise
     finally:
         sys.stdout = original_stdout
         sys.stderr = original_stderr
         tee.close()
-        # After a successful swap ``staging`` has moved; a failed run leaves no
-        # partial artifacts and no removed target behind.
-        shutil.rmtree(staging, ignore_errors=True)
 
 
 def _protected(supplied: Mapping[str, Any]) -> list[Path]:
@@ -165,4 +172,4 @@ def _parameters(ctx: typer.Context, values: Mapping[str, Any]) -> str:
             requested[name] = None
         else:
             requested[name] = value
-    return json.dumps(requested, sort_keys=True, default=str)
+    return json.dumps(requested, sort_keys=True, default=str, indent=2)

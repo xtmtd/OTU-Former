@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shlex
 
 import pytest
@@ -9,9 +10,17 @@ from typer.main import get_command
 from typer.testing import CliRunner
 
 from otuformer import cli_schema
+from otuformer.cli import docs_url
 from otuformer.cli.main import app
 
 RUNNER = CliRunner()
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(text: str) -> str:
+    """Help output without ANSI colour, so assertions work on any terminal."""
+    return _ANSI.sub("", text)
 
 LEAVES = (
     "downstream classify train",
@@ -44,13 +53,26 @@ def leaf_key(path: tuple[str, ...]) -> str:
 
 # ------------------------------------------------------------------- tree
 
+def test_downstream_precedes_update_in_root_help() -> None:
+    result = RUNNER.invoke(app, ["--help"])
+    assert result.exit_code == 0, result.output
+    commands = [
+        line
+        for line in _plain(result.output).splitlines()
+        if re.search(r"\b(?:downstream|update)\b", line)
+    ]
+    assert len(commands) == 2
+    assert "downstream" in commands[0]
+    assert "update" in commands[1]
+
+
 def test_both_parent_groups_are_help_only_and_exit_zero() -> None:
     for group in GROUPS:
         result = RUNNER.invoke(app, group.split() + ["--help"])
         assert result.exit_code == 0, result.output
-        assert "classify" in result.output or group == "downstream classify"
+        assert "classify" in _plain(result.output) or group == "downstream classify"
         # A group must never expose a leaf's feature-source requirement.
-        assert "--checkpoint PATH" not in result.output
+        assert "--checkpoint PATH" not in _plain(result.output)
 
     # A group with no leaf invocation must not run an analysis.
     for group in GROUPS:
@@ -58,15 +80,53 @@ def test_both_parent_groups_are_help_only_and_exit_zero() -> None:
         # Help-only: the group prints its help and runs no analysis. Typer
         # reports a bare group invocation through its own exit path, so the
         # assertion is on the rendered help, not on the code.
-        assert "--checkpoint PATH" not in bare.output
-        assert "train" in bare.output
+        assert "--checkpoint PATH" not in _plain(bare.output)
+        assert "train" in _plain(bare.output)
 
 
 def test_every_leaf_resolves_and_requires_out_dir() -> None:
     for leaf in LEAVES:
         result = RUNNER.invoke(app, leaf.split() + ["--help"])
         assert result.exit_code == 0, (leaf, result.output)
-        assert "--out-dir" in result.output, leaf
+        assert "--out-dir" in _plain(result.output), leaf
+
+
+@pytest.mark.parametrize("leaf", LEAVES)
+def test_classify_help_example_passes_cli_option_validation(leaf: str, monkeypatch) -> None:
+    from otuformer.cli import downstream_support
+    from otuformer.cli.constraints import validate_downstream
+
+    name = leaf.rsplit(" ", 1)[-1]
+    result = RUNNER.invoke(app, [*leaf.split(), "-h"], env={"COLUMNS": "100"})
+    assert result.exit_code == 0, result.output
+    output = _plain(result.output)
+    assert docs_url("downstream-classify") + f"#{name}" in "".join(output.split())
+    example = output.split("Example:", 1)[1].split("Docs:", 1)[0]
+    example = "\n".join(line.rstrip() for line in example.splitlines())
+    argv = shlex.split(example.replace("\\\n", ""))
+    assert argv[:4] == ["otuformer", *leaf.split()]
+
+    def validate_example(ctx, operation, log_file, values):
+        assert operation == name
+        validate_downstream(
+            operation,
+            downstream_support._present(values),
+            explicit_options=frozenset(downstream_support._explicit(ctx, values)),
+        )
+
+    monkeypatch.setattr(downstream_support, "run_leaf", validate_example)
+    example_run = RUNNER.invoke(app, argv[1:])
+    assert example_run.exit_code == 0, (example_run.output, example_run.exception)
+
+
+@pytest.mark.parametrize("leaf", LEAVES[:-1])
+def test_checkpoint_help_lists_evaluation_transforms(leaf: str) -> None:
+    result = RUNNER.invoke(app, [*leaf.split(), "-h"])
+    assert result.exit_code == 0, result.output
+    output = "".join(_plain(result.output).replace("│", "").split())
+    assert "--eval-transform" in output
+    assert "center-crop(Resize+CenterCrop)" in output
+    assert "whole-specimen-pad(aspect-preservingsquarepadding)" in output
 
 
 def test_leaves_expose_only_named_long_options() -> None:
@@ -201,6 +261,23 @@ def test_proposal_card_renders_an_executable_leaf_command() -> None:
     assert shlex.split(rendered)[:4] == ["otuformer", "downstream", "classify", "predict"]
 
 
+def test_resume_card_distinguishes_inherited_fit_defaults(tmp_path):
+    command = "downstream classify train"
+    params = {
+        "train_data": "train.csv", "val_data": "val.csv", "embeddings": ["train.features.csv", "val.features.csv"],
+        "feature_id": "f1", "resume": "head_epoch_0001.pth", "out_dir": str(tmp_path / "branch"),
+        "max_epochs": 60,
+    }
+    validation = cli_schema.validate_parameters(command, params)
+    assert validation["provenance"]["monitor"] == "omitted-inherited"
+    argv = cli_schema.build_argv(command, params, executable=["otuformer"])
+    assert "--monitor" not in argv
+    assert argv[argv.index("--resume") + 1] == params["resume"]
+    assert argv[argv.index("--max-epochs") + 1] == "60"
+    with pytest.raises(ValueError, match="--resume and --overwrite"):
+        cli_schema.validate_parameters(command, {**params, "overwrite": True})
+
+
 # -------------------------------------------------------------- constraints
 
 def test_each_leaf_carries_its_path_roles() -> None:
@@ -254,8 +331,47 @@ def test_unregistered_paths_still_fail() -> None:
 
 # ------------------------------------------------------------------ provenance
 
+def test_execution_failure_keeps_live_output_and_log_without_success_record(
+    tmp_path, monkeypatch
+) -> None:
+    """After preflight, the output is live and a later error leaves evidence."""
+    from otuformer.downstream.classify import operations
+
+    prediction = tmp_path / "prediction.csv"
+    prediction.write_text("sample_id,candidate\nq1,alpha\n", encoding="utf-8")
+    truth = tmp_path / "truth.csv"
+    truth.write_text("image,label\nq1,alpha\n", encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "old.txt").write_text("old output\n", encoding="utf-8")
+
+    def fail_after_live_setup(operation, command, values, target, prepared):
+        assert target == out
+        assert (target / "logs" / "downstream-classify-evaluate.log").is_file()
+        (target / "partial.txt").write_text("execution started\n", encoding="utf-8")
+        raise ValueError("injected execution failure")
+
+    monkeypatch.setattr(operations, "execute", fail_after_live_setup)
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "classify", "evaluate",
+            "--predictions", str(prediction), "--truth-data", str(truth),
+            "--out-dir", str(out), "--overwrite",
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert not (out / "old.txt").exists()
+    assert (out / "partial.txt").read_text(encoding="utf-8") == "execution started\n"
+    log = (out / "logs" / "downstream-classify-evaluate.log").read_text()
+    assert "Command:" in log
+    assert "injected execution failure" in log
+    assert not (out / "run_provenance.json").exists()
+
+
 def test_downstream_records_use_the_shared_envelope() -> None:
-    from otuformer.downstream.records import build_downstream_record
+    from otuformer.downstream.classify.records import build_downstream_record
 
     record = build_downstream_record(
         command="downstream classify predict",

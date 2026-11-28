@@ -31,6 +31,7 @@ from otuformer.constants import (
     CAM_SAVE_NPY_CHOICES,
     DINO_CENTERING_MODES,
     DINO_PROTOTYPES_MIN,
+    DOWNSTREAM_DEVICE_CHOICES,
     DOWNSTREAM_FEATURE_BRANCHES,
     DOWNSTREAM_SCORE_METHODS,
     EVAL_TRANSFORM_CHOICES,
@@ -390,6 +391,9 @@ TRAINING_COMMANDS = ("pretrain", "finetune")
 _DOWNSTREAM_LEAVES: dict[str, dict[str, dict[str, Any]]] = {
     "downstream classify train": {
         "train_data": {"path_role": "label_csv"},
+        "resume": {"path_role": "resume_checkpoint"},
+        "monitor": {"choices": ["accuracy", "balanced-accuracy"]},
+        "augmentation": {"choices": ["none", "conservative", "global-barcode"]},
         "val_data": {"path_role": "label_csv"},
         "input_images_dir": {"path_role": "images_dir"},
         "checkpoint": {"path_role": "checkpoint"},
@@ -452,6 +456,9 @@ _DOWNSTREAM_LEAVES: dict[str, dict[str, dict[str, Any]]] = {
         "out_dir": {"path_role": "output_dir"},
     },
 }
+for leaf, parameters in _DOWNSTREAM_LEAVES.items():
+    if leaf != "downstream classify evaluate":
+        parameters["device"] = {"choices": list(DOWNSTREAM_DEVICE_CHOICES)}
 _CONSTRAINTS.update(_DOWNSTREAM_LEAVES)
 
 #: Leaves whose output is a directory that must exist or be created.
@@ -679,7 +686,8 @@ def validate_downstream(
         return  # saved evidence only: no feature mode, no runtime options
 
     def given(name: str) -> bool:
-        return values.get(name) not in (None, "", False)
+        value = values.get(name)
+        return value is not None and value != "" and value is not False
 
     checkpoint = given("checkpoint")
     embeddings = given("embeddings")
@@ -715,6 +723,46 @@ def validate_downstream(
                 "--embeddings requires --feature-id so every role in the run shares "
                 "one declared feature identity"
             )
+
+    if checkpoint:
+        validate_eval_transform(str(values.get("eval_transform", "center-crop")))
+        if str(values.get("device", "auto")).lower() not in DOWNSTREAM_DEVICE_CHOICES:
+            raise ValueError(f"--device must be one of: {', '.join(DOWNSTREAM_DEVICE_CHOICES)}")
+        if int(values.get("num_workers", 4)) < 0:
+            raise ValueError("--num-workers must be nonnegative")
+    if checkpoint or operation == "train":
+        if int(values.get("batch_size", 32)) <= 0:
+            raise ValueError("--batch-size must be positive")
+    if operation == "train":
+        if int(values.get("max_epochs", 50)) <= 0:
+            raise ValueError("--max-epochs must be a positive integer")
+        if int(values.get("seed", 42)) < 0:
+            raise ValueError("--seed must be nonnegative")
+        learning_rate = float(values.get("learning_rate", 0.001))
+        weight_decay = float(values.get("weight_decay", 0.0001))
+        if not math.isfinite(learning_rate) or learning_rate <= 0:
+            raise ValueError("--learning-rate must be finite and positive")
+        if not math.isfinite(weight_decay) or weight_decay < 0:
+            raise ValueError("--weight-decay must be finite and nonnegative")
+        if given("resume") and given("overwrite"):
+            raise ValueError("--resume and --overwrite cannot be used together")
+        if values.get("monitor", "accuracy") not in ("accuracy", "balanced-accuracy"):
+            raise ValueError("--monitor must be accuracy or balanced-accuracy")
+        if int(values.get("save_every_epochs", 10)) < 1:
+            raise ValueError("--save-every-epochs must be positive")
+        if given("early_stopping_patience") and int(values["early_stopping_patience"]) < 1:
+            raise ValueError("--early-stopping-patience must be positive")
+        augmentation = values.get("augmentation", "none")
+        if augmentation not in ("none", "conservative", "global-barcode"):
+            raise ValueError("--augmentation must be none, conservative, or global-barcode")
+        if not checkpoint and augmentation != "none":
+            raise ValueError("--augmentation needs checkpoint-image input")
+        fractions = (float(values.get("drw_start_fraction", 0.2)), float(values.get("drw_ramp_fraction", 0.1)))
+        if not all(0 <= f <= 1 for f in fractions) or (not given("resume") and sum(fractions) > 1):
+            raise ValueError("CB-DRW fractions must be in [0, 1] and sum to at most one")
+        if (not given("resume") and values.get("long_tail") != "cb-drw"
+                and explicit_options.intersection({"drw_start_fraction", "drw_ramp_fraction"})):
+            raise ValueError("CB-DRW fraction overrides require --long-tail cb-drw")
 
     if operation == "train" and given("long_tail"):
         if values.get("long_tail") not in LONG_TAIL_MODES:

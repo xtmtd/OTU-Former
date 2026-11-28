@@ -12,6 +12,9 @@ float64 the small weight vector needs.
 
 from __future__ import annotations
 
+import math
+from fractions import Fraction
+
 import torch
 
 CB_DRW_BETA = 0.99
@@ -40,10 +43,22 @@ def effective_number_class_weights(
     return torch.clamp(raw / row_mean, max=cap)
 
 
-def drw_lambda(completed_steps: int, total_steps: int) -> float:
-    """Deferred-reweighting interpolation: 0 before start, 1 after the ramp."""
-    start = int(total_steps * CB_DRW_START_FRACTION)
-    ramp = int(total_steps * CB_DRW_RAMP_FRACTION)
+def drw_lambda(
+    completed_steps: int, total_steps: int, *, fractions: tuple[float | Fraction, float | Fraction] | None = None
+) -> float:
+    """Interpolate on pre-update indices; finetune keeps its original schedule."""
+    if fractions is None:
+        start = int(total_steps * CB_DRW_START_FRACTION)
+        ramp = int(total_steps * CB_DRW_RAMP_FRACTION)
+    else:
+        start_fraction, ramp_fraction = (
+            value if isinstance(value, Fraction) else Fraction(str(value))
+            for value in fractions
+        )
+        last = total_steps - 1
+        start = math.floor(start_fraction * last)
+        end = min(last, math.ceil((start_fraction + ramp_fraction) * last)) if ramp_fraction else start
+        ramp = end - start
     if ramp <= 0:
         return 1.0 if completed_steps >= start else 0.0
     return min(max((completed_steps - start) / ramp, 0.0), 1.0)

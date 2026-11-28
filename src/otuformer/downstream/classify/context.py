@@ -11,12 +11,12 @@ from typing import Any, Mapping, Sequence
 
 from .artifacts import sha256_file
 from .data import FeatureTable, Selection, inspect_role_pair, validate_selection
-from .features import FeatureBatch, extract_final_cls
+from .features import FeatureBatch, extract_final_cls, prepare_encoder
 
 PREDICTIONS_FILE = "predictions.csv"
 EVIDENCE_FILE = "evidence.csv"
 RANKING_FILE = "ranking.csv"
-HEAD_FILE = "head.pt"
+HEAD_FILE = "head.pth"
 CALIBRATION_FILE = "calibration.json"
 METRICS_FILE = "metrics.json"
 RUN_RECORD_FILE = "run_provenance.json"
@@ -76,6 +76,9 @@ def selection(
     path = values.get(key)
     if path is None:
         raise ValueError(f"missing --{key.replace('_', '-')}")
+    prepared_roles = values.get("_prepared_roles", {})
+    if key in prepared_roles:
+        return prepared_roles[key]
     images = values.get("input_images_dir")
     return validate_selection(
         Path(path),
@@ -87,11 +90,34 @@ def selection(
             else None
         ),
         group_column=values.get("group_column"),
+        input_columns=(values.get("include_input_column") or [])
+        if "include_input_column" in values and role in ("input", "query") else None,
     )
 
 
+def prepare_features(values: Mapping[str, Any]):
+    """Read a feature source once and resolve its identity before execution."""
+    if values.get("checkpoint"):
+        encoder = prepare_encoder(
+            Path(values["checkpoint"]), branch=str(values.get("feature_branch", "teacher")),
+            eval_transform=str(values.get("eval_transform", "center-crop")),
+            model_name="vit_tiny_patch16_224", image_size=None,
+        )
+        identity = encoder[-1].as_record()
+        identity["feature_id"] = values.get("feature_id")
+        return {"_encoder": encoder, "_feature_identity": identity}
+    entries = values["embeddings"]
+    paths = entries if isinstance(entries, (list, tuple)) else [entries]
+    table = load_feature_tables([Path(p) for p in paths])
+    return {"_prepared_feature_table": table, "_feature_identity": feature_identity(values, table)}
+
+
+def requested_values(values: Mapping[str, Any]) -> dict[str, Any]:
+    return {name: value for name, value in values.items() if not name.startswith("_")}
+
+
 def load_features(
-    values: Mapping[str, Any], *, role_selection: Selection
+    values: Mapping[str, Any], *, role_selection: Selection, epoch: int | None = None
 ) -> tuple[FeatureTable, dict[str, Any]]:
     """Load one role's features in whichever mode the invocation selected."""
     if values.get("checkpoint"):
@@ -103,17 +129,18 @@ def load_features(
             device=str(values.get("device", "auto")),
             eval_transform=str(values.get("eval_transform", "center-crop")),
             num_workers=int(values.get("num_workers", 4)),
+            prepared=values.get("_encoder"),
+            progress=values.get("_encoder") is not None,
+            augmentation=values.get("augmentation", "none") if epoch is not None else "none",
+            seed=int(values.get("seed", 42)), epoch=epoch,
         )
         return batch.table, batch.settings
     entries = values["embeddings"]
-    paths = [Path(item) for item in entries] if isinstance(entries, (list, tuple)) else [Path(entries)]
-    table = load_feature_tables(paths)
-    validate_selection(
-        role_selection.path,
-        role=role_selection.role,
-        feature_table=table,
-        group_column=role_selection.group_column,
-    )
+    table = values.get("_prepared_feature_table")
+    if table is None:
+        paths = [Path(item) for item in entries] if isinstance(entries, (list, tuple)) else [Path(entries)]
+        table = load_feature_tables(paths)
+        rows_for(table, role_selection)
     return table, {
         "feature_mode": "embedding_csv",
         "feature_id": values.get("feature_id"),
@@ -134,6 +161,26 @@ def load_feature_tables(paths):
     from .data import load_feature_tables as _load
 
     return _load(paths)
+
+
+def gallery_identity(table: FeatureTable, sel: Selection) -> dict[str, Any]:
+    """Identity of only the ordered gallery rows and their consumed values."""
+    import hashlib
+    import numpy as np
+
+    index = table.row_index()
+    positions = [index[sample_id] for sample_id in sel.ids]
+    digest = hashlib.sha256()
+    for sample_id in sel.ids:
+        encoded = sample_id.encode("utf-8")
+        digest.update(len(encoded).to_bytes(8, "big"))
+        digest.update(encoded)
+    values = np.ascontiguousarray(table.matrix[positions], dtype=np.float64)
+    digest.update(values.tobytes())
+    return {
+        "gallery_sha256": digest.hexdigest(),
+        "gallery_selection_sha256": sel.source_sha256,
+    }
 
 
 def role_record(sel: Selection) -> dict[str, Any]:
@@ -229,6 +276,7 @@ __all__ = [
     "RUN_RECORD_FILE",
     "feature_identity",
     "feature_mode",
+    "gallery_identity",
     "load_feature_table",
     "load_features",
     "overlap_report",

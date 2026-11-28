@@ -3,7 +3,8 @@ name: otuformer-workflow
 description: >-
   Guide an OTU-Former (image-based morphological OTU delineation) analysis from
   chat: environment check, self-supervised pre-training, fine-tuning, embedding
-  extraction, clustering, annotation, diversity, CAM and ONNX export. Use for
+  extraction, clustering, annotation, diversity, frozen-feature identification,
+  CAM and ONNX export. Use for
   English or Chinese requests such as "run OTU-Former", "train the model",
   "extract embeddings", "cluster the embeddings", "annotate the partition",
   "compute diversity", "teach me with the example images", "why did my run

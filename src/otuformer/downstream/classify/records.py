@@ -8,10 +8,11 @@ module only fills them with task content and adds the leaf identity.
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+
+from .artifacts import write_json
 
 SCHEMA_VERSION = 1
 
@@ -105,10 +106,5 @@ def _package_identity() -> dict[str, Any]:
 
 def write_record(path: Path, record: Mapping[str, Any]) -> Path:
     """Write the record last, after every artifact it lists already exists."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(record, indent=2, sort_keys=True, default=str) + "\n",
-        encoding="utf-8",
-    )
-    return path
+    write_json(path, record)
+    return Path(path)

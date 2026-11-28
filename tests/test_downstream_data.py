@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from downstream_fixtures import VAL_IDS, write_downstream_fixture
-from otuformer.downstream.data import (
+from otuformer.downstream.classify.data import (
     Selection,
     check_role_pair,
     inspect_role_pair,

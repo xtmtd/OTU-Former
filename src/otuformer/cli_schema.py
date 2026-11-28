@@ -26,6 +26,7 @@ import sys
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from otuformer.constants import DOWNSTREAM_FIT_OPTIONS
 from otuformer.utils.paths import input_dependency_positions
 
 SCHEMA_VERSION = 1
@@ -709,6 +710,15 @@ def validate_parameters(command: str, explicit: Mapping[str, Any]) -> dict[str, 
                 "teacher temperature numerical admission depends on the run's "
                 "effective batch size, so it can only be confirmed at execution"
             )
+
+    if command == "downstream classify train" and explicit_values.get("resume"):
+        for name in DOWNSTREAM_FIT_OPTIONS:
+            if name not in explicit_values:
+                provenance[name] = "omitted-inherited"
+        unresolved.append(
+            "omitted fit settings inherit from the downstream snapshot; split, feature, "
+            "fit and latest-snapshot identity are checked during runtime preflight"
+        )
 
     if command == "pretrain" and explicit_values.get("resume"):
         _apply_ssl_conditional_provenance(

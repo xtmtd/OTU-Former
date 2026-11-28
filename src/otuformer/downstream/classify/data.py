@@ -64,6 +64,7 @@ class Selection:
     data_content_sha256: str | None = None
     selection_metadata_sha256: str | None = None
     bundle: Any = None
+    input_metadata: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def records_bundle(self) -> Any:
         """The shared reader's bundle, needed by checkpoint-mode encoding."""
@@ -331,6 +332,7 @@ def validate_selection(
     feature_table: FeatureTable | None = None,
     image_root: Path | None = None,
     group_column: str | None = None,
+    input_columns: Sequence[str] | None = None,
 ) -> Selection:
     """Validate one role selection and optionally bind it to a feature table."""
     path = Path(path)
@@ -341,6 +343,16 @@ def validate_selection(
     id_position = header.index(id_policy)
     image_position = header.index("image") if "image" in header else None
     label_position = header.index("label") if "label" in header else None
+    metadata_columns: dict[str, int] = {}
+    if input_columns is not None:
+        columns = (["label"] if label_position is not None else []) + list(input_columns)
+        for name in columns:
+            output_name = f"input_{name}"
+            if output_name in metadata_columns:
+                raise ValueError(f"duplicate or reserved input metadata column: {name!r}")
+            if name not in header:
+                raise ValueError(f"selection {path} has no input metadata column {name!r}")
+            metadata_columns[output_name] = header.index(name)
 
     if group_column is not None:
         if group_column not in header:
@@ -357,6 +369,7 @@ def validate_selection(
     labels: dict[str, str] = {}
     groups: dict[str, str] = {}
     references: list[str] = []
+    input_metadata: dict[str, dict[str, str]] = {}
     for row_number, row in enumerate(body, start=2):
         if len(row) != len(header):
             raise ValueError(
@@ -376,6 +389,8 @@ def validate_selection(
             )
         seen.add(sample_id)
         ids.append(sample_id)
+        if metadata_columns:
+            input_metadata[sample_id] = {name: row[position] for name, position in metadata_columns.items()}
         if label_position is not None:
             label = row[label_position].strip()
             if label:
@@ -415,8 +430,6 @@ def validate_selection(
     data_content: str | None = None
     metadata_digest: str | None = None
     records: tuple[Any, ...] = ()
-    data_content: str | None = None
-    metadata_digest: str | None = None
     resolved_bundle: Any = None
     if image_root is not None:
         resolved_root = Path(image_root).expanduser().resolve()
@@ -450,11 +463,13 @@ def validate_selection(
         data_content = data_content_digest(bundle)
         metadata_digest = selection_metadata_digest(bundle)
         resolved_bundle = bundle
-        if id_policy == "image" and len(records) != len(ids):
+        if len(records) != len(ids):
             raise ValueError(
                 f"selection {path} selected {len(ids)} rows but the image reader "
                 f"resolved {len(records)}"
             )
+        if tuple(record.output_id for record in records) != tuple(references):
+            raise ValueError(f"selection {path} and image records do not align in row order")
 
     return Selection(
         path=path,
@@ -471,6 +486,7 @@ def validate_selection(
         data_content_sha256=data_content,
         selection_metadata_sha256=metadata_digest,
         bundle=resolved_bundle,
+        input_metadata=input_metadata,
     )
 
 

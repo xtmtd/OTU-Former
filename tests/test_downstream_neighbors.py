@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from otuformer.downstream.data import validate_selection
-from otuformer.downstream.neighbors import (
+from otuformer.downstream.classify.data import validate_selection
+from otuformer.downstream.classify.neighbors import (
     RankingError,
     gallery_scores,
     predict_knn,
@@ -23,7 +23,7 @@ def fx(tmp_path: Path):
 
 
 def table(vectors, ids, path: Path):
-    from otuformer.downstream.features import build_feature_table
+    from otuformer.downstream.classify.features import build_feature_table
 
     return build_feature_table(np.asarray(vectors, dtype=np.float64), list(ids), path)
 
@@ -360,7 +360,7 @@ def test_gallery_scores_are_max_cosine_per_query(tmp_path: Path) -> None:
 def test_fixture_gallery_and_query_produce_a_full_ranking(tmp_path: Path, fx) -> None:
     gallery = validate_selection(fx["train"], role="gallery", feature_table=None)
     query = validate_selection(fx["test"], role="query")
-    from otuformer.downstream.data import load_feature_table
+    from otuformer.downstream.classify.data import load_feature_table
 
     table_g = load_feature_table(fx["train_features"])
     table_q = load_feature_table(fx["test_features"])

@@ -49,6 +49,16 @@ Non-empty directories are never silently reused. Offer a fresh path, a supported
 training `--resume`, or explicit overwrite approval that names the resolved
 directory. Never overwrite to get past a compatibility error.
 
+## Downstream classify recovery
+
+Safety and semantic preflight errors leave existing output alone. After execution
+starts, `--overwrite` does not restore old results. Inspect the live log and epoch
+CSV, but require `run_provenance.json` for a successful result. Resume with matching
+splits/features from `head_latest.pth` in place or a complete saved epoch in a new
+directory. Never combine resume and overwrite; a patience-stopped snapshot needs
+an explicit new patience window. Do not reuse mismatched heads, calibration or
+cosine galleries.
+
 ## Long runs
 
 Use the agent's existing process support, and verify process/log evidence before
