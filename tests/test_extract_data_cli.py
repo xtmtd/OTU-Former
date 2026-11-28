@@ -1801,3 +1801,188 @@ def test_failed_run_removes_the_pooling_checkpoint_it_trained(tmp_path, monkeypa
     assert result.exit_code != 0
     # Weights trained by this run are its output: rollback must not leave them behind.
     assert not list((out / "checkpoints").glob("*_pooling.pth"))
+
+
+def _similarity_args(images, out, checkpoint, selector, extra=()):
+    return [
+        "extract",
+        "--checkpoint",
+        str(checkpoint),
+        "--input-images-dir",
+        str(images),
+        "--out-dir",
+        str(out),
+        "--label-csv",
+        str(selector),
+        "--num-workers",
+        "0",
+        *extra,
+    ]
+
+
+def test_extract_publishes_similarity_matrix_aligned_with_embeddings(tmp_path):
+    import numpy as np
+
+    images, selector = fixture(tmp_path, rows=4)
+    checkpoint = tiny_checkpoint(tmp_path)
+    out = tmp_path / "out"
+
+    result = runner.invoke(
+        app, _similarity_args(images, out, checkpoint, selector)
+    )
+
+    assert result.exit_code == 0, result.output
+    embeddings = pd.read_csv(out / "embeddings.csv")
+    ids = pd.read_csv(out / "similarity_ids.csv")["id"].tolist()
+    matrix = np.load(out / "similarity_matrix.npy")
+    assert ids == embeddings["id"].tolist()
+    assert matrix.shape == (len(embeddings), len(embeddings))
+    assert np.allclose(matrix, matrix.T)
+    assert np.allclose(np.diag(matrix), 1.0)
+    # Default display order is the embeddings.csv row order.
+    assert pd.read_csv(out / "similarity_heatmap_order.csv")["id"].tolist() == ids
+
+    provenance = json.loads((out / "run_provenance.json").read_text())
+    assert provenance["metrics"]["similarity"]["status"] == "written"
+    assert provenance["metrics"]["similarity"]["heatmap"]["status"] == "written"
+    assert provenance["requested"]["similarity_max_images"] == 2000
+    assert {entry["path"] for entry in provenance["artifacts"]} >= {
+        "similarity_matrix.npy",
+        "similarity_ids.csv",
+        "similarity_heatmap.pdf",
+        "similarity_heatmap_order.csv",
+    }
+
+
+@pytest.mark.parametrize("failure", ["matrix", "heatmap", "promotion"])
+def test_similarity_failure_keeps_embeddings_and_cleans_partials(
+    tmp_path, monkeypatch, failure
+):
+    import os
+
+    from otuformer.embedding import similarity as similarity_module
+
+    images, selector = fixture(tmp_path, rows=4)
+    checkpoint = tiny_checkpoint(tmp_path)
+    out = tmp_path / "out"
+
+    def explode(*args, **kwargs):
+        raise RuntimeError("injected failure")
+
+    if failure == "matrix":
+        monkeypatch.setattr(similarity_module, "_write_ids", explode)
+    elif failure == "heatmap":
+        monkeypatch.setattr(similarity_module, "_render_heatmap", explode)
+    else:
+        real_replace = os.replace
+
+        def replace(source, destination, *args, **kwargs):
+            if Path(destination).name.startswith("similarity_"):
+                raise OSError("injected failure")
+            return real_replace(source, destination, *args, **kwargs)
+
+        monkeypatch.setattr(similarity_module.os, "replace", replace)
+
+    result = runner.invoke(
+        app, _similarity_args(images, out, checkpoint, selector)
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (out / "embeddings.csv").is_file()
+    for name in (
+        "similarity_matrix.npy",
+        "similarity_ids.csv",
+        "similarity_heatmap.pdf",
+        "similarity_heatmap_order.csv",
+    ):
+        assert not (out / name).exists(), name
+    provenance = json.loads((out / "run_provenance.json").read_text())
+    assert provenance["metrics"]["similarity"]["status"] == "unavailable"
+    assert "injected failure" in provenance["metrics"]["similarity"]["reason"]
+    paths = {entry["path"] for entry in provenance["artifacts"]}
+    assert not any(path.startswith("similarity_") for path in paths)
+
+
+def test_similarity_bound_and_heatmap_cap_from_cli(tmp_path):
+    import numpy as np
+
+    images, selector = fixture(tmp_path, rows=4)
+    checkpoint = tiny_checkpoint(tmp_path)
+
+    capped = tmp_path / "capped"
+    result = runner.invoke(
+        app,
+        _similarity_args(
+            images, capped, checkpoint, selector,
+            ["--similarity-heatmap-max-images", "3"],
+        ),
+    )
+    assert result.exit_code == 0, result.output
+    assert np.load(capped / "similarity_matrix.npy").shape == (4, 4)
+    assert not (capped / "similarity_heatmap.pdf").exists()
+    heatmap = json.loads((capped / "run_provenance.json").read_text())[
+        "metrics"
+    ]["similarity"]["heatmap"]
+    assert heatmap["status"] == "skipped"
+    assert heatmap["count"] == 4 and heatmap["cap"] == 3 and heatmap["reason"]
+
+    bounded = tmp_path / "bounded"
+    result = runner.invoke(
+        app,
+        _similarity_args(
+            images, bounded, checkpoint, selector, ["--similarity-max-images", "2"]
+        ),
+    )
+    assert result.exit_code == 0, result.output
+    assert (bounded / "embeddings.csv").is_file()
+    assert not (bounded / "similarity_matrix.npy").exists()
+    status = json.loads((bounded / "run_provenance.json").read_text())[
+        "metrics"
+    ]["similarity"]
+    assert status["status"] == "unavailable"
+    assert status["samples"] == 4 and status["max_images"] == 2
+
+
+def test_invalid_similarity_options_are_rejected_before_output(tmp_path):
+    images, selector = fixture(tmp_path, rows=4)
+    checkpoint = tiny_checkpoint(tmp_path)
+
+    bad_order = tmp_path / "bad-order"
+    result = runner.invoke(
+        app,
+        _similarity_args(
+            images, bad_order, checkpoint, selector,
+            ["--similarity-heatmap-order", "clustered"],
+        ),
+    )
+    assert result.exit_code != 0
+    assert not bad_order.exists()
+
+    history = _similarity_args(
+        images, tmp_path / "history", checkpoint, selector,
+        ["--similarity-heatmap-order", "hierarchical"],
+    )
+    assert "hierarchical" in history
+
+    # Embedding-only options stay out of spatial extraction.
+    result = runner.invoke(
+        app,
+        [
+            "extract",
+            "--output-kind",
+            "spatial",
+            "--checkpoint",
+            str(checkpoint),
+            "--input-images-dir",
+            str(images),
+            "--out-dir",
+            str(tmp_path / "spatial-out"),
+            "--similarity-max-images",
+            "5",
+            "--num-workers",
+            "0",
+        ],
+    )
+    assert result.exit_code != 0
+    assert "embedding" in cli_message(result)
+    assert not (tmp_path / "spatial-out").exists()

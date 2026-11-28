@@ -2032,3 +2032,25 @@ def test_leaf_cards_render_copyable_argv_and_keep_the_groups_out() -> None:
     schema = module.export_cli_schema()
     for group in ("downstream", "downstream classify"):
         assert group not in schema["commands"]
+
+
+def test_extract_similarity_options_are_embedding_diagnostics() -> None:
+    entries = cli_schema().parameter_index("extract")
+    expected = {
+        "similarity_max_images": ("--similarity-max-images", 2000, "integer"),
+        "similarity_heatmap_order": ("--similarity-heatmap-order", "input", "text"),
+        "similarity_heatmap_max_images": (
+            "--similarity-heatmap-max-images",
+            200,
+            "integer",
+        ),
+    }
+    for name, (flag, default, kind) in expected.items():
+        entry = entries[name]
+        assert entry["opts"] == [flag]
+        assert entry["type"] == kind
+        assert entry["default"] == {"kind": "value", "value": default}
+        assert entry["is_flag"] is False
+    # The default is on for embedding output; no disable flag is introduced.
+    assert "disable_similarity" not in entries
+    assert "similarity_topk" not in entries

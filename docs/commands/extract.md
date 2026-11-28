@@ -225,6 +225,24 @@ Max classes to show in UMAP plot.
 
 Skip UMAP generation even when --label-csv is provided.
 
+### `--similarity-max-images`
+
+**Default:** `2000`
+
+Embedding only. Supported bound on the selected image count for the all-pairs cosine matrix; checked before allocation. Above it the matrix and heatmap are unavailable and embeddings.csv is kept.
+
+### `--similarity-heatmap-order`
+
+**Default:** `input` · **Allowed:** input / hierarchical
+
+Embedding only. Heatmap display order: input (embeddings.csv row order) or hierarchical (average-linkage cosine distance). Display only; the matrix values and stored order are unchanged.
+
+### `--similarity-heatmap-max-images`
+
+**Default:** `200`
+
+Embedding only. Skip the heatmap above this selected image count; the complete matrix is still written. No subset is ever displayed.
+
 ### `--batch-size`
 
 **Default:** `32`
@@ -295,6 +313,10 @@ continuing on a path that is no longer the checked one.
 - `embeddings.csv` — Embedding vectors (`id`, `dim_0`, `dim_1`, ...)
 - `metrics.csv` — Quality metrics (when `--label-csv` provides at least two classes)
 - `umap.pdf` — UMAP visualization (when `--label-csv` is provided and not disabled)
+- `similarity_matrix.npy` — All-pairs cosine similarity over exactly the published `embeddings.csv` vectors, in `embeddings.csv` row order
+- `similarity_ids.csv` — Stable image IDs for the matrix rows/columns, in the same order
+- `similarity_heatmap.pdf` — Heatmap of that matrix when the selected count is at or below the display cap
+- `similarity_heatmap_order.csv` — Display order of the heatmap (the matrix itself keeps `embeddings.csv` order)
 
 Embedding-quality metrics use the shared [embedding metrics](embedding-metrics.md) definitions and field names.
 
@@ -329,6 +351,16 @@ otuformer extract \
 ### Understanding the output metrics
 
 Embedding and spatial evaluation answer different questions. Neither a high score nor a healthy tensor proves anatomical homology or independent-test generalization.
+
+### Embedding: global cosine similarity
+
+The matrix is computed by default from exactly the vectors written to `embeddings.csv`, with one stable `id` per row; it never adds a second feature source or a top-k output. It is symmetric, includes diagonal self-similarity, and keeps the `embeddings.csv` row order even when the heatmap is reordered. Cosine values are representation similarities, not probabilities or taxonomic distances, and are not comparable across checkpoints without recording the same provenance.
+
+`--label-csv` already selects the image subset and order; there is no second selector. `--similarity-max-images` is checked before allocating the dense matrix: above the bound, the run keeps `embeddings.csv` and records both similarity products as unavailable with the count, bound and reason. It never downsamples rows. `--similarity-heatmap-order hierarchical` only reorders the display using average-linkage cosine distance (`1 - cosine similarity`); ties keep input-ID order, and the saved order file reproduces the figure.
+
+The heatmap is skipped above `--similarity-heatmap-max-images` (default 200), with the count, cap and reason recorded; the full matrix is still written and no subset is shown. If any published vector is unavailable, non-finite or zero-norm, the extraction still succeeds: `embeddings.csv` is kept and both similarity products are marked unavailable instead of being published partially.
+
+Global similarity is a diagnostic of global embeddings. Query/gallery nearest neighbours belong to `otuformer downstream classify retrieve`, which also reports per-query rows; `extract` intentionally does not duplicate it.
 
 ### Embedding: `metrics.csv`
 

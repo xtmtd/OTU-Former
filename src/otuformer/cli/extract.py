@@ -17,6 +17,11 @@ from otuformer.cli.constraints import (
     validate_size_option,
 )
 from otuformer.constants import EVAL_TRANSFORM_CHOICES
+from otuformer.embedding.similarity import (
+    DEFAULT_HEATMAP_MAX_IMAGES,
+    DEFAULT_MAX_SIMILARITY_IMAGES,
+    HEATMAP_ORDER_MODES,
+)
 
 app = typer.Typer(
     help=(
@@ -37,7 +42,13 @@ _EVAL_TRANSFORM_CHOICES = EVAL_TRANSFORM_CHOICES
 
 
 def _validate_extract_options(
-    *, eval_transform: str, topk_patches: int = 20, attention_pooling_epochs: int = 20
+    *,
+    eval_transform: str,
+    topk_patches: int = 20,
+    attention_pooling_epochs: int = 20,
+    similarity_max_images: int = DEFAULT_MAX_SIMILARITY_IMAGES,
+    similarity_heatmap_order: str = "input",
+    similarity_heatmap_max_images: int = DEFAULT_HEATMAP_MAX_IMAGES,
 ) -> None:
     """Reject extract options outside their accepted values before any output.
 
@@ -47,6 +58,19 @@ def _validate_extract_options(
     here keeps a bad --topk-patches/--attention-pooling-epochs proposal from
     clearing an overwritten --out-dir before the core rejects it.
     """
+    if similarity_max_images <= 0:
+        raise typer.BadParameter(
+            "--similarity-max-images must be a positive image count"
+        )
+    if similarity_heatmap_max_images < 0:
+        raise typer.BadParameter(
+            "--similarity-heatmap-max-images must be zero or a positive count"
+        )
+    if similarity_heatmap_order not in HEATMAP_ORDER_MODES:
+        raise typer.BadParameter(
+            "--similarity-heatmap-order must be one of "
+            + ", ".join(HEATMAP_ORDER_MODES)
+        )
     try:
         validate_eval_transform(eval_transform)
         validate_size_option(topk_patches, stage="--topk-patches")
@@ -504,6 +528,35 @@ def extract(
         help="Skip UMAP generation even when --label-csv is provided.",
         rich_help_panel="Embedding evaluation and visualization",
     ),
+    similarity_max_images: int = typer.Option(
+        DEFAULT_MAX_SIMILARITY_IMAGES,
+        "--similarity-max-images",
+        help=(
+            "Embedding only. Supported bound on the selected image count for the "
+            "all-pairs cosine matrix; checked before allocation. Above it the "
+            "matrix and heatmap are unavailable and embeddings.csv is kept."
+        ),
+        rich_help_panel="Embedding evaluation and visualization",
+    ),
+    similarity_heatmap_order: str = typer.Option(
+        "input",
+        "--similarity-heatmap-order",
+        help=(
+            "Embedding only. Heatmap display order: input (embeddings.csv row order) "
+            "or hierarchical (average-linkage cosine distance). Display only; the "
+            "matrix values and stored order are unchanged."
+        ),
+        rich_help_panel="Embedding evaluation and visualization",
+    ),
+    similarity_heatmap_max_images: int = typer.Option(
+        DEFAULT_HEATMAP_MAX_IMAGES,
+        "--similarity-heatmap-max-images",
+        help=(
+            "Embedding only. Skip the heatmap above this selected image count; the "
+            "complete matrix is still written. No subset is ever displayed."
+        ),
+        rich_help_panel="Embedding evaluation and visualization",
+    ),
     spatial_eval: bool = typer.Option(
         False,
         "--spatial-eval",
@@ -564,6 +617,17 @@ def extract(
             "default embedding extraction"
         )
 
+    similarity_options = {
+        "similarity_max_images",
+        "similarity_heatmap_order",
+        "similarity_heatmap_max_images",
+    }
+    if output_kind == "spatial" and _cli_explicit_options(ctx, ctx.params) & similarity_options:
+        raise typer.BadParameter(
+            "--similarity-* options describe the embedding output's global cosine "
+            "matrix; they do not apply to --output-kind spatial"
+        )
+
     if output_kind == "spatial":
         _run_spatial(
             ctx,
@@ -614,6 +678,9 @@ def extract(
         eval_transform=eval_transform,
         topk_patches=topk_patches,
         attention_pooling_epochs=attention_pooling_epochs,
+        similarity_max_images=similarity_max_images,
+        similarity_heatmap_order=similarity_heatmap_order,
+        similarity_heatmap_max_images=similarity_heatmap_max_images,
     )
 
     try:
@@ -658,6 +725,9 @@ def extract(
             umap_metric=umap_metric,
             visualize_class_number=visualize_class_number,
             disable_umap=disable_umap,
+            similarity_max_images=similarity_max_images,
+            similarity_heatmap_order=similarity_heatmap_order,
+            similarity_heatmap_max_images=similarity_heatmap_max_images,
             batch_size=batch_size,
             num_workers=num_workers,
             device=device,
@@ -796,6 +866,9 @@ def extract(
             umap_metric=umap_metric,
             visualize_class_number=visualize_class_number,
             disable_umap=disable_umap,
+            similarity_max_images=similarity_max_images,
+            similarity_heatmap_order=similarity_heatmap_order,
+            similarity_heatmap_max_images=similarity_heatmap_max_images,
             batch_size=batch_size,
             num_workers=num_workers,
             device=device,
@@ -835,6 +908,13 @@ def extract(
         out_path = out_dir / "embeddings.csv"
         write_csv(df, out_path)
         print(f"Embeddings saved to: {out_path} ({len(df)} samples)")
+        _write_similarity_products(
+            out_dir,
+            df,
+            max_images=similarity_max_images,
+            heatmap_order=similarity_heatmap_order,
+            heatmap_max_images=similarity_heatmap_max_images,
+        )
 
         if label_csv is not None:
             import numpy as np
@@ -994,6 +1074,46 @@ def _artifact_entry(out_dir: Path, path: Path, rows: int | None = None) -> dict:
     if rows is not None:
         entry["rows"] = int(rows)
     return entry
+
+
+def _write_similarity_products(
+    out_dir: Path,
+    frame,
+    *,
+    max_images: int,
+    heatmap_order: str,
+    heatmap_max_images: int,
+) -> dict:
+    """Publish the auxiliary similarity products; never fail the extraction."""
+    from otuformer.embedding.similarity import write_similarity_outputs
+
+    try:
+        status = write_similarity_outputs(
+            out_dir,
+            frame,
+            heatmap_order=heatmap_order,
+            heatmap_max_images=heatmap_max_images,
+            max_images=max_images,
+        )
+    except Exception as error:  # noqa: BLE001 - auxiliary product
+        print(f"[Warning] similarity products failed: {error}")
+        return {
+            "status": "unavailable",
+            "reason": str(error)[:200],
+            "samples": len(frame),
+            "max_images": max_images,
+        }
+    if status["status"] == "written":
+        print(f"Similarity matrix saved to: {out_dir / status['matrix']['path']}")
+        if status["heatmap"]["status"] == "written":
+            print(
+                f"Similarity heatmap saved to: {out_dir / status['heatmap']['path']}"
+            )
+        else:
+            print(f"[Info] Similarity heatmap skipped: {status['heatmap']['reason']}")
+    else:
+        print(f"[Info] Similarity products unavailable: {status['reason']}")
+    return status
 
 
 def _evaluate_records(
@@ -1439,6 +1559,18 @@ def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict)
         created.append(mapping_path)
         shutil.rmtree(staging, ignore_errors=True)
 
+        similarity_status = _write_similarity_products(
+            out_dir,
+            frame,
+            max_images=settings["similarity_max_images"],
+            heatmap_order=settings["similarity_heatmap_order"],
+            heatmap_max_images=settings["similarity_heatmap_max_images"],
+        )
+        evaluation["similarity"] = similarity_status
+        created.extend(
+            out_dir / name for name in similarity_status.get("files", ())
+        )
+
         final_files = [
             path
             for path in (
@@ -1449,6 +1581,10 @@ def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict)
                 out_dir / "umap.pdf" if Path(out_dir / "umap.pdf").exists() else None,
                 Path(written_pool) if pooling_created else None,
                 Path(model_report) if model_report else None,
+                *(
+                    out_dir / name
+                    for name in similarity_status.get("files", ())
+                ),
             )
             if path is not None and Path(path).exists()
         ]

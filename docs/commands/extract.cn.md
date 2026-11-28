@@ -225,6 +225,24 @@ UMAP 图中显示的最大类别数。
 
 即使提供了 --label-csv 也跳过 UMAP 生成。
 
+### `--similarity-max-images`
+
+**默认值：** `2000`
+
+仅 embedding 输出。全对余弦矩阵所支持的选择图像数上限，在分配密集矩阵前检查。超过上限时矩阵与热图标记为不可用，`embeddings.csv` 仍然保留。
+
+### `--similarity-heatmap-order`
+
+**默认值：** `input` · **允许值：** input / hierarchical
+
+仅 embedding 输出。热图显示顺序：input（`embeddings.csv` 行顺序）或 hierarchical（平均连接法余弦距离）。仅影响显示；矩阵数值与保存顺序不变。
+
+### `--similarity-heatmap-max-images`
+
+**默认值：** `200`
+
+仅 embedding 输出。选择图像数超过该值时跳过热图；完整矩阵仍会写出，从不显示子集。
+
 ### `--batch-size`
 
 **默认值：** `32`
@@ -288,6 +306,10 @@ ONNX Runtime 模型来源。Embedding 读取固定 CLS 图输出，保留旧的 
 - `embeddings.csv` — 嵌入向量（`id`, `dim_0`, `dim_1`, ...）
 - `metrics.csv` — 质量指标（`--label-csv` 至少包含两个类别时）
 - `umap.pdf` — UMAP 可视化（提供 `--label-csv`、未禁用且抽样后至少有 10 个样本时）
+- `similarity_matrix.npy` — 对已发布 `embeddings.csv` 向量计算的全对余弦相似度矩阵，行序与 `embeddings.csv` 一致
+- `similarity_ids.csv` — 矩阵行列对应的稳定图像 ID，顺序相同
+- `similarity_heatmap.pdf` — 选择图像数不超过显示上限时的矩阵热图
+- `similarity_heatmap_order.csv` — 热图显示顺序（矩阵本身仍保持 `embeddings.csv` 顺序）
 
 嵌入质量指标使用共享的 [嵌入指标](embedding-metrics.cn.md) 定义与字段名。
 
@@ -322,6 +344,16 @@ otuformer extract \
 ### 如何理解输出指标
 
 Embedding 与 spatial 评价回答不同问题。分数高或张量数值健康，都不等于证明了解剖同源性或独立测试集泛化。
+
+### Embedding：全局余弦相似度
+
+矩阵默认由写入 `embeddings.csv` 的同一批向量计算，行使用同样的稳定 `id`；不引入第二个特征来源，也不提供 top-k 输出。矩阵对称、包含对角线自相似，并始终保持 `embeddings.csv` 行序（热图重排只影响显示）。余弦值是表征相似度，不是概率或分类学距离；没有一致的 provenance 时，不同 checkpoint 之间不可直接比较。
+
+`--label-csv` 已经决定选择的图像子集与顺序，不再提供第二个选择器。`--similarity-max-images` 在分配密集矩阵之前检查：超过上限时本次运行仍保留 `embeddings.csv`，并把两个相似度产物标记为不可用，记录图像数、上限与原因，绝不下采样行。`--similarity-heatmap-order hierarchical` 仅用平均连接法余弦距离（`1 - cosine similarity`）重排显示；并列项保持输入 ID 顺序，保存的顺序文件可复现该图。
+
+选择图像数超过 `--similarity-heatmap-max-images`（默认 200）时跳过热图，并记录图像数、上限与原因；完整矩阵仍会写出，不显示任何子集。若任一已发布向量不可用、非有限或零范数，抽取仍然成功：保留 `embeddings.csv`，两个相似度产物标记为不可用，而不是部分发布。
+
+全局相似度是全局 embedding 的诊断手段。查询/库近邻属于 `otuformer downstream classify retrieve`（它按查询输出近邻行）；`extract` 有意不重复该工作流。
 
 ### Embedding：`metrics.csv`
 
