@@ -102,6 +102,23 @@ step at a time. Never run an analysis because this Skill was loaded.
     bounds and eligibility counts before judging strict PCK thresholds. Neither
     matched status nor unit norms prove anatomical correspondence or absence of
     collapse; do not pool all transform families into an invented overall score.
+13. **Propose visualization diagnostics as inspection, never as evidence.** Global
+    all-pairs cosine products (`similarity_matrix.npy`, `similarity_ids.csv`, the
+    heatmap and its order file) belong to embedding output and are computed from
+    exactly `embeddings.csv`; `--label-csv` stays the only subset/order selector, and
+    the similarity sample bound, heatmap cap and heatmap order options come from the
+    installed schema rather than restated defaults. Spatial PCA, query cosine,
+    attention and mask display are opt-in (`--spatial-pca-map`, `--spatial-query-csv`,
+    `--spatial-attention-map`, `--spatial-masks`): a query map needs an
+    `image,x,y` coordinate CSV (original-image pixels, at most one row per selected
+    image), and masks need an annotation source for extraction or stored annotations
+    in a read product. Attention that the feature source does not expose is reported
+    unavailable; never describe a substitute map as attention, and never treat masks
+    as predictions. Compare embedding and spatial runs only when the checkpoint,
+    selection and recorded preprocessing agree, align them by stable image ID rather
+    than row order, and read per-map, coordinate and mask statuses from the product's
+    `spatial_visualization.json`. PCA color, cosine values, attention and mask
+    overlays are not homology, segmentation quality or localization evidence.
 
 Read-only inspection (schema, `--help`, logs, existing results) needs no
 approval. Analysis, installation, and version changes always do.

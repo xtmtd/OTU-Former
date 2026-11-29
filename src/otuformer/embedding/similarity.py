@@ -114,25 +114,23 @@ def _render_heatmap(matrix, ids, order, path: Path) -> None:
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    import seaborn as sns
 
     ordered = matrix[np.ix_(order, order)]
     labels = [ids[index] for index in order]
     side = 6.0 + min(len(order), 200) * 0.02
     figure, axes = plt.subplots(figsize=(side, side))
     try:
-        sns.heatmap(
-            ordered,
-            ax=axes,
-            cmap="rocket",
-            vmin=-1.0,
-            vmax=1.0,
-            square=True,
-            xticklabels=labels if len(order) <= 30 else False,
-            yticklabels=labels if len(order) <= 30 else False,
-            cbar_kws={"label": "cosine similarity"},
+        # Explicit extent keeps a single-image matrix from autoscaling to
+        # identical limits, which matplotlib reports as a singular transform.
+        extent = (-0.5, len(order) - 0.5, len(order) - 0.5, -0.5)
+        image = axes.imshow(
+            ordered, cmap="viridis", vmin=-1.0, vmax=1.0, extent=extent
         )
+        if len(order) <= 30:
+            axes.set_xticks(range(len(order)), labels, rotation=90)
+            axes.set_yticks(range(len(order)), labels)
         axes.set_title(f"Global cosine similarity (n={len(order)})")
+        figure.colorbar(image, ax=axes, label="cosine similarity")
         figure.tight_layout()
         figure.savefig(path, bbox_inches="tight")
     finally:
@@ -181,7 +179,17 @@ def write_similarity_outputs(
     staging = out_dir / ".staging-similarity"
     staging.mkdir(parents=True, exist_ok=True)
     files = [MATRIX_FILE, IDS_FILE]
-    if samples > heatmap_max_images:
+    if samples < 2:
+        # A 1x1 (or empty) display is not a pairwise comparison; the matrix is
+        # still written, but the heatmap is reported skipped instead of drawn.
+        heatmap = {
+            "status": "skipped",
+            "reason": "at least two images are needed for a pairwise heatmap",
+            "count": samples,
+            "cap": heatmap_max_images,
+            "order": heatmap_order,
+        }
+    elif samples > heatmap_max_images:
         heatmap = {
             "status": "skipped",
             "reason": (

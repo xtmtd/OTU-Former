@@ -508,7 +508,7 @@ def extract(
             "Spatial extraction only. 'per-image' writes one uncompressed NPZ per "
             "sample; 'sharded' writes bounded NPY shards. Both share one reader."
         ),
-        rich_help_panel="Spatial output and storage",
+        rich_help_panel="Spatial output and diagnostics",
     ),
     metrics_sample_size: int = typer.Option(
         10000,
@@ -578,7 +578,7 @@ def extract(
             "(spatial-geometry-v1). Image mode saves paired views; read mode reuses "
             "the saved plan without model inference."
         ),
-        rich_help_panel="Spatial evaluation and diagnostics",
+        rich_help_panel="Spatial output and diagnostics",
     ),
     spatial_eval_sample_size: int = typer.Option(
         100,
@@ -587,7 +587,7 @@ def extract(
             "Spatial evaluation only. Maximum number of deterministically selected "
             "images for correspondence. Rejected in read mode; use --label-csv there."
         ),
-        rich_help_panel="Spatial evaluation and diagnostics",
+        rich_help_panel="Spatial output and diagnostics",
     ),
     spatial_pca_map: bool = typer.Option(
         False,
@@ -596,7 +596,7 @@ def extract(
             "Spatial only. Per-image, per-selected-layer PCA RGB map of that image's "
             "patch features; each component is scaled independently to [0,1]."
         ),
-        rich_help_panel="Spatial visualization",
+        rich_help_panel="Spatial output and diagnostics",
     ),
     spatial_query_csv: Path | None = typer.Option(
         None,
@@ -606,7 +606,7 @@ def extract(
             "selected image, original-image pixel coordinates). Requests a "
             "query-patch cosine similarity map per image and layer."
         ),
-        rich_help_panel="Spatial visualization",
+        rich_help_panel="Spatial output and diagnostics",
     ),
     spatial_attention_map: bool = typer.Option(
         False,
@@ -616,7 +616,7 @@ def extract(
             "selected layer. Layers without exposed attention weights are reported "
             "unavailable; no substitute signal is rendered."
         ),
-        rich_help_panel="Spatial visualization",
+        rich_help_panel="Spatial output and diagnostics",
     ),
     spatial_masks: bool = typer.Option(
         False,
@@ -626,7 +626,7 @@ def extract(
             "annotation masks (union of all valid instances unless categories are "
             "selected). Requires an annotation source."
         ),
-        rich_help_panel="Spatial visualization",
+        rich_help_panel="Spatial output and diagnostics",
     ),
     spatial_mask_geometry: str = typer.Option(
         "segmentation",
@@ -635,7 +635,7 @@ def extract(
             "Spatial mask source: segmentation (polygon/RLE, default) or bbox. "
             "Bbox is never used as a fallback for missing or invalid segmentation."
         ),
-        rich_help_panel="Spatial visualization",
+        rich_help_panel="Spatial output and diagnostics",
     ),
     spatial_mask_categories: str | None = typer.Option(
         None,
@@ -644,7 +644,7 @@ def extract(
             "Optional comma-separated category ids or names; annotations are "
             "filtered before the union mask is built."
         ),
-        rich_help_panel="Spatial visualization",
+        rich_help_panel="Spatial output and diagnostics",
     ),
     spatial_mask_display: str = typer.Option(
         "overlay",
@@ -653,7 +653,7 @@ def extract(
             "Spatial mask display: overlay outlines the mapped support, filter "
             "neutralizes unsupported patches. Neither changes feature values."
         ),
-        rich_help_panel="Spatial visualization",
+        rich_help_panel="Spatial output and diagnostics",
     ),
     batch_size: int = typer.Option(32, "--batch-size", help="Batch size.",
         rich_help_panel="Runtime and reproducibility",

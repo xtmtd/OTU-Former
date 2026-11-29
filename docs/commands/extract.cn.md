@@ -356,7 +356,7 @@ ONNX Runtime 模型来源。Embedding 读取固定 CLS 图输出，保留旧的 
 - `umap.pdf` — UMAP 可视化（提供 `--label-csv`、未禁用且抽样后至少有 10 个样本时）
 - `similarity_matrix.npy` — 对已发布 `embeddings.csv` 向量计算的全对余弦相似度矩阵，行序与 `embeddings.csv` 一致
 - `similarity_ids.csv` — 矩阵行列对应的稳定图像 ID，顺序相同
-- `similarity_heatmap.pdf` — 选择图像数不超过显示上限时的矩阵热图
+- `similarity_heatmap.pdf` — 至少选中两个图像且不超过显示上限时的矩阵热图
 - `similarity_heatmap_order.csv` — 热图显示顺序（矩阵本身仍保持 `embeddings.csv` 顺序）
 - `spatial_visualization.json` — spatial 可视化清单：请求/解析设置、坐标与 mask 状态、各图可用性
 - `visualizations/` — 按图像/视图/层输出的 PCA、查询相似度与注意力图（仅 spatial 输出）
@@ -388,6 +388,36 @@ otuformer extract \
     --out-dir runs/extract
 ```
 
+```bash
+# 同一选择上的全局诊断：相似度矩阵 + 热图
+otuformer extract \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --input-images-dir ./images \
+    --label-csv labels.csv \
+    --out-dir runs/vectors
+
+# 同一 checkpoint 与选择，spatial 图（独立输出类型）
+otuformer extract \
+    --output-kind spatial \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --input-images-dir ./images \
+    --label-csv labels.csv \
+    --coco-instances images/coco_instances.json \
+    --spatial-pca-map \
+    --spatial-query-csv queries.csv \
+    --spatial-masks \
+    --out-dir runs/spatial
+
+# 从已保存 spatial 产物渲染诊断（无需模型与图像）
+otuformer extract \
+    --output-kind spatial \
+    --spatial-input runs/spatial \
+    --spatial-pca-map \
+    --out-dir runs/spatial-visuals
+```
+
+`queries.csv` 使用原图像素坐标的 `image,x,y` 行，每个选中图像最多一行。embedding 与 spatial 分开运行，各自保留 provenance；只有在 checkpoint、选择与记录的预处理一致时才比较两者，并按稳定图像 ID 对齐产物，而不是按行顺序。
+
 <a id="如何理解输出指标"></a>
 ## 说明
 
@@ -401,7 +431,7 @@ Embedding 与 spatial 评价回答不同问题。分数高或张量数值健康�
 
 `--label-csv` 已经决定选择的图像子集与顺序，不再提供第二个选择器。`--similarity-max-images` 在分配密集矩阵之前检查：超过上限时本次运行仍保留 `embeddings.csv`，并把两个相似度产物标记为不可用，记录图像数、上限与原因，绝不下采样行。`--similarity-heatmap-order hierarchical` 仅用平均连接法余弦距离（`1 - cosine similarity`）重排显示；并列项保持输入 ID 顺序，保存的顺序文件可复现该图。
 
-选择图像数超过 `--similarity-heatmap-max-images`（默认 200）时跳过热图，并记录图像数、上限与原因；完整矩阵仍会写出，不显示任何子集。若任一已发布向量不可用、非有限或零范数，抽取仍然成功：保留 `embeddings.csv`，两个相似度产物标记为不可用，而不是部分发布。
+选择图像数超过 `--similarity-heatmap-max-images`（默认 200）或少于两个图像时跳过热图，并记录图像数、上限与原因；完整矩阵仍会写出，不显示任何子集。若任一已发布向量不可用、非有限或零范数，抽取仍然成功：保留 `embeddings.csv`，两个相似度产物标记为不可用，而不是部分发布。
 
 全局相似度是全局 embedding 的诊断手段。查询/库近邻属于 `otuformer downstream classify retrieve`（它按查询输出近邻行）；`extract` 有意不重复该工作流。
 

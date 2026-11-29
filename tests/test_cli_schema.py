@@ -2054,3 +2054,99 @@ def test_extract_similarity_options_are_embedding_diagnostics() -> None:
     # The default is on for embedding output; no disable flag is introduced.
     assert "disable_similarity" not in entries
     assert "similarity_topk" not in entries
+
+
+def _help_panel_sections(text: str) -> dict[str, str]:
+    """Rendered Rich help split by its boxed panel headers."""
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("╭─") and stripped.endswith("╮"):
+            current = stripped[2:-1].strip("─ ")
+            sections[current] = []
+        elif current is not None:
+            sections[current].append(line)
+    return {name: "\n".join(lines) for name, lines in sections.items()}
+
+
+def test_extract_help_places_new_options_in_their_panels() -> None:
+    import re
+
+    from typer.testing import CliRunner
+
+    result = CliRunner().invoke(app, ["extract", "--help"])
+    assert result.exit_code == 0
+    output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    sections = _help_panel_sections(output)
+
+    # Rich truncates the widest option names with an ellipsis, so the longest
+    # heatmap flag is matched by its unique rendered prefix.
+    for flag in (
+        "--similarity-max-images",
+        "--similarity-heatmap-order",
+        "--similarity-heatmap-max",
+    ):
+        assert flag in sections["Embedding evaluation and visualization"], flag
+    for flag in (
+        "--spatial-pca-map",
+        "--spatial-query-csv",
+        "--spatial-attention-map",
+        "--spatial-masks",
+        "--spatial-mask-geometry",
+        "--spatial-mask-categories",
+        "--spatial-mask-display",
+    ):
+        assert flag in sections["Spatial output and diagnostics"], flag
+    runtime = sections["Runtime and reproducibility"]
+    assert "--cpus" in runtime and "default: 12" in runtime
+    assert "--cpus" not in sections["Spatial output and diagnostics"]
+
+
+def test_extract_visualization_schema_contract() -> None:
+    schema = cli_schema()
+    entries = schema.parameter_index("extract")
+    expected = {
+        "cpus": ("integer", 12),
+        "spatial_pca_map": ("boolean", False),
+        "spatial_attention_map": ("boolean", False),
+        "spatial_masks": ("boolean", False),
+        "spatial_mask_geometry": ("text", "segmentation"),
+        "spatial_mask_display": ("text", "overlay"),
+        "spatial_mask_categories": ("text", None),
+    }
+    for name, (kind, default) in expected.items():
+        assert entries[name]["type"] == kind, name
+        assert entries[name]["default"] == (
+            {"kind": "null"} if default is None else {"kind": "value", "value": default}
+        ), name
+    assert entries["spatial_query_csv"]["type"] == "path"
+    assert entries["spatial_query_csv"]["default"] == {"kind": "null"}
+    assert entries["spatial_pca_map"]["is_flag"] is True
+
+    with pytest.raises(ValueError, match="spatial-only"):
+        schema.validate_parameters(
+            "extract",
+            {"input_images_dir": "images", "checkpoint": "c.pt", "spatial_pca_map": True},
+        )
+    with pytest.raises(ValueError, match="spatial-pca-map"):
+        schema.validate_parameters(
+            "extract",
+            {
+                "output_kind": "spatial",
+                "input_images_dir": "images",
+                "checkpoint": "c.pt",
+                "spatial_masks": True,
+            },
+        )
+    with pytest.raises(ValueError, match="annotation source"):
+        schema.validate_parameters(
+            "extract",
+            {
+                "output_kind": "spatial",
+                "input_images_dir": "images",
+                "checkpoint": "c.pt",
+                "spatial_pca_map": True,
+                "spatial_masks": True,
+            },
+        )

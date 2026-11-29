@@ -363,7 +363,7 @@ continuing on a path that is no longer the checked one.
 - `umap.pdf` — UMAP visualization (when `--label-csv` is provided and not disabled)
 - `similarity_matrix.npy` — All-pairs cosine similarity over exactly the published `embeddings.csv` vectors, in `embeddings.csv` row order
 - `similarity_ids.csv` — Stable image IDs for the matrix rows/columns, in the same order
-- `similarity_heatmap.pdf` — Heatmap of that matrix when the selected count is at or below the display cap
+- `similarity_heatmap.pdf` — Heatmap of that matrix when at least two images are selected and the count is at or below the display cap
 - `similarity_heatmap_order.csv` — Display order of the heatmap (the matrix itself keeps `embeddings.csv` order)
 - `spatial_visualization.json` — Spatial visualization manifest: requested/resolved settings, coordinate and mask status, per-map availability
 - `visualizations/` — Per-image/per-view/per-layer PCA, query-similarity and attention figures (spatial output only)
@@ -395,6 +395,36 @@ otuformer extract \
     --out-dir runs/extract
 ```
 
+```bash
+# Global diagnostics for one selection: similarity matrix + heatmap
+otuformer extract \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --input-images-dir ./images \
+    --label-csv labels.csv \
+    --out-dir runs/vectors
+
+# Same checkpoint and selection, spatial maps (separate output kind)
+otuformer extract \
+    --output-kind spatial \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --input-images-dir ./images \
+    --label-csv labels.csv \
+    --coco-instances images/coco_instances.json \
+    --spatial-pca-map \
+    --spatial-query-csv queries.csv \
+    --spatial-masks \
+    --out-dir runs/spatial
+
+# Rendered diagnostics from a saved spatial product (no model, no images)
+otuformer extract \
+    --output-kind spatial \
+    --spatial-input runs/spatial \
+    --spatial-pca-map \
+    --out-dir runs/spatial-visuals
+```
+
+`queries.csv` has `image,x,y` rows in original-image pixels, at most one per selected image. Embedding and spatial runs are separate so each keeps its own provenance; compare them only when the checkpoint, selection and recorded preprocessing agree, and align products by stable image ID rather than row order.
+
 <a id="understanding-the-output-metrics"></a>
 ## Notes
 
@@ -408,7 +438,7 @@ The matrix is computed by default from exactly the vectors written to `embedding
 
 `--label-csv` already selects the image subset and order; there is no second selector. `--similarity-max-images` is checked before allocating the dense matrix: above the bound, the run keeps `embeddings.csv` and records both similarity products as unavailable with the count, bound and reason. It never downsamples rows. `--similarity-heatmap-order hierarchical` only reorders the display using average-linkage cosine distance (`1 - cosine similarity`); ties keep input-ID order, and the saved order file reproduces the figure.
 
-The heatmap is skipped above `--similarity-heatmap-max-images` (default 200), with the count, cap and reason recorded; the full matrix is still written and no subset is shown. If any published vector is unavailable, non-finite or zero-norm, the extraction still succeeds: `embeddings.csv` is kept and both similarity products are marked unavailable instead of being published partially.
+The heatmap is skipped above `--similarity-heatmap-max-images` (default 200) and for fewer than two images, with the count, cap and reason recorded; the full matrix is still written and no subset is shown. If any published vector is unavailable, non-finite or zero-norm, the extraction still succeeds: `embeddings.csv` is kept and both similarity products are marked unavailable instead of being published partially.
 
 Global similarity is a diagnostic of global embeddings. Query/gallery nearest neighbours belong to `otuformer downstream classify retrieve`, which also reports per-query rows; `extract` intentionally does not duplicate it.
 

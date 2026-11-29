@@ -169,6 +169,21 @@ def test_heatmap_renders_at_cap_and_is_skipped_above_it(tmp_path) -> None:
     assert not (over / "similarity_heatmap_order.csv").exists()
 
 
+def test_single_image_writes_matrix_and_skips_the_heatmap(tmp_path) -> None:
+    frame = make_frame(["only"], [[1.0, 0.0]])
+    out = tmp_path / "out"
+    out.mkdir()
+
+    status = similarity.write_similarity_outputs(out, frame)
+
+    assert status["status"] == "written"
+    assert np.load(out / "similarity_matrix.npy").shape == (1, 1)
+    assert status["heatmap"]["status"] == "skipped"
+    assert status["heatmap"]["count"] == 1
+    assert "two images" in status["heatmap"]["reason"]
+    assert not (out / "similarity_heatmap.pdf").exists()
+
+
 def test_unknown_heatmap_order_is_rejected_before_writing(tmp_path) -> None:
     frame = make_frame(["a", "b"], [[1.0, 0.0], [0.0, 1.0]])
     out = tmp_path / "out"

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+
+import numpy as np
+import pandas as pd
 import shlex
 from pathlib import Path
 
@@ -482,9 +485,8 @@ def test_spatial_help_panels_cover_every_new_option():
         "Model and feature source",
         "Preprocessing and geometry",
         "Embedding output",
-        "Spatial output and storage",
+        "Spatial output and diagnostics",
         "Embedding evaluation and visualization",
-        "Spatial evaluation and diagnostics",
         "Runtime and reproducibility",
         "Safety",
     ):
@@ -509,9 +511,8 @@ def test_spatial_help_panels_cover_every_new_option():
             "Model and feature source",
             "Preprocessing and geometry",
             "Embedding output",
-            "Spatial output and storage",
+            "Spatial output and diagnostics",
             "Embedding evaluation and visualization",
-            "Spatial evaluation and diagnostics",
             "Runtime and reproducibility",
             "Safety",
         )
@@ -822,3 +823,93 @@ def test_spatial_visualization_options_are_rejected_for_embedding(tmp_path):
     assert result.exit_code != 0
     assert "spatialonly" in flat(result.output) or "spatial" in flat(result.output)
     assert not out.exists()
+
+
+def test_end_to_end_embedding_and_spatial_visualizations(tmp_path):
+    """One selection, both output kinds: matrices, maps, masks, stable IDs."""
+    images = write_images(tmp_path / "images", size=(64, 64))
+    checkpoint = write_checkpoint(tmp_path / "model.pt")
+    labels = tmp_path / "labels.csv"
+    labels.write_text("image,label\nnested/b.png,001\na.png,NA\n", encoding="utf-8")
+    coco = write_coco(tmp_path / "coco.json")
+    points = write_points(
+        tmp_path / "points.csv",
+        [("a.png", 32, 32), ("nested/b.png", 32, 32)],
+    )
+    vectors = tmp_path / "vectors"
+    spatial = tmp_path / "spatial"
+
+    embedding = runner.invoke(
+        app,
+        [
+            "extract",
+            "--checkpoint",
+            str(checkpoint),
+            "--input-images-dir",
+            str(images),
+            "--label-csv",
+            str(labels),
+            "--out-dir",
+            str(vectors),
+            "--num-workers",
+            "0",
+        ],
+    )
+    assert embedding.exit_code == 0, embedding.output
+    ids = pd.read_csv(vectors / "embeddings.csv")["id"].tolist()
+    assert ids == ["nested/b.png", "a.png"]  # the CSV selection order
+    assert pd.read_csv(vectors / "similarity_ids.csv")["id"].tolist() == ids
+    matrix = np.load(vectors / "similarity_matrix.npy")
+    assert matrix.shape == (len(ids), len(ids))
+    assert (vectors / "similarity_heatmap.pdf").is_file()
+    assert pd.read_csv(vectors / "similarity_heatmap_order.csv")["id"].tolist() == ids
+
+    extraction = runner.invoke(
+        app,
+        [
+            "extract",
+            "--output-kind",
+            "spatial",
+            "--checkpoint",
+            str(checkpoint),
+            "--input-images-dir",
+            str(images),
+            "--label-csv",
+            str(labels),
+            "--coco-instances",
+            str(coco),
+            "--spatial-pca-map",
+            "--spatial-query-csv",
+            str(points),
+            "--spatial-attention-map",
+            "--spatial-masks",
+            "--out-dir",
+            str(spatial),
+        ],
+    )
+    assert extraction.exit_code == 0, extraction.output
+
+    manifest = json.loads((spatial / "spatial_visualization.json").read_text())
+    assert manifest["attention"]["status"] == "unavailable"
+    assert manifest["masks"]["images"]["a.png"]["base"]["status"] == "mapped"
+    assert (
+        manifest["masks"]["images"]["nested/b.png"]["base"]["status"]
+        == "no_matching_annotation"
+    )
+    statuses = {
+        (entry["image_key"], entry["kind"]): entry["status"]
+        for entry in manifest["maps"]
+    }
+    for key in ids:
+        assert statuses[(key, "pca")] == "written"
+        assert statuses[(key, "query_similarity")] == "written"
+        assert statuses[(key, "attention")] == "unavailable"
+
+    from otuformer.spatial.storage import open_spatial_product
+
+    with open_spatial_product(spatial) as reader:
+        # Same stable image IDs and selection order as the embedding products.
+        assert list(reader.image_keys) == ids
+    envelope = json.loads((spatial / "run_provenance.json").read_text())
+    assert envelope["status"] == "completed"
+    assert envelope["visualizations"]["status"] == "completed"
