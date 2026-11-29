@@ -126,7 +126,8 @@ original `image` text, and a COCO-only selection emits the root-relative key.
 Requires `--checkpoint` or `--onnx-path`; ONNX takes precedence, ignores the
 checkpoint/device, and supports only `--token-mode cls` for embedding graphs.
 Checkpoint embedding and spatial extraction share `--dump-model-structure`, which
-writes `model_layers.txt` and continues. Explicit embedding `--feature-layers`
+writes `model_layers.txt`; with images it continues extraction, and with no image or
+data input it is a CPU-only structure report (no inference, no `embeddings.csv`). Explicit embedding `--feature-layers`
 selects one complete block, final backbone norm then CLS; it rejects projector,
 patch pooling, multiple layers and ONNX. Omission preserves existing behavior.
 

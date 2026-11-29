@@ -847,6 +847,7 @@ class SpatialWriter:
                 "annotation_id": record.get("annotation_id"),
                 "category_id": record.get("category_id"),
                 "annotation": record.get("annotation"),
+                **({"declared_wh": record["declared_wh"]} if "declared_wh" in record else {}),
             }
             for record in self._annotations.get("records", [])
         ]
@@ -2360,20 +2361,27 @@ class SpatialReader:
             for key, value in (self.annotations.get("categories") or {}).items()
         }
         raster = None
-        by_role: dict[str, list[dict[str, Any]]] = {}
+        groups: dict[tuple[str, bool], list[dict[str, Any]]] = {}
         for record in self.annotation_records(image_key):
             role = str(record.get("role"))
             payload = dict(record.get("annotation") or {})
-            if role == "panoptic":
+            if "declared_wh" in record:
+                mismatch = tuple(record["declared_wh"]) != tuple(trace.source_wh)
+            else:
+                # Older products stored only the decision inside the COCO payload.
+                mismatch = bool(payload.get("visualization_dimension_mismatch"))
+            if role == "panoptic" and not mismatch:
                 if raster is None:
                     raster = self._load_annotation_raster(image_key)
                 payload["raster"] = raster
-            by_role.setdefault(role, []).append(payload)
+            groups.setdefault((role, mismatch), []).append(payload)
         rebuilt: list[dict[str, Any]] = []
-        for role, payloads in by_role.items():
-            rebuilt.extend(
-                transform_annotations(payloads, categories, trace, role=role)
-            )
+        for (role, mismatch), payloads in groups.items():
+            items = transform_annotations(payloads, categories, trace, role=role)
+            if mismatch:
+                for item in items:
+                    item["dimension_mismatch"] = True
+            rebuilt.extend(items)
         return rebuilt
 
     def _load_annotation_raster(self, image_key: str) -> np.ndarray:

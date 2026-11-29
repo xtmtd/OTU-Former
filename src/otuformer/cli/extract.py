@@ -58,9 +58,9 @@ def _validate_extract_options(
     here keeps a bad --topk-patches/--attention-pooling-epochs proposal from
     clearing an overwritten --out-dir before the core rejects it.
     """
-    if similarity_max_images <= 0:
+    if similarity_max_images < 0:
         raise typer.BadParameter(
-            "--similarity-max-images must be a positive image count"
+            "--similarity-max-images must be 0 (disabled) or a positive image count"
         )
     if similarity_heatmap_max_images < 0:
         raise typer.BadParameter(
@@ -103,6 +103,7 @@ SPATIAL_LOG_PARAMETERS = (
     "spatial_mask_geometry",
     "spatial_mask_categories",
     "spatial_mask_display",
+    "spatial_map_space",
     "cpus",
     "dump_model_structure",
     "extract_size",
@@ -145,6 +146,53 @@ def _spatial_log_values(values: dict) -> dict:
     return logged
 
 
+def _log_spatial_settings(request) -> None:
+    contract = request.contract
+    resolved = {
+        "mode": request.mode,
+        "input_size": request.image_size,
+        "feature_layers": list(contract.layer_paths),
+        "feature_norm": contract.norm,
+        "feature_l2_normalize": contract.l2,
+        "layout": request.layout,
+    }
+    if request.reader is not None:
+        resolved.update(request.source_product, images=len(request.reader.image_keys))
+    else:
+        resolved.update(images=len(request.samples), eval_transform=request.eval_transform,
+                        device=request.device, batch_size=request.batch_size)
+        for key in ("architecture", "weight_source"):
+            if key in contract.model_identity:
+                resolved[key] = contract.model_identity[key]
+    print("Resolved:")
+    print(json.dumps(resolved, ensure_ascii=False, sort_keys=True, indent=2))
+
+
+def _log_spatial_outputs(out_dir: Path, result: dict) -> None:
+    from collections import Counter
+    from otuformer.spatial.records import (
+        FILENAME_DIAGNOSTICS, FILENAME_EVALUATION, FILENAME_MANIFEST, FILENAME_MATCHES, FILENAME_RESULTS,
+    )
+    from otuformer.spatial.visualization import FILENAME_MANIFEST as MAP_MANIFEST
+
+    if manifest := result.get("manifest"):
+        print(f"Features saved: {manifest['samples']} images, {manifest['views']} views "
+              f"-> {out_dir / FILENAME_MANIFEST}")
+        print(f"Product id: {manifest['product_id']}")
+    print(f"Reports saved: {out_dir / FILENAME_RESULTS}, {out_dir / FILENAME_DIAGNOSTICS}")
+    if result.get("evaluation"):
+        print(f"Evaluation saved: {out_dir / FILENAME_EVALUATION}, {out_dir / FILENAME_MATCHES}")
+    maps = result["envelope"].get("visualizations")
+    if maps and maps["status"] == "completed":
+        counts = Counter(entry["status"] for entry in maps["maps"])
+        statuses = dict.fromkeys(("written", "unavailable", "failed"), 0) | counts
+        totals = ", ".join(f"{count} {status}" for status, count in statuses.items())
+        print(f"Maps saved: {totals} -> {out_dir / MAP_MANIFEST}")
+    elif maps:
+        print(f"Maps not saved: {maps.get('reason', maps['status'])}")
+    print(f"Output: {out_dir}")
+
+
 def _run_spatial(ctx: typer.Context, values: dict) -> None:
     """Orchestrate one spatial extraction or artifact read.
 
@@ -169,7 +217,9 @@ def _run_spatial(ctx: typer.Context, values: dict) -> None:
     from otuformer.utils.io import prepare_output_dir
     from otuformer.utils.logging import TeeLogger
 
-    explicit = _cli_explicit_options(ctx, values)
+    # Explicitness is judged over every declared parameter, not only the values
+    # this branch forwards: a rejected embedding-only option must still be seen.
+    explicit = _cli_explicit_options(ctx, ctx.params)
     log_values = _spatial_log_values(values)
     requested_params = dict(log_values)
     cli_command = format_user_command(ctx, requested_params, "extract")
@@ -238,13 +288,10 @@ def _run_spatial(ctx: typer.Context, values: dict) -> None:
                 import torch
 
                 torch.set_num_threads(cpus)
+            _log_spatial_settings(request)
             runner = reevaluate_spatial if request.mode == "read" else extract_spatial
             result = runner(request, defer_publication=True)
-            print("Resolved:")
-            print(json.dumps(
-                result.get("envelope", {}).get("effective", {}),
-                ensure_ascii=False, indent=2, sort_keys=True, default=str,
-            ))
+            _log_spatial_outputs(out_dir, result)
         except (Exception, KeyboardInterrupt) as error:
             failure = {"reason": str(error), "type": type(error).__name__}
         finally:
@@ -263,9 +310,7 @@ def _run_spatial(ctx: typer.Context, values: dict) -> None:
             except (Exception, KeyboardInterrupt) as error:
                 failure = {"reason": str(error), "type": type(error).__name__}
             else:
-                product_id = result.get("manifest", {}).get("product_id", "")
-                print(f"Spatial product written to {out_dir}")
-                print(f"Product id: {product_id}")
+                print(f"Run record saved: {out_dir / 'run_provenance.json'}")
                 return
 
         status = "interrupted" if (failure or {}).get("type") == "KeyboardInterrupt" else "failed"
@@ -431,8 +476,10 @@ def extract(
         False,
         "--dump-model-structure",
         help=(
-            "Checkpoint embedding/spatial: write module paths and block eligibility "
-            "to model_layers.txt, then continue extraction. Rejected for ONNX/read."
+            "Checkpoint structure discovery: write module paths and block eligibility "
+            "to model_layers.txt. With images it continues extraction; with no image "
+            "or data input it stops after the report (CPU, no inference). Rejected "
+            "for ONNX/read."
         ),
         rich_help_panel="Model and feature source",
     ),
@@ -501,15 +548,6 @@ def extract(
         ),
         rich_help_panel="Embedding output",
     ),
-    spatial_layout: str = typer.Option(
-        "per-image",
-        "--spatial-layout",
-        help=(
-            "Spatial extraction only. 'per-image' writes one uncompressed NPZ per "
-            "sample; 'sharded' writes bounded NPY shards. Both share one reader."
-        ),
-        rich_help_panel="Spatial output and diagnostics",
-    ),
     metrics_sample_size: int = typer.Option(
         10000,
         "--metrics-sample-size",
@@ -545,9 +583,10 @@ def extract(
         DEFAULT_MAX_SIMILARITY_IMAGES,
         "--similarity-max-images",
         help=(
-            "Embedding only. Supported bound on the selected image count for the "
-            "all-pairs cosine matrix; checked before allocation. Above it the "
-            "matrix and heatmap are unavailable and embeddings.csv is kept."
+            "Embedding only. 0 (default) disables the all-pairs cosine matrix and "
+            "heatmap; a positive value enables them and bounds the selected image "
+            "count, checked before allocation. Above the bound both products are "
+            "unavailable and embeddings.csv is kept."
         ),
         rich_help_panel="Embedding evaluation and visualization",
     ),
@@ -555,9 +594,10 @@ def extract(
         "input",
         "--similarity-heatmap-order",
         help=(
-            "Embedding only. Heatmap display order: input (embeddings.csv row order) "
-            "or hierarchical (average-linkage cosine distance). Display only; the "
-            "matrix values and stored order are unchanged."
+            "Embedding only; requires a positive --similarity-max-images. Heatmap "
+            "display order: input (embeddings.csv row order) or hierarchical "
+            "(average-linkage cosine distance). Display only; the matrix values and "
+            "stored order are unchanged."
         ),
         rich_help_panel="Embedding evaluation and visualization",
     ),
@@ -565,10 +605,20 @@ def extract(
         DEFAULT_HEATMAP_MAX_IMAGES,
         "--similarity-heatmap-max-images",
         help=(
-            "Embedding only. Skip the heatmap above this selected image count; the "
-            "complete matrix is still written. No subset is ever displayed."
+            "Embedding only; requires a positive --similarity-max-images. Skip the "
+            "heatmap above this selected image count; the complete matrix is still "
+            "written. No subset is ever displayed."
         ),
         rich_help_panel="Embedding evaluation and visualization",
+    ),
+    spatial_layout: str = typer.Option(
+        "per-image",
+        "--spatial-layout",
+        help=(
+            "Spatial extraction only. 'per-image' writes one uncompressed NPZ per "
+            "sample; 'sharded' writes bounded NPY shards. Both share one reader."
+        ),
+        rich_help_panel="Spatial output and diagnostics",
     ),
     spatial_eval: bool = typer.Option(
         False,
@@ -603,7 +653,7 @@ def extract(
         "--spatial-query-csv",
         help=(
             "Spatial only. Coordinate CSV with image,x,y rows (at most one per "
-            "selected image, original-image pixel coordinates). Requests a "
+            "selected image, integer original-image pixel indices: (0,0) is the center of the upper-left pixel). Requests a "
             "query-patch cosine similarity map per image and layer."
         ),
         rich_help_panel="Spatial output and diagnostics",
@@ -613,8 +663,20 @@ def extract(
         "--spatial-attention-map",
         help=(
             "Spatial only. CLS-to-patch attention map averaged over heads for each "
-            "selected layer. Layers without exposed attention weights are reported "
-            "unavailable; no substitute signal is rendered."
+            "selected layer. Available for checkpoint extraction; ONNX graphs and "
+            "stored-product reads report it unavailable, and no substitute signal "
+            "is rendered."
+        ),
+        rich_help_panel="Spatial output and diagnostics",
+    ),
+    spatial_map_space: str = typer.Option(
+        "source",
+        "--spatial-map-space",
+        help=(
+            "Spatial only. Coordinate frame of rendered maps: source renders on "
+            "the original image canvas through the recorded geometry (outside the "
+            "view support stays transparent), view renders the preprocessed "
+            "square view, both writes each figure twice."
         ),
         rich_help_panel="Spatial output and diagnostics",
     ),
@@ -665,9 +727,10 @@ def extract(
         12,
         "--cpus",
         help=(
-            "CPU threads for PyTorch/MKL, and the bound on bounded spatial "
-            "visualization workers. <=0 leaves PyTorch threads unchanged and uses "
-            "one visualization worker."
+            "CPU threads for PyTorch/MKL in every extraction mode; for spatial "
+            "output it also bounds the per-image/layer visualization workers. "
+            "<=0 leaves PyTorch's thread count unchanged and uses one "
+            "visualization worker."
         ),
         rich_help_panel="Runtime and reproducibility",
     ),
@@ -686,6 +749,32 @@ def extract(
     if ctx.invoked_subcommand is not None:
         return
 
+    # A checkpoint plus --dump-model-structure and no image/data input is a
+    # structure-only report: no images, no inference, no extraction products.
+    structure_only = (
+        dump_model_structure
+        and input_images_dir is None
+        and label_csv is None
+        and coco_instances is None
+        and coco_keypoints is None
+        and coco_panoptic is None
+        and panoptic_masks_dir is None
+        and spatial_input is None
+    )
+    if structure_only:
+        _run_model_structure_dump(
+            ctx,
+            checkpoint=checkpoint,
+            onnx_path=onnx_path,
+            model_name=model_name,
+            use_student=use_student,
+            out_dir=out_dir,
+            overwrite=overwrite,
+            device=device,
+            output_kind=output_kind,
+        )
+        return
+
     if output_kind != "spatial":
         from otuformer.spatial.request import validate_extract_mode_options
 
@@ -698,23 +787,18 @@ def extract(
             )
         except ValueError as error:
             raise typer.BadParameter(str(error)) from None
+        if input_images_dir is None:
+            raise typer.BadParameter(
+                "--input-images-dir is required for embedding extraction; a "
+                "structure-only report needs --dump-model-structure with no image "
+                "or data input"
+            )
 
     if spatial_input is not None and output_kind != "spatial":
         raise typer.BadParameter(
             "--spatial-input reads an existing spatial product and requires "
             "--output-kind spatial; add it, or drop --spatial-input for the "
             "default embedding extraction"
-        )
-
-    similarity_options = {
-        "similarity_max_images",
-        "similarity_heatmap_order",
-        "similarity_heatmap_max_images",
-    }
-    if output_kind == "spatial" and _cli_explicit_options(ctx, ctx.params) & similarity_options:
-        raise typer.BadParameter(
-            "--similarity-* options describe the embedding output's global cosine "
-            "matrix; they do not apply to --output-kind spatial"
         )
 
     if output_kind == "spatial":
@@ -742,6 +826,7 @@ def extract(
                 "spatial_mask_geometry": spatial_mask_geometry,
                 "spatial_mask_categories": spatial_mask_categories,
                 "spatial_mask_display": spatial_mask_display,
+                "spatial_map_space": spatial_map_space,
                 "cpus": cpus,
                 "dump_model_structure": dump_model_structure,
                 "extract_size": extract_size,
@@ -779,6 +864,13 @@ def extract(
         similarity_heatmap_order=similarity_heatmap_order,
         similarity_heatmap_max_images=similarity_heatmap_max_images,
     )
+    if similarity_max_images == 0 and _cli_explicit_options(
+        ctx, ctx.params
+    ) & {"similarity_heatmap_order", "similarity_heatmap_max_images"}:
+        raise typer.BadParameter(
+            "--similarity-heatmap-order and --similarity-heatmap-max-images need "
+            "the matrix enabled: pass --similarity-max-images N (positive)"
+        )
 
     try:
         validate_extract_data_options(
@@ -801,6 +893,8 @@ def extract(
     if new_data:
         reader_inputs = dict(new_data)
         new_params = dict(
+            output_kind=output_kind,
+            cpus=cpus,
             checkpoint=str(checkpoint) if checkpoint is not None else "",
             input_images_dir=str(input_images_dir),
             out_dir=str(out_dir),
@@ -941,6 +1035,8 @@ def extract(
     sys.stderr = tee
     try:
         params = dict(
+            output_kind=output_kind,
+            cpus=cpus,
             checkpoint=str(checkpoint) if checkpoint is not None else "",
             input_images_dir=str(input_images_dir),
             out_dir=str(out_dir),
@@ -978,6 +1074,10 @@ def extract(
         print("Parameters:")
         print(json.dumps(params, ensure_ascii=False, indent=2, sort_keys=True))
         print("-" * 80)
+        if cpus > 0:
+            import torch
+
+            torch.set_num_threads(cpus)
 
         df = extract_embeddings(
             checkpoint_path=checkpoint,
@@ -1005,13 +1105,19 @@ def extract(
         out_path = out_dir / "embeddings.csv"
         write_csv(df, out_path)
         print(f"Embeddings saved to: {out_path} ({len(df)} samples)")
-        _write_similarity_products(
+        similarity_status = _write_similarity_products(
             out_dir,
             df,
             max_images=similarity_max_images,
             heatmap_order=similarity_heatmap_order,
             heatmap_max_images=similarity_heatmap_max_images,
         )
+        try:
+            (out_dir / "similarity_status.json").write_text(
+                json.dumps(similarity_status, indent=2, sort_keys=True), encoding="utf-8"
+            )
+        except OSError as error:
+            print(f"[Warning] similarity status could not be saved: {error}")
 
         if label_csv is not None:
             import numpy as np
@@ -1142,6 +1248,103 @@ def extract(
         tee.close()
 
 
+def _run_model_structure_dump(
+    ctx: typer.Context,
+    *,
+    checkpoint: Path | None,
+    onnx_path: Path | None,
+    model_name: str,
+    use_student: bool,
+    out_dir: Path,
+    overwrite: bool,
+    device: str,
+    output_kind: str,
+) -> None:
+    """Write model_layers.txt for a checkpoint without images or inference.
+
+    The report is mode-independent (both eligibility columns are always listed),
+    so ``--output-kind`` only describes the run that was requested; the resolved
+    device is CPU because structure discovery reads no pixels.
+    """
+    from otuformer.cli_schema import (
+        check_inputs_survive_cleanup,
+        input_identities,
+        verify_inputs_unchanged,
+    )
+    from otuformer.data.paths import is_within
+    from otuformer.utils.io import prepare_output_dir
+    from otuformer.utils.logging import TeeLogger
+
+    if onnx_path is not None:
+        raise typer.BadParameter(
+            "--dump-model-structure requires --checkpoint, not --onnx-path: an "
+            "ONNX graph already declares its exported layers"
+        )
+    if checkpoint is None:
+        raise typer.BadParameter(
+            "--dump-model-structure needs --checkpoint; add the model path"
+        )
+    checkpoint = Path(checkpoint).expanduser()
+    if not checkpoint.is_file():
+        raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
+    out_dir = Path(out_dir).expanduser()
+    try:
+        out_target = out_dir.resolve()
+        checkpoint_target = checkpoint.resolve()
+    except OSError as error:  # pragma: no cover - defensive
+        raise typer.BadParameter(str(error)) from None
+    if is_within(root=out_target, candidate=checkpoint_target):
+        raise typer.BadParameter(
+            f"--out-dir {out_target} contains the checkpoint {checkpoint}; choose a "
+            "directory that cannot clear model data"
+        )
+    identities = input_identities([checkpoint])
+    try:
+        if overwrite:
+            check_inputs_survive_cleanup(out_dir, [checkpoint])
+        prepare_output_dir(out_dir, overwrite=overwrite, protected_paths=[checkpoint])
+        verify_inputs_unchanged(identities)
+    except (ValueError, OSError) as error:
+        raise typer.BadParameter(str(error)) from None
+
+    params = {
+        "mode": "model_structure",
+        "output_kind": output_kind,
+        "checkpoint": str(checkpoint),
+        "model_name": model_name,
+        "use_student": use_student,
+        "dump_model_structure": True,
+        "device": device,
+        "out_dir": str(out_dir),
+        "overwrite": overwrite,
+    }
+    tee = TeeLogger(out_dir / "logs" / "extract.log")
+    original_stdout, original_stderr = sys.stdout, sys.stderr
+    sys.stdout = tee
+    sys.stderr = tee
+    try:
+        print(f"Command: {format_user_command(ctx, params, 'extract')}")
+        print("Parameters:")
+        print(json.dumps(params, ensure_ascii=False, indent=2, sort_keys=True))
+        print("-" * 80)
+        from otuformer.embedding.extractor import _load_model
+        from otuformer.vision.features import write_model_layers
+        import torch
+
+        model, _ = _load_model(
+            checkpoint, model_name, torch.device("cpu"), use_student=use_student
+        )
+        path = write_model_layers(out_dir / "model_layers.txt", model.backbone)
+        print("Resolved: mode=model_structure device=cpu; no images or inference")
+        print(f"Model layers written to: {path}")
+    except BaseException:
+        traceback.print_exc(file=tee)
+        raise
+    finally:
+        sys.stdout, sys.stderr = original_stdout, original_stderr
+        tee.close()
+
+
 # --- shared v2 data path --------------------------------------------------
 
 class _RecordedFailure(Exception):
@@ -1208,6 +1411,11 @@ def _write_similarity_products(
             )
         else:
             print(f"[Info] Similarity heatmap skipped: {status['heatmap']['reason']}")
+    elif status["status"] == "not_requested":
+        print(
+            "[Info] Similarity matrix not requested; pass --similarity-max-images N "
+            "(positive) to enable it."
+        )
     else:
         print(f"[Info] Similarity products unavailable: {status['reason']}")
     return status
@@ -1533,6 +1741,11 @@ def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict)
         print("Parameters:")
         print(json.dumps(params, ensure_ascii=False, indent=2, sort_keys=True))
         print("-" * 80)
+        cpus = int(settings.get("cpus") or 0)
+        if cpus > 0:
+            import torch
+
+            torch.set_num_threads(cpus)
         write_json_atomic(record(empty_bundle, "running"), run_path)
         created.append(run_path)
 

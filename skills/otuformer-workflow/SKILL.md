@@ -85,8 +85,9 @@ step at a time. Never run an analysis because this Skill was loaded.
    diagnostics as correspondence quality.
 11. **Resolve checkpoint discovery and embedding layers explicitly.**
     `--dump-model-structure` is shared by checkpoint embedding/spatial extraction;
-    it writes `model_layers.txt` and continues, requiring images. ONNX/read reject
-    it. Embedding `--feature-layers` means one single complete block with
+    it writes `model_layers.txt`. With images it continues extraction, and with no
+    image or data input it is a CPU-only structure report (no inference, no
+    `embeddings.csv`). ONNX/read reject it. Embedding `--feature-layers` means one single complete block with
     checkpoint CLS output after the final backbone norm; reject projector,
     patch-topk, attention-pool and multi-layer requests. Omission preserves the
     existing vector path; never invent layer fusion or add spatial normalization
@@ -103,16 +104,27 @@ step at a time. Never run an analysis because this Skill was loaded.
     matched status nor unit norms prove anatomical correspondence or absence of
     collapse; do not pool all transform families into an invented overall score.
 13. **Propose visualization diagnostics as inspection, never as evidence.** Global
-    all-pairs cosine products (`similarity_matrix.npy`, `similarity_ids.csv`, the
-    heatmap and its order file) belong to embedding output and are computed from
-    exactly `embeddings.csv`; `--label-csv` stays the only subset/order selector, and
+    all-pairs cosine products (`similarity_matrix.csv` and `similarity_matrix.npy`,
+    which share one row/column order, plus the heatmap and its order file) belong to
+    embedding output, are opt-in through a positive `--similarity-max-images` (the
+    default `0` disables them and records `not_requested`), and are computed from
+    exactly `embeddings.csv`; the CSV `id` column is the axis record, the observed
+    min/max/mean are recorded, and cosine values keep their `[-1, 1]` meaning rather
+    than being assumed non-negative; `--label-csv` stays the only subset/order selector, and
     the similarity sample bound, heatmap cap and heatmap order options come from the
     installed schema rather than restated defaults. Spatial PCA, query cosine,
     attention and mask display are opt-in (`--spatial-pca-map`, `--spatial-query-csv`,
-    `--spatial-attention-map`, `--spatial-masks`): a query map needs an
-    `image,x,y` coordinate CSV (original-image pixels, at most one row per selected
+    `--spatial-attention-map`, `--spatial-masks`); `--spatial-map-space source|view|both`
+    picks original-size transparent RGBA layers (default), preprocessed-view reports, or both.
+    Checkpoint extraction captures CLS attention; ONNX/read report it unavailable, and
+    mask category ids/names match case-insensitively. Maps render behind a `tqdm` bar,
+    and a category filter that matches nothing lists the available names: a query map needs an
+    `image,x,y` coordinate CSV (pixel indices; (0,0) is the upper-left pixel center, at most one row per selected
     image), and masks need an annotation source for extraction or stored annotations
-    in a read product. Attention that the feature source does not expose is reported
+    in a read product. `--cpus` caps PyTorch/MKL threads in every extract mode and
+    bounds spatial visualization workers (`<=0` leaves PyTorch's thread count
+    unchanged and uses one worker); propose it only when the operator asks about CPU
+    use, and never move it out of the runtime panel. Attention that the feature source does not expose is reported
     unavailable; never describe a substitute map as attention, and never treat masks
     as predictions. Compare embedding and spatial runs only when the checkpoint,
     selection and recorded preprocessing agree, align them by stable image ID rather

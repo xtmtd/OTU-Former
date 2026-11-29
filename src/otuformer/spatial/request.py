@@ -15,6 +15,7 @@ from ..constants import (
     OUTPUT_KIND_CHOICES,
     SPATIAL_EVAL_SAMPLE_SIZE,
     SPATIAL_LAYOUT_CHOICES,
+    SPATIAL_MAP_SPACE_CHOICES,
     SPATIAL_MASK_DISPLAY_CHOICES,
     SPATIAL_MASK_GEOMETRY_CHOICES,
 )
@@ -32,6 +33,9 @@ EMBEDDING_ONLY_OPTIONS = (
     "umap_metric",
     "visualize_class_number",
     "disable_umap",
+    "similarity_max_images",
+    "similarity_heatmap_order",
+    "similarity_heatmap_max_images",
 )
 
 #: Options that only ever describe a spatial product.
@@ -49,6 +53,7 @@ SPATIAL_ONLY_OPTIONS = (
     "spatial_mask_geometry",
     "spatial_mask_categories",
     "spatial_mask_display",
+    "spatial_map_space",
 )
 
 #: Rejected in artifact read mode: a stored product fixes these contracts.
@@ -132,6 +137,12 @@ def _validate_visualization_options(
             f"unknown --spatial-mask-display {display!r}; expected one of "
             f"{SPATIAL_MASK_DISPLAY_CHOICES}"
         )
+    space = values.get("spatial_map_space") or "source"
+    if space not in SPATIAL_MAP_SPACE_CHOICES:
+        raise ValueError(
+            f"unknown --spatial-map-space {space!r}; expected one of "
+            f"{SPATIAL_MAP_SPACE_CHOICES}"
+        )
     mask_options = [name for name in _MASK_OPTIONS if _explicit(explicit_options, name)]
     if mask_options and not bool(values.get("spatial_masks")):
         raise ValueError(
@@ -143,6 +154,11 @@ def _validate_visualization_options(
         values.get("spatial_query_csv") is not None,
         bool(values.get("spatial_attention_map")),
     )
+    if _explicit(explicit_options, "spatial_map_space") and not any(maps):
+        raise ValueError(
+            "--spatial-map-space describes rendered maps; add --spatial-pca-map, "
+            "--spatial-query-csv or --spatial-attention-map"
+        )
     if bool(values.get("spatial_masks")):
         if not any(maps):
             raise ValueError(
@@ -160,8 +176,22 @@ def _validate_visualization_options(
                 "--coco-instances or --coco-panoptic"
             )
     query = values.get("spatial_query_csv")
-    if query is not None and not Path(str(query)).is_file():
-        raise ValueError(f"--spatial-query-csv does not exist: {query}")
+    if query is not None:
+        path = Path(str(query))
+        if not path.is_file():
+            raise ValueError(f"--spatial-query-csv does not exist: {query}")
+        import csv
+
+        with path.open("r", encoding="utf-8", newline="") as handle:
+            header = next(csv.reader(handle), [])
+        header = [cell.strip() for cell in header]
+        if any(header.count(name) > 1 for name in ("image", "x", "y")):
+            raise ValueError("--spatial-query-csv has duplicate required columns after trimming whitespace")
+        if not {"image", "x", "y"} <= set(header):
+            raise ValueError(
+                "--spatial-query-csv needs image,x,y columns; found "
+                f"{', '.join(header) or 'an empty file'}"
+            )
     return notes
 
 

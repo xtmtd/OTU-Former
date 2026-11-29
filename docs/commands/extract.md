@@ -101,13 +101,19 @@ Spatial only. Per-image, per-selected-layer PCA RGB map of that image's patch fe
 
 **Default:** `None`
 
-Spatial only. Coordinate CSV with image,x,y rows (at most one per selected image, original-image pixel coordinates). Requests a query-patch cosine similarity map per image and layer.
+Spatial only. Coordinate CSV with image,x,y rows (at most one per selected image, integer original-image pixel indices: (0,0) is the center of the upper-left pixel). Requests a query-patch cosine similarity map per image and layer.
 
 ### `--spatial-attention-map`
 
 **Default:** `No`
 
-Spatial only. CLS-to-patch attention map averaged over heads for each selected layer. Layers without exposed attention weights are reported unavailable; no substitute signal is rendered.
+Spatial only. CLS-to-patch attention map averaged over heads for each selected layer. Available for checkpoint extraction; ONNX graphs and stored-product reads report it unavailable, and no substitute signal is rendered.
+
+### `--spatial-map-space`
+
+**Default:** `source` · **Allowed:** source / view / both
+
+Spatial only. Coordinate frame of rendered maps: source renders on the original image canvas through the recorded geometry (outside the view support stays transparent), view renders the preprocessed square view, both writes each figure twice.
 
 ### `--spatial-masks`
 
@@ -137,7 +143,7 @@ Spatial mask display: overlay outlines the mapped support, filter neutralizes un
 
 **Default:** `No`
 
-Checkpoint embedding/spatial: write module paths and block eligibility to model_layers.txt, then continue extraction. Rejected for ONNX/read. Spatial and embedding-CLS eligibility are listed separately. This is not a model-only command: images remain required. The selected embedding layer is recorded in effective provenance for CSV/COCO runs.
+Checkpoint structure discovery: write module paths and block eligibility to model_layers.txt. With images it continues extraction; with no image or data input it stops after the report (CPU, no inference). Rejected for ONNX/read. Spatial and embedding-CLS eligibility are listed separately. The selected embedding layer is recorded in effective provenance for CSV/COCO runs.
 
 ### `--out-dir`
 
@@ -269,21 +275,21 @@ Skip UMAP generation even when --label-csv is provided.
 
 ### `--similarity-max-images`
 
-**Default:** `2000`
+**Default:** `0`
 
-Embedding only. Supported bound on the selected image count for the all-pairs cosine matrix; checked before allocation. Above it the matrix and heatmap are unavailable and embeddings.csv is kept.
+Embedding only. 0 (default) disables the all-pairs cosine matrix and heatmap; a positive value enables them and bounds the selected image count, checked before allocation. Above the bound both products are unavailable and embeddings.csv is kept.
 
 ### `--similarity-heatmap-order`
 
 **Default:** `input` · **Allowed:** input / hierarchical
 
-Embedding only. Heatmap display order: input (embeddings.csv row order) or hierarchical (average-linkage cosine distance). Display only; the matrix values and stored order are unchanged.
+Embedding only; requires a positive --similarity-max-images. Heatmap display order: input (embeddings.csv row order) or hierarchical (average-linkage cosine distance). Display only; the matrix values and stored order are unchanged.
 
 ### `--similarity-heatmap-max-images`
 
 **Default:** `200`
 
-Embedding only. Skip the heatmap above this selected image count; the complete matrix is still written. No subset is ever displayed.
+Embedding only; requires a positive --similarity-max-images. Skip the heatmap above this selected image count; the complete matrix is still written. No subset is ever displayed.
 
 ### `--batch-size`
 
@@ -301,7 +307,7 @@ DataLoader workers.
 
 **Default:** `12`
 
-CPU threads for PyTorch/MKL, and the bound on bounded spatial visualization workers. <=0 leaves PyTorch threads unchanged and uses one visualization worker.
+CPU threads for PyTorch/MKL in every extraction mode; for spatial output it also bounds the per-image/layer visualization workers. <=0 leaves PyTorch's thread count unchanged and uses one visualization worker.
 
 ### `--device`
 
@@ -361,10 +367,10 @@ continuing on a path that is no longer the checked one.
 - `embeddings.csv` — Embedding vectors (`id`, `dim_0`, `dim_1`, ...)
 - `metrics.csv` — Quality metrics (when `--label-csv` provides at least two classes)
 - `umap.pdf` — UMAP visualization (when `--label-csv` is provided and not disabled)
-- `similarity_matrix.npy` — All-pairs cosine similarity over exactly the published `embeddings.csv` vectors, in `embeddings.csv` row order
-- `similarity_ids.csv` — Stable image IDs for the matrix rows/columns, in the same order
-- `similarity_heatmap.pdf` — Heatmap of that matrix when at least two images are selected and the count is at or below the display cap
-- `similarity_heatmap_order.csv` — Display order of the heatmap (the matrix itself keeps `embeddings.csv` order)
+- `similarity_matrix.csv` — All-pairs cosine similarity over exactly the published `embeddings.csv` vectors (only when `--similarity-max-images` is positive); the `id` column and the column headers are the stable axes, in `embeddings.csv` row order
+- `similarity_matrix.npy` — The same matrix as float64, with rows/columns in `similarity_matrix.csv` order (only when enabled)
+- `similarity_heatmap.pdf` — Heatmap of that matrix when enabled, at least two images are selected and the count is at or below the display cap
+- `similarity_heatmap_order.csv` — Display order of the heatmap when it is rendered (the matrix itself keeps `embeddings.csv` order)
 - `spatial_visualization.json` — Spatial visualization manifest: requested/resolved settings, coordinate and mask status, per-map availability
 - `visualizations/` — Per-image/per-view/per-layer PCA, query-similarity and attention figures (spatial output only)
 
@@ -386,6 +392,12 @@ otuformer extract \
     --onnx-path runs/export/encoder.onnx \
     --out-dir runs/extract
 
+# Model structure only: no images, no inference
+otuformer extract \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --dump-model-structure \
+    --out-dir runs/layers
+
 # With label CSV in attention-pool mode
 otuformer extract \
     --checkpoint runs/finetune/finetune_latest.pth \
@@ -401,6 +413,7 @@ otuformer extract \
     --checkpoint runs/finetune/finetune_latest.pth \
     --input-images-dir ./images \
     --label-csv labels.csv \
+    --similarity-max-images 2000 \
     --out-dir runs/vectors
 
 # Same checkpoint and selection, spatial maps (separate output kind)
@@ -432,13 +445,19 @@ otuformer extract \
 
 Embedding and spatial evaluation answer different questions. Neither a high score nor a healthy tensor proves anatomical homology or independent-test generalization.
 
+Directory-only embedding runs save structured similarity status in `similarity_status.json`; runs with a selector or COCO source include it in `run_provenance.json`. Duplicate embedding IDs make the matrix unavailable rather than publishing ambiguous axes. Checkpoint attention grids use temporary files between extraction and rendering; only the bounded view jobs load their grids. Models without a CLS token and temporary attention-storage failures report attention unavailable while retaining feature extraction. Query coordinates are parsed from the preflight byte snapshot with whitespace trimmed from header names and duplicate required names rejected before inference, and both input symlink paths and their targets are protected from output cleanup. Attention storage failures retain their actual reason in the visualization manifest. Layer status `available` means at least one captured weight grid exists, not that every map succeeded; `written`, `unavailable`, `failed` count map outputs (including both spaces), and `reasons` retains all distinct map failure reasons.
+
 ### Embedding: global cosine similarity
 
-The matrix is computed by default from exactly the vectors written to `embeddings.csv`, with one stable `id` per row; it never adds a second feature source or a top-k output. It is symmetric, includes diagonal self-similarity, and keeps the `embeddings.csv` row order even when the heatmap is reordered. Cosine values are representation similarities, not probabilities or taxonomic distances, and are not comparable across checkpoints without recording the same provenance.
+The matrix is opt-in: pass a positive `--similarity-max-images` value to enable it. It is computed from exactly the vectors written to `embeddings.csv`, with one stable `id` per row; it never adds a second feature source or a top-k output. It is symmetric, includes diagonal self-similarity, and keeps the `embeddings.csv` row order even when the heatmap is reordered. Cosine values are representation similarities, not probabilities or taxonomic distances, and are not comparable across checkpoints without recording the same provenance.
 
-`--label-csv` already selects the image subset and order; there is no second selector. `--similarity-max-images` is checked before allocating the dense matrix: above the bound, the run keeps `embeddings.csv` and records both similarity products as unavailable with the count, bound and reason. It never downsamples rows. `--similarity-heatmap-order hierarchical` only reorders the display using average-linkage cosine distance (`1 - cosine similarity`); ties keep input-ID order, and the saved order file reproduces the figure.
+The matrix is carried by two files with identical row/column order: `similarity_matrix.csv` (an `id` column plus one column per image) and `similarity_matrix.npy` (float64). There is no separate ids file - the CSV is the axis record - and `run_provenance.json` records both paths, the shape and the observed minimum, maximum and mean.
+
+When the option is absent or `0`, the extraction records `not_requested` and writes no similarity files. `--label-csv` already selects the image subset and order; there is no second selector. `--similarity-max-images` is checked before allocating the dense matrix: above the bound, the run keeps `embeddings.csv` and records both similarity products as unavailable with the count, bound and reason. It never downsamples rows. `--similarity-heatmap-order hierarchical` only reorders the display using average-linkage cosine distance (`1 - cosine similarity`); ties keep input-ID order, and the saved order file reproduces the figure.
 
 The heatmap is skipped above `--similarity-heatmap-max-images` (default 200) and for fewer than two images, with the count, cap and reason recorded; the full matrix is still written and no subset is shown. If any published vector is unavailable, non-finite or zero-norm, the extraction still succeeds: `embeddings.csv` is kept and both similarity products are marked unavailable instead of being published partially.
+
+Cosine similarity is defined on `[-1, 1]`; the observed range is recorded instead of assuming `[0, 1]`, and the heatmap colour scale stays fixed at `[-1, 1]` so runs remain comparable. Negative values are possible and are not errors.
 
 Global similarity is a diagnostic of global embeddings. Query/gallery nearest neighbours belong to `otuformer downstream classify retrieve`, which also reports per-query rows; `extract` intentionally does not duplicate it.
 
@@ -480,11 +499,13 @@ One row is an image × view × layer, including base and stored evaluation views
 
 Requested maps are rendered after the product is sealed, from stored feature grids, geometry and annotations; no image reading or inference is repeated. Each map is one image × view × selected layer, and `spatial_visualization.json` records requested vs resolved settings, every map's status, the coordinate resolution and the mask outcomes.
 
-- **PCA RGB.** Fitted per image on all of that image's patch vectors, then each of the first three components is min-max scaled to `[0, 1]`. A constant component maps to a neutral `0.5` channel. Fewer than three patches or non-finite features are reported degenerate instead of producing a misleading map. Colors are comparable within one fit only, not across images or checkpoints.
-- **Query-patch cosine.** `--spatial-query-csv` supplies `image,x,y` in original-image pixels (upper-left origin), at most one row per selected image. The point is mapped through the stored crop/pad/resize geometry and patch lattice; the manifest records `mapped` with the original coordinate and resolved patch row/column, or `missing`, `invalid`, `out_of_view`. Points are never projected by direct resize, and no query point is invented.
-- **Attention.** CLS-to-patch weights averaged over heads. A feature source or stored product that does not expose weights is reported `unavailable` per layer; PCA and cosine maps still complete, and no substitute signal is labeled attention.
-- **Masks.** Optional `--spatial-masks` unions the selected stored annotations into one mask, mapped through the same geometry and patch-lattice sampling as points; masks never change feature values or the PCA fit. Default source is polygon/RLE segmentation; `bbox` is explicit only. `no_matching_annotation`, `dimension_mismatch`, `invalid_segmentation` and `empty_mapped_support` are distinct statuses, and an empty mapped mask is never applied as an all-false filter. Filters display only; they are not segmentation predictions.
-- **CPU bound.** `--cpus` caps PyTorch/MKL threads and the number of in-flight per-image/layer render jobs; `<=0` leaves threads unchanged and uses one worker. Model inference is never parallelized, and manifests/artifacts stay in deterministic input-ID/layer order.
+- **PCA RGB.** Fitted per image on all of that image's patch vectors, then each of the first three components is min-max scaled to `[0, 1]`. Numerically absent components map to neutral `0.5` channels; numerical rank zero is unavailable. Fewer than three patches or non-finite features are reported degenerate instead of producing a misleading map. Colors are comparable within one fit only, not across images or checkpoints.
+- **Query-patch cosine.** `--spatial-query-csv` supplies `image,x,y` as integer original-image pixel indices ((0,0) is the upper-left pixel center), at most one row per selected image. The point is mapped through the stored crop/pad/resize geometry and patch lattice; the manifest records `mapped` with the original coordinate and resolved patch row/column, or `missing`, `invalid`, `out_of_view`. Fractional indices are invalid. An exact patch boundary belongs to the patch on its right or below. Zero-norm non-query patches have undefined cosine and are transparent.
+- **Attention.** CLS-to-patch weights averaged over heads, captured from the checkpoint's own attention for the stored base views (verified against the block's CLS attention output). ONNX graphs and stored-product reads report it `unavailable` per layer while other maps complete; no substitute signal is labeled attention. If no patch is visible on the source canvas, that map is `unavailable`; no transparent-only PNG is written. This does not discard captured weights or a requested view-space report.
+- **Progress.** The terminal and `logs/extract.log` show the command, requested `Parameters`, then a compact `Resolved` block before work starts. Progress bars for feature extraction, evaluation views, diagnostics and maps are terminal-only. The log ends with saved artifact paths, map counts by status (if requested), and the output directory. Only after the closed log is hashed and `run_provenance.json` is published does the terminal print `Run record saved:`. The full effective configuration is in that record.
+- **Coordinate frames.** `--spatial-map-space source` (default) warps each rendered view map onto the original image canvas through the recorded geometry, so non-square images keep their size and mask/query coordinates are original-image pixels; Source PNGs are original-size RGBA layers with transparent invalid regions and no axes or colorbar; query/attention values and mask support use the same source-pixel-to-patch lookup as query selection, retaining exact patch values even at noninteger resize boundaries, undefined cosine support is warped separately from values, and attention mask filtering preserves the unfiltered color scale; `view` keeps the preprocessed square view (query/attention reports include axes and colorbars); `both` writes both files. Maps render behind a `tqdm` progress bar; logs stay clean when not on a TTY.
+- **Masks.** Optional `--spatial-masks` unions the selected stored annotations into one mask (category ids and names match case-insensitively; an unmatched selection reports the available names), mapped through the same geometry and patch-lattice sampling as points; it annotates every rendered map kind (PCA, query cosine, attention), and each manifest map entry records `mask_status`. Per-annotation entries identify the COCO source role (`source_id`) as well as its local annotation/category IDs. Masks never change feature values or the PCA fit. PCA overlays draw thin outlines at display resolution; scalar-map overlays trace exposed patch-cell edges, including the exact corners of full-canvas and single-patch masks. For display-only masks, each source retains its own dimension declaration even when COCO sources disagree about one image. An annotation with mismatched image dimensions is first checked in its own declared coordinate frame; only valid annotations degrade to unavailable display, while corrupt geometry or panoptic data still fails validation. Default source is polygon/RLE segmentation; `bbox` is explicit only. `no_matching_annotation`, `dimension_mismatch`, `invalid_segmentation` and `empty_mapped_support` are distinct statuses, and an empty mapped mask is never applied as an all-false filter. Filters display only; they are not segmentation predictions.
+- **CPU bound.** `--cpus` caps PyTorch/MKL threads in every extraction mode and, for spatial output, the number of in-flight per-image/layer render jobs; `<=0` leaves PyTorch's thread count unchanged and uses one visualization worker. The CPU policy is recorded in the parameter log and the visualization manifest. Model inference is never parallelized, and manifests/artifacts stay in deterministic input-ID/layer order.
 
 ### Spatial correspondence: `spatial_matches.csv` and `spatial_evaluation.json`
 

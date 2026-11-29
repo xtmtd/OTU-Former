@@ -101,13 +101,19 @@ Spatial 可用逗号分隔多个完整块，例如 `blocks.5,blocks.11`，保留
 
 **默认值：** `None`
 
-仅 spatial 输出。坐标 CSV，列为 image,x,y（每个选中图像最多一行，使用原图像素坐标）。为每个图像与层请求查询 patch 余弦相似度图。
+仅 spatial 输出。坐标 CSV，列为 image,x,y（每个选中图像最多一行，使用原图整数像素索引，(0,0) 表示左上像素中心）。为每个图像与层请求查询 patch 余弦相似度图。
 
 ### `--spatial-attention-map`
 
 **默认值：** `No`
 
-仅 spatial 输出。每个选中层的 CLS-to-patch 注意力图，先对各 head 取平均。无非暴露注意力权重的层会报告不可用；不会渲染替代信号。
+仅 spatial 输出。每个选中层的 CLS-to-patch 注意力图，先对各 head 取平均；checkpoint 抽取可用（来自模型自身注意力）；ONNX 与已存储产物读取会报告不可用，且不会渲染替代信号。
+
+### `--spatial-map-space`
+
+**默认值：** `source` · **允许值：** source / view / both
+
+仅 spatial 输出。渲染图的坐标空间：source 按记录几何画在原图画布上（视图支持之外保持透明），view 画在预处理后的方形视图上，both 每个图写两份。
 
 ### `--spatial-masks`
 
@@ -137,7 +143,7 @@ mask 显示方式：overlay 勾出映射支持区域，filter 把不支持区域
 
 **默认值：** `No`
 
-Checkpoint embedding／spatial 共用：将 backbone 模块路径及空间、embedding-CLS 各自的完整块可用性写入 `model_layers.txt`，然后继续提取。不是无图像的单独列层命令，仍需要图像输入。ONNX 与空间读取显式拒绝。CSV／COCO 路径的有效 provenance 会记录 embedding 所选层。
+Checkpoint 结构发现：把模块路径与 block 可选用性写入 model_layers.txt。给出图像时继续抽取；没有任何图像或数据输入时，写完报告即结束（CPU，不推理）。ONNX 与空间读取显式拒绝。spatial 与 embedding-CLS 可用性分列列出。CSV／COCO 路径的有效 provenance 会记录 embedding 所选层。
 
 ### `--out-dir`
 
@@ -269,21 +275,21 @@ UMAP 图中显示的最大类别数。
 
 ### `--similarity-max-images`
 
-**默认值：** `2000`
+**默认值：** `0`
 
-仅 embedding 输出。全对余弦矩阵所支持的选择图像数上限，在分配密集矩阵前检查。超过上限时矩阵与热图标记为不可用，`embeddings.csv` 仍然保留。
+仅 embedding 输出。0（默认）关闭全对余弦矩阵与热图；正数开启它们并限制选择图像数，在分配密集矩阵前检查。超过上限时矩阵与热图标记为不可用，`embeddings.csv` 仍然保留。
 
 ### `--similarity-heatmap-order`
 
 **默认值：** `input` · **允许值：** input / hierarchical
 
-仅 embedding 输出。热图显示顺序：input（`embeddings.csv` 行顺序）或 hierarchical（平均连接法余弦距离）。仅影响显示；矩阵数值与保存顺序不变。
+仅 embedding 输出；需要正的 `--similarity-max-images`。热图显示顺序：input（`embeddings.csv` 行顺序）或 hierarchical（平均连接法余弦距离）。仅影响显示；矩阵数值与保存顺序不变。
 
 ### `--similarity-heatmap-max-images`
 
 **默认值：** `200`
 
-仅 embedding 输出。选择图像数超过该值时跳过热图；完整矩阵仍会写出，从不显示子集。
+仅 embedding 输出；需要正的 `--similarity-max-images`。选择图像数超过该值时跳过热图；完整矩阵仍会写出，从不显示子集。
 
 ### `--batch-size`
 
@@ -301,7 +307,7 @@ DataLoader 工作线程数。
 
 **默认值：** `12`
 
-PyTorch/MKL 的 CPU 线程数，同时是有界 spatial 可视化 worker 的上限。`<=0` 时不改动 PyTorch 线程数，并使用一个可视化 worker。
+所有抽取模式的 PyTorch/MKL CPU 线程数；spatial 输出时它同时限制每图像/层的可视化 worker 数。`<=0` 时保持 PyTorch 自己的线程数不变，并使用一个可视化 worker。
 
 ### `--device`
 
@@ -354,10 +360,10 @@ ONNX Runtime 模型来源。Embedding 读取固定 CLS 图输出，保留旧的 
 - `embeddings.csv` — 嵌入向量（`id`, `dim_0`, `dim_1`, ...）
 - `metrics.csv` — 质量指标（`--label-csv` 至少包含两个类别时）
 - `umap.pdf` — UMAP 可视化（提供 `--label-csv`、未禁用且抽样后至少有 10 个样本时）
-- `similarity_matrix.npy` — 对已发布 `embeddings.csv` 向量计算的全对余弦相似度矩阵，行序与 `embeddings.csv` 一致
-- `similarity_ids.csv` — 矩阵行列对应的稳定图像 ID，顺序相同
-- `similarity_heatmap.pdf` — 至少选中两个图像且不超过显示上限时的矩阵热图
-- `similarity_heatmap_order.csv` — 热图显示顺序（矩阵本身仍保持 `embeddings.csv` 顺序）
+- `similarity_matrix.csv` — 对已发布 `embeddings.csv` 向量计算的全对余弦相似度矩阵（仅当 `--similarity-max-images` 为正时）；`id` 列与各列标题即稳定轴，顺序与 `embeddings.csv` 一致
+- `similarity_matrix.npy` — 同一矩阵的 float64 版本，行列顺序与 `similarity_matrix.csv` 相同（仅当启用时）
+- `similarity_heatmap.pdf` — 启用后、至少选中两个图像且不超过显示上限时的矩阵热图
+- `similarity_heatmap_order.csv` — 热图实际渲染时的显示顺序（矩阵本身仍保持 `embeddings.csv` 顺序）
 - `spatial_visualization.json` — spatial 可视化清单：请求/解析设置、坐标与 mask 状态、各图可用性
 - `visualizations/` — 按图像/视图/层输出的 PCA、查询相似度与注意力图（仅 spatial 输出）
 
@@ -379,6 +385,12 @@ otuformer extract \
     --onnx-path runs/export/encoder.onnx \
     --out-dir runs/extract
 
+# 仅解构模型结构：不需要图像，也不做推理
+otuformer extract \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --dump-model-structure \
+    --out-dir runs/layers
+
 # 带标签 CSV 的 attention-pool 模式
 otuformer extract \
     --checkpoint runs/finetune/finetune_latest.pth \
@@ -394,6 +406,7 @@ otuformer extract \
     --checkpoint runs/finetune/finetune_latest.pth \
     --input-images-dir ./images \
     --label-csv labels.csv \
+    --similarity-max-images 2000 \
     --out-dir runs/vectors
 
 # 同一 checkpoint 与选择，spatial 图（独立输出类型）
@@ -425,13 +438,19 @@ otuformer extract \
 
 Embedding 与 spatial 评价回答不同问题。分数高或张量数值健康，都不等于证明了解剖同源性或独立测试集泛化。
 
+仅目录选择的 embedding 运行把结构化相似度状态保存到 `similarity_status.json`；使用 selector 或 COCO 的运行将其写入 `run_provenance.json`。重复的 embedding ID 会使矩阵不可用，避免发布有歧义的轴标签。checkpoint attention 网格在抽取与渲染之间存入临时文件，只有有界的视图任务才加载对应网格。无 CLS token 的模型或 attention 临时存储失败会报告注意力不可用，同时保留特征抽取。查询坐标从预检时的字节快照解析，表头名称统一去除前后空格，归一化后重复的必需列名会在推理前拒绝，输入符号链接路径及其目标均受输出清理保护。attention 存储失败的实际原因会保留在可视化清单中。层状态 `available` 表示至少存在一份捕获权重，不保证每张图成功；`written`、`unavailable`、`failed` 统计输出图数量（包括两种空间），`reasons` 保留各个不同的图失败原因。
+
 ### Embedding：全局余弦相似度
 
-矩阵默认由写入 `embeddings.csv` 的同一批向量计算，行使用同样的稳定 `id`；不引入第二个特征来源，也不提供 top-k 输出。矩阵对称、包含对角线自相似，并始终保持 `embeddings.csv` 行序（热图重排只影响显示）。余弦值是表征相似度，不是概率或分类学距离；没有一致的 provenance 时，不同 checkpoint 之间不可直接比较。
+矩阵是可选诊断：传入正的 `--similarity-max-images` 才会计算。它由写入 `embeddings.csv` 的同一批向量计算，行使用同样的稳定 `id`；不引入第二个特征来源，也不提供 top-k 输出。矩阵对称、包含对角线自相似，并始终保持 `embeddings.csv` 行序（热图重排只影响显示）。余弦值是表征相似度，不是概率或分类学距离；没有一致的 provenance 时，不同 checkpoint 之间不可直接比较。
 
-`--label-csv` 已经决定选择的图像子集与顺序，不再提供第二个选择器。`--similarity-max-images` 在分配密集矩阵之前检查：超过上限时本次运行仍保留 `embeddings.csv`，并把两个相似度产物标记为不可用，记录图像数、上限与原因，绝不下采样行。`--similarity-heatmap-order hierarchical` 仅用平均连接法余弦距离（`1 - cosine similarity`）重排显示；并列项保持输入 ID 顺序，保存的顺序文件可复现该图。
+矩阵由两个行列顺序完全一致的文件承载：`similarity_matrix.csv`（`id` 列 + 每个图像一列）与 `similarity_matrix.npy`（float64）。不再单独生成 ids 文件——CSV 就是轴记录——`run_provenance.json` 记录两个路径、形状以及观测到的最小/最大/均值。
+
+未提供或为 `0` 时，运行记录 `not_requested`，不写任何相似度文件。`--label-csv` 已经决定选择的图像子集与顺序，不再提供第二个选择器。`--similarity-max-images` 在分配密集矩阵之前检查：超过上限时本次运行仍保留 `embeddings.csv`，并把两个相似度产物标记为不可用，记录图像数、上限与原因，绝不下采样行。`--similarity-heatmap-order hierarchical` 仅用平均连接法余弦距离（`1 - cosine similarity`）重排显示；并列项保持输入 ID 顺序，保存的顺序文件可复现该图。
 
 选择图像数超过 `--similarity-heatmap-max-images`（默认 200）或少于两个图像时跳过热图，并记录图像数、上限与原因；完整矩阵仍会写出，不显示任何子集。若任一已发布向量不可用、非有限或零范数，抽取仍然成功：保留 `embeddings.csv`，两个相似度产物标记为不可用，而不是部分发布。
+
+余弦相似度定义在 `[-1, 1]`；记录观测范围而不是假定 `[0, 1]`，热图颜色固定为 `[-1, 1]` 以便不同运行比较。负值是可能且正常的，不是错误。
 
 全局相似度是全局 embedding 的诊断手段。查询/库近邻属于 `otuformer downstream classify retrieve`（它按查询输出近邻行）；`extract` 有意不重复该工作流。
 
@@ -473,11 +492,13 @@ KMeans 输入 L2 归一化向量，簇数等于观察到的标签类别数。CV 
 
 请求的图在产物封装完成之后渲染，只使用已存储的特征网格、几何与标注；不重复读图，也不重复推理。每张图对应一个图像 × 视图 × 选中层，`spatial_visualization.json` 记录请求值与解析值、每张图的状态、坐标解析结果和 mask 结果。
 
-- **PCA RGB。** 对每个图像的全部 patch 向量拟合，然后把前三个分量各自 min-max 缩放到 `[0, 1]`；常量分量映射为中性的 `0.5` 通道。patch 少于 3 个或特征非有限时报退化，不输出误导性图。颜色只在同一次拟合内可比，不能跨图像或 checkpoint 比较。
-- **查询 patch 余弦。** `--spatial-query-csv` 提供原图像素坐标（左上原点）的 `image,x,y`，每个选中图像最多一行。坐标经已存储的 crop/pad/resize 几何与 patch 网格映射；清单记录 `mapped`（原始坐标与解析出的 patch 行列）或 `missing`、`invalid`、`out_of_view`。绝不按直接 resize 投射，也不凭空生成查询点。
-- **注意力。** CLS-to-patch 权重按 head 平均。特征来源或已存储产物没有暴露权重时，按层报告 `unavailable`；PCA 与余弦图仍会完成，且不会把替代信号标成注意力。
-- **Mask。** 可选 `--spatial-masks` 把选中的已存储标注合并为一个 mask，并与坐标映射共享同一几何和 patch 网格采样规则；mask 不改变特征值或 PCA 拟合。默认来源是多边形/RLE segmentation；`bbox` 只能显式选择。`no_matching_annotation`、`dimension_mismatch`、`invalid_segmentation`、`empty_mapped_support` 是四种不同状态，空的映射 mask 绝不当成全 False 过滤器使用。过滤只影响显示，不是分割预测。
-- **CPU 上限。** `--cpus` 限制 PyTorch/MKL 线程数与并发的每图像/层渲染任务；`<=0` 不改线程数并使用一个 worker。模型推理从不并行，清单与产物按输入 ID/层顺序确定。
+- **PCA RGB。** 对每个图像的全部 patch 向量拟合，然后把前三个分量各自 min-max 缩放到 `[0, 1]`；数值秩判定为缺失的分量固定为中性的 `0.5` 通道；数值秩为零时报告不可用。patch 少于 3 个或特征非有限时报退化，不输出误导性图。颜色只在同一次拟合内可比，不能跨图像或 checkpoint 比较。
+- **查询 patch 余弦。** `--spatial-query-csv` 提供原图整数像素索引（(0,0) 为左上像素中心）的 `image,x,y`，每个选中图像最多一行。坐标经已存储的 crop/pad/resize 几何与 patch 网格映射；清单记录 `mapped`（原始坐标与解析出的 patch 行列）或 `missing`、`invalid`、`out_of_view`。小数索引无效。点恰好落在 patch 边界时，取右侧或下侧的 patch。非查询 patch 为零向量时余弦未定义，以透明区域显示。
+- **注意力。** CLS-to-patch 权重按 head 平均，来自 checkpoint 自身的注意力（已与 block 的 CLS 注意力输出对照验证），覆盖已存储的 base 视图；ONNX 与已存储产物读取按层报告 `unavailable`，其余图仍会完成；不会把替代信号标成注意力。若原图画布上没有可见 patch，该图记为 `unavailable`，不写全透明 PNG；已捕获的权重和请求的 view 报告不受影响。
+- **进度。** 终端和 `logs/extract.log` 先显示命令与请求参数 `Parameters`，再在执行前显示精简的实际配置 `Resolved`。特征抽取、评估视图、诊断和绘图的进度条只在终端显示。日志末尾列出已保存的产物路径、按状态统计的图数（如请求绘图）和输出目录。关闭日志并计算其哈希、成功发布 `run_provenance.json` 后，终端才提示 `Run record saved:`；完整实际配置保存在该记录中。
+- **坐标空间。** `--spatial-map-space source`（默认）按记录几何把每张视图图映射回原图画布，非方形图像保持原尺寸，mask 与查询点使用原图坐标；source PNG 是原图尺寸的 RGBA 图层，无效区域透明，不含坐标轴或色条；查询、attention 数值及 mask 支持共用查询点的原图像素到 patch 索引规则，在非整数缩放边界也保留实际 patch 值，未定义余弦的支持遮罩与数值分开映射，attention mask 过滤沿用未过滤时的色阶；`view` 保留预处理后的方形视图（查询与注意力报告图含坐标轴和色条）；`both` 两种都写。渲染时有 `tqdm` 进度条；非 TTY 时自动静默。
+- **Mask。** 可选 `--spatial-masks` 把选中的已存储标注合并为一个 mask（类别 id 与名称大小写不敏感；未命中时会列出可用名称），并与坐标映射共享同一几何和 patch 网格采样规则；它会标注每一类已渲染的图（PCA、查询余弦、注意力），清单中每张图都记录 `mask_status`。逐条标注记录包含 COCO 来源角色 `source_id`，用来区分不同来源中的同名局部标注 ID 和类别 ID。mask 不改变特征值或 PCA 拟合。PCA overlay 在显示分辨率上画细轮廓；标量图描绘 patch 单元外露边，全画布和单 patch mask 的四角也精确对齐。display-only mask 保留各来源自己的尺寸声明，即使多个 COCO 来源对同一图片声明不同尺寸。图像尺寸不符的标注先在其声明坐标系内验证；只有合法标注才降级为显示不可用，损坏的几何或 panoptic 数据仍会校验失败。默认来源是多边形/RLE segmentation；`bbox` 只能显式选择。`no_matching_annotation`、`dimension_mismatch`、`invalid_segmentation`、`empty_mapped_support` 是四种不同状态，空的映射 mask 绝不当成全 False 过滤器使用。过滤只影响显示，不是分割预测。
+- **CPU 上限。** `--cpus` 在所有抽取模式限制 PyTorch/MKL 线程数，并在 spatial 输出时限制并发的每图像/层渲染任务；`<=0` 保持 PyTorch 自己的线程数不变并使用一个可视化 worker。CPU 策略同时记录在参数日志与可视化清单里。模型推理从不并行，清单与产物按输入 ID/层顺序确定。
 
 ### Spatial 对应：`spatial_matches.csv` 与 `spatial_evaluation.json`
 

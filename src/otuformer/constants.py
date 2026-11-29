@@ -68,6 +68,7 @@ FEATURE_NORM_CHOICES = ("backbone", "none")
 SPATIAL_LAYOUT_CHOICES = ("per-image", "sharded")
 SPATIAL_MASK_GEOMETRY_CHOICES = ("segmentation", "bbox")
 SPATIAL_MASK_DISPLAY_CHOICES = ("overlay", "filter")
+SPATIAL_MAP_SPACE_CHOICES = ("source", "view", "both")
 SPATIAL_VIEW_ROLES = ("base", "eval-reference", "eval-transform")
 
 SPATIAL_SCHEMA_VERSION = 1

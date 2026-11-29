@@ -23,6 +23,7 @@ from typing import Any, Iterator, Mapping, Sequence
 
 import numpy as np
 from PIL import Image
+from tqdm import tqdm
 
 from ..constants import (
     EVAL_TRANSFORM_CHOICES,
@@ -97,6 +98,7 @@ class PreparedSpatialRequest:
     encoder: Any | None = None
     samples: tuple[SpatialSample, ...] = ()
     annotations: dict[str, Any] | None = None
+    query_bytes: bytes | None = None
     protected_files: tuple[FileSnapshot, ...] = ()
     notes: tuple[str, ...] = ()
     source_product: dict[str, Any] | None = None
@@ -214,6 +216,55 @@ def _onnx_protected_inputs(graph_path: Path) -> list[FileSnapshot]:
     return protected
 
 
+def _validate_spatial_bundle(bundle, values) -> None:
+    if values.get("spatial_masks"):
+        from dataclasses import replace
+
+        from ..data.reader import (
+            _collect_geometry_diagnostics, _validate_panoptic_masks,
+            _validate_selected_annotations,
+        )
+        from ..data.records import ValidationReport
+
+        safe_annotations = set()
+        safe_images = set()
+        for record in bundle.records:
+            for reference in record.coco_images:
+                role = reference.source_id
+                index = bundle.sources[role]
+                image = index.images_by_id[reference.image_id]
+                declared = (image.get("width"), image.get("height"))
+                if declared == (record.width, record.height):
+                    continue
+                # Revalidate in this source's own frame before discarding its display.
+                declared_record = replace(record, width=declared[0], height=declared[1],
+                                          coco_images=(reference,))
+                report = ValidationReport()
+                source = {role: index}
+                _validate_selected_annotations(report, source, [declared_record])
+                _collect_geometry_diagnostics(report, source, [declared_record])
+                _validate_panoptic_masks(report, source, [declared_record])
+                if not report.valid:
+                    bundle.validation.issues.extend(report.by_severity("error"))
+                    continue
+                safe_images.add((record.image_key, role, reference.image_id))
+                safe_annotations.update((role, annotation.get("id")) for annotation in
+                                        index.annotations_by_image.get(reference.image_id, ()))
+        frame_codes = {"bbox_out_of_bounds", "polygon_out_of_bounds", "rle_size_mismatch",
+                       "keypoint_out_of_bounds"}
+        bundle.validation.issues[:] = [
+            replace(issue, severity="warning")
+            if issue.code == "declared_dimension_mismatch" or (
+                issue.code in frame_codes and (issue.source_id, issue.reference) in safe_annotations
+            ) or (
+                issue.code == "panoptic_size_mismatch"
+                and (issue.image_key, issue.source_id, issue.reference) in safe_images
+            ) else issue
+            for issue in bundle.validation.issues
+        ]
+    bundle.raise_for_errors()
+
+
 def _annotation_snapshot(bundle) -> dict[str, Any] | None:
     """Snapshot the selected source annotations and their categorical rasters.
 
@@ -255,12 +306,13 @@ def _annotation_snapshot(bundle) -> dict[str, Any] | None:
                 for annotation in annotations:
                     role_name = role
                     payload = dict(annotation)
-                    if role == ROLE_PANOPTIC:
+                    declared = index.images_by_id[reference.image_id]
+                    declared_wh = (declared["width"], declared["height"])
+                    mismatch = declared_wh != (record.width, record.height)
+                    if role == ROLE_PANOPTIC and not mismatch:
                         snapshot = index.mask_files.get(reference.image_id)
                         raster = decode_panoptic_map(
-                            read_verified_bytes(snapshot),
-                            record.width,
-                            record.height,
+                            read_verified_bytes(snapshot), record.width, record.height
                         )
                         rasters[record.image_key] = raster
                         # One stored entry per image keeps the segment table with
@@ -273,6 +325,7 @@ def _annotation_snapshot(bundle) -> dict[str, Any] | None:
                             "category_id": annotation.get("category_id"),
                             "role": role_name,
                             "annotation": payload,
+                            "declared_wh": list(declared_wh),
                         }
                     )
     if not records and not sources:
@@ -307,6 +360,17 @@ def prepare_spatial_request(
     else:
         prepared = _prepare_checkpoint(resolved, explicit_options, out_dir, notes)
     try:
+        query = _as_path(resolved.get("spatial_query_csv"))
+        if query is not None:
+            from ..data.provenance import snapshot_bytes
+
+            from dataclasses import replace
+
+            data, snapshot = snapshot_bytes(query, follow_symlink=False)
+            prepared = replace(
+                prepared, query_bytes=data,
+                protected_files=(*prepared.protected_files, snapshot),
+            )
         _require_separate_output(prepared)
     except Exception:
         prepared.close()
@@ -497,9 +561,9 @@ def _prepare_checkpoint(
         coco_panoptic=_as_path(values.get("coco_panoptic")),
         panoptic_masks_dir=_as_path(values.get("panoptic_masks_dir")),
         selection_policy="csv-or-directory",
+        display_only_annotations=bool(values.get("spatial_masks")),
     )
-    if not bundle.validation.valid:
-        raise DataValidationError(bundle.validation)
+    _validate_spatial_bundle(bundle, values)
     layers = resolve_feature_layers(encoder.backbone, values.get("feature_layers"))
     contract = resolve_feature_contract(
         encoder,
@@ -672,9 +736,9 @@ def _prepare_onnx(
         coco_panoptic=_as_path(values.get("coco_panoptic")),
         panoptic_masks_dir=_as_path(values.get("panoptic_masks_dir")),
         selection_policy="csv-or-directory",
+        display_only_annotations=bool(values.get("spatial_masks")),
     )
-    if not bundle.validation.valid:
-        raise DataValidationError(bundle.validation)
+    _validate_spatial_bundle(bundle, values)
     eval_transform = (
         str(values.get("eval_transform"))
         if "eval_transform" in explicit_options
@@ -789,10 +853,14 @@ def _run_checkpoint_extraction(
     # cleared.
     keep_keys = set(_evaluation_keys(prepared, [record.image_key for record in records]))
     base_views: dict[str, SpatialView] = {}
+    attention: dict[tuple[str, str, str], Any] = {}
+    keep_attention = attention if prepared.values.get("spatial_attention_map") else None
     try:
         with _backend_context(prepared) as device:
             batch: list[tuple[Any, Any, Any, str]] = []
-            for record in records:
+            for record in tqdm(
+                records, desc="Spatial features", ncols=120
+            ):
                 image = _decode(record.image_file)
                 tensor, trace = build_eval_view(
                     image, name=str(prepared.eval_transform), size=int(prepared.image_size)
@@ -800,12 +868,18 @@ def _run_checkpoint_extraction(
                 batch.append((record, tensor, trace, "base"))
                 if len(batch) >= prepared.batch_size:
                     base_views.update(
-                        _flush_batch(writer, prepared, batch, device, keep=keep_keys)
+                        _flush_batch(
+                            writer, prepared, batch, device, keep=keep_keys,
+                            attention=keep_attention,
+                        )
                     )
                     batch = []
             if batch:
                 base_views.update(
-                    _flush_batch(writer, prepared, batch, device, keep=keep_keys)
+                    _flush_batch(
+                        writer, prepared, batch, device, keep=keep_keys,
+                        attention=keep_attention,
+                    )
                 )
         if keep_keys:
             store_evaluation_views(
@@ -814,25 +888,30 @@ def _run_checkpoint_extraction(
                 base_views=base_views,
                 image_limit=_evaluation_limit(prepared),
             )
-    except Exception:
+        manifest = writer.finish()
+        if prepared.values.get("dump_model_structure"):
+            _write_model_layers(out_dir, prepared.encoder)
+        reader = writer.reader()
+        try:
+            rows, summary = diagnose_views(
+                tqdm(reader.iter_views(), desc="Spatial diagnostics", ncols=120),
+                prepared.contract,
+                plan=reader.evaluation_plan,
+            )
+        finally:
+            reader.close()
+        _attach_sample_ids(rows, out_dir)
+        write_csv_rows(out_dir / FILENAME_RESULTS, rows, RESULT_FIELDS)
+        (out_dir / FILENAME_DIAGNOSTICS).write_text(
+            json.dumps(summary, indent=2, sort_keys=True), encoding="utf-8"
+        )
+        return writer, manifest, rows, summary, attention
+    except BaseException:
+        for path in attention.values():
+            if isinstance(path, Path):
+                path.unlink(missing_ok=True)
         writer.abort({"reason": "extraction failed"})
         raise
-    manifest = writer.finish()
-    if prepared.values.get("dump_model_structure"):
-        _write_model_layers(out_dir, prepared.encoder)
-    reader = writer.reader()
-    try:
-        rows, summary = diagnose_views(
-            reader.iter_views(), prepared.contract, plan=reader.evaluation_plan
-        )
-    finally:
-        reader.close()
-    _attach_sample_ids(rows, out_dir)
-    write_csv_rows(out_dir / FILENAME_RESULTS, rows, RESULT_FIELDS)
-    (out_dir / FILENAME_DIAGNOSTICS).write_text(
-        json.dumps(summary, indent=2, sort_keys=True), encoding="utf-8"
-    )
-    return writer, manifest, rows, summary
 
 
 def _attach_sample_ids(rows: list[dict[str, Any]], out_dir: Path) -> None:
@@ -955,6 +1034,7 @@ def _flush_batch(
     device: Any,
     *,
     keep: set[str] | None = None,
+    attention: dict[tuple[str, str, str], Any] | None = None,
 ) -> dict[str, SpatialView]:
     """Write one batch and return the base views the caller asked to keep.
 
@@ -965,10 +1045,45 @@ def _flush_batch(
     """
     contract = prepared.contract
     assert contract is not None
-    outputs = _run_forward(prepared, list(batch), device)
+    captured_attention: dict[int, Any] | None = None
+    if prepared.mode == MODE_CHECKPOINT and prepared.values.get("spatial_attention_map"):
+        import torch
+
+        tensors = torch.stack([item[1] for item in batch]).to(device)
+        raw_outputs, captured = prepared.forward.forward_with_attention(tensors)
+        outputs = tuple(
+            value.detach().to("cpu").numpy().astype(np.float32)
+            for value in raw_outputs
+        )
+        captured_attention = {
+            index: grid.detach().to("cpu").numpy() for index, grid in captured.items()
+        }
+    else:
+        outputs = _run_forward(prepared, list(batch), device)
     written: dict[str, SpatialView] = {}
     for position, (record, _tensor, trace, _view_id) in enumerate(batch):
         view = _base_view_views(record, trace, contract, outputs, position)
+        if captured_attention is not None and attention is not None:
+            for index, grid in captured_attention.items():
+                import tempfile
+
+                path = None
+                try:
+                    with tempfile.NamedTemporaryFile(suffix=".npy", delete=False) as handle:
+                        path = Path(handle.name)
+                        np.save(handle, grid[position], allow_pickle=False)
+                except OSError as error:
+                    if path is not None:
+                        path.unlink(missing_ok=True)
+                    reason = f"attention storage unavailable: {error}"
+                    attention[(record.image_key, "base", contract.layer_paths[index])] = {"reason": reason}
+                    print(f"[Warning] {reason} ({record.image_key}, {contract.layer_paths[index]})")
+                    continue
+                except BaseException:
+                    if path is not None:
+                        path.unlink(missing_ok=True)
+                    raise
+                attention[(record.image_key, "base", contract.layer_paths[index])] = path
         writer.write(view)
         if keep is None or record.image_key in keep:
             written[record.image_key] = view
@@ -1120,12 +1235,17 @@ def extract_spatial(
         samples=list(prepared.samples),
         annotations=prepared.annotations,
     )
+    attention = {}
     try:
-        writer, manifest, rows, summary = _run_checkpoint_extraction(prepared, writer)
+        writer, manifest, rows, summary, attention = _run_checkpoint_extraction(
+            prepared, writer
+        )
         evaluation_summary = None
         if prepared.values.get("spatial_eval"):
             evaluation_summary = _evaluate_sealed_product(prepared, writer, manifest)
-        visualizations = _render_visualizations(prepared, writer.reader(), out_dir)
+        visualizations = _render_visualizations(
+            prepared, writer.reader(), out_dir, attention
+        )
         effective = (
             _effective_onnx(prepared)
             if prepared.mode == MODE_ONNX
@@ -1170,6 +1290,10 @@ def extract_spatial(
     except BaseException as error:
         _record_spatial_failure(out_dir, prepared, started, error)
         raise
+    finally:
+        for value in attention.values():
+            if isinstance(value, Path):
+                value.unlink(missing_ok=True)
 
 
 def reevaluate_spatial(
@@ -1241,27 +1365,34 @@ def _visualization_settings(values: Mapping[str, Any]) -> dict[str, Any] | None:
         "mask_geometry": values.get("spatial_mask_geometry") or "segmentation",
         "mask_categories": values.get("spatial_mask_categories"),
         "mask_display": values.get("spatial_mask_display") or "overlay",
+        "map_space": values.get("spatial_map_space") or "source",
         "cpus": int(values.get("cpus") or 0),
     }
 
 
-def _render_visualizations(prepared, reader, out_dir: Path) -> dict[str, Any] | None:
+def _render_visualizations(
+    prepared, reader, out_dir: Path, attention: dict[Any, Any] | None = None
+) -> dict[str, Any] | None:
     """Render requested maps; a visualization failure never fails the product."""
     settings = _visualization_settings(prepared.values)
     if settings is None:
         return None
+    settings["query_bytes"] = getattr(prepared, "query_bytes", None)
+    temporary_paths = [value for value in (attention or {}).values() if isinstance(value, Path)]
+    if attention:
+        settings["attention_maps"] = attention
     from .visualization import render_spatial_visualizations
 
     try:
-        status = render_spatial_visualizations(reader, out_dir, settings)
+        return render_spatial_visualizations(reader, out_dir, settings)
     except Exception as error:  # noqa: BLE001 - auxiliary product
         print(f"[Warning] spatial visualizations failed: {error}")
         return {"status": "failed", "reason": str(error)[:200], "files": []}
-    print(
-        f"Spatial visualizations: {status['status']} "
-        f"({len(status['maps'])} map(s)) -> {out_dir / 'visualizations'}"
-    )
-    return status
+    finally:
+        for path in temporary_paths:
+            path.unlink(missing_ok=True)
+        if attention is not None:
+            attention.clear()
 
 
 def _claim_report_directory(out_dir: Path) -> None:
@@ -1342,7 +1473,9 @@ def _write_read_reports(
 ) -> tuple[Any, Any, Any, dict[str, Any]]:
     """Compute and write the read reports; returns rows, summary and record."""
     rows, summary = diagnose_views(
-        reader.iter_views(), reader.contract, plan=reader.evaluation_plan
+        tqdm(reader.iter_views(), desc="Spatial diagnostics", ncols=120),
+        reader.contract,
+        plan=reader.evaluation_plan,
     )
     _attach_reader_sample_ids(rows, reader)
     # A selector CSV is a report overlay, so every read report carries it - not
@@ -1482,7 +1615,7 @@ def store_evaluation_views(
     selected = select_evaluation_keys(list(base_views), seed=seed, limit=image_limit)
     views_by_key: dict[str, list[SpatialView]] = {}
     with _backend_context(prepared) as device:
-        for key in selected:
+        for key in tqdm(selected, desc="Evaluation views", ncols=120):
             image = _decode(records[key].image_file)
             built = build_evaluation_views(
                 image,

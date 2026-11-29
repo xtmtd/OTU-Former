@@ -76,6 +76,7 @@ def read_dataset(
     coco_panoptic: Path | None = None,
     panoptic_masks_dir: Path | None = None,
     selection_policy: str = LEGACY_SELECTION,
+    display_only_annotations: bool = False,
 ) -> DataBundle:
     """Read one validated ``DataBundle`` under an explicit selection policy.
 
@@ -83,6 +84,8 @@ def read_dataset(
     default for every existing caller. ``selection_policy="csv-or-directory"``
     is the spatial-only deviation: CSV rows still win, but COCO sources attach
     annotations only, so an otherwise unselected root is scanned recursively.
+    ``display_only_annotations`` defers conflicting source sizes to spatial
+    display validation; ordinary ingestion remains strict.
     """
     if selection_policy not in SELECTION_POLICIES:
         raise ValueError(
@@ -128,6 +131,13 @@ def read_dataset(
             return _bundle(root, [], sources, manifest, None, (), report)
 
     key_refs, declared = _merge_source_identity(root, sources, report, root_written)
+    if display_only_annotations:
+        # Keep source-local declarations until spatial display validation can
+        # compare each one against the decoded image, without blocking selection.
+        report.issues[:] = [
+            replace(issue, severity="warning") if issue.code == "conflicting_dimensions" else issue
+            for issue in report.issues
+        ]
     if not report.valid:
         return _bundle(root, [], sources, manifest, None, (), report)
 

@@ -31,6 +31,14 @@ def test_cosine_matrix_matches_known_values_and_keeps_id_order() -> None:
     assert matrix[1, 2] == pytest.approx(1.0 / np.sqrt(2))
 
 
+def test_duplicate_ids_do_not_publish_ambiguous_matrix(tmp_path):
+    frame = make_frame(["001.jpg", "001.jpg"], [[1., 0.], [0., 1.]])
+    status = similarity.write_similarity_outputs(tmp_path, frame, max_images=2)
+    assert status["status"] == "unavailable"
+    assert "duplicate" in status["reason"]
+    assert not list(tmp_path.iterdir())
+
+
 def test_cosine_matrix_is_symmetric_with_unit_diagonal() -> None:
     frame = make_frame(
         ["x", "y", "z"],
@@ -79,21 +87,55 @@ def test_bound_is_checked_before_dense_allocation(tmp_path, monkeypatch) -> None
     assert not (out / "similarity_heatmap.pdf").exists()
 
 
-def test_matrix_and_ids_round_trip(tmp_path) -> None:
+def test_matrix_csv_and_npy_round_trip(tmp_path) -> None:
     frame = make_frame(["b", "a"], [[1.0, 0.0], [0.0, 1.0]])
+    out = tmp_path / "out"
+    out.mkdir()
+
+    status = similarity.write_similarity_outputs(out, frame, max_images=2000)
+
+    assert status["status"] == "written"
+    matrix = np.load(out / "similarity_matrix.npy")
+    table = pd.read_csv(out / "similarity_matrix.csv", index_col="id")
+    assert table.index.tolist() == ["b", "a"]
+    assert table.columns.tolist() == ["b", "a"]
+    assert matrix.shape == (2, 2)
+    assert matrix[0, 1] == pytest.approx(0.0)
+    assert np.allclose(table.to_numpy(), matrix, atol=1e-6)
+    # The CSV carries the axes; a separate ids file is redundant.
+    assert not (out / "similarity_ids.csv").exists()
+    assert {"similarity_matrix.csv", "similarity_matrix.npy"} <= set(status["files"])
+    assert status["matrix"]["csv"] == "similarity_matrix.csv"
+    assert status["matrix"]["path"] == "similarity_matrix.npy"
+
+
+def test_similarity_is_opt_in_by_default(tmp_path) -> None:
+    frame = make_frame(["a", "b"], [[1.0, 0.0], [0.0, 1.0]])
     out = tmp_path / "out"
     out.mkdir()
 
     status = similarity.write_similarity_outputs(out, frame)
 
-    assert status["status"] == "written"
-    matrix = np.load(out / "similarity_matrix.npy")
-    ids = pd.read_csv(out / "similarity_ids.csv")["id"].tolist()
-    assert ids == ["b", "a"]
-    assert matrix.shape == (2, 2)
-    assert matrix[0, 1] == pytest.approx(0.0)
-    assert "similarity_matrix.npy" in status["files"]
-    assert "similarity_ids.csv" in status["files"]
+    assert status["status"] == "not_requested"
+    assert "similarity-max-images" in status["reason"]
+    assert list(out.iterdir()) == []
+
+
+def test_matrix_records_the_observed_value_range(tmp_path) -> None:
+    frame = make_frame(
+        ["a", "b", "c"], [[1.0, 0.0], [0.0, 2.0], [-3.0, 3.0]]
+    )
+    out = tmp_path / "out"
+    out.mkdir()
+
+    status = similarity.write_similarity_outputs(out, frame, max_images=2000)
+
+    _, matrix = similarity.compute_cosine_similarity(frame)
+    observed = status["matrix"]["observed"]
+    assert observed["min"] == pytest.approx(float(matrix.min()))
+    assert observed["max"] == pytest.approx(float(matrix.max()))
+    assert observed["mean"] == pytest.approx(float(matrix.mean()))
+    assert observed["min"] < 0.0  # a cosine matrix is not clamped to [0, 1]
 
 
 def test_heatmap_default_order_is_input_order(tmp_path) -> None:
@@ -101,7 +143,7 @@ def test_heatmap_default_order_is_input_order(tmp_path) -> None:
     out = tmp_path / "out"
     out.mkdir()
 
-    status = similarity.write_similarity_outputs(out, frame)
+    status = similarity.write_similarity_outputs(out, frame, max_images=2000)
 
     order = pd.read_csv(out / "similarity_heatmap_order.csv")
     assert order["id"].tolist() == ["c", "a", "b"]
@@ -122,7 +164,7 @@ def test_hierarchical_order_is_deterministic_with_tied_vectors(tmp_path) -> None
         out = tmp_path / f"run{run}"
         out.mkdir()
         status = similarity.write_similarity_outputs(
-            out, frame, heatmap_order="hierarchical"
+            out, frame, heatmap_order="hierarchical", max_images=2000
         )
         assert status["heatmap"]["status"] == "written"
         orders.append(pd.read_csv(out / "similarity_heatmap_order.csv")["id"].tolist())
@@ -130,12 +172,9 @@ def test_hierarchical_order_is_deterministic_with_tied_vectors(tmp_path) -> None
     assert orders[0] == orders[1] == orders[2]
     assert orders[0] == ["d", "c", "b", "a"]
     # Reordering is display only: the matrix keeps embeddings.csv order.
-    assert pd.read_csv(tmp_path / "run0" / "similarity_ids.csv")["id"].tolist() == [
-        "d",
-        "c",
-        "b",
-        "a",
-    ]
+    table = pd.read_csv(tmp_path / "run0" / "similarity_matrix.csv", index_col="id")
+    assert table.index.tolist() == ["d", "c", "b", "a"]
+    assert table.columns.tolist() == ["d", "c", "b", "a"]
 
 
 def test_heatmap_renders_at_cap_and_is_skipped_above_it(tmp_path) -> None:
@@ -146,14 +185,14 @@ def test_heatmap_renders_at_cap_and_is_skipped_above_it(tmp_path) -> None:
     at = tmp_path / "at"
     at.mkdir()
 
-    status = similarity.write_similarity_outputs(at, frame, heatmap_max_images=4)
+    status = similarity.write_similarity_outputs(at, frame, heatmap_max_images=4, max_images=2000)
 
     assert status["heatmap"]["status"] == "written"
     assert (at / "similarity_heatmap.pdf").is_file()
 
     over = tmp_path / "over"
     over.mkdir()
-    status = similarity.write_similarity_outputs(over, frame, heatmap_max_images=3)
+    status = similarity.write_similarity_outputs(over, frame, heatmap_max_images=3, max_images=2000)
 
     assert status["status"] == "written"
     assert status["heatmap"] == {
@@ -169,12 +208,36 @@ def test_heatmap_renders_at_cap_and_is_skipped_above_it(tmp_path) -> None:
     assert not (over / "similarity_heatmap_order.csv").exists()
 
 
+def test_boundary_at_the_limit_is_written(tmp_path) -> None:
+    frame = make_frame(["a", "b"], [[1.0, 0.0], [0.0, 1.0]])
+    out = tmp_path / "out"
+    out.mkdir()
+
+    status = similarity.write_similarity_outputs(out, frame, max_images=2)
+
+    assert status["status"] == "written"
+    assert np.load(out / "similarity_matrix.npy").shape == (2, 2)
+
+
+def test_hierarchical_heatmap_records_its_linkage_and_distance(tmp_path) -> None:
+    frame = make_frame(["a", "b", "c"], [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+    out = tmp_path / "out"
+    out.mkdir()
+
+    status = similarity.write_similarity_outputs(
+        out, frame, heatmap_order="hierarchical", max_images=2000
+    )
+
+    assert status["heatmap"]["linkage"] == "average"
+    assert status["heatmap"]["distance"] == "1 - cosine similarity"
+
+
 def test_single_image_writes_matrix_and_skips_the_heatmap(tmp_path) -> None:
     frame = make_frame(["only"], [[1.0, 0.0]])
     out = tmp_path / "out"
     out.mkdir()
 
-    status = similarity.write_similarity_outputs(out, frame)
+    status = similarity.write_similarity_outputs(out, frame, max_images=2000)
 
     assert status["status"] == "written"
     assert np.load(out / "similarity_matrix.npy").shape == (1, 1)

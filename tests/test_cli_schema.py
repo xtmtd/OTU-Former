@@ -2037,7 +2037,7 @@ def test_leaf_cards_render_copyable_argv_and_keep_the_groups_out() -> None:
 def test_extract_similarity_options_are_embedding_diagnostics() -> None:
     entries = cli_schema().parameter_index("extract")
     expected = {
-        "similarity_max_images": ("--similarity-max-images", 2000, "integer"),
+        "similarity_max_images": ("--similarity-max-images", 0, "integer"),
         "similarity_heatmap_order": ("--similarity-heatmap-order", "input", "text"),
         "similarity_heatmap_max_images": (
             "--similarity-heatmap-max-images",
@@ -2103,6 +2103,14 @@ def test_extract_help_places_new_options_in_their_panels() -> None:
     assert "--cpus" not in sections["Spatial output and diagnostics"]
 
 
+def test_attention_help_states_its_feature_source_scope() -> None:
+    entries = cli_schema().parameter_index("extract")
+    help_text = entries["spatial_attention_map"]["help"].lower()
+    assert "checkpoint extraction" in help_text
+    assert "unavailable" in help_text
+    assert "no substitute signal" in help_text
+
+
 def test_extract_visualization_schema_contract() -> None:
     schema = cli_schema()
     entries = schema.parameter_index("extract")
@@ -2113,6 +2121,7 @@ def test_extract_visualization_schema_contract() -> None:
         "spatial_masks": ("boolean", False),
         "spatial_mask_geometry": ("text", "segmentation"),
         "spatial_mask_display": ("text", "overlay"),
+        "spatial_map_space": ("text", "source"),
         "spatial_mask_categories": ("text", None),
     }
     for name, (kind, default) in expected.items():
@@ -2148,5 +2157,19 @@ def test_extract_visualization_schema_contract() -> None:
                 "checkpoint": "c.pt",
                 "spatial_pca_map": True,
                 "spatial_masks": True,
+            },
+        )
+
+
+def test_similarity_options_are_rejected_for_spatial_output_by_the_validator() -> None:
+    schema = cli_schema()
+    with pytest.raises(ValueError, match="embedding-only"):
+        schema.validate_parameters(
+            "extract",
+            {
+                "output_kind": "spatial",
+                "input_images_dir": "images",
+                "checkpoint": "c.pt",
+                "similarity_max_images": 5,
             },
         )

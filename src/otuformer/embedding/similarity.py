@@ -12,13 +12,14 @@ from pathlib import Path
 
 import numpy as np
 
-# Conservative dense budget: 2000 images is 4e6 float64 cells (~32 MB) for the
-# matrix, checked before allocation so a larger selection cannot exhaust memory.
-DEFAULT_MAX_SIMILARITY_IMAGES = 2000
+# Opt-in by default: 0 disables the products. A positive bound is a conservative
+# dense budget (2000 images is 4e6 float64 cells, ~32 MB), checked before
+# allocation so a larger selection cannot exhaust memory.
+DEFAULT_MAX_SIMILARITY_IMAGES = 0
 DEFAULT_HEATMAP_MAX_IMAGES = 200
 HEATMAP_ORDER_MODES = ("input", "hierarchical")
 MATRIX_FILE = "similarity_matrix.npy"
-IDS_FILE = "similarity_ids.csv"
+CSV_FILE = "similarity_matrix.csv"
 HEATMAP_FILE = "similarity_heatmap.pdf"
 HEATMAP_ORDER_FILE = "similarity_heatmap_order.csv"
 
@@ -35,6 +36,8 @@ def _vectors(frame) -> np.ndarray:
 def compute_cosine_similarity(frame) -> tuple[list[str], np.ndarray]:
     """Return ``(ids, matrix)`` in frame order; raises on unusable vectors."""
     ids = [str(value) for value in frame["id"].tolist()]
+    if len(set(ids)) != len(ids):
+        raise SimilarityUnavailable("duplicate embedding IDs make matrix axes ambiguous")
     values = _vectors(frame)
     invalid = ~np.isfinite(values).all(axis=1)
     norms = np.linalg.norm(values, axis=1)
@@ -95,10 +98,13 @@ def _canonical_leaves(merged: np.ndarray, count: int) -> list[int]:
     return order
 
 
-def _write_ids(path: Path, ids: list[str]) -> None:
+def _write_matrix_csv(path: Path, ids: list[str], matrix: np.ndarray) -> None:
+    """Wide CSV with an ``id`` column; both axes follow this file's order."""
     import pandas as pd
 
-    pd.DataFrame({"id": ids}).to_csv(path, index=False)
+    pd.DataFrame(matrix, index=ids, columns=ids).rename_axis("id").to_csv(
+        path, float_format="%.6f"
+    )
 
 
 def _write_order(path: Path, ids: list[str], order: list[int]) -> None:
@@ -156,6 +162,16 @@ def write_similarity_outputs(
         )
     out_dir = Path(out_dir)
     samples = len(frame)
+    if max_images <= 0:
+        return {
+            "status": "not_requested",
+            "reason": (
+                "similarity diagnostics are opt-in; pass --similarity-max-images N "
+                "(positive) to enable the matrix and heatmap"
+            ),
+            "samples": samples,
+            "max_images": max_images,
+        }
     if samples > max_images:
         return {
             "status": "unavailable",
@@ -178,7 +194,7 @@ def write_similarity_outputs(
 
     staging = out_dir / ".staging-similarity"
     staging.mkdir(parents=True, exist_ok=True)
-    files = [MATRIX_FILE, IDS_FILE]
+    files = [CSV_FILE, MATRIX_FILE]
     if samples < 2:
         # A 1x1 (or empty) display is not a pairwise comparison; the matrix is
         # still written, but the heatmap is reported skipped instead of drawn.
@@ -207,12 +223,21 @@ def write_similarity_outputs(
             else hierarchical_order(matrix)
         )
         files += [HEATMAP_ORDER_FILE, HEATMAP_FILE]
-        heatmap = {"status": "written", "path": HEATMAP_FILE, "order": heatmap_order}
+        heatmap = {
+            "status": "written",
+            "path": HEATMAP_FILE,
+            "order": heatmap_order,
+            # Pins the ordering procedure, so the figure can be reproduced.
+            "linkage": "average" if heatmap_order == "hierarchical" else None,
+            "distance": (
+                "1 - cosine similarity" if heatmap_order == "hierarchical" else None
+            ),
+        }
 
     promoted: list[Path] = []
     try:
+        _write_matrix_csv(staging / CSV_FILE, ids, matrix)
         np.save(staging / MATRIX_FILE, matrix)
-        _write_ids(staging / IDS_FILE, ids)
         if heatmap["status"] == "written":
             _write_order(staging / HEATMAP_ORDER_FILE, ids, order)
             _render_heatmap(matrix, ids, order, staging / HEATMAP_FILE)
@@ -228,13 +253,28 @@ def write_similarity_outputs(
             path.unlink(missing_ok=True)
         staging.rmdir()
 
+    observed = (
+        {
+            "min": float(matrix.min()),
+            "max": float(matrix.max()),
+            "mean": float(matrix.mean()),
+        }
+        if matrix.size
+        else None
+    )
     return {
         "status": "written",
         "reason": None,
         "samples": samples,
         "max_images": max_images,
-        "matrix": {"path": MATRIX_FILE, "shape": [samples, samples], "dtype": "float64"},
-        "ids": IDS_FILE,
+        # Both files share this order; the CSV carries the stable ids.
+        "matrix": {
+            "path": MATRIX_FILE,
+            "csv": CSV_FILE,
+            "shape": [samples, samples],
+            "dtype": "float64",
+            "observed": observed,
+        },
         "heatmap": heatmap,
         "files": files,
     }

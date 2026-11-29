@@ -474,3 +474,82 @@ def test_norm_module_identity_is_a_fixed_schema():
             FeatureContract.from_json({**payload, "norm_module": module})
     with pytest.raises(ValueError, match="must not record a norm_module"):
         FeatureContract.from_json({**payload, "norm": "none"})
+
+
+def test_cls_attention_weights_reproduce_the_block_cls_output():
+    from otuformer.vision.features import cls_attention_weights
+
+    encoder = tiny_encoder()
+    block = encoder.backbone.blocks[0]
+    attn = block.attn
+    tokens = torch.randn(2, 5, encoder.backbone.embed_dim)
+
+    weights = cls_attention_weights(block, tokens)  # (B, heads, N)
+
+    expected_shape = (2, attn.num_heads, 5)
+    assert tuple(weights.shape) == expected_shape
+    torch.testing.assert_close(
+        weights.sum(-1), torch.ones(2, attn.num_heads), atol=1e-6, rtol=1e-6
+    )
+    # Rebuild the block's own CLS attention output from the captured weights.
+    qkv = (
+        attn.qkv(block.norm1(tokens))
+        .reshape(2, 5, 3, attn.num_heads, attn.head_dim)
+        .permute(2, 0, 3, 1, 4)
+    )
+    _, _, value = qkv.unbind(0)
+    attended = (weights.unsqueeze(-1) * value).sum(dim=2)  # (B, heads, head_dim)
+    attended = attended.reshape(2, 1, attn.num_heads * attn.head_dim)
+    attended = attn.proj(attn.norm(attended))[:, 0]
+    reference = attn(block.norm1(tokens))[:, 0]
+    torch.testing.assert_close(attended, reference, atol=1e-6, rtol=1e-5)
+
+
+def test_no_cls_token_keeps_features_without_cls_attention():
+    encoder = tiny_encoder()
+    encoder.backbone.cls_token = None
+    encoder.backbone.num_prefix_tokens = 0
+    encoder.backbone.pos_embed = torch.nn.Parameter(encoder.backbone.pos_embed[:, 1:].detach())
+    forward = SpatialFeatureForward(encoder, contract_for(encoder))
+    images = fixed_input()
+    expected = forward(images)
+    outputs, attention = forward.forward_with_attention(images)
+    assert attention == {}
+    for actual, wanted in zip(outputs, expected):
+        torch.testing.assert_close(actual, wanted)
+
+
+def test_unavailable_attention_layer_keeps_features_and_other_attention(monkeypatch):
+    import otuformer.vision.features as features
+    encoder = tiny_encoder()
+    contract = contract_for(encoder)
+    forward = SpatialFeatureForward(encoder, contract)
+    images = torch.randn(2, 3, 32, 32)
+    expected = forward(images)
+    real = features.cls_attention_grid
+    first = encoder.backbone.blocks[contract.layers[0].block_index]
+    def partial(block, tokens, **kwargs):
+        if block is first:
+            raise AttributeError("qkv unavailable")
+        return real(block, tokens, **kwargs)
+    monkeypatch.setattr(features, "cls_attention_grid", partial)
+    outputs, attention = forward.forward_with_attention(images)
+    for actual, wanted in zip(outputs, expected):
+        torch.testing.assert_close(actual, wanted)
+    assert 0 not in attention
+    assert len(attention) == len(contract.layers) - 1
+
+
+def test_spatial_forward_captures_one_attention_grid_per_layer():
+    encoder = tiny_encoder()
+    contract = contract_for(encoder)
+    forward = SpatialFeatureForward(encoder, contract)
+
+    outputs, attention = forward.forward_with_attention(torch.randn(2, 3, 32, 32))
+
+    assert len(outputs) == len(contract.layer_paths)
+    assert set(attention) == set(range(len(contract.layer_paths)))
+    for grid in attention.values():
+        assert tuple(grid.shape) == (2, 2, 2)
+        assert torch.isfinite(grid).all()
+        assert (grid >= 0).all() and (grid <= 1).all()

@@ -33,6 +33,8 @@ __all__ = [
     "FeatureContract",
     "LayerSpec",
     "SpatialFeatureForward",
+    "cls_attention_grid",
+    "cls_attention_weights",
     "describe_feature_layers",
     "get_module_by_name",
     "resolve_feature_contract",
@@ -617,6 +619,45 @@ def _channels(backbone: torch.nn.Module, patch_hw: tuple[int, int]) -> int:
     raise ValueError("backbone does not report a channel width for its grids")
 
 
+def cls_attention_weights(block, tokens: "torch.Tensor") -> "torch.Tensor":
+    """Per-head softmax attention from the CLS token, ``(B, heads, N)``.
+
+    Uses the block's own projections, norms and scale, so the weights are the
+    attention the block computes; no feature or gradient substitute is involved.
+    """
+    import torch  # noqa: F401 - typing only, the caller owns the tensor
+
+    attn = block.attn
+    inputs = block.norm1(tokens)
+    batch, count = int(inputs.shape[0]), int(inputs.shape[1])
+    qkv = (
+        attn.qkv(inputs)
+        .reshape(batch, count, 3, attn.num_heads, attn.head_dim)
+        .permute(2, 0, 3, 1, 4)
+    )
+    query, key, _ = qkv.unbind(0)
+    query = attn.q_norm(query)
+    key = attn.k_norm(key)
+    scale = float(getattr(attn, "scale", attn.head_dim ** -0.5))
+    scores = (query[:, :, 0:1] * scale) @ key.transpose(-2, -1)
+    return scores.softmax(dim=-1)[:, :, 0]
+
+
+def cls_attention_grid(
+    block,
+    tokens: "torch.Tensor",
+    *,
+    grid_hw: tuple[int, int],
+    prefix_tokens: int,
+) -> "torch.Tensor":
+    """CLS-to-patch attention averaged over heads, shaped ``(B, H, W)``."""
+    if prefix_tokens < 1:
+        raise ValueError("CLS attention requires a CLS prefix token")
+    weights = cls_attention_weights(block, tokens)
+    patch = weights[:, :, int(prefix_tokens) :].mean(dim=1)
+    return patch.reshape(int(weights.shape[0]), int(grid_hw[0]), int(grid_hw[1]))
+
+
 class SpatialFeatureForward:
     """One forward obtains every requested complete-block grid.
 
@@ -651,6 +692,17 @@ class SpatialFeatureForward:
                 )
 
     def __call__(self, images: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        return self._forward(images, capture_attention=False)[0]
+
+    def forward_with_attention(
+        self, images: torch.Tensor
+    ) -> tuple[tuple[torch.Tensor, ...], dict[int, torch.Tensor]]:
+        """Feature grids plus per-layer CLS-to-patch attention for this batch."""
+        return self._forward(images, capture_attention=True)
+
+    def _forward(
+        self, images: torch.Tensor, *, capture_attention: bool
+    ) -> tuple[tuple[torch.Tensor, ...], dict[int, torch.Tensor]]:
         backbone = self._backbone
         if images.ndim != 4:
             raise ValueError(f"expected (B, 3, H, W) input, got {tuple(images.shape)}")
@@ -689,9 +741,22 @@ class SpatialFeatureForward:
 
         wanted = {index: order for order, index in enumerate(self._indices)}
         captured: list[torch.Tensor | None] = [None] * len(self._indices)
+        attention: dict[int, torch.Tensor] = {}
         for index, block in enumerate(self._blocks):
-            tokens = block(tokens)
             order = wanted.get(index)
+            if (order is not None and capture_attention
+                    and getattr(backbone, "cls_token", None) is not None and prefix > 0):
+                try:
+                    attention[order] = cls_attention_grid(
+                        block,
+                        tokens,
+                        grid_hw=(grid_h, grid_w),
+                        prefix_tokens=prefix,
+                    )
+                except (AttributeError, TypeError, ValueError, RuntimeError):
+                    # Optional attention must not block ordinary feature extraction.
+                    pass
+            tokens = block(tokens)
             if order is not None:
                 captured[order] = tokens
 
@@ -704,7 +769,7 @@ class SpatialFeatureForward:
             # bake a fixed reshape into an exported graph and break batch 2.
             channels = int(values.shape[-1])
             outputs.append(values.reshape(-1, grid_h, grid_w, channels))
-        return tuple(outputs)
+        return tuple(outputs), attention
 
     def _prepare(self, tokens: torch.Tensor) -> torch.Tensor:
         if self._norm_module is not None:

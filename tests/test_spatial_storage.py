@@ -153,6 +153,20 @@ def build_product(
     return root
 
 
+def test_legacy_dimension_mismatch_record_remains_excluded(tmp_path):
+    key = "a/one.png"
+    annotations = {"records": [{"image_key": key, "role": "panoptic", "annotation": {
+        "image_id": 1, "segments_info": [], "visualization_dimension_mismatch": True,
+    }}]}
+    root = build_product(tmp_path / "legacy", keys=(key,), annotations=annotations)
+    reader = open_spatial_product(root)
+    try:
+        record, = reader.annotations_for_view(key, "base")
+        assert record["dimension_mismatch"] is True  # No raster was stored by the legacy writer.
+    finally:
+        reader.close()
+
+
 def test_npz_roundtrip_is_self_contained_and_root_relocatable(tmp_path):
     root = tmp_path / "product"
     annotations = {

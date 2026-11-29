@@ -74,7 +74,7 @@ def parse_log(path: Path) -> dict:
     return {
         "command": command,
         "parameters": json.loads(parameters),
-        "resolved": json.loads(resolved),
+        "resolved": json.JSONDecoder().raw_decode(resolved.lstrip())[0],
         "text": text,
     }
 
@@ -124,13 +124,23 @@ def test_spatial_extraction_logs_requested_and_resolved_separately(tmp_path):
 
     # Resolved facts live in their own block and match the contract/provenance.
     assert log["resolved"]["input_size"] == 32
-    assert log["resolved"]["feature_contract"]["layers"][0]["path"] == "blocks.11"
-    assert log["resolved"]["feature_contract"]["norm"] == "backbone"
+    assert log["resolved"]["feature_layers"] == ["blocks.11"]
+    assert log["resolved"]["feature_norm"] == "backbone"
     assert log["resolved"]["layout"] == "sharded"
     assert log["resolved"]["eval_transform"] == "whole-specimen-pad"
     envelope = json.loads((out / "run_provenance.json").read_text(encoding="utf-8"))
     assert envelope["status"] == "completed"
-    assert envelope["effective"]["feature_contract"] == log["resolved"]["feature_contract"]
+    contract = envelope["effective"]["feature_contract"]
+    assert [layer["path"] for layer in contract["layers"]] == log["resolved"]["feature_layers"]
+    assert contract["norm"] == log["resolved"]["feature_norm"]
+    assert "Features saved: 2 images" in log["text"]
+    assert str(out / "spatial_manifest.json") in log["text"]
+    assert log["text"].endswith(f"Output: {out}")
+    assert f"Run record saved: {out / 'run_provenance.json'}" in result.output
+    assert "Run record saved:" not in log["text"]
+    import hashlib
+    artifact = next(a for a in envelope["artifacts"] if a["path"] == "logs/extract.log")
+    assert artifact["sha256"] == hashlib.sha256((out / artifact["path"]).read_bytes()).hexdigest()
 
     # The command line is replayable, quoting path values.
     argv = shlex.split(log["command"])
@@ -197,6 +207,9 @@ def test_read_mode_needs_no_images_or_model(tmp_path):
     log = parse_log(read_out / "logs" / "extract.log")
     assert log["parameters"]["checkpoint"] == ""
     assert log["resolved"]["mode"] == "read"
+    assert "Features saved:" not in log["text"]
+    assert f"Reports saved: {read_out / 'spatial_results.csv'}" in log["text"]
+    assert log["text"].endswith(f"Output: {read_out}")
     envelope = json.loads((read_out / "run_provenance.json").read_text(encoding="utf-8"))
     assert envelope["source_product"]["product_id"]
     assert not (read_out / "spatial_manifest.json").exists()
@@ -393,6 +406,8 @@ def test_failed_spatial_run_records_a_failed_envelope(tmp_path, monkeypatch):
     assert log.is_file()
     # The log closes normally: the requested block is present and closed.
     assert "Command: " in log_text(log)
+    assert "Resolved:" in log_text(log)  # Configuration was known before inference failed.
+    assert "Features saved:" not in log_text(log)
     # No completed product is readable.
     from otuformer.spatial.storage import open_spatial_product
 
@@ -485,8 +500,8 @@ def test_spatial_help_panels_cover_every_new_option():
         "Model and feature source",
         "Preprocessing and geometry",
         "Embedding output",
-        "Spatial output and diagnostics",
         "Embedding evaluation and visualization",
+        "Spatial output and diagnostics",
         "Runtime and reproducibility",
         "Safety",
     ):
@@ -511,8 +526,8 @@ def test_spatial_help_panels_cover_every_new_option():
             "Model and feature source",
             "Preprocessing and geometry",
             "Embedding output",
-            "Spatial output and diagnostics",
             "Embedding evaluation and visualization",
+            "Spatial output and diagnostics",
             "Runtime and reproducibility",
             "Safety",
         )
@@ -572,6 +587,7 @@ def test_cli_records_a_failed_publication_instead_of_leaving_it_open(tmp_path, m
     )
     assert result.exit_code != 0
     envelope = json.loads((read_out / "run_provenance.json").read_text())
+    assert "Run record saved:" not in result.output
     assert closed == ["read"]
     assert envelope["status"] == ("interrupted" if fault == "interrupt" else "failed")
     if fault == "interrupt":
@@ -620,6 +636,110 @@ def square_images(tmp_path: Path) -> tuple[Path, Path]:
     return images, checkpoint
 
 
+@pytest.mark.parametrize("symlink", [False, True])
+def test_query_csv_inside_output_survives_overwrite_preflight(tmp_path, symlink):
+    images, checkpoint = square_images(tmp_path)
+    out = tmp_path / "product"
+    out.mkdir()
+    external = write_points(tmp_path / "external.csv", [("a.png", 32, 32)])
+    if symlink:
+        points = out / "points.csv"
+        points.symlink_to(external)
+    else:
+        points = write_points(out / "points.csv", [("a.png", 32, 32)])
+    original = points.read_bytes()
+    result = runner.invoke(app, spatial_argv(
+        tmp_path, images, checkpoint, "--spatial-query-csv", str(points), "--overwrite"
+    ))
+    assert result.exit_code != 0
+    assert points.read_bytes() == original
+    assert not (out / "spatial_manifest.json").exists()
+
+
+def test_duplicate_query_headers_rejected_before_inference(tmp_path, monkeypatch):
+    import otuformer.spatial.extractor as extractor
+    images, checkpoint = square_images(tmp_path)
+    points = tmp_path / "points.csv"
+    points.write_text("image,x, x,y\na.png,1,23,8\n")
+    def unexpected(*args, **kwargs):
+        pytest.fail("inference must not start")
+    monkeypatch.setattr(extractor, "_run_checkpoint_extraction", unexpected)
+    result = runner.invoke(app, spatial_argv(tmp_path, images, checkpoint,
+        "--spatial-query-csv",str(points)))
+    assert result.exit_code != 0
+    assert "duplicate" in result.output
+    assert not (tmp_path / "product").exists()
+
+
+def test_query_render_uses_snapshotted_content(tmp_path, monkeypatch):
+    import otuformer.spatial.extractor as extractor
+    images, checkpoint = square_images(tmp_path)
+    points = write_points(tmp_path / "points.csv", [("a.png", 8, 8)])
+    real = extractor._run_checkpoint_extraction
+    def replace_after_inference(*args, **kwargs):
+        result = real(*args, **kwargs)
+        points.write_text("image,x,y\na.png,48,48\n")
+        return result
+    monkeypatch.setattr(extractor, "_run_checkpoint_extraction", replace_after_inference)
+    result = runner.invoke(app, spatial_argv(
+        tmp_path, images, checkpoint, "--spatial-query-csv", str(points),
+    ))
+    assert result.exit_code == 0, result.output
+    manifest = json.loads((tmp_path / "product" / "spatial_visualization.json").read_text())
+    coordinate = manifest["coordinates"]["images"]["a.png"]
+    assert coordinate["x"] == coordinate["y"] == 8
+    assert manifest["maps"][0]["row"] == 0
+
+
+@pytest.mark.parametrize("failure", ["create", "write"])
+def test_attention_temp_failure_keeps_feature_product(tmp_path, monkeypatch, failure):
+    import tempfile
+    import otuformer.spatial.extractor as extractor
+    images, checkpoint = square_images(tmp_path)
+    created = []
+    real = tempfile.NamedTemporaryFile
+    def temporary(*args, **kwargs):
+        if failure == "create":
+            raise OSError("temp partition unavailable")
+        handle = real(*args, **kwargs)
+        created.append(Path(handle.name))
+        return handle
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", temporary)
+    if failure == "write":
+        def full(*args, **kwargs):
+            raise OSError("temp partition full")
+        monkeypatch.setattr(extractor.np, "save", full)
+    result = runner.invoke(app, spatial_argv(
+        tmp_path, images, checkpoint, "--spatial-pca-map", "--spatial-attention-map",
+    ))
+    assert result.exit_code == 0, result.output
+    manifest = json.loads((tmp_path / "product" / "spatial_visualization.json").read_text())
+    assert manifest["attention"]["status"] == "unavailable"
+    attention_map = next(item for item in manifest["maps"] if item["kind"] == "attention")
+    assert "temp partition" in attention_map["reason"]
+    assert "storage" in manifest["attention"]["layers"]["blocks.11"]["reason"]
+    assert next(item for item in manifest["maps"] if item["kind"] == "pca")["status"] == "written"
+    assert all(not path.exists() for path in created)
+
+
+def test_unavailable_attention_capture_keeps_real_extraction(tmp_path, monkeypatch):
+    import otuformer.vision.features as features
+
+    def unavailable(*args, **kwargs):
+        raise AttributeError("qkv unavailable")
+
+    monkeypatch.setattr(features, "cls_attention_grid", unavailable)
+    images, checkpoint = square_images(tmp_path)
+    result = runner.invoke(app, spatial_argv(
+        tmp_path, images, checkpoint, "--spatial-pca-map", "--spatial-attention-map",
+    ))
+    assert result.exit_code == 0, result.output
+    manifest = json.loads((tmp_path / "product" / "spatial_visualization.json").read_text())
+    assert manifest["attention"]["status"] == "unavailable"
+    assert next(item for item in manifest["maps"] if item["kind"] == "pca")["status"] == "written"
+    assert (tmp_path / "product" / "spatial_manifest.json").exists()
+
+
 def test_spatial_visualization_products_are_published(tmp_path):
     images, checkpoint = square_images(tmp_path)
     points = write_points(tmp_path / "points.csv", [("a.png", 32, 32)])
@@ -643,17 +763,20 @@ def test_spatial_visualization_products_are_published(tmp_path):
     assert result.exit_code == 0, result.output
     manifest = json.loads((out / "spatial_visualization.json").read_text())
     assert manifest["status"] == "completed"
+    text = log_text(out / "logs" / "extract.log")
+    assert text.index("Parameters:") < text.index("Resolved:") < text.index("Features saved:")
+    assert text.index("Features saved:") < text.index("Maps saved: 3 written, 0 unavailable, 0 failed") < text.index("Output:")
     assert manifest["requested"]["pca_map"] is True
     assert manifest["requested"]["cpus"] == 2
     assert manifest["resolved"]["workers"] == 2
     assert manifest["coordinates"]["images"]["a.png"]["status"] == "mapped"
     assert manifest["coordinates"]["images"]["a.png"]["row"] == 1
-    assert manifest["attention"]["status"] == "unavailable"
+    assert manifest["attention"]["status"] == "available"
     kinds = {entry["kind"]: entry["status"] for entry in manifest["maps"]}
     assert kinds == {
         "pca": "written",
         "query_similarity": "written",
-        "attention": "unavailable",
+        "attention": "written",
     }
     for entry in manifest["maps"]:
         if entry["status"] == "written":
@@ -701,6 +824,7 @@ def test_read_mode_renders_pca_from_stored_features(tmp_path):
         "query_similarity": "written",
         "attention": "unavailable",
     }
+    assert "Maps saved: 2 written, 1 unavailable, 0 failed" in log_text(report / "logs" / "extract.log")
     # A stored product cannot reconstruct attention weights.
     assert manifest["attention"]["layers"]["blocks.11"]["status"] == "unavailable"
 
@@ -738,6 +862,146 @@ def test_spatial_mask_options_need_a_map_and_an_annotation_source(tmp_path):
         ),
     )
     assert result.exit_code != 0
+
+    result = runner.invoke(
+        app,
+        spatial_argv(
+            tmp_path, images, checkpoint, "--spatial-map-space", "view"
+        ),
+    )
+    assert result.exit_code != 0
+    assert "spatialpcamap" in flat(result.output)
+
+
+@pytest.mark.parametrize("encoding", ["polygon", "rle", "unrelated_rle"])
+def test_mask_dimension_mismatch_keeps_extraction_and_reports_unavailable(tmp_path, encoding):
+    images, checkpoint = square_images(tmp_path)
+    coco = write_coco(tmp_path / "coco.json")
+    payload = json.loads(coco.read_text())
+    payload["images"][0]["width"] = 99
+    if encoding in ("rle", "unrelated_rle"):
+        import numpy as np
+        from pycocotools import mask as coco_mask
+        raster = np.zeros((64, 99 if encoding == "rle" else 80), dtype=np.uint8)
+        raster[8:24, 8:24] = 1
+        rle = coco_mask.encode(np.asfortranarray(raster))
+        rle["counts"] = rle["counts"].decode("ascii")
+        payload["annotations"][0].update(segmentation=rle, area=256, bbox=[8, 8, 16, 16])
+    coco.write_text(json.dumps(payload))
+    result = runner.invoke(app, spatial_argv(
+        tmp_path, images, checkpoint, "--coco-instances", str(coco),
+        "--spatial-pca-map", "--spatial-masks",
+    ))
+    if encoding == "unrelated_rle":
+        assert result.exit_code != 0
+        assert not (tmp_path / "product" / "spatial_manifest.json").exists()
+        return
+    assert result.exit_code == 0, result.output
+    manifest = json.loads((tmp_path / "product" / "spatial_visualization.json").read_text())
+    assert manifest["maps"][0]["status"] == "written"
+    assert manifest["masks"]["images"]["a.png"]["base"]["status"] == "dimension_mismatch"
+
+
+@pytest.mark.parametrize("kind", ["instance", "panoptic", "invalid_instance", "invalid_panoptic"])
+def test_declared_coordinate_frame_is_validated_before_mask_degradation(tmp_path, kind):
+    import numpy as np
+    images = write_images(tmp_path / "images", keys=("a.png",), size=(32, 32))
+    checkpoint = write_checkpoint(tmp_path / "model.pt", image_size=32)
+    coco = write_coco(tmp_path / "coco.json")
+    payload = json.loads(coco.read_text())
+    x = 48 if not kind.startswith("invalid") else 80
+    segment = {"id": 1, "category_id": 4, "bbox": [x, 8, 8, 8], "area": 64, "iscrowd": 0}
+    extra = []
+    if "panoptic" in kind:
+        masks = tmp_path / "masks"
+        masks.mkdir()
+        raster = np.zeros((64, 64, 3), dtype=np.uint8)
+        raster[8:16, 48:56, 0] = 1
+        Image.fromarray(raster).save(masks / "mask.png")
+        payload["annotations"] = [{"image_id": 1, "file_name": "mask.png", "segments_info": [segment]}]
+        extra = ["--coco-panoptic", str(coco), "--panoptic-masks-dir", str(masks)]
+    else:
+        payload["annotations"] = [{**segment, "image_id": 1,
+            "segmentation": [[x, 8, x+8, 8, x+8, 16, x, 16]]}]
+        extra = ["--coco-instances", str(coco)]
+    coco.write_text(json.dumps(payload))
+    result = runner.invoke(app, spatial_argv(tmp_path, images, checkpoint,
+        *extra, "--spatial-pca-map", "--spatial-masks"))
+    if kind.startswith("invalid"):
+        assert result.exit_code != 0
+        return
+    assert result.exit_code == 0, result.output
+    manifest = json.loads((tmp_path / "product" / "spatial_visualization.json").read_text())
+    assert manifest["maps"][0]["status"] == "written"
+    assert manifest["masks"]["images"]["a.png"]["base"]["status"] == "dimension_mismatch"
+
+
+def test_display_masks_isolate_conflicting_source_sizes(tmp_path):
+    import numpy as np
+    from otuformer.data.reader import read_dataset
+    images = write_images(tmp_path / "images", keys=("a.png",), size=(32,32))
+    checkpoint = write_checkpoint(tmp_path / "model.pt", image_size=32)
+    instances = write_coco(tmp_path / "instances.json")
+    payload = json.loads(instances.read_text())
+    payload["images"][0].update(width=32,height=32)
+    instances.write_text(json.dumps(payload))
+    panoptic = tmp_path / "panoptic.json"
+    masks = tmp_path / "masks"
+    masks.mkdir()
+    raster = np.zeros((64,64,3), dtype=np.uint8)
+    raster[8:16,48:56,0] = 1
+    Image.fromarray(raster).save(masks / "mask.png")
+    panoptic.write_text(json.dumps({"images":[{"id":1,"file_name":"a.png","width":64,"height":64}],
+        "categories":[{"id":4,"name":"Head"}], "annotations":[{"image_id":1,"file_name":"mask.png",
+        "segments_info":[{"id":1,"category_id":4,"bbox":[48,8,8,8],"area":64,"iscrowd":0}]}]}))
+    ordinary = read_dataset(images, coco_instances=instances, coco_panoptic=panoptic, panoptic_masks_dir=masks)
+    assert not ordinary.validation.valid
+    assert any(issue.code == "conflicting_dimensions" for issue in ordinary.validation.issues)
+    result = runner.invoke(app, spatial_argv(tmp_path, images, checkpoint,
+        "--coco-instances",str(instances),"--coco-panoptic",str(panoptic),
+        "--panoptic-masks-dir",str(masks),"--spatial-pca-map","--spatial-masks"))
+    assert result.exit_code == 0, result.output
+    manifest = json.loads((tmp_path / "product" / "spatial_visualization.json").read_text())
+    mask = manifest["masks"]["images"]["a.png"]["base"]
+    assert mask["status"] == "mapped"
+    assert {(item["source_id"], item["annotation_id"], item["status"]) for item in mask["records"]} == {
+        ("instances", 1, "mapped"), ("panoptic", 1, "dimension_mismatch"),
+    }
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_display_keypoint_frame_mismatch_is_scoped(tmp_path, valid):
+    images = write_images(tmp_path / "images", keys=("a.png",), size=(32,32))
+    checkpoint = write_checkpoint(tmp_path / "model.pt", image_size=32)
+    instances = write_coco(tmp_path / "instances.json")
+    points = tmp_path / "keypoints.json"
+    payload = json.loads(instances.read_text())
+    payload["categories"][0].update(keypoints=["p"], skeleton=[])
+    payload["annotations"][0].update(keypoints=[48 if valid else 80,8,2],num_keypoints=1)
+    points.write_text(json.dumps(payload))
+    result = runner.invoke(app, spatial_argv(tmp_path, images, checkpoint,
+        "--coco-instances",str(instances),"--coco-keypoints",str(points),"--spatial-pca-map","--spatial-masks"))
+    assert (result.exit_code == 0) == valid, result.output
+
+
+def test_coco_extension_cannot_override_mask_dimensions(tmp_path):
+    images, checkpoint = square_images(tmp_path)
+    coco = write_coco(tmp_path / "coco.json")
+    payload = json.loads(coco.read_text())
+    payload["annotations"][0]["visualization_dimension_mismatch"] = True
+    coco.write_text(json.dumps(payload))
+    result = runner.invoke(app, spatial_argv(tmp_path, images, checkpoint,
+        "--coco-instances", str(coco), "--spatial-pca-map", "--spatial-masks"))
+    assert result.exit_code == 0, result.output
+    out = tmp_path / "product"
+    manifest = json.loads((out / "spatial_visualization.json").read_text())
+    assert manifest["masks"]["images"]["a.png"]["base"]["status"] == "mapped"
+    from otuformer.spatial.storage import open_spatial_product
+    reader = open_spatial_product(out)
+    try:
+        assert reader.annotation_records("a.png")[0]["annotation"] == payload["annotations"][0]
+    finally:
+        reader.close()
 
 
 def test_spatial_masks_are_mapped_into_the_product(tmp_path):
@@ -849,6 +1113,8 @@ def test_end_to_end_embedding_and_spatial_visualizations(tmp_path):
             str(images),
             "--label-csv",
             str(labels),
+            "--similarity-max-images",
+            "2000",
             "--out-dir",
             str(vectors),
             "--num-workers",
@@ -858,7 +1124,7 @@ def test_end_to_end_embedding_and_spatial_visualizations(tmp_path):
     assert embedding.exit_code == 0, embedding.output
     ids = pd.read_csv(vectors / "embeddings.csv")["id"].tolist()
     assert ids == ["nested/b.png", "a.png"]  # the CSV selection order
-    assert pd.read_csv(vectors / "similarity_ids.csv")["id"].tolist() == ids
+    assert pd.read_csv(vectors / "similarity_matrix.csv", index_col="id").index.tolist() == ids
     matrix = np.load(vectors / "similarity_matrix.npy")
     assert matrix.shape == (len(ids), len(ids))
     assert (vectors / "similarity_heatmap.pdf").is_file()
@@ -890,7 +1156,9 @@ def test_end_to_end_embedding_and_spatial_visualizations(tmp_path):
     assert extraction.exit_code == 0, extraction.output
 
     manifest = json.loads((spatial / "spatial_visualization.json").read_text())
-    assert manifest["attention"]["status"] == "unavailable"
+    # Checkpoint extraction captures CLS attention for the stored base views.
+    assert manifest["attention"]["status"] == "available"
+    assert manifest["attention"]["layers"]["blocks.11"]["status"] == "available"
     assert manifest["masks"]["images"]["a.png"]["base"]["status"] == "mapped"
     assert (
         manifest["masks"]["images"]["nested/b.png"]["base"]["status"]
@@ -903,13 +1171,117 @@ def test_end_to_end_embedding_and_spatial_visualizations(tmp_path):
     for key in ids:
         assert statuses[(key, "pca")] == "written"
         assert statuses[(key, "query_similarity")] == "written"
-        assert statuses[(key, "attention")] == "unavailable"
+        assert statuses[(key, "attention")] == "written"
 
     from otuformer.spatial.storage import open_spatial_product
 
     with open_spatial_product(spatial) as reader:
         # Same stable image IDs and selection order as the embedding products.
         assert list(reader.image_keys) == ids
+    attention_path = spatial / next(
+        entry["path"]
+        for entry in manifest["maps"]
+        if entry["kind"] == "attention" and entry["status"] == "written"
+    )
+    assert attention_path.is_file()
     envelope = json.loads((spatial / "run_provenance.json").read_text())
     assert envelope["status"] == "completed"
     assert envelope["visualizations"]["status"] == "completed"
+
+
+def test_malformed_query_csv_is_rejected_before_the_model_runs(tmp_path):
+    images, checkpoint = square_images(tmp_path)
+    points = tmp_path / "points.csv"
+    points.write_text("image,x\nplate/a.png,1\n", encoding="utf-8")
+    out = tmp_path / "product"
+
+    result = runner.invoke(
+        app,
+        spatial_argv(
+            tmp_path,
+            images,
+            checkpoint,
+            "--spatial-pca-map",
+            "--spatial-query-csv",
+            str(points),
+        ),
+    )
+
+    assert result.exit_code != 0
+    assert "image, x, y" in flat(result.output) or "imagexy" in flat(result.output)
+    assert not out.exists()
+
+
+def test_spatial_log_covers_every_applicable_option(tmp_path):
+    from typer.main import get_command
+
+    from otuformer.spatial.request import EMBEDDING_ONLY_OPTIONS
+
+    images, checkpoint = square_images(tmp_path)
+    assert runner.invoke(app, spatial_argv(tmp_path, images, checkpoint)).exit_code == 0
+    logged = parse_log(tmp_path / "product" / "logs" / "extract.log")["parameters"]
+    command = get_command(app).commands["extract"]
+    applicable = {
+        parameter.name
+        for parameter in command.params
+        if getattr(parameter, "name", None) not in ("ctx", "context")
+    } - set(EMBEDDING_ONLY_OPTIONS)
+    assert applicable - set(logged) == set()
+
+
+def test_spatial_map_space_selects_the_output_canvas(tmp_path):
+    images, checkpoint = square_images(tmp_path)  # 64x64 images, 32px view
+    out = tmp_path / "product"
+
+    result = runner.invoke(
+        app,
+        spatial_argv(
+            tmp_path,
+            images,
+            checkpoint,
+            "--spatial-pca-map",
+            "--spatial-map-space",
+            "both",
+        ),
+    )
+
+    assert result.exit_code == 0, result.output
+    manifest = json.loads((out / "spatial_visualization.json").read_text())
+    assert manifest["requested"]["map_space"] == "both"
+    assert manifest["resolved"]["map_space"] == ["source", "view"]
+    pcas = [entry for entry in manifest["maps"] if entry["kind"] == "pca"]
+    assert {entry["space"] for entry in pcas} == {"source", "view"}
+    sizes = {}
+    for entry in pcas:
+        with Image.open(out / entry["path"]) as image:
+            sizes[entry["space"]] = image.size
+    assert sizes == {"source": (64, 64), "view": (32, 32)}
+
+
+def test_spatial_extraction_shows_progress_for_the_model_phase(tmp_path, monkeypatch):
+    import otuformer.spatial.extractor as spatial_extractor
+
+    images, checkpoint = square_images(tmp_path)
+    calls: list[dict] = []
+
+    class Recorder:
+        def __init__(self, iterable=None, **kwargs):
+            self._items = list(iterable or ())
+            calls.append(kwargs)
+
+        def __iter__(self):
+            return iter(self._items)
+
+        def update(self, step=1):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(spatial_extractor, "tqdm", Recorder)
+
+    result = runner.invoke(app, spatial_argv(tmp_path, images, checkpoint))
+
+    assert result.exit_code == 0, result.output
+    assert calls and calls[0]["desc"] == "Spatial features"
+    assert calls[0]["ncols"] == 120
