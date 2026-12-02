@@ -1,0 +1,538 @@
+"""Original-coordinate overlays, position profiles and span histograms.
+
+Figures never replace tables: every plotted value also lives in ``sections.csv``.
+A figure failure is recorded per figure and never hides completed measurements.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any
+
+import matplotlib
+
+matplotlib.use("Agg", force=True)
+
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+from matplotlib.figure import Figure  # noqa: E402
+
+from .records import (  # noqa: E402
+    STATUS_MEASURED,
+    AxisSummary,
+    FilterResult,
+    ObjectResult,
+    PlotOutcome,
+    SectionProfile,
+)
+
+OVERLAY_FILE = "overlay.png"
+MAXIMUM_BINS = 100
+
+MARKER_STYLES = {
+    "excluded": ("x", "tab:red", "excluded short upward excursion"),
+    "long_run": ("^", "tab:orange", "retained long candidate run"),
+    "uncertain": ("s", "tab:blue", "uncertain boundary or support"),
+    "unassessable": (".", "tab:gray", "unassessable: too few references"),
+}
+
+
+def render_object(
+    photo: np.ndarray | None,
+    mask: np.ndarray,
+    result: ObjectResult,
+    *,
+    out_dir: Path,
+    pixel_size_um: float | None,
+) -> tuple[PlotOutcome, ...]:
+    """Render the overlay plus per-axis profiles and histograms for one object."""
+    if result.status != STATUS_MEASURED or result.frame is None:
+        return ()
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    outcomes: list[PlotOutcome] = []
+    outcomes.append(
+        _render_figure(
+            out_dir / OVERLAY_FILE,
+            lambda: _overlay_figure(photo, mask, result, pixel_size_um),
+            diagnostics={"object_key": result.ref.object_key, "figure": "overlay"},
+        )
+    )
+    for position, profile in enumerate(result.profiles):
+        axis_id = profile.axis_id
+        name = f"axis-{axis_id}-profile.png"
+        outcomes.append(
+            _render_figure(
+                out_dir / name,
+                lambda profile=profile, position=position: _profile_figure(
+                    profile, result.filters[position], result, pixel_size_um
+                ),
+                diagnostics={"object_key": result.ref.object_key, "axis_id": axis_id},
+            )
+        )
+        name = f"axis-{axis_id}-histogram.png"
+        outcomes.append(
+            _render_figure(
+                out_dir / name,
+                lambda profile=profile: _histogram_figure(profile, result, pixel_size_um),
+                diagnostics=None,  # filled by the histogram builder below
+                histogram_profile=profile,
+                object_key=result.ref.object_key,
+                axis_id=axis_id,
+            )
+        )
+    return tuple(outcomes)
+
+
+def _render_figure(
+    path: Path,
+    builder,
+    *,
+    diagnostics: dict[str, Any] | None,
+    histogram_profile: SectionProfile | None = None,
+    object_key: str | None = None,
+    axis_id: int | None = None,
+) -> PlotOutcome:
+    figure: Figure | None = None
+    try:
+        figure = builder()
+        figure.savefig(path, dpi=140)
+        payload = dict(diagnostics or {})
+        if histogram_profile is not None:
+            edges, counts, missing = histogram(histogram_profile.outer_span_px)
+            payload = {
+                "object_key": object_key,
+                "axis_id": axis_id,
+                "edges_px": edges.tolist() if edges is not None else None,
+                "counts": counts.tolist(),
+                "missing_count": int(missing),
+            }
+            if edges is None:
+                return PlotOutcome(
+                    path=path.name,
+                    status="unavailable",
+                    reason="no_finite_sections",
+                    diagnostics=payload,
+                )
+        return PlotOutcome(path=path.name, status="saved", diagnostics=payload)
+    except (OSError, ValueError, RuntimeError) as exc:
+        return PlotOutcome(
+            path=path.name,
+            status="error",
+            reason=f"{type(exc).__name__}: {exc}",
+            diagnostics=dict(diagnostics or {}),
+        )
+    finally:
+        if figure is not None:
+            plt.close(figure)
+
+
+def histogram(values: np.ndarray) -> tuple[np.ndarray | None, np.ndarray, int]:
+    """Freedman-Diaconis bins capped at 100, Sturges for zero IQR, missing counted."""
+    array = np.asarray(values, dtype=np.float64)
+    finite = array[np.isfinite(array)]
+    missing = int(array.size - finite.size)
+    if finite.size == 0:
+        return None, np.zeros(0, dtype=int), missing
+    low = float(finite.min())
+    high = float(finite.max())
+    if low == high:
+        edges = np.array([low - 0.5, high + 0.5], dtype=np.float64)
+        counts, _ = np.histogram(finite, bins=edges)
+        return edges, counts, missing
+    span = high - low
+    q1, q3 = np.percentile(finite, [25.0, 75.0])
+    iqr = float(q3 - q1)
+    count = finite.size
+    if iqr <= 0:
+        bins = min(MAXIMUM_BINS, max(1, int(math.ceil(math.log2(count) + 1))))
+    else:
+        width = 2.0 * iqr / (count ** (1.0 / 3.0))
+        if not math.isfinite(width) or width <= 0 or width <= span / MAXIMUM_BINS:
+            bins = MAXIMUM_BINS
+        else:
+            bins = min(MAXIMUM_BINS, max(1, int(math.ceil(span / width))))
+    edges = np.linspace(low, high, bins + 1)
+    counts, _ = np.histogram(finite, bins=edges)
+    return edges, counts, missing
+
+
+# --- overlays --------------------------------------------------------------
+
+
+def _overlay_figure(
+    photo: np.ndarray | None,
+    mask: np.ndarray,
+    result: ObjectResult,
+    pixel_size_um: float | None,
+) -> Figure:
+    filtering = any(
+        filter_result.coverage != "disabled" for filter_result in result.filters
+    )
+    panels = 2 if filtering else 1
+    figure, axes = plt.subplots(
+        1, panels, figsize=(7.2 * panels, 7.6), squeeze=False
+    )
+    axes = axes[0]
+    height, width = mask.shape
+    for position, axis in enumerate(axes):
+        filtered = position == 1 and filtering
+        _draw_panel(
+            axis, photo, mask, result, pixel_size_um, filtered=filtered
+        )
+        axis.set_xlim(0, width)
+        axis.set_ylim(height, 0)
+        axis.set_aspect("equal")
+        axis.set_title("filtered: short-local-upward-excursion sections" if filtered else "raw sections")
+    _figure_text(figure, result, pixel_size_um, mask)
+    figure.tight_layout(rect=(0, 0, 1, 0.84))
+    return figure
+
+
+def _draw_panel(
+    axis,
+    photo: np.ndarray | None,
+    mask: np.ndarray,
+    result: ObjectResult,
+    pixel_size_um: float | None,
+    *,
+    filtered: bool,
+) -> None:
+    height, width = mask.shape
+    extent = (0, width, height, 0)
+    if photo is not None and getattr(photo, "ndim", 0) in (2, 3):
+        axis.imshow(photo, extent=extent, cmap=None if photo.ndim == 3 else "gray")
+        axis.imshow(
+            np.ma.masked_where(~mask, mask), extent=extent, cmap="autumn", alpha=0.35
+        )
+    else:
+        axis.imshow(mask, extent=extent, cmap="gray", vmin=0, vmax=1)
+    axis.contour(
+        np.asarray(mask, dtype=float),
+        levels=[0.5],
+        colors="tab:blue",
+        linewidths=1.0,
+        extent=extent,
+    )
+
+    frame = result.frame
+    centroid = frame.centroid_xy
+    names = {frame.length_axis: "length", 3 - frame.length_axis: "width"}
+    for position, profile in enumerate(result.profiles):
+        axis_id = profile.axis_id
+        vector = frame.vectors_xy[axis_id - 1]
+        span = float(frame.spans_px[axis_id - 1])
+        half = span / 2.0
+        start = centroid - half * vector
+        end = centroid + half * vector
+        axis.plot(
+            [start[0], end[0]],
+            [start[1], end[1]],
+            color="tab:green" if axis_id == 1 else "tab:purple",
+            linewidth=1.2,
+            linestyle="--",
+            label=f"axis {axis_id} ({names[axis_id]}) {frame.angle_deg + 90.0 * (axis_id - 1):.1f}°",
+        )
+        summary_index = (
+            result.filtered_summaries[position]
+            if filtered
+            else result.raw_summaries[position]
+        )
+        drawn: set[tuple[int, float]] = set()
+        for kind, index in (
+            ("min", summary_index.min_index),
+            ("max", summary_index.max_index),
+        ):
+            if index is None:
+                continue
+            endpoints = profile.endpoints_xy[index]
+            key = (int(index), float(profile.offsets_px[index]))
+            if key in drawn:
+                continue
+            drawn.add(key)
+            axis.plot(
+                [endpoints[0, 0], endpoints[1, 0]],
+                [endpoints[0, 1], endpoints[1, 1]],
+                color="tab:red",
+                linewidth=2.0,
+            )
+            axis.annotate(
+                f"{kind} a{axis_id}",
+                (endpoints[0, 0], endpoints[0, 1]),
+                fontsize=7,
+                color="tab:red",
+            )
+        if summary_index.median_index is not None:
+            index = summary_index.median_index
+            endpoints = profile.endpoints_xy[index]
+            axis.plot(
+                [endpoints[0, 0], endpoints[1, 0]],
+                [endpoints[0, 1], endpoints[1, 1]],
+                color="tab:olive",
+                linewidth=1.6,
+                linestyle=":",
+            )
+            axis.annotate(
+                "median representative",
+                (endpoints[1, 0], endpoints[1, 1]),
+                fontsize=7,
+                color="tab:olive",
+            )
+    axis.plot(centroid[0], centroid[1], marker="+", color="black", markersize=10)
+    if result.skeleton is not None:
+        _draw_skeleton(axis, result)
+    axis.legend(loc="upper right", fontsize=6, framealpha=0.85)
+
+
+def _draw_skeleton(axis, result: ObjectResult) -> None:
+    skeleton = result.skeleton
+    if skeleton is None or skeleton.nodes_xy.size == 0:
+        return
+    axis.plot(
+        skeleton.nodes_xy[:, 0],
+        skeleton.nodes_xy[:, 1],
+        linestyle="none",
+        marker=".",
+        markersize=1.2,
+        color="tab:cyan",
+        alpha=0.45,
+        label="skeleton",
+    )
+    for branch in skeleton.branches:
+        if not branch["removed"]:
+            continue
+        indices = np.asarray(branch["node_indices"], dtype=int)
+        points = skeleton.nodes_xy[indices]
+        axis.plot(
+            points[:, 0],
+            points[:, 1],
+            color="tab:red",
+            linewidth=1.0,
+            linestyle=":",
+            alpha=0.7,
+        )
+    for record, colour, label in (
+        (skeleton.raw, "tab:orange", "raw main path"),
+        (skeleton.pruned, "black", "pruned main path"),
+    ):
+        if not record:
+            continue
+        points = np.asarray(record.get("points_xy_px") or [])
+        if points.size == 0:
+            continue
+        axis.plot(
+            points[:, 0],
+            points[:, 1],
+            color=colour,
+            linewidth=1.8,
+            label=label + (" (section filtering does not affect it)" if record is skeleton.raw else ""),
+        )
+        axis.plot(
+            points[[0, -1], 0],
+            points[[0, -1], 1],
+            linestyle="none",
+            marker="o",
+            markersize=3.5,
+            color=colour,
+        )
+
+
+def _figure_text(
+    figure: Figure,
+    result: ObjectResult,
+    pixel_size_um: float | None,
+    mask: np.ndarray,
+) -> None:
+    lines = [f"object {result.ref.object_key}"]
+    for position, profile in enumerate(result.profiles):
+        summary = result.raw_summaries[position]
+        filtered = result.filtered_summaries[position]
+        stats = result.filters[position]
+        axis_id = profile.axis_id
+        lines.append(
+            f"axis {axis_id}: span {_value(float(result.frame.spans_px[axis_id - 1]), pixel_size_um)}"
+        )
+        lines.append(
+            "  raw: "
+            + _summary_text(summary, pixel_size_um)
+            + f" | n={stats.assessable.size} finite={int(np.isfinite(profile.outer_span_px).sum())}"
+        )
+        lines.append("  filtered: " + _summary_text(filtered, pixel_size_um))
+        finite = int(np.isfinite(profile.outer_span_px).sum())
+        assessable = int(np.asarray(stats.assessable, dtype=bool).sum())
+        fraction = f"{assessable / finite:.3f}" if finite else "n/a"
+        lines.append(
+            f"  assessment {stats.coverage} {assessable}/{finite} ({fraction})"
+            f" retained={int(np.asarray(~stats.excluded & np.isfinite(profile.outer_span_px)).sum())}"
+            f" excluded={int(np.asarray(stats.excluded, dtype=bool).sum())}"
+            f" long={int(np.asarray(stats.long_run, dtype=bool).sum())}"
+            f" uncertain={int(np.asarray(stats.uncertain, dtype=bool).sum())}"
+        )
+    warnings = _warnings(result, mask)
+    if warnings:
+        lines.append("WARNING: " + "; ".join(warnings))
+    figure.text(0.02, 0.80, "\n".join(lines), fontsize=7.5, va="top", family="monospace")
+
+
+def _summary_text(summary: AxisSummary, pixel_size_um: float | None) -> str:
+    if summary.status != "available":
+        return f"{summary.status} ({summary.reason or 'no value'})"
+    def fmt(value):
+        return _value(value, pixel_size_um) if value is not None else "-"
+
+    return (
+        f"min {fmt(summary.minimum)} max {fmt(summary.maximum)} "
+        f"mean {fmt(summary.mean)} median {fmt(summary.median)} n={summary.count}"
+    )
+
+
+def _value(value: float, pixel_size_um: float | None) -> str:
+    text = f"{value:.2f} px"
+    if pixel_size_um is not None:
+        text += f" ({value * pixel_size_um:.2f} µm)"
+    return text
+
+
+def _warnings(result: ObjectResult, mask: np.ndarray) -> list[str]:
+    warnings: list[str] = []
+    frame = result.frame
+    if frame.orientation_ambiguous:
+        anisotropy = frame.pca_anisotropy
+        warnings.append(
+            f"orientation ambiguous (anisotropy {anisotropy:.3f} < 0.10)"
+            if anisotropy is not None
+            else "orientation ambiguous"
+        )
+    metrics = result.metrics
+    if metrics.get("border_contact"):
+        warnings.append("mask touches the image border")
+    components = int(metrics.get("component_count") or 1)
+    if components > 1:
+        warnings.append(
+            f"fragmented mask: {components} components; outer spans may cross gaps"
+        )
+    if result.skeleton is not None and result.skeleton.ignored_area_px2 > 0:
+        total = (
+            result.skeleton.selected_component_area_px2
+            + result.skeleton.ignored_area_px2
+        )
+        warnings.append(
+            f"skeleton path uses the largest component only; ignored area "
+            f"{result.skeleton.ignored_area_px2 / total:.1%}"
+        )
+    for position, summary in enumerate(result.filtered_summaries):
+        if summary.status == "unavailable":
+            warnings.append(
+                f"axis {result.profiles[position].axis_id} filtered statistics "
+                f"unavailable ({summary.reason})"
+            )
+    return warnings
+
+
+# --- profile and histogram figures ----------------------------------------
+
+
+def _profile_figure(
+    profile: SectionProfile,
+    filter_result: FilterResult,
+    result: ObjectResult,
+    pixel_size_um: float | None,
+) -> Figure:
+    figure, axis = plt.subplots(figsize=(7.2, 3.6))
+    values = np.asarray(profile.outer_span_px, dtype=np.float64)
+    offsets = np.asarray(profile.offsets_px, dtype=np.float64)
+    finite = np.isfinite(values)
+    axis.plot(
+        offsets[finite],
+        values[finite],
+        color="tab:blue",
+        linewidth=1.0,
+        marker="o",
+        markersize=2.5,
+        label="unfiltered outer span",
+    )
+    for name, (marker, colour, label) in MARKER_STYLES.items():
+        mask = _marker_mask(name, filter_result, finite)
+        if not mask.any():
+            continue
+        axis.plot(
+            offsets[mask],
+            values[mask],
+            linestyle="none",
+            marker=marker,
+            color=colour,
+            markersize=5,
+            label=label,
+        )
+    axis.set_xlabel("scan offset (px)")
+    axis.set_ylabel("outer span (px)")
+    axis.set_title(
+        f"axis {profile.axis_id} unfiltered position profile "
+        f"(step {profile.step_px:g} px)"
+    )
+    axis.grid(alpha=0.25)
+    axis.legend(fontsize=6, loc="best")
+    if pixel_size_um is not None:
+        axis.text(
+            0.01,
+            0.98,
+            f"scale {pixel_size_um:g} µm/px",
+            transform=axis.transAxes,
+            fontsize=7,
+            va="top",
+        )
+    figure.tight_layout()
+    return figure
+
+
+def _marker_mask(name: str, filter_result: FilterResult, finite: np.ndarray) -> np.ndarray:
+    if name == "excluded":
+        return np.asarray(filter_result.excluded, dtype=bool) & finite
+    if name == "long_run":
+        return np.asarray(filter_result.long_run, dtype=bool) & finite
+    if name == "uncertain":
+        return np.asarray(filter_result.uncertain, dtype=bool) & finite
+    return finite & ~np.asarray(filter_result.assessable, dtype=bool)
+
+
+def _histogram_figure(
+    profile: SectionProfile, result: ObjectResult, pixel_size_um: float | None
+) -> Figure:
+    edges, counts, missing = histogram(profile.outer_span_px)
+    figure, axis = plt.subplots(figsize=(6.0, 3.6))
+    if edges is None:
+        axis.text(0.5, 0.5, "no finite sections", ha="center", va="center")
+        axis.set_axis_off()
+        return figure
+    if edges.size == 2:
+        centre = (edges[0] + edges[1]) / 2.0
+        axis.bar([centre], counts, width=(edges[1] - edges[0]), align="center")
+    else:
+        axis.stairs(counts, edges, fill=True)
+    axis.set_xlabel("unfiltered outer span (px)")
+    axis.set_ylabel("sections")
+    axis.set_title(
+        f"axis {profile.axis_id} span distribution "
+        f"(n={int(counts.sum())}, step {profile.step_px:g} px)"
+    )
+    axis.text(
+        0.99,
+        0.97,
+        f"missing sections: {missing}\nbins: {int(counts.size)}",
+        transform=axis.transAxes,
+        fontsize=7,
+        ha="right",
+        va="top",
+    )
+    if pixel_size_um is not None:
+        axis.text(
+            0.01,
+            0.97,
+            f"scale {pixel_size_um:g} µm/px",
+            transform=axis.transAxes,
+            fontsize=7,
+            va="top",
+        )
+    figure.tight_layout()
+    return figure
