@@ -39,6 +39,10 @@ annotations = [
 ranking = [
     "diffsort==0.2.0",
 ]
+measure = [
+    "scikit-image>=0.26",
+    "threadpoolctl>=3.6",
+]
 
 [project.scripts]
 otuformer = "otuformer.cli.main:app"
