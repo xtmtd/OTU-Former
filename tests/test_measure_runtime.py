@@ -321,6 +321,41 @@ def test_parallel_worker_failure_stops_and_reports(tmp_path):
     )
 
 
+def test_consumed_image_results_are_released(tmp_path, monkeypatch):
+    import gc
+    import weakref
+
+    masks = tmp_path / "many"
+    for index in range(3):
+        block = np.zeros((6, 8), dtype=np.uint8)
+        block[1:5, 1:7] = 1
+        write_mask(masks / f"m{index}.png", block)
+
+    refs: list[weakref.ref] = []
+    alive_after_absorb: list[int] = []
+    real_measure = runtime_module.measure_image
+    real_absorb = runtime_module._absorb
+
+    def tracking_measure(job, options):
+        result = real_measure(job, options)
+        refs.append(weakref.ref(result))
+        return result
+
+    def tracking_absorb(aggregate, result):
+        real_absorb(aggregate, result)
+        gc.collect()
+        alive_after_absorb.append(sum(1 for ref in refs if ref() is not None))
+
+    monkeypatch.setattr(runtime_module, "measure_image", tracking_measure)
+    monkeypatch.setattr(runtime_module, "_absorb", tracking_absorb)
+    outcome = run(mask_run(tmp_path, masks, "release", cpus=1))
+    assert outcome.exit_code == 0
+    assert len(refs) == 3
+    # Each image's evidence is released once its tables are written; only the
+    # image being absorbed may still be alive.
+    assert max(alive_after_absorb) <= 2
+
+
 def test_no_objects_or_valid_crowd_only(tmp_path):
     masks = tmp_path / "empty"
     write_mask(masks / "empty.png", np.zeros((5, 5), dtype=np.uint8))
