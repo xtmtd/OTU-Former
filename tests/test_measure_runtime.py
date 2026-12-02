@@ -1,0 +1,338 @@
+"""Image runtime: ordered tables, bounded parallelism and safe publication."""
+
+import csv
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from measure_fixtures import (
+    coco_annotation,
+    rectangle,
+    write_coco_case,
+    write_json,
+    write_mask,
+)
+from otuformer.downstream.measure import runtime as runtime_module
+from otuformer.downstream.measure.artifacts import (
+    METRICS_FILE,
+    PROVENANCE_FILE,
+    SECTIONS_FILE,
+    SKELETON_FILE,
+    SUMMARY_FILE,
+)
+from otuformer.downstream.measure.inputs import MeasureInputError, prepare_measure
+from otuformer.downstream.measure.records import MeasureOptions
+from otuformer.downstream.measure.runtime import run_measure
+
+
+def mask_run(tmp_path, masks: Path, name: str, **kwargs):
+    options = MeasureOptions(mask_dir=masks, out_dir=tmp_path / name, **kwargs)
+    prepared = prepare_measure(options, requested={"name": name})
+    return prepared
+
+
+def run(prepared, name: str = "run"):
+    return run_measure(
+        prepared, command_line="otuformer downstream measure", parameter_block="{}"
+    )
+
+
+def two_mask_dir(tmp_path) -> Path:
+    masks = tmp_path / "masks"
+    first = np.zeros((6, 10), dtype=np.uint8)
+    first[1:5, 1:9] = 1
+    write_mask(masks / "a.png", first)
+    second = np.zeros((8, 8), dtype=np.uint8)
+    second[2:6, 2:6] = 1
+    write_mask(masks / "b.png", second)
+    return masks
+
+
+def read_csv(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
+def test_serial_and_spawn_equal_and_ordered(tmp_path):
+    masks = two_mask_dir(tmp_path)
+    serial = run(mask_run(tmp_path, masks, "serial", cpus=1))
+    parallel = run(mask_run(tmp_path, masks, "parallel", cpus=2))
+    assert serial.exit_code == 0 and parallel.exit_code == 0
+    for name in (METRICS_FILE, SECTIONS_FILE, "section_intervals.jsonl", "axes.csv"):
+        one = (tmp_path / "serial" / name).read_text()
+        two = (tmp_path / "parallel" / name).read_text()
+        assert one == two, name
+    serial_rows = read_csv(tmp_path / "serial" / METRICS_FILE)
+    assert [row["image_key"] for row in serial_rows] == ["a.png", "b.png"]
+    assert serial.record["diagnostics"]["successful_measurement_object_count"] == 2
+    assert serial.record["outcome"] == "complete"
+    summary = read_csv(tmp_path / "serial" / SUMMARY_FILE)
+    assert summary[0]["metric"] == "coverage"
+    assert Path(tmp_path / "serial" / PROVENANCE_FILE).is_file()
+    assert (tmp_path / "serial" / "logs" / "downstream-measure.log").is_file()
+    assert (tmp_path / "serial" / "metric_definitions.csv").is_file()
+
+
+def test_worker_owns_all_same_image_objects(tmp_path):
+    images, source = write_coco_case(
+        tmp_path,
+        [
+            coco_annotation(1, category_id=1, segmentation=[rectangle(0, 0, 5, 5)]),
+            coco_annotation(2, category_id=2, segmentation=[rectangle(6, 6, 9, 9)]),
+        ],
+        categories=[{"id": 1, "name": "Head"}, {"id": 2, "name": "Pronotum"}],
+    )
+    prepared = prepare_measure(
+        MeasureOptions(
+            input_images_dir=images, coco_instances=source, out_dir=tmp_path / "out"
+        ),
+        requested={},
+    )
+    assert len(prepared.jobs) == 1
+    assert len(prepared.jobs[0].objects) == 2
+    outcome = run(prepared)
+    assert outcome.exit_code == 0
+    rows = read_csv(tmp_path / "out" / METRICS_FILE)
+    assert len(rows) == 2
+    assert {row["category_name"] for row in rows} == {"Head", "Pronotum"}
+    assert len({row["object_key"] for row in rows}) == 2
+
+
+def test_preflight_and_alias_overlap_preserve_sentinel(tmp_path):
+    masks = two_mask_dir(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    sentinel = out / "keep.txt"
+    sentinel.write_text("existing")
+    prepared = mask_run(tmp_path, masks, "out")
+    with pytest.raises(MeasureInputError):
+        run(prepared)
+    assert sentinel.read_text() == "existing"
+
+    # An output inside the mask root is refused during preflight, even without
+    # --overwrite, and the directory is never created.
+    with pytest.raises(MeasureInputError):
+        mask_run(tmp_path, masks, "masks/inside")
+    assert not (masks / "inside").exists()
+
+
+def test_unselected_geometry_error_is_warning_only(tmp_path):
+    images, source = write_coco_case(
+        tmp_path,
+        [
+            coco_annotation(1, category_id=1, segmentation=[rectangle(0, 0, 5, 5)]),
+            coco_annotation(2, category_id=2, segmentation=[]),
+        ],
+        categories=[{"id": 1, "name": "Head"}, {"id": 2, "name": "Elytron"}],
+    )
+    head = prepare_measure(
+        MeasureOptions(
+            input_images_dir=images,
+            coco_instances=source,
+            out_dir=tmp_path / "head",
+            categories=("Head",),
+        ),
+        requested={},
+    )
+    outcome = run(head)
+    assert outcome.exit_code == 0
+    assert outcome.record["outcome"] == "complete"
+    assert outcome.record["diagnostics"]["failed_object_count"] == 0
+    assert outcome.record["diagnostics"]["source_issue_count"] == 1
+
+    everything = prepare_measure(
+        MeasureOptions(
+            input_images_dir=images,
+            coco_instances=source,
+            out_dir=tmp_path / "all",
+        ),
+        requested={},
+    )
+    outcome = run(everything)
+    assert outcome.exit_code == 1
+    assert outcome.record["outcome"] == "partial"
+    assert outcome.record["diagnostics"]["failed_object_count"] == 1
+    assert outcome.record["diagnostics"]["successful_measurement_object_count"] == 1
+    errors = outcome.record["diagnostics"]["object_error_rows"]
+    assert [row["status"] for row in errors] == ["error"]
+    assert errors[0]["reason_codes"] == ["empty_segmentation"]
+
+
+def test_partial_plots_and_objects_publish_nonzero(tmp_path, monkeypatch):
+    masks = two_mask_dir(tmp_path)
+    original = runtime_module.render_object
+
+    def failing_render(*args, **kwargs):
+        outcomes = original(*args, **kwargs)
+        first = outcomes[0]
+        from otuformer.downstream.measure.records import PlotOutcome
+
+        return (PlotOutcome(path=first.path, status="error", reason="render failed"),) + outcomes[1:]
+
+    monkeypatch.setattr(runtime_module, "render_object", failing_render)
+    prepared = mask_run(tmp_path, masks, "plots", visualise=True, cpus=1)
+    outcome = run(prepared)
+    assert outcome.exit_code == 1
+    assert outcome.record["outcome"] == "partial"
+    assert outcome.record["diagnostics"]["plot_error_count"] == 2
+    assert outcome.record["diagnostics"]["successful_measurement_object_count"] == 2
+    assert (tmp_path / "plots" / METRICS_FILE).is_file()
+    assert (tmp_path / "plots" / PROVENANCE_FILE).is_file()
+
+
+def test_unexpected_worker_failure_cancels_and_closes(tmp_path, monkeypatch):
+    masks = two_mask_dir(tmp_path)
+    original = runtime_module.measure_image
+    calls = {"count": 0}
+
+    def failing(job, options):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise RuntimeError("worker exploded")
+        return original(job, options)
+
+    monkeypatch.setattr(runtime_module, "measure_image", failing)
+    prepared = mask_run(tmp_path, masks, "failure", cpus=1)
+    outcome = run(prepared)
+    assert outcome.status == "failed"
+    assert outcome.exit_code == 1
+    assert outcome.record["status"] == "failed"
+    assert outcome.record["failure"]["code"] == "RuntimeError"
+    assert outcome.record["outcome"] is None
+    # Completed first-image evidence survives; the log is closed.
+    rows = read_csv(tmp_path / "failure" / METRICS_FILE)
+    assert len(rows) == 1
+    log = (tmp_path / "failure" / "logs" / "downstream-measure.log").read_text()
+    assert "worker exploded" in log
+
+
+def test_no_objects_or_valid_crowd_only(tmp_path):
+    masks = tmp_path / "empty"
+    write_mask(masks / "empty.png", np.zeros((5, 5), dtype=np.uint8))
+    outcome = run(mask_run(tmp_path, masks, "empty-out"))
+    assert outcome.exit_code == 1
+    assert outcome.record["outcome"] == "no_measurable_objects"
+    assert outcome.record["diagnostics"]["failed_object_count"] == 1
+    assert outcome.record["diagnostics"]["successful_measurement_object_count"] == 0
+
+    images, source = write_coco_case(
+        tmp_path,
+        [
+            coco_annotation(
+                1, segmentation=[rectangle(0, 0, 5, 5)], iscrowd=1
+            )
+        ],
+    )
+    crowd = prepare_measure(
+        MeasureOptions(
+            input_images_dir=images,
+            coco_instances=source,
+            out_dir=tmp_path / "crowd",
+        ),
+        requested={},
+    )
+    outcome = run(crowd)
+    assert outcome.exit_code == 1
+    assert outcome.record["outcome"] == "no_measurable_objects"
+    assert outcome.record["diagnostics"]["unsupported_crowd_count"] == 1
+    assert outcome.record["diagnostics"]["failed_object_count"] == 0
+    assert outcome.record["diagnostics"]["object_error_rows"][0]["status"] == (
+        "unsupported_crowd_individual_measurement"
+    )
+
+
+def test_crowd_only_skeleton_request_manifest(tmp_path):
+    images, source = write_coco_case(
+        tmp_path,
+        [coco_annotation(1, segmentation=[rectangle(0, 0, 5, 5)], iscrowd=1)],
+    )
+    off = prepare_measure(
+        MeasureOptions(
+            input_images_dir=images,
+            coco_instances=source,
+            out_dir=tmp_path / "off",
+        ),
+        requested={},
+    )
+    outcome = run(off)
+    assert outcome.exit_code == 1
+    assert not (tmp_path / "off" / SKELETON_FILE).exists()
+
+    on = prepare_measure(
+        MeasureOptions(
+            input_images_dir=images,
+            coco_instances=source,
+            out_dir=tmp_path / "on",
+            skeleton_prune_length_px=2.0,
+        ),
+        requested={},
+    )
+    outcome = run(on)
+    assert outcome.exit_code == 1
+    assert (tmp_path / "on" / SKELETON_FILE).is_file()
+    assert (tmp_path / "on" / SKELETON_FILE).read_text() == ""
+
+
+def test_snapshot_drift(tmp_path):
+    masks = two_mask_dir(tmp_path)
+    prepared = mask_run(tmp_path, masks, "drift", cpus=1)
+    changed = np.zeros((6, 10), dtype=np.uint8)
+    changed[2:4, 2:4] = 1
+    write_mask(masks / "a.png", changed)
+    outcome = run(prepared)
+    assert outcome.status == "failed"
+    assert outcome.exit_code == 1
+    assert outcome.record["failure"]["code"] in (
+        "SnapshotDriftError",
+        "input_changed",
+    )
+    assert outcome.record["diagnostics"] == {}
+
+
+def test_source_file_drift_is_rejected_before_output(tmp_path):
+    images, source = write_coco_case(
+        tmp_path,
+        [coco_annotation(1, segmentation=[rectangle(0, 0, 5, 5)])],
+    )
+    prepared = prepare_measure(
+        MeasureOptions(
+            input_images_dir=images,
+            coco_instances=source,
+            out_dir=tmp_path / "out",
+        ),
+        requested={},
+    )
+    payload = json.loads(source.read_text())
+    payload["annotations"][0]["area"] = 12.0
+    write_json(source, payload)
+    with pytest.raises(MeasureInputError):
+        run(prepared)
+    assert not (tmp_path / "out").exists()
+
+
+def test_supported_threadpools_limited_during_compute(tmp_path):
+    masks = two_mask_dir(tmp_path)
+    outcome = run(mask_run(tmp_path, masks, "threads", cpus=1))
+    assert outcome.exit_code == 0
+    policies = outcome.record["diagnostics"]["worker_policies"]
+    assert policies
+    for policy in policies:
+        assert policy["all_single_threaded"] is True
+        for pool in policy["threadpools"]:
+            assert pool["num_threads"] == 1
+    # Discovery that finds nothing is recorded as such, not claimed as a one-thread pool.
+    if not policies[0]["threadpools"]:
+        assert policies[0]["supported_pools"] == 0
+
+
+def test_visualisation_paths_are_run_relative(tmp_path):
+    masks = two_mask_dir(tmp_path)
+    prepared = mask_run(tmp_path, masks, "plots", visualise=True, cpus=1)
+    outcome = run(prepared)
+    assert outcome.exit_code == 0
+    paths = [item["path"] for item in outcome.record["diagnostics"]["plots"]]
+    assert paths and all(path.startswith("visualisations/") for path in paths)
+    assert all((tmp_path / "plots" / path).is_file() for path in paths)
+    assert len(paths) == 10  # five figures for each of two objects

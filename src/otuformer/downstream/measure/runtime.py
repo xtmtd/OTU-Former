@@ -1,25 +1,79 @@
-"""Per-image measurement core and bounded batch execution.
+"""Per-image measurement core, bounded execution and publication lifecycle.
 
-This module owns the object outcome precedence (error, crowd, measured), the
-process pool and the publication lifecycle. It never mutates the output before
-preflight has validated every global input.
+Object outcome precedence is error, then valid-crowd-unsupported, then measured.
+Workers own their image's masks and figures; the parent owns ordering, tables,
+progress, logging and the final run record.
 """
 
 from __future__ import annotations
 
+import hashlib
+import io
+import os
+import re
+import sys
+import time
+from collections import deque
+from concurrent.futures import Future, ProcessPoolExecutor
+from datetime import datetime, timezone
+from multiprocessing import get_context
+from pathlib import Path
+from typing import Any, Iterable
+
 import numpy as np
 
+from otuformer.data.provenance import SnapshotDriftError, read_verified_bytes
+from otuformer.utils.io import (
+    check_output_dir,
+    prepare_output_dir,
+    write_json_atomic,
+)
+from otuformer.utils.logging import TeeLogger
+
+from .artifacts import (
+    AXES_FILE,
+    DEFINITIONS_FILE,
+    INTERVALS_FILE,
+    LOG_FILE,
+    METRICS_FILE,
+    PROVENANCE_FILE,
+    SECTIONS_FILE,
+    SKELETON_FILE,
+    SUMMARY_FILE,
+    MeasurementTables,
+    _artifact_entry,
+    build_measure_record,
+    summarize_metrics,
+    write_definitions,
+    write_summary,
+)
 from .filtering import filter_profile, profile_summaries
 from .geometry import GeometryError, measure_region, reference_axes, sample_sections
+from .inputs import MeasureInputError, decode_job, validate_output_separation
 from .records import (
     STATUS_ERROR,
     STATUS_MEASURED,
     STATUS_UNSUPPORTED_CROWD,
+    ImageJob,
+    ImageResult,
     MeasureOptions,
     ObjectRef,
     ObjectResult,
+    PlotOutcome,
+    PreparedRun,
+    RunOutcome,
 )
 from .skeleton import measure_skeleton
+from .visualization import render_object
+
+VISUALISATION_DIR = "visualisations"
+PROGRESS_INTERVAL_SECONDS = 5.0
+PROGRESS_INTERVAL_IMAGES = 25
+
+_THREAD_LIMITER = None
+
+
+# --- per-object core -------------------------------------------------------
 
 
 def _error_result(ref: ObjectRef, codes: tuple[str, ...]) -> ObjectResult:
@@ -113,3 +167,474 @@ def measure_object(
         filtered_summaries=tuple(filtered_summaries),
         skeleton=skeleton,
     )
+
+
+# --- per-image core --------------------------------------------------------
+
+
+def measure_image(job: ImageJob, options: MeasureOptions) -> ImageResult:
+    """Decode one image once, then measure and optionally draw its objects."""
+    decoded = decode_job(job)
+    photo = _load_photo(job) if options.visualise and job.background is not None else None
+    results: list[ObjectResult] = []
+    plots: list[PlotOutcome] = []
+    for ref, mask in decoded:
+        result = measure_object(
+            ref,
+            mask,
+            options,
+            override_angle_deg=job.overrides.get(ref.object_key),
+            pixel_size_um=job.pixel_size_um,
+        )
+        results.append(result)
+        if options.visualise and result.status == STATUS_MEASURED and mask is not None:
+            directory = _object_directory(Path(options.out_dir), job, result)
+            outcomes = render_object(
+                photo,
+                mask,
+                result,
+                out_dir=directory,
+                pixel_size_um=job.pixel_size_um,
+            )
+            for outcome in outcomes:
+                plots.append(
+                    PlotOutcome(
+                        path=(
+                            Path(directory.relative_to(Path(options.out_dir)))
+                            / outcome.path
+                        ).as_posix(),
+                        status=outcome.status,
+                        reason=outcome.reason,
+                        diagnostics=outcome.diagnostics,
+                    )
+                )
+    return ImageResult(
+        image_key=job.image_key,
+        objects=tuple(results),
+        plots=tuple(plots),
+        used_files=_used_files(job),
+        worker_policy=worker_policy(),
+    )
+
+
+def _used_files(job: ImageJob) -> tuple[Any, ...]:
+    files = [job.snapshot]
+    if job.background is not None and job.background != job.snapshot:
+        files.append(job.background)
+    return tuple(files)
+
+
+def _load_photo(job: ImageJob) -> np.ndarray | None:
+    """Optional co-registered background; a decode failure never gates measurement."""
+    from PIL import Image
+
+    try:
+        data = read_verified_bytes(job.background)
+        with Image.open(io.BytesIO(data)) as image:
+            image.load()
+            return np.asarray(image.convert("RGB"))
+    except (OSError, ValueError):
+        return None
+
+
+def _safe_stem(text: str, fallback: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", text)
+    cleaned = cleaned.lstrip("._-")[:48]
+    return cleaned or fallback
+
+
+def _object_directory(out_dir: Path, job: ImageJob, result: ObjectResult) -> Path:
+    image_stem = _safe_stem(Path(job.image_key).stem, "image")
+    ref = result.ref
+    if ref.category_name:
+        label = f"{_safe_stem(ref.category_name, 'category')}__ann-{ref.annotation_id}"
+    else:
+        label = f"unlabelled__label-{ref.label_id}"
+    digest = hashlib.sha256(ref.object_key.encode("utf-8")).hexdigest()
+    return out_dir / VISUALISATION_DIR / image_stem / f"{label}__{digest}"
+
+
+# --- numerical thread policy ----------------------------------------------
+
+
+def _load_numerical_backends() -> None:
+    """Import and touch the backends a measurement actually uses."""
+    import scipy.ndimage  # noqa: F401
+    import scipy.sparse.csgraph  # noqa: F401
+    from skimage.measure import regionprops  # noqa: F401
+    from skimage.morphology import skeletonize  # noqa: F401
+
+    numpy_probe = np.array([[1.0, 0.5], [0.5, 2.0]])
+    np.linalg.eigh(numpy_probe)
+    np.histogram(np.array([0.0, 1.0]), bins=2)
+
+
+def _apply_thread_limits() -> None:
+    """Clamp every observable native pool to one thread for this process."""
+    global _THREAD_LIMITER
+    if _THREAD_LIMITER is not None:
+        return
+    from threadpoolctl import threadpool_limits
+
+    _THREAD_LIMITER = threadpool_limits(limits=1)
+    _THREAD_LIMITER.__enter__()
+
+
+def _worker_initializer() -> None:
+    _load_numerical_backends()
+    _apply_thread_limits()
+
+
+def worker_policy() -> dict[str, Any]:
+    """Observed process and native-thread state, never part of numeric equality."""
+    try:
+        from threadpoolctl import threadpool_info
+
+        pools = [
+            {
+                "user_api": entry.get("user_api"),
+                "internal_api": entry.get("internal_api"),
+                "num_threads": int(entry.get("num_threads", 0)),
+            }
+            for entry in threadpool_info()
+        ]
+    except Exception:  # pragma: no cover - defensive
+        pools = []
+    return {
+        "pid": os.getpid(),
+        "threadpools": pools,
+        "supported_pools": len(pools),
+        "all_single_threaded": all(pool["num_threads"] == 1 for pool in pools),
+    }
+
+
+# --- execution -------------------------------------------------------------
+
+
+def _effective_cpus(options: MeasureOptions, job_count: int) -> int:
+    return max(1, min(int(options.cpus), max(1, job_count)))
+
+
+def _execute(
+    prepared: PreparedRun, tables: MeasurementTables
+) -> tuple[list[ImageResult], dict[str, Any]]:
+    options = prepared.options
+    jobs = list(prepared.jobs)
+    total = len(jobs)
+    workers = _effective_cpus(options, total)
+    print(
+        f"measuring {total} image(s) with {workers} worker(s)"
+        + (" (serial)" if workers == 1 else "")
+    )
+    started = time.monotonic()
+    last_progress = started
+    results: list[ImageResult] = []
+    policies: list[dict[str, Any]] = []
+
+    def consume(job: ImageJob, result: ImageResult) -> None:
+        nonlocal last_progress
+        tables.append_image(job, result)
+        results.append(result)
+        policies.append(result.worker_policy)
+        now = time.monotonic()
+        if (
+            len(results) == 1
+            or len(results) % PROGRESS_INTERVAL_IMAGES == 0
+            or now - last_progress >= PROGRESS_INTERVAL_SECONDS
+            or len(results) == total
+        ):
+            _report_progress(results, total, now - started)
+            last_progress = now
+
+    if workers == 1:
+        _load_numerical_backends()
+        _apply_thread_limits()
+        for job in jobs:
+            consume(job, measure_image(job, options))
+    else:
+        context = get_context("spawn")
+        with ProcessPoolExecutor(
+            max_workers=workers,
+            mp_context=context,
+            initializer=_worker_initializer,
+        ) as pool:
+            pending: deque[tuple[ImageJob, Future]] = deque()
+            for job in jobs:
+                pending.append((job, pool.submit(_worker_measure, job, options)))
+                while len(pending) > 2 * workers:
+                    queued, future = pending.popleft()
+                    consume(queued, future.result())
+            while pending:
+                queued, future = pending.popleft()
+                consume(queued, future.result())
+
+    duration = time.monotonic() - started
+    print(f"measured {total} image(s) in {duration:.2f} s")
+    return results, {
+        "cpus_requested": int(options.cpus),
+        "cpus_effective": workers,
+        "duration_seconds": round(duration, 3),
+        "worker_policies": policies,
+    }
+
+
+def _worker_measure(job: ImageJob, options: MeasureOptions) -> ImageResult:
+    """Picklable worker entry point; the initializer already limited threads."""
+    return measure_image(job, options)
+
+
+def _report_progress(results: list[ImageResult], total: int, elapsed: float) -> None:
+    measured = sum(
+        1
+        for result in results
+        for item in result.objects
+        if item.status == STATUS_MEASURED
+    )
+    failed = sum(
+        1
+        for result in results
+        for item in result.objects
+        if item.status == STATUS_ERROR
+    )
+    crowd = sum(
+        1
+        for result in results
+        for item in result.objects
+        if item.status == STATUS_UNSUPPORTED_CROWD
+    )
+    print(
+        f"progress {len(results)}/{total} images | measured {measured} "
+        f"failed {failed} unsupported {crowd} | {elapsed:.1f} s"
+    )
+
+
+def _diagnostics(
+    prepared: PreparedRun, results: list[ImageResult], extra: dict[str, Any]
+) -> dict[str, Any]:
+    objects = [item for result in results for item in result.objects]
+    plots = [plot for result in results for plot in result.plots]
+    measured = [item for item in objects if item.status == STATUS_MEASURED]
+    failed = [item for item in objects if item.status == STATUS_ERROR]
+    crowd = [item for item in objects if item.status == STATUS_UNSUPPORTED_CROWD]
+    plot_errors = [plot for plot in plots if plot.status == "error"]
+    coverage = [
+        {
+            "source_id": entry["source_id"],
+            "category_id": entry["category_id"],
+            "category_name": entry["category_name"],
+            "category_annotation_count": entry["annotation_count"],
+            "category_annotated_image_count": len(entry["annotated_image_keys"]),
+            "category_coverage_fraction": (
+                len(entry["annotated_image_keys"]) / prepared.selected_image_count
+                if prepared.selected_image_count
+                else None
+            ),
+        }
+        for entry in prepared.category_inventory
+    ]
+    return {
+        "selected_image_count": prepared.selected_image_count,
+        "image_job_count": len(results),
+        "successful_measurement_object_count": len(measured),
+        "failed_object_count": len(failed),
+        "unsupported_crowd_count": len(crowd),
+        "plot_count": len(plots),
+        "plot_error_count": len(plot_errors),
+        "plots": [
+            {
+                "path": plot.path,
+                "status": plot.status,
+                "reason": plot.reason,
+                "diagnostics": plot.diagnostics,
+            }
+            for plot in plots
+        ],
+        "object_error_rows": [
+            {
+                "object_key": item.ref.object_key,
+                "image_key": item.ref.image_key,
+                "status": item.status,
+                "reason_codes": list(item.reason_codes),
+            }
+            for item in failed + crowd
+        ],
+        "coverage": coverage,
+        "view_warnings": [
+            issue.message
+            for issue in prepared.source_diagnostics
+            if issue.code in ("invalid_view_metadata", "conflicting_view_metadata")
+        ],
+        "source_issue_count": len(prepared.source_diagnostics),
+        **extra,
+    }
+
+
+def _outcome(
+    prepared: PreparedRun, diagnostics: dict[str, Any]
+) -> tuple[str, str | None, int]:
+    measured = diagnostics["successful_measurement_object_count"]
+    failed = diagnostics["failed_object_count"]
+    crowd = diagnostics["unsupported_crowd_count"]
+    plot_errors = diagnostics["plot_error_count"]
+    if measured == 0:
+        return "completed", "no_measurable_objects", 1
+    if failed > 0 or crowd > 0 or plot_errors > 0:
+        return "completed", "partial", 1
+    return "completed", "complete", 0
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _verify_sources(prepared: PreparedRun) -> None:
+    for snapshot in prepared.source_snapshots:
+        try:
+            read_verified_bytes(snapshot)
+        except SnapshotDriftError as exc:
+            raise MeasureInputError(
+                "input_changed", f"an input changed after preflight: {exc}"
+            ) from exc
+
+
+def run_measure(
+    prepared: PreparedRun, *, command_line: str, parameter_block: str
+) -> RunOutcome:
+    """Execute the prepared run and publish ordered artifacts atomically."""
+    options = prepared.options
+    out_dir = Path(options.out_dir)
+    validate_output_separation(out_dir, input_roots=prepared.protected_paths)
+    _verify_sources(prepared)
+    try:
+        check_output_dir(
+            out_dir, overwrite=options.overwrite, protected_paths=prepared.protected_paths
+        )
+    except FileExistsError as exc:
+        raise MeasureInputError("output_exists", str(exc)) from exc
+    except ValueError as exc:
+        raise MeasureInputError("output_overlap", str(exc)) from exc
+    prepare_output_dir(
+        out_dir, overwrite=options.overwrite, protected_paths=prepared.protected_paths
+    )
+
+    started_at = _utc_now()
+    logger = TeeLogger(out_dir / LOG_FILE)
+    terminal = sys.stdout
+    sys.stdout = logger
+    tables: MeasurementTables | None = None
+    artifacts: list[dict[str, Any]] = []
+    diagnostics: dict[str, Any] = {}
+    status, outcome, exit_code = "completed", "complete", 0
+    failure: dict[str, Any] | None = None
+    try:
+        print(command_line)
+        print(parameter_block)
+        _write_record(
+            prepared,
+            out_dir,
+            status="running",
+            outcome=None,
+            started_at=started_at,
+            ended_at=None,
+            artifacts=(),
+            diagnostics={},
+            failure=None,
+        )
+        tables = MeasurementTables(out_dir, skeleton_enabled=options.skeleton_enabled)
+        results, extra = _execute(prepared, tables)
+        artifacts.extend(tables.close())
+        tables = None
+        summary_rows = summarize_metrics(
+            out_dir / METRICS_FILE,
+            prepared.category_inventory,
+            prepared.selected_image_count,
+        )
+        write_summary(out_dir / SUMMARY_FILE, summary_rows)
+        write_definitions(out_dir / DEFINITIONS_FILE)
+        diagnostics = _diagnostics(prepared, results, extra)
+        status, outcome, exit_code = _outcome(prepared, diagnostics)
+        print(
+            "measurement results: "
+            f"{diagnostics['successful_measurement_object_count']} measured, "
+            f"{diagnostics['failed_object_count']} failed, "
+            f"{diagnostics['unsupported_crowd_count']} unsupported crowd, "
+            f"{diagnostics['plot_error_count']} plot error(s)"
+        )
+    except KeyboardInterrupt:
+        status, outcome, exit_code = "interrupted", None, 130
+        failure = {"code": "interrupted", "message": "measurement was interrupted"}
+        print("interrupted: no success record is published")
+    except Exception as exc:  # unexpected work failure: abort, keep partial evidence
+        status, outcome, exit_code = "failed", None, 1
+        failure = {"code": type(exc).__name__, "message": str(exc)}
+        print(f"measurement failed: {type(exc).__name__}: {exc}")
+    finally:
+        if tables is not None:
+            artifacts.extend(tables.close())
+        sys.stdout = terminal
+        logger.close()
+
+    artifacts = _closed_artifacts(out_dir, artifacts)
+    ended_at = _utc_now()
+    record = build_measure_record(
+        prepared,
+        status=status,
+        outcome=outcome,
+        started_at=started_at,
+        ended_at=ended_at,
+        artifacts=artifacts,
+        diagnostics=diagnostics,
+        failure=failure,
+    )
+    write_json_atomic(record, out_dir / PROVENANCE_FILE)
+    if status == "completed":
+        print(_completion_message(outcome, diagnostics, out_dir))
+    return RunOutcome(status=status, exit_code=exit_code, record=record)
+
+
+def _completion_message(
+    outcome: str | None, diagnostics: dict[str, Any], out_dir: Path
+) -> str:
+    if outcome == "complete":
+        return f"measurement complete: {diagnostics.get('successful_measurement_object_count', 0)} object(s) written to {out_dir}"
+    if outcome == "partial":
+        message = (
+            f"measurement partial (exit 1): measurements were saved to {out_dir}, "
+            "but some objects or requested visualisations failed"
+        )
+        if diagnostics.get("plot_error_count"):
+            message += "; failed figures are listed in the run record"
+        return message
+    return (
+        f"measurement finished without measurable objects (exit 1): "
+        f"see diagnostics in {out_dir / PROVENANCE_FILE}"
+    )
+
+
+def _write_record(prepared, out_dir, **kwargs) -> None:
+    write_json_atomic(
+        build_measure_record(prepared, **kwargs), Path(out_dir) / PROVENANCE_FILE
+    )
+
+
+def _closed_artifacts(
+    out_dir: Path, artifacts: Iterable[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Hash the closed artifacts once, including the log and the new tables."""
+    names = {
+        METRICS_FILE,
+        SECTIONS_FILE,
+        INTERVALS_FILE,
+        AXES_FILE,
+        SKELETON_FILE,
+        SUMMARY_FILE,
+        DEFINITIONS_FILE,
+        LOG_FILE,
+    }
+    collected = list(artifacts)
+    existing = {entry["path"] for entry in collected}
+    for name in sorted(names - existing):
+        path = out_dir / name
+        if path.is_file() and not path.is_symlink():
+            collected.append(_artifact_entry(out_dir, path))
+    return sorted(collected, key=lambda entry: entry["path"])
