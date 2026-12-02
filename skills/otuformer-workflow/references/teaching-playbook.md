@@ -356,3 +356,11 @@ After each demonstration, explain artifacts and limitations, then ask whether to
 show another step or repeat on user data. Before switching back, restate and
 confirm the user's input, checkpoint, label, and output paths and obtain a fresh
 full-card approval. Never silently reuse demo artifacts in the user's analysis.
+
+## Measurement is outside the demo
+
+The 230 teaching photographs carry no masks, so `downstream measure` cannot run
+on them: the demo stops at clustering, annotation and diversity. If the operator
+wants a measurement walkthrough, use their own masks (or a small exported COCO
+file) and state that no anatomical labels come with it. Never treat a demo
+partition, a cluster label or a predicted mask as a measurement target.

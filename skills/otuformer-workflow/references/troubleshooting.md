@@ -161,3 +161,22 @@ extraction directory named in that report's `source_product`. `--spatial-eval` o
 substituting a different check or running a model. A read-mode seed that differs from
 the saved plan, or a `--spatial-eval-sample-size` in read mode, is a rejected request
 rather than a preference.
+
+## Measurement failures
+
+- `missing_measure_dependency` means scikit-image is absent: install
+  `otuformer[measure]`, and `otuformer[measure,annotations]` when COCO instances
+  are read. Never install without approval.
+- `output_input_overlap` means `--out-dir` equals, contains or sits inside an
+  input directory (symlinks included). Choose a sibling directory; `--overwrite`
+  does not lift this check.
+- `unknown_category` and `empty_category_selection` are checked against the
+  source schema before any output exists. Report the available names from the
+  message instead of guessing a category.
+- `no measurable objects` is an exit-1 outcome, not a crash: every row is an
+  error or a valid unsupported crowd. Read `object_error_rows` and the coverage
+  rows in `run_provenance.json` before proposing new options.
+- A partial run (exit 1) keeps `metrics.csv` and the other completed tables.
+  Failed figures are listed with their reasons; they are never retried silently.
+- `SnapshotDriftError` or `input_changed` means an input changed between
+  preflight and reading. Re-run from a stable copy instead of mixing bytes.

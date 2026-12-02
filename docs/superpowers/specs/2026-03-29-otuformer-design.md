@@ -210,7 +210,10 @@ Supervised metric-learning fine-tuning on top of a pretrained checkpoint. ArcFac
 **Design history:**
 [v0.8.0 metric losses](2026-09-24-otuformer-metric-loss-v080-design.md),
 [v0.9.0 sparse-label pseudo-feedback](2026-09-26-otuformer-sparse-label-pseudolabel-design.md),
-[training augmentation](2026-09-07-otuformer-training-augmentation-design.md).
+[training augmentation](2026-09-07-otuformer-training-augmentation-design.md),
+[downstream mask measurement](../../commands/downstream-measure.md)
+(the local design record for that delivery is
+`2026-11-30-downstream-measurement-design.md`).
 
 ### 3.3 `extract`
 Extract embeddings from images using a trained checkpoint.

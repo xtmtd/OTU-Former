@@ -40,6 +40,16 @@ from otuformer.downstream.measure.runtime import measure_object
 SIZE = 20
 
 
+def read_rows(path: Path):
+    with Path(path).open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        return tuple(reader.fieldnames or ()), list(reader)
+
+
+def read_csv(path: Path) -> list[dict[str, str]]:
+    return read_rows(path)[1]
+
+
 def make_ref(
     object_key: str = "obj",
     *,
@@ -157,7 +167,7 @@ def test_tables_roundtrip_and_join_keys(tmp_path):
     keys = {(item["axis_id"], item["section_index"]) for item in intervals}
     assert len(keys) == len(intervals)
 
-    axes = list(csv.DictReader((out / AXES_FILE).open(newline="", encoding="utf-8")))
+    axes = read_csv(out / AXES_FILE)
     assert len(axes) == 1
     assert axes[0]["direction_source"] == "pca"
     assert axes[0]["override_angle_deg"] == ""
@@ -181,7 +191,7 @@ def test_error_and_crowd_rows_keep_identity_only(tmp_path):
     out = tmp_path / "out"
     with MeasurementTables(out, skeleton_enabled=True) as tables:
         tables.append_image(job, ImageResult(image_key="a.png", objects=(error, crowd)))
-    rows = list(csv.DictReader((out / METRICS_FILE).open(newline="", encoding="utf-8")))
+    rows = read_csv(out / METRICS_FILE)
     assert [row["status"] for row in rows] == [STATUS_ERROR, STATUS_UNSUPPORTED_CROWD]
     assert all(row["area_px2"] == "" for row in rows)
     assert all(row["a1_projection_span_px"] == "" for row in rows)
@@ -234,9 +244,7 @@ def test_axes_export_reimport_preserves_direction(tmp_path):
             job_with_override,
             ImageResult(image_key="a.png", objects=(results[0], overridden)),
         )
-    exported = list(
-        csv.DictReader((out / AXES_FILE).open(newline="", encoding="utf-8"))
-    )
+    exported = read_csv(out / AXES_FILE)
     assert [row["direction_source"] for row in exported] == ["pca", "override"]
     assert exported[0]["override_angle_deg"] == ""
     assert float(exported[1]["override_angle_deg"]) == pytest.approx(35.0)
@@ -272,7 +280,7 @@ def test_calibration_dimensions_and_missing_values(tmp_path):
     out = tmp_path / "out"
     with MeasurementTables(out, skeleton_enabled=False) as tables:
         tables.append_image(job_for([ref], pixel_size_um=2.0), ImageResult("a.png", (result,)))
-    row = next(iter(csv.DictReader((out / METRICS_FILE).open(newline="", encoding="utf-8"))))
+    row = read_csv(out / METRICS_FILE)[0]
     assert float(row["area_px2"]) == 60.0
     assert float(row["area_um2"]) == 240.0
     assert float(row["perimeter_crofton_um"]) == pytest.approx(
@@ -295,7 +303,7 @@ def test_calibration_dimensions_and_missing_values(tmp_path):
     out2 = tmp_path / "out2"
     with MeasurementTables(out2, skeleton_enabled=False) as tables:
         tables.append_image(job_for([ref]), ImageResult("a.png", (uncalibrated,)))
-    row = next(iter(csv.DictReader((out2 / METRICS_FILE).open(newline="", encoding="utf-8"))))
+    row = read_csv(out2 / METRICS_FILE)[0]
     assert row["area_um2"] == ""
     assert row["perimeter_crofton_um"] == ""
     assert row["a1_projection_span_um"] == ""
@@ -524,10 +532,7 @@ def test_axis_angles_not_scalar_aggregates(tmp_path):
     assert "a1_angle_deg" not in metrics
     assert "a1_projection_span_px" in metrics
     # Per-object angles survive in metrics.csv untouched.
-    values = [
-        row["a1_angle_deg"]
-        for row in csv.DictReader(path.open(newline="", encoding="utf-8"))
-    ]
+    values = [row["a1_angle_deg"] for row in read_csv(path)]
     assert values == ["179", "1"]
 
 
@@ -553,9 +558,7 @@ def test_definitions_cover_every_column_once_per_table(tmp_path):
     metrics_names = {row["column"] for row in rows if row["table"] == METRICS_FILE}
     assert metrics_names == set(metrics_columns())
     write_definitions(tmp_path / DEFINITIONS_FILE)
-    written = list(
-        csv.DictReader((tmp_path / DEFINITIONS_FILE).open(newline="", encoding="utf-8"))
-    )
+    written = read_csv(tmp_path / DEFINITIONS_FILE)
     assert len(written) == len(rows)
     assert set(written[0]) == {"table", "column", "unit", "definition", "method", "missing_rule"}
 
@@ -621,8 +624,7 @@ def test_summary_written_with_fixed_header(tmp_path):
     ]
     path = tmp_path / SUMMARY_FILE
     write_summary(path, rows)
-    with path.open(newline="", encoding="utf-8") as handle:
-        reader = csv.DictReader(handle)
-        assert reader.fieldnames[0] == "source_id"
-        assert reader.fieldnames[-1] == "median"
-        assert len(list(reader)) == 1
+    header, rows = read_rows(path)
+    assert header[0] == "source_id"
+    assert header[-1] == "median"
+    assert len(rows) == 1

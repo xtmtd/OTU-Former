@@ -4,12 +4,13 @@ description: >-
   Guide an OTU-Former (image-based morphological OTU delineation) analysis from
   chat: environment check, self-supervised pre-training, fine-tuning, embedding
   extraction, clustering, annotation, diversity, frozen-feature identification,
-  CAM and ONNX export. Use for
+  deterministic mask geometry, CAM and ONNX export. Use for
   English or Chinese requests such as "run OTU-Former", "train the model",
   "extract embeddings", "cluster the embeddings", "annotate the partition",
-  "compute diversity", "teach me with the example images", "why did my run
-  fail", 或 "用 OTU-Former 做形态学 OTU 划分", "预训练/微调模型", "提取特征",
-  "聚类", "注释分区", "多样性分析", "用示例数据演示", "排查报错". The Skill
+  "compute diversity", "measure the masks", "teach me with the example images",
+  "why did my run fail", 或 "用 OTU-Former 做形态学 OTU 划分", "预训练/微调模型",
+  "提取特征", "聚类", "注释分区", "多样性分析", "掩膜几何测量", "用示例数据演示",
+  "排查报错". The Skill
   reviews every runtime parameter, asks for approval one step at a time, and
   interprets results before suggesting the next step. Loading it permits
   guidance and read-only inspection only; it never authorizes running an
@@ -131,6 +132,21 @@ step at a time. Never run an analysis because this Skill was loaded.
     than row order, and read per-map, coordinate and mask statuses from the product's
     `spatial_visualization.json`. PCA color, cosine values, attention and mask
     overlays are not homology, segmentation quality or localization evidence.
+
+14. **Separate mask geometry from anatomy.** `downstream measure` reads existing
+    COCO instances or explicit PNG masks only; never route a measurement request
+    through `extract`/`classify`, never propose photograph segmentation, mask
+    repair or photo association for mask inputs, and ask for the target before
+    the first run. Its reference axes are PCA section-line directions, the
+    default `length`/`width` aliases only order projection spans, an outer span
+    across intervals includes empty space, and the default continuity filter is
+    an engineering heuristic that can absorb broad bulges and cannot prove
+    appendage absence. A `Head` mask is whole-mask geometry, not a
+    mandible-free head capsule; report anatomical head measurements as undefined
+    until a contour definition is agreed. Read `metrics.csv`, `sections.csv`,
+    `metrics_summary.csv` and `run_provenance.json` together: category coverage
+    keeps the pre-filter image denominator, a partial run exits nonzero with
+    completed tables retained, and each failed figure is reported on its own.
 
 Read-only inspection (schema, `--help`, logs, existing results) needs no
 approval. Analysis, installation, and version changes always do.

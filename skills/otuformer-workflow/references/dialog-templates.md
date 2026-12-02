@@ -152,3 +152,17 @@ Also state, in one line, that `--output-kind spatial` is a different product fro
 `embeddings.csv`, that a directory-derived `sample` is not exported, and that
 `--spatial-eval` is unavailable in this build. Missing prerequisites mean ask for
 them; they never authorize inference.
+
+## Measurement target (downstream measure)
+
+[English] Before proposing `downstream measure`, confirm the input mode and the
+target: "Which masks should I measure — COCO instances with an image root, or a
+directory of PNG masks? Is the target the whole annotated region, or a part
+whose contour you have defined?" State that the returned axes are geometric and
+that default filtering is a heuristic; ask whether the operator wants raw only
+(`--section-filter none`) or the default continuity panel pair.
+
+[中文] 在提出 `downstream measure` 之前，先确认输入模式与测量目标：“要测量的是
+哪些掩膜——带图像根目录的 COCO 实例，还是 PNG 掩膜目录？目标是整个标注区域，还是
+你已经定义好轮廓的某个部位？”同时说明返回的轴是几何轴，默认过滤只是启发式，并询问
+是要只看原始截面（`--section-filter none`）还是默认的连续性双面板。

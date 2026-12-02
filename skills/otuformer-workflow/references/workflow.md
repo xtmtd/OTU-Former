@@ -212,7 +212,12 @@ ONNX export from a checkpoint, producing `encoder.onnx` (plus any observed repor
 files) in `--out-dir`. Confirm the actual opset and image size from the run, and
 explain that embedding ONNX extraction supports only `--token-mode cls`; spatial ONNX uses its fixed multi-layer feature contract.
 
-## downstream classify
+## downstream
+
+Two independent downstream tasks share this navigation group. They never load a
+model by themselves, and each has its own output directory and log.
+
+### downstream classify
 
 Frozen-feature image identification, one leaf per step. Confirm the feature
 source before proposing anything: `--checkpoint` with `--input-images-dir`
@@ -258,6 +263,43 @@ otuformer downstream classify train \
     --train-data train.csv --val-data val.csv --max-epochs 60 \
     --resume runs/probe/head_latest.pth --out-dir runs/probe
 ```
+
+### downstream measure
+
+Deterministic two-dimensional geometry from existing masks. No checkpoint,
+feature table or GPU is involved, so never route a measurement request through
+`extract` or `classify`; and never propose automatic photograph segmentation
+here. Confirm the input mode first: `--coco-instances` with
+`--input-images-dir` (optionally `--categories` by exact name), or `--mask-dir`
+with `--mask-kind binary|labels|alpha`, where only PNG masks are accepted.
+
+- Ask for the measurement target before the first run. The reference axes are
+  PCA section-line directions, not anatomical axes, and the default
+  `length`/`width` aliases are which projection span is greater, not body axes.
+- `--section-step-px` trades detail for runtime; coarser steps can miss a narrow
+  raw peak and reduce local filter references. Point the operator at
+  `--visualise` before changing defaults.
+- The default `--section-filter continuity` flags short local upward excursions
+  against a 10% including-sample baseline with a `3 x 1.4826 x MAD` threshold and
+  a fixed `2 px` floor; runs longer than 5% of the scan-offset span stay
+  retained. Say plainly that this is an engineering heuristic, that broad bulges
+  can be absorbed into the baseline, and that retained runs do not prove the
+  absence of appendages.
+- `--axes-file` is the editable correction path: export `axes.csv`, edit one
+  object's `override_angle_deg`, and re-supply the file. Blank cells keep PCA.
+- `--pixel-size-um` or `--calibration-file` add physical units; they never
+  improve pixel geometry, and a mixed-view or mixed-scale summary is not one
+  anatomical trait.
+- `--skeleton-length` adds a largest-component geodesic path; supply
+  `--skeleton-prune-length-px` only when the operator wants reviewed branch
+  cleanup, and show the raw and pruned evidence together.
+- Read `metrics.csv`, `sections.csv`, `section_intervals.jsonl`,
+  `metrics_summary.csv` and `run_provenance.json` together. Category coverage
+  keeps the pre-filter image denominator; a partial run exits nonzero while
+  keeping completed tables, and a failed figure is reported per figure.
+- `Head` category masks do not establish a mandible-free head capsule. Report
+  whole-mask geometry as mask geometry and mark anatomical head length as
+  undefined until a target contour is agreed.
 
 ## update
 

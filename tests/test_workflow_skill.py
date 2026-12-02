@@ -138,7 +138,7 @@ def test_skill_portable_frontmatter_and_links() -> None:
         assert (SKILL / referenced).is_file(), referenced
 
 
-TASK_GUIDANCE_HEADINGS = {"downstream": "downstream classify"}
+TASK_GUIDANCE_HEADINGS = {}
 TASK_LEAVES = {
     "downstream": (
         "downstream classify train",
@@ -147,6 +147,7 @@ TASK_LEAVES = {
         "downstream classify knn",
         "downstream classify calibrate",
         "downstream classify evaluate",
+        "downstream measure",
     )
 }
 
@@ -169,7 +170,7 @@ def test_workflow_guidance_covers_live_commands() -> None:
 
     body = (REFERENCES / "workflow.md").read_text(encoding="utf-8")
     for task, leaves in TASK_LEAVES.items():
-        section = body.split(f"## {TASK_GUIDANCE_HEADINGS[task]}", 1)[1]
+        section = body.split(f"## {TASK_GUIDANCE_HEADINGS.get(task, task)}", 1)[1]
         for leaf in leaves:
             assert leaf in section, f"workflow.md does not document {leaf}"
 

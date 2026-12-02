@@ -98,6 +98,7 @@ COMMAND_MODULES = {
 # The help-only parents are navigation, so they never reach the single-callback
 # helpers: those leaves are resolved from the runtime Click tree instead.
 TASK_MANUALS = {
+    "downstream-measure": ("downstream measure", ("downstream measure",)),
     "downstream-classify": (
         "downstream classify",
         (
@@ -642,7 +643,7 @@ def test_command_set_is_closed() -> None:
         exposed = {
             " ".join(path)
             for path in executable_leaf_paths()
-            if " ".join(path).startswith(f"{task} ")
+            if " ".join(path) == task or " ".join(path).startswith(f"{task} ")
         }
         assert exposed == set(leaves), (
             f"{stem}: document maps {sorted(leaves)} but the runtime exposes "
