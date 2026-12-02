@@ -8,6 +8,7 @@ categories, rewrites the payload or interprets custom ignore protocols.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,13 @@ ROLE_INSTANCES = "instances"
 ROLE_KEYPOINTS = "keypoints"
 ROLE_PANOPTIC = "panoptic"
 SOURCE_ROLES = (ROLE_INSTANCES, ROLE_KEYPOINTS, ROLE_PANOPTIC)
+
+#: Strict policy: any structural annotation problem invalidates the source.
+STRICT_POLICY = "strict"
+#: Measurement policy: annotation-local segmentation problems are retained
+#: beside their identity instead of rejecting independent valid annotations.
+MEASUREMENT_POLICY = "measurement"
+ANNOTATION_POLICIES = (STRICT_POLICY, MEASUREMENT_POLICY)
 
 
 class CocoSourceError(ValueError):
@@ -186,11 +194,22 @@ def _reject_float(text: str):
 
 
 def index_coco(
-    source_id: str, payload: dict[str, Any], file: FileSnapshot
+    source_id: str,
+    payload: dict[str, Any],
+    file: FileSnapshot,
+    *,
+    annotation_policy: str = STRICT_POLICY,
 ) -> SourceIndex:
     """Index one source, raising ``CocoSourceError`` for structural problems."""
     if source_id not in SOURCE_ROLES:
         raise ValueError(f"unknown COCO role: {source_id!r}")
+    if annotation_policy not in ANNOTATION_POLICIES:
+        raise ValueError(
+            f"unknown annotation policy {annotation_policy!r}; "
+            f"expected one of {ANNOTATION_POLICIES}"
+        )
+    if annotation_policy == MEASUREMENT_POLICY and source_id != ROLE_INSTANCES:
+        raise ValueError("measurement annotation policy needs an instance-only source")
     issues: list[ValidationIssue] = []
 
     tables = {}
@@ -291,16 +310,17 @@ def index_coco(
                     )
 
     annotations_by_image: dict[int, list[dict[str, Any]]] = {}
+    local_issues: list[ValidationIssue] = []
     if source_id != ROLE_PANOPTIC:
-        issues.extend(
-            _index_object_annotations(
-                source_id,
-                tables["annotations"],
-                images_by_id,
-                categories_by_id,
-                annotations_by_image,
-            )
+        found, local_issues = _index_object_annotations(
+            source_id,
+            tables["annotations"],
+            images_by_id,
+            categories_by_id,
+            annotations_by_image,
+            annotation_policy,
         )
+        issues.extend(found)
     else:
         issues.extend(
             _index_panoptic_annotations(
@@ -325,6 +345,7 @@ def index_coco(
             image_id: tuple(items) for image_id, items in annotations_by_image.items()
         },
         image_keys={},
+        annotation_issues=tuple(local_issues),
     )
 
 
@@ -334,8 +355,12 @@ def _index_object_annotations(
     images_by_id: dict[int, dict[str, Any]],
     categories_by_id: dict[int, dict[str, Any]],
     annotations_by_image: dict[int, list[dict[str, Any]]],
-) -> list[ValidationIssue]:
+    annotation_policy: str = STRICT_POLICY,
+) -> tuple[list[ValidationIssue], list[ValidationIssue]]:
+    """Return source-fatal issues and, in measurement mode, annotation-local ones."""
     issues: list[ValidationIssue] = []
+    local: list[ValidationIssue] = []
+    measurement = annotation_policy == MEASUREMENT_POLICY
     seen_ids: set[int] = set()
     required = ("id", "image_id", "category_id", "bbox", "area", "iscrowd")
     for annotation in annotations:
@@ -389,11 +414,28 @@ def _index_object_annotations(
                     categories_by_id[category_id],
                 )
             )
-        issues.extend(
-            _check_segmentation_structure(annotation, annotation_id, source_id)
+        segmentation = annotation.get("segmentation")
+        structural = _check_segmentation_structure(
+            annotation, annotation_id, source_id
         )
+        if measurement and segmentation is None:
+            structural.append(
+                _issue(
+                    "missing_segmentation",
+                    f"annotation {annotation_id} has no segmentation mask",
+                    source_id=source_id,
+                    reference=annotation_id,
+                )
+            )
+        if measurement:
+            local.extend(
+                replace(issue, details={**issue.details, "image_id": image_id})
+                for issue in structural
+            )
+        else:
+            issues.extend(structural)
         annotations_by_image.setdefault(image_id, []).append(annotation)
-    return issues
+    return issues, local
 
 
 def _check_segmentation_structure(
@@ -669,11 +711,18 @@ def validate_annotation(
     height: int,
     *,
     source_id: str,
+    annotation_policy: str = STRICT_POLICY,
 ) -> list[ValidationIssue]:
     """Selected-image geometry checks for one instance/keypoint annotation."""
     issues: list[ValidationIssue] = []
     reference = annotation.get("id")
     bbox = annotation.get("bbox")
+    # A decoded image-sized RLE keeps its measured pixels even when its declared
+    # box is inaccurate; that declaration disagreement is a measurement warning.
+    bbox_is_declaration = (
+        annotation_policy == MEASUREMENT_POLICY
+        and isinstance(annotation.get("segmentation"), dict)
+    )
     if isinstance(bbox, list) and len(bbox) == 4:
         x, y, box_width, box_height = bbox
         if box_width < 0 or box_height < 0:
@@ -696,7 +745,10 @@ def validate_annotation(
                     reference=reference,
                 )
             )
-        if x < 0 or y < 0 or x + box_width > width or y + box_height > height:
+        if (
+            not bbox_is_declaration
+            and (x < 0 or y < 0 or x + box_width > width or y + box_height > height)
+        ):
             issues.append(
                 ValidationIssue(
                     severity="error",

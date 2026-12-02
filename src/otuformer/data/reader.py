@@ -18,9 +18,12 @@ import numpy as np
 from PIL import Image
 
 from .coco import (
+    MEASUREMENT_POLICY,
     ROLE_INSTANCES,
     ROLE_KEYPOINTS,
     ROLE_PANOPTIC,
+    STRICT_POLICY,
+    ANNOTATION_POLICIES,
     CocoSourceError,
     load_coco_source,
     index_coco,
@@ -77,6 +80,7 @@ def read_dataset(
     panoptic_masks_dir: Path | None = None,
     selection_policy: str = LEGACY_SELECTION,
     display_only_annotations: bool = False,
+    annotation_policy: str = STRICT_POLICY,
 ) -> DataBundle:
     """Read one validated ``DataBundle`` under an explicit selection policy.
 
@@ -86,11 +90,30 @@ def read_dataset(
     annotations only, so an otherwise unselected root is scanned recursively.
     ``display_only_annotations`` defers conflicting source sizes to spatial
     display validation; ordinary ingestion remains strict.
+
+    ``annotation_policy="measurement"`` is opt-in and instance-only: annotation
+    segmentation problems keep their annotation identity in
+    ``DataBundle.annotation_issues`` instead of invalidating the source. Every
+    other policy and every identity/reference/path error stays source-fatal.
     """
     if selection_policy not in SELECTION_POLICIES:
         raise ValueError(
             f"unknown selection policy {selection_policy!r}; "
             f"expected one of {SELECTION_POLICIES}"
+        )
+    if annotation_policy not in ANNOTATION_POLICIES:
+        raise ValueError(
+            f"unknown annotation policy {annotation_policy!r}; "
+            f"expected one of {ANNOTATION_POLICIES}"
+        )
+    measurement_policy = annotation_policy == MEASUREMENT_POLICY
+    if measurement_policy and display_only_annotations:
+        raise ValueError(
+            "measurement annotation policy cannot combine with display-only annotations"
+        )
+    if measurement_policy and (coco_keypoints is not None or coco_panoptic is not None):
+        raise ValueError(
+            "measurement annotation policy supports an instance-only COCO source"
         )
     # Keep the spelling the caller used: an absolute reference may name the root
     # through the same symlink, and that spelling carries the alias identity.
@@ -124,13 +147,17 @@ def read_dataset(
         return _empty_bundle(root, report)
 
     sources: dict[str, SourceIndex] = {}
+    annotation_issues: list[ValidationIssue] = []
     if supplied:
-        sources, source_issues = _load_sources(supplied)
+        sources, source_issues, annotation_issues = _load_sources(
+            supplied, annotation_policy
+        )
         report.issues.extend(source_issues)
         if not report.valid:
             return _bundle(root, [], sources, manifest, None, (), report)
 
     key_refs, declared = _merge_source_identity(root, sources, report, root_written)
+    annotation_issues = _hydrate_annotation_issues(sources, annotation_issues)
     if display_only_annotations:
         # Keep source-local declarations until spatial display validation can
         # compare each one against the decoded image, without blocking selection.
@@ -159,9 +186,11 @@ def read_dataset(
 
     if ROLE_PANOPTIC in sources and panoptic_masks_dir is not None:
         sources = _resolve_panoptic_masks(panoptic_masks_dir, sources, records, report)
-    _validate_selected_annotations(report, sources, records)
+    _validate_selected_annotations(report, sources, records, annotation_policy)
     _validate_panoptic_masks(report, sources, records)
-    _collect_geometry_diagnostics(report, sources, records)
+    _collect_geometry_diagnostics(
+        report, sources, records, annotation_policy, annotation_issues
+    )
     _check_unselected_source_images(report, root, sources, records)
     _report_availability(report, sources, records)
     _report_source_coverage(report, sources, records)
@@ -174,7 +203,17 @@ def read_dataset(
                 message="the selection resolved no images",
             )
         )
-    return _bundle(root, records, sources, manifest, snapshot, columns, report, rule)
+    return _bundle(
+        root,
+        records,
+        sources,
+        manifest,
+        snapshot,
+        columns,
+        report,
+        rule,
+        annotation_issues,
+    )
 
 
 def _bundle(
@@ -186,6 +225,7 @@ def _bundle(
     columns: tuple[str, ...],
     report: ValidationReport,
     rule: str | None = None,
+    annotation_issues: list[ValidationIssue] | None = None,
 ) -> DataBundle:
     if rule is None:
         rule = SELECTION_CSV if manifest is not None else (
@@ -201,6 +241,7 @@ def _bundle(
         selector_columns=columns,
         selection_rule=rule,
         validation=report,
+        annotation_issues=tuple(annotation_issues or ()),
     )
 
 
@@ -210,11 +251,17 @@ def _empty_bundle(root: Path, report: ValidationReport) -> DataBundle:
 
 def _load_sources(
     supplied: dict[str, Path],
-) -> tuple[dict[str, SourceIndex], list[ValidationIssue]]:
-    """Index each role once; a combined file is parsed once but indexed twice."""
+    annotation_policy: str = STRICT_POLICY,
+) -> tuple[dict[str, SourceIndex], list[ValidationIssue], list[ValidationIssue]]:
+    """Index each role once; a combined file is parsed once but indexed twice.
+
+    Returns source-fatal issues and, for the measurement policy, the
+    annotation-local issues each surviving source retained.
+    """
     loaded: dict[Path, tuple[dict[str, Any], FileSnapshot]] = {}
     sources: dict[str, SourceIndex] = {}
     issues: list[ValidationIssue] = []
+    local: list[ValidationIssue] = []
     for role, path in supplied.items():
         resolved = Path(path).expanduser().resolve()
         if resolved not in loaded:
@@ -228,11 +275,49 @@ def _load_sources(
                 continue
         payload, snapshot = loaded[resolved]
         try:
-            sources[role] = index_coco(role, payload, snapshot)
+            index = index_coco(
+                role, payload, snapshot, annotation_policy=annotation_policy
+            )
         except CocoSourceError as exc:
             for issue in exc.issues:
                 issues.append(replace(issue, source_id=issue.source_id or role))
-    return sources, issues
+            continue
+        sources[role] = index
+        local.extend(index.annotation_issues)
+    return sources, issues, local
+
+
+def _dedupe_issues(issues: list[ValidationIssue]) -> list[ValidationIssue]:
+    """One local issue per (source, annotation, code), first occurrence wins."""
+    seen: set[tuple[str | None, Any, str]] = set()
+    unique: list[ValidationIssue] = []
+    for issue in issues:
+        key = (issue.source_id, issue.reference, issue.code)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(issue)
+    return unique
+
+
+def _locally_flagged(issues: list[ValidationIssue]) -> set[tuple[str | None, Any]]:
+    """Annotations that already carry a local issue need no further geometry."""
+    return {(issue.source_id, issue.reference) for issue in issues}
+
+
+def _hydrate_annotation_issues(
+    sources: dict[str, SourceIndex], issues: list[ValidationIssue]
+) -> list[ValidationIssue]:
+    """Attach resolved image keys now that source identities are merged."""
+    hydrated: list[ValidationIssue] = []
+    for issue in issues:
+        index = sources.get(issue.source_id or "")
+        image_id = issue.details.get("image_id")
+        image_key = issue.image_key
+        if index is not None and image_key is None and isinstance(image_id, int):
+            image_key = index.image_keys.get(image_id)
+        hydrated.append(replace(issue, image_key=image_key))
+    return _dedupe_issues(hydrated)
 
 
 def _merge_source_identity(
@@ -515,18 +600,31 @@ def _validate_selected_annotations(
     report: ValidationReport,
     sources: dict[str, SourceIndex],
     records: list[ImageRecord],
+    annotation_policy: str = STRICT_POLICY,
+    local_issues: list[ValidationIssue] | None = None,
 ) -> None:
+    measurement = annotation_policy == MEASUREMENT_POLICY
+    flagged = _locally_flagged(local_issues or [])
     for annotation, record, role in _selected_annotations(sources, records):
+        if measurement and (role, annotation.get("id")) in flagged:
+            continue
         category = sources[role].categories_by_id[annotation["category_id"]]
-        report.issues.extend(
-            validate_annotation(
-                annotation,
-                category,
-                record.width,
-                record.height,
-                source_id=role,
-            )
+        issues = validate_annotation(
+            annotation,
+            category,
+            record.width,
+            record.height,
+            source_id=role,
+            annotation_policy=annotation_policy,
         )
+        if not measurement:
+            report.issues.extend(issues)
+            continue
+        for issue in issues:
+            if issue.code == "polygon_out_of_bounds":
+                local_issues.append(replace(issue, image_key=record.image_key))
+            else:
+                report.issues.append(issue)
 
 
 def _resolve_panoptic_masks(
@@ -748,14 +846,23 @@ def _collect_geometry_diagnostics(
     report: ValidationReport,
     sources: dict[str, SourceIndex],
     records: list[ImageRecord],
+    annotation_policy: str = STRICT_POLICY,
+    local_issues: list[ValidationIssue] | None = None,
 ) -> None:
     """Non-blocking polygon diagnostics; differences never gate ingestion."""
+    measurement = annotation_policy == MEASUREMENT_POLICY
+    flagged = _locally_flagged(local_issues or [])
     diagnostics: list[dict[str, Any]] = []
     empty = 0
     dependency_error: str | None = None
     rejected: set[int] = set()
     for annotation, record, role in _selected_annotations(sources, records):
         if annotation.get("segmentation") is None:
+            continue
+        if measurement and (role, annotation.get("id")) in flagged:
+            # Already reported locally; decoding malformed geometry would only
+            # produce numbers for pixels that must not be measured.
+            rejected.add(id(annotation))
             continue
         if not polygon_within_bounds(
             annotation.get("segmentation"), record.width, record.height
@@ -772,23 +879,27 @@ def _collect_geometry_diagnostics(
             dependency_error = str(exc)
             continue
         except MaskDecodeError as exc:
-            report.add(
-                ValidationIssue(
-                    severity="error",
-                    code=exc.code,
-                    message=str(exc),
-                    source_id=role,
-                    reference=annotation.get("id"),
-                    image_key=record.image_key,
-                )
+            issue = ValidationIssue(
+                severity="error",
+                code=exc.code,
+                message=str(exc),
+                source_id=role,
+                reference=annotation.get("id"),
+                image_key=record.image_key,
             )
+            if measurement and local_issues is not None:
+                local_issues.append(issue)
+            else:
+                report.add(issue)
             continue
         if isinstance(annotation.get("segmentation"), dict):
-            # RLE keeps exact pixel semantics: a disagreement is an error.
+            # RLE keeps exact pixel semantics: a disagreement is an error, except
+            # for the measurement policy where the decoded pixels are the truth.
+            severity = "warning" if measurement else "error"
             if abs(measured["rasterized_area"] - float(annotation.get("area") or 0.0)) > PANOPTIC_TOLERANCE:
                 report.add(
                     ValidationIssue(
-                        severity="error",
+                        severity=severity,
                         code="rle_area_mismatch",
                         message=(
                             f"annotation {annotation.get('id')} declares area "
@@ -807,7 +918,7 @@ def _collect_geometry_diagnostics(
             ):
                 report.add(
                     ValidationIssue(
-                        severity="error",
+                        severity=severity,
                         code="rle_bbox_mismatch",
                         message=(
                             f"annotation {annotation.get('id')} declares bbox "

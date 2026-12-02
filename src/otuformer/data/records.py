@@ -58,6 +58,9 @@ class SourceIndex:
     annotations_by_image: dict[int, tuple[dict[str, Any], ...]]
     image_keys: dict[int, str]
     mask_files: dict[int, FileSnapshot] = field(default_factory=dict)
+    # Measurement-only policy: structurally invalid annotations keep their
+    # identity and issues here instead of invalidating the whole source.
+    annotation_issues: tuple[ValidationIssue, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -112,6 +115,7 @@ class DataBundle:
     selector_columns: tuple[str, ...] = ()
     selection_rule: str = "directory_scan"
     validation: ValidationReport = field(default_factory=ValidationReport)
+    annotation_issues: tuple[ValidationIssue, ...] = ()
 
     def raise_for_errors(self) -> None:
         if not self.validation.valid:
