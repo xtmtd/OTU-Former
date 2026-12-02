@@ -82,13 +82,12 @@ def test_overlay_panels_and_representatives():
         assert "touches the image border" in text
         assert "fragmented mask" in text
         assert "assessment" in text and "/" in text
-        # Both panels show their own representatives.
-        legends = [
-            [handle.get_text() for handle in axis.get_legend().get_texts()]
-            for axis in figure.axes
-            if axis.get_legend() is not None
-        ]
-        assert all(any("axis 1" in label for label in legend) for legend in legends)
+        # One shared legend outside the panels keeps the specimen unobscured.
+        assert figure.axes[0].get_legend() is None
+        assert figure.legends
+        labels = [handle.get_text() for handle in figure.legends[0].get_texts()]
+        assert any("axis 1" in label for label in labels)
+        assert any("median representative" not in label for label in labels)
     finally:
         visualization.plt.close(figure)
 
@@ -177,6 +176,12 @@ def test_skeleton_raw_pruned_and_ignored_area(tmp_path):
         assert any("raw main path" in label for label in labels)
         assert any("pruned main path" in label for label in labels)
         assert "ignored area" in figure_texts(figure)
+        text = figure_texts(figure)
+        # Branch evidence is labelled with its stable id, and the figure states
+        # which graph the drawn path uses.
+        assert any("b0" == label.split(" ")[0] for label in text.split())
+        assert "path uses the pruned graph" in text
+        assert "skeleton: raw available" in text
         # The same raw path is drawn in both panels.
         raw_counts = sum(
             1
@@ -185,6 +190,23 @@ def test_skeleton_raw_pruned_and_ignored_area(tmp_path):
             if line.get_color() == "tab:orange"
         )
         assert raw_counts == 4  # path plus endpoint markers in both panels
+    finally:
+        visualization.plt.close(figure)
+
+
+def test_loop_skeleton_figure_shows_the_unavailable_reason():
+    ring = np.zeros((11, 11), dtype=bool)
+    ring[2:9, 2:9] = True
+    ring[4:7, 4:7] = False
+    result = measure(ring, options=options(skeleton_length=True))
+    assert result.status == "measured"
+    assert result.skeleton is not None and result.skeleton.status == "unavailable"
+    figure = _overlay_figure(None, ring, result, None)
+    try:
+        text = figure_texts(figure)
+        assert "skeleton: raw unavailable" in text
+        assert "fewer_than_two_endpoints" in text
+        assert "path uses the raw skeleton graph" in text
     finally:
         visualization.plt.close(figure)
 

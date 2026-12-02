@@ -315,9 +315,86 @@ def _effective_cpus(options: MeasureOptions, job_count: int) -> int:
     return max(1, min(int(options.cpus), max(1, job_count)))
 
 
+def _map_bounded(
+    items: Iterable[Any],
+    *,
+    workers: int,
+    submit,
+    consume,
+) -> None:
+    """Run ``items`` with at most ``2 * workers`` submitted-but-unconsumed jobs.
+
+    On any failure the queued futures are cancelled before the exception leaves,
+    so unattempted work never starts another figure or table write.
+    """
+    pending: deque[tuple[Any, Any]] = deque()
+    try:
+        for item in items:
+            while len(pending) >= 2 * workers:
+                queued, future = pending.popleft()
+                consume(queued, future.result())
+            pending.append((item, submit(item)))
+        while pending:
+            queued, future = pending.popleft()
+            consume(queued, future.result())
+    except BaseException:
+        for _queued, future in pending:
+            future.cancel()
+        pending.clear()
+        raise
+
+
+def _new_aggregate() -> dict[str, Any]:
+    return {
+        "image_job_count": 0,
+        "successful_measurement_object_count": 0,
+        "failed_object_count": 0,
+        "unsupported_crowd_count": 0,
+        "plot_count": 0,
+        "plot_error_count": 0,
+        "plots": [],
+        "object_error_rows": [],
+        "worker_policies": [],
+    }
+
+
+def _absorb(aggregate: dict[str, Any], result: ImageResult) -> None:
+    """Keep only the lightweight facts diagnostics need, not the evidence arrays."""
+    aggregate["image_job_count"] += 1
+    aggregate["worker_policies"].append(result.worker_policy)
+    for item in result.objects:
+        if item.status == STATUS_MEASURED:
+            aggregate["successful_measurement_object_count"] += 1
+            continue
+        if item.status == STATUS_ERROR:
+            aggregate["failed_object_count"] += 1
+        elif item.status == STATUS_UNSUPPORTED_CROWD:
+            aggregate["unsupported_crowd_count"] += 1
+        aggregate["object_error_rows"].append(
+            {
+                "object_key": item.ref.object_key,
+                "image_key": item.ref.image_key,
+                "status": item.status,
+                "reason_codes": list(item.reason_codes),
+            }
+        )
+    for plot in result.plots:
+        aggregate["plot_count"] += 1
+        if plot.status == "error":
+            aggregate["plot_error_count"] += 1
+        aggregate["plots"].append(
+            {
+                "path": plot.path,
+                "status": plot.status,
+                "reason": plot.reason,
+                "diagnostics": plot.diagnostics,
+            }
+        )
+
+
 def _execute(
     prepared: PreparedRun, tables: MeasurementTables
-) -> tuple[list[ImageResult], dict[str, Any]]:
+) -> dict[str, Any]:
     options = prepared.options
     jobs = list(prepared.jobs)
     total = len(jobs)
@@ -328,22 +405,21 @@ def _execute(
     )
     started = time.monotonic()
     last_progress = started
-    results: list[ImageResult] = []
-    policies: list[dict[str, Any]] = []
+    aggregate = _new_aggregate()
 
     def consume(job: ImageJob, result: ImageResult) -> None:
-        nonlocal last_progress
+        nonlocal last_progress, aggregate
         tables.append_image(job, result)
-        results.append(result)
-        policies.append(result.worker_policy)
+        _absorb(aggregate, result)
         now = time.monotonic()
+        done = aggregate["image_job_count"]
         if (
-            len(results) == 1
-            or len(results) % PROGRESS_INTERVAL_IMAGES == 0
+            done == 1
+            or done % PROGRESS_INTERVAL_IMAGES == 0
             or now - last_progress >= PROGRESS_INTERVAL_SECONDS
-            or len(results) == total
+            or done == total
         ):
-            _report_progress(results, total, now - started)
+            _report_progress(aggregate, total, now - started)
             last_progress = now
 
     if workers == 1:
@@ -358,24 +434,29 @@ def _execute(
             mp_context=context,
             initializer=_worker_initializer,
         ) as pool:
-            pending: deque[tuple[ImageJob, Future]] = deque()
-            for job in jobs:
-                pending.append((job, pool.submit(_worker_measure, job, options)))
-                while len(pending) > 2 * workers:
-                    queued, future = pending.popleft()
-                    consume(queued, future.result())
-            while pending:
-                queued, future = pending.popleft()
-                consume(queued, future.result())
+            try:
+                _map_bounded(
+                    jobs,
+                    workers=workers,
+                    submit=lambda job: pool.submit(_worker_measure, job, options),
+                    consume=consume,
+                )
+            except BaseException:
+                # Already-running workers cannot be killed safely; queued work
+                # is cancelled and the pool shuts down without new submissions.
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
 
     duration = time.monotonic() - started
     print(f"measured {total} image(s) in {duration:.2f} s")
-    return results, {
-        "cpus_requested": int(options.cpus),
-        "cpus_effective": workers,
-        "duration_seconds": round(duration, 3),
-        "worker_policies": policies,
-    }
+    aggregate.update(
+        {
+            "cpus_requested": int(options.cpus),
+            "cpus_effective": workers,
+            "duration_seconds": round(duration, 3),
+        }
+    )
+    return aggregate
 
 
 def _worker_measure(job: ImageJob, options: MeasureOptions) -> ImageResult:
@@ -383,40 +464,16 @@ def _worker_measure(job: ImageJob, options: MeasureOptions) -> ImageResult:
     return measure_image(job, options)
 
 
-def _report_progress(results: list[ImageResult], total: int, elapsed: float) -> None:
-    measured = sum(
-        1
-        for result in results
-        for item in result.objects
-        if item.status == STATUS_MEASURED
-    )
-    failed = sum(
-        1
-        for result in results
-        for item in result.objects
-        if item.status == STATUS_ERROR
-    )
-    crowd = sum(
-        1
-        for result in results
-        for item in result.objects
-        if item.status == STATUS_UNSUPPORTED_CROWD
-    )
+def _report_progress(aggregate: dict[str, Any], total: int, elapsed: float) -> None:
     print(
-        f"progress {len(results)}/{total} images | measured {measured} "
-        f"failed {failed} unsupported {crowd} | {elapsed:.1f} s"
+        f"progress {aggregate['image_job_count']}/{total} images | "
+        f"measured {aggregate['successful_measurement_object_count']} "
+        f"failed {aggregate['failed_object_count']} "
+        f"unsupported {aggregate['unsupported_crowd_count']} | {elapsed:.1f} s"
     )
 
 
-def _diagnostics(
-    prepared: PreparedRun, results: list[ImageResult], extra: dict[str, Any]
-) -> dict[str, Any]:
-    objects = [item for result in results for item in result.objects]
-    plots = [plot for result in results for plot in result.plots]
-    measured = [item for item in objects if item.status == STATUS_MEASURED]
-    failed = [item for item in objects if item.status == STATUS_ERROR]
-    crowd = [item for item in objects if item.status == STATUS_UNSUPPORTED_CROWD]
-    plot_errors = [plot for plot in plots if plot.status == "error"]
+def _diagnostics(prepared: PreparedRun, aggregate: dict[str, Any]) -> dict[str, Any]:
     coverage = [
         {
             "source_id": entry["source_id"],
@@ -434,30 +491,16 @@ def _diagnostics(
     ]
     return {
         "selected_image_count": prepared.selected_image_count,
-        "image_job_count": len(results),
-        "successful_measurement_object_count": len(measured),
-        "failed_object_count": len(failed),
-        "unsupported_crowd_count": len(crowd),
-        "plot_count": len(plots),
-        "plot_error_count": len(plot_errors),
-        "plots": [
-            {
-                "path": plot.path,
-                "status": plot.status,
-                "reason": plot.reason,
-                "diagnostics": plot.diagnostics,
-            }
-            for plot in plots
+        "image_job_count": aggregate["image_job_count"],
+        "successful_measurement_object_count": aggregate[
+            "successful_measurement_object_count"
         ],
-        "object_error_rows": [
-            {
-                "object_key": item.ref.object_key,
-                "image_key": item.ref.image_key,
-                "status": item.status,
-                "reason_codes": list(item.reason_codes),
-            }
-            for item in failed + crowd
-        ],
+        "failed_object_count": aggregate["failed_object_count"],
+        "unsupported_crowd_count": aggregate["unsupported_crowd_count"],
+        "plot_count": aggregate["plot_count"],
+        "plot_error_count": aggregate["plot_error_count"],
+        "plots": aggregate["plots"],
+        "object_error_rows": aggregate["object_error_rows"],
         "coverage": coverage,
         "view_warnings": [
             issue.message
@@ -465,7 +508,10 @@ def _diagnostics(
             if issue.code in ("invalid_view_metadata", "conflicting_view_metadata")
         ],
         "source_issue_count": len(prepared.source_diagnostics),
-        **extra,
+        "cpus_requested": aggregate["cpus_requested"],
+        "cpus_effective": aggregate["cpus_effective"],
+        "duration_seconds": aggregate["duration_seconds"],
+        "worker_policies": aggregate["worker_policies"],
     }
 
 
@@ -474,11 +520,12 @@ def _outcome(
 ) -> tuple[str, str | None, int]:
     measured = diagnostics["successful_measurement_object_count"]
     failed = diagnostics["failed_object_count"]
-    crowd = diagnostics["unsupported_crowd_count"]
     plot_errors = diagnostics["plot_error_count"]
     if measured == 0:
         return "completed", "no_measurable_objects", 1
-    if failed > 0 or crowd > 0 or plot_errors > 0:
+    # Valid crowds are warning-only beside measurable objects; only local object
+    # errors and requested-figure failures make a run partial.
+    if failed > 0 or plot_errors > 0:
         return "completed", "partial", 1
     return "completed", "complete", 0
 
@@ -541,7 +588,7 @@ def run_measure(
             failure=None,
         )
         tables = MeasurementTables(out_dir, skeleton_enabled=options.skeleton_enabled)
-        results, extra = _execute(prepared, tables)
+        aggregate = _execute(prepared, tables)
         artifacts.extend(tables.close())
         tables = None
         summary_rows = summarize_metrics(
@@ -551,7 +598,7 @@ def run_measure(
         )
         write_summary(out_dir / SUMMARY_FILE, summary_rows)
         write_definitions(out_dir / DEFINITIONS_FILE)
-        diagnostics = _diagnostics(prepared, results, extra)
+        diagnostics = _diagnostics(prepared, aggregate)
         status, outcome, exit_code = _outcome(prepared, diagnostics)
         print(
             "measurement results: "

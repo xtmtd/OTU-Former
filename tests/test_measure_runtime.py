@@ -208,6 +208,119 @@ def test_unexpected_worker_failure_cancels_and_closes(tmp_path, monkeypatch):
     assert "worker exploded" in log
 
 
+def test_success_with_valid_crowd_is_complete(tmp_path):
+    images, source = write_coco_case(
+        tmp_path,
+        [
+            coco_annotation(1, segmentation=[rectangle(0, 0, 5, 5)]),
+            coco_annotation(2, segmentation=[rectangle(6, 6, 9, 9)], iscrowd=1),
+        ],
+    )
+    prepared = prepare_measure(
+        MeasureOptions(
+            input_images_dir=images,
+            coco_instances=source,
+            out_dir=tmp_path / "out",
+        ),
+        requested={},
+    )
+    outcome = run(prepared)
+    assert outcome.exit_code == 0
+    assert outcome.record["outcome"] == "complete"
+    diagnostics = outcome.record["diagnostics"]
+    assert diagnostics["successful_measurement_object_count"] == 1
+    assert diagnostics["unsupported_crowd_count"] == 1
+    assert diagnostics["failed_object_count"] == 0
+
+
+class _FakeFuture:
+    def __init__(self, value=None, error=None):
+        self.value = value
+        self.error = error
+        self.cancelled = False
+
+    def result(self):
+        if self.error is not None:
+            raise self.error
+        return self.value
+
+    def cancel(self):
+        self.cancelled = True
+
+
+def test_map_bounded_limits_and_cancels_queued_work():
+    state = {"pending": 0, "peak": 0, "submitted": [], "consumed": []}
+
+    def submit(item):
+        future = _FakeFuture(value=item)
+        state["pending"] += 1
+        state["peak"] = max(state["peak"], state["pending"])
+        state["submitted"].append(future)
+        return future
+
+    def consume(item, value):
+        state["pending"] -= 1
+        state["consumed"].append(value)
+        if item == 1:
+            raise RuntimeError("consume failed")
+
+    with pytest.raises(RuntimeError):
+        runtime_module._map_bounded(
+            list(range(10)), workers=2, submit=submit, consume=consume
+        )
+    # The queue never exceeds 2 * workers submitted-but-unconsumed jobs.
+    assert state["peak"] <= 4
+    # Consume failed on item 1, so items 2 and later were queued; all are cancelled.
+    unconsumed = [
+        future for future in state["submitted"] if future.value not in state["consumed"]
+    ]
+    assert unconsumed
+    assert all(future.cancelled for future in unconsumed)
+    # Nothing was consumed after the failure.
+    assert state["consumed"] == [0, 1]
+
+
+def test_parallel_worker_failure_stops_and_reports(tmp_path):
+    images, source = write_coco_case(
+        tmp_path,
+        [
+            coco_annotation(1, segmentation=[rectangle(0, 0, 4, 4)]),
+            coco_annotation(
+                2,
+                image_id=2,
+                segmentation=[rectangle(0, 0, 4, 4)],
+            ),
+        ],
+        images=[
+            {"id": 1, "file_name": "a.png", "width": 20, "height": 20},
+            {"id": 2, "file_name": "b.png", "width": 20, "height": 20},
+        ],
+    )
+    from measure_fixtures import write_image
+
+    write_image(images / "b.png")
+    prepared = prepare_measure(
+        MeasureOptions(
+            input_images_dir=images,
+            coco_instances=source,
+            out_dir=tmp_path / "out",
+            cpus=2,
+        ),
+        requested={},
+    )
+    assert len(prepared.jobs) == 2
+    # Remove one measured image after preflight: its worker cannot read it.
+    (images / "b.png").unlink()
+    outcome = run(prepared)
+    assert outcome.status == "failed"
+    assert outcome.exit_code == 1
+    assert outcome.record["outcome"] is None
+    assert outcome.record["failure"]["code"] in (
+        "FileNotFoundError",
+        "SnapshotDriftError",
+    )
+
+
 def test_no_objects_or_valid_crowd_only(tmp_path):
     masks = tmp_path / "empty"
     write_mask(masks / "empty.png", np.zeros((5, 5), dtype=np.uint8))

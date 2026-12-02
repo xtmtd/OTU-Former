@@ -19,7 +19,7 @@ import numpy as np
 from PIL import Image, UnidentifiedImageError
 
 from otuformer.data.masks import MaskDecodeError, decode_instance_mask
-from otuformer.data.paths import iter_image_files, relative_key
+from otuformer.data.paths import is_within, iter_image_files, relative_key
 from otuformer.data.provenance import (
     canonical_digest,
     canonical_json_bytes,
@@ -168,6 +168,13 @@ def _require_dependencies(options: MeasureOptions) -> None:
         raise MeasureInputError(
             "missing_measure_dependency",
             f"mask measurement needs scikit-image {MEASURE_HINT}",
+        ) from exc
+    try:  # pragma: no cover - exercised with an import blocker
+        import threadpoolctl  # noqa: F401
+    except ImportError as exc:
+        raise MeasureInputError(
+            "missing_measure_dependency",
+            f"mask measurement needs threadpoolctl {MEASURE_HINT}",
         ) from exc
     if options.coco_instances is not None:
         try:  # pragma: no cover - exercised with an import blocker
@@ -344,6 +351,19 @@ def _mask_geometry_sha256(png_sha256: str, mask_kind: str, label_id: int) -> str
     return hashlib.sha256(material).hexdigest()
 
 
+def _dedupe_issues(issues: Iterable[ValidationIssue]) -> tuple[ValidationIssue, ...]:
+    """One issue per (source, reference, code), first occurrence wins."""
+    seen: set[tuple[str | None, Any, str]] = set()
+    unique: list[ValidationIssue] = []
+    for issue in issues:
+        key = (issue.source_id, issue.reference, issue.code)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(issue)
+    return tuple(unique)
+
+
 def _issue(
     code: str,
     message: str,
@@ -477,7 +497,7 @@ def _prepare_coco(
     index = bundle.sources[COCO_SOURCE_ID]
     source_id = f"{COCO_SOURCE_ID}:{index.file.sha256}"
     category_ids = _selected_categories(options.categories, index)
-    inventory = _category_inventory(bundle, index, category_ids)
+    inventory = _category_inventory(bundle, index, category_ids, source_id)
     if options.categories and not any(row["annotation_count"] for row in inventory):
         raise MeasureInputError(
             "empty_category_selection",
@@ -537,12 +557,17 @@ def _prepare_coco(
                 background=record.image_file,
             )
         )
+    nonfatal = [
+        issue
+        for issue in bundle.validation.issues
+        if issue.severity != "error"
+    ]
     return (
         tuple(jobs),
         tuple(record.image_key for record in bundle.records),
         inventory,
         (index.file,),
-        tuple(bundle.annotation_issues) + tuple(diagnostics),
+        _dedupe_issues([*bundle.annotation_issues, *diagnostics, *nonfatal]),
     )
 
 
@@ -583,7 +608,7 @@ def _selected_categories(
 
 
 def _category_inventory(
-    bundle: DataBundle, index: Any, category_ids: set[int]
+    bundle: DataBundle, index: Any, category_ids: set[int], source_id: str
 ) -> tuple[dict[str, Any], ...]:
     annotated: dict[int, set[str]] = {category_id: set() for category_id in category_ids}
     counts: dict[int, int] = {category_id: 0 for category_id in category_ids}
@@ -602,7 +627,7 @@ def _category_inventory(
         category = index.categories_by_id[category_id]
         rows.append(
             {
-                "source_id": COCO_SOURCE_ID,
+                "source_id": source_id,
                 "category_id": int(category_id),
                 "category_name": str(category.get("name")),
                 "annotated_image_keys": tuple(sorted(annotated[category_id])),
@@ -697,6 +722,14 @@ def _prepare_masks(
     diagnostics: list[ValidationIssue] = []
     for path in files:
         image_key = relative_key(root, path)
+        resolved = path.expanduser().resolve()
+        if not is_within(root, resolved):
+            # A file symlink must not smuggle an input from outside the root,
+            # including one inside an --overwrite target.
+            raise MeasureInputError(
+                "mask_escape",
+                f"mask {image_key} resolves outside --mask-dir: {resolved}",
+            )
         image_keys.append(image_key)
         try:
             data, snapshot = snapshot_bytes(path)
@@ -845,7 +878,7 @@ def prepare_measure(
             )
         )
 
-    protected = list(_input_roots(options))
+    protected = list(_input_roots(options)) + [job.snapshot.path for job in jobs]
     return PreparedRun(
         options=options,
         jobs=tuple(calibrated),

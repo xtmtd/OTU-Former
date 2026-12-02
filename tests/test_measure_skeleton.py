@@ -159,3 +159,30 @@ def test_calibrated_lengths_follow_pixel_scale():
     uncalibrated = measure_skeleton(line_mask(5))
     assert uncalibrated.raw["length_um"] is None
     assert uncalibrated.raw["points_xy_um"] is None
+
+
+def test_distance_vectors_are_not_accumulated(monkeypatch):
+    import weakref
+
+    refs: list[weakref.ref] = []
+    alive_before_call: list[int] = []
+    real = skeleton_module.csgraph.dijkstra
+
+    def spy(graph, directed=False, indices=None, **kwargs):
+        alive_before_call.append(sum(1 for ref in refs if ref() is not None))
+        result = real(graph, directed=directed, indices=indices, **kwargs)
+        refs.append(weakref.ref(result))
+        return result
+
+    monkeypatch.setattr(skeleton_module.csgraph, "dijkstra", spy)
+    comb = np.zeros((8, 25), dtype=bool)
+    comb[6, 0:25] = True
+    for column in (2, 6, 10, 14, 18, 22):
+        comb[1:7, column] = True
+    result = measure_skeleton(comb)
+    assert result.raw["status"] == "available"
+    assert result.raw["endpoint_count"] >= 6
+    assert len(refs) == result.raw["endpoint_count"]
+    # Only the retained winner and the loop's current candidate may be alive;
+    # the old implementation kept one full vector per endpoint.
+    assert max(alive_before_call) <= 2

@@ -98,23 +98,24 @@ def _main_path(
     if endpoints.size < 2:
         return record
     best: tuple[int, int, float] | None = None
-    lookups: dict[int, np.ndarray] = {}
+    distances: np.ndarray | None = None
     for source in endpoints:
-        distances = csgraph.dijkstra(graph, directed=False, indices=int(source))
-        lookups[int(source)] = distances
+        candidate = csgraph.dijkstra(graph, directed=False, indices=int(source))
         for target in endpoints:
             target = int(target)
             if target <= int(source):
                 continue
-            distance = float(distances[target])
+            distance = float(candidate[target])
             if not math.isfinite(distance):
                 continue
             if best is None or distance > best[2]:
                 best = (int(source), target, distance)
-    if best is None:
+                # Only the winning source's O(V) vector is retained; a later
+                # improvement replaces it instead of accumulating one per endpoint.
+                distances = candidate
+    if best is None or distances is None:
         return record
     source, target, length = best
-    distances = lookups[source]
     path = _reconstruct(graph, distances, source, target)
     chord = float(np.linalg.norm(nodes[target] - nodes[source]))
     record.update(

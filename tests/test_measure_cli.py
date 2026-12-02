@@ -298,6 +298,31 @@ def test_help_without_measure_dependencies(monkeypatch):
     assert schema["commands"][LEAF]["parameters"]
 
 
+def test_missing_measure_dependency_reports_the_install_hint(tmp_path, monkeypatch):
+    masks = mask_dir(tmp_path)
+    out = tmp_path / "out"
+    monkeypatch.setitem(sys.modules, "skimage", None)
+    result = RUNNER.invoke(
+        app,
+        ["downstream", "measure", "--mask-dir", str(masks), "--out-dir", str(out)],
+    )
+    assert result.exit_code == 2, result.output
+    assert "otuformer[measure]" in result.output
+    assert "ModuleNotFoundError" not in result.output
+    assert not out.exists()
+
+    monkeypatch.undo()
+    monkeypatch.setitem(sys.modules, "threadpoolctl", None)
+    result = RUNNER.invoke(
+        app,
+        ["downstream", "measure", "--mask-dir", str(masks), "--out-dir", str(out)],
+    )
+    assert result.exit_code == 2, result.output
+    assert "threadpoolctl" in result.output
+    assert "otuformer[measure]" in result.output
+    assert not out.exists()
+
+
 def test_skeleton_and_visualise_flags_reach_the_run(tmp_path):
     masks = mask_dir(tmp_path)
     out = tmp_path / "out"

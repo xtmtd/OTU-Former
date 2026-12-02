@@ -179,7 +179,6 @@ def measure_command(
     """
     from otuformer.downstream.measure.inputs import MeasureInputError, prepare_measure
     from otuformer.downstream.measure.records import MeasureOptions
-    from otuformer.downstream.measure.runtime import run_measure
 
     values: dict[str, object] = {
         "input_images_dir": input_images_dir,
@@ -231,6 +230,10 @@ def measure_command(
             explicit=explicit,
             requested=_requested(ctx, values),
         )
+        # Imported only after the dependency preflight so a missing optional extra
+        # reports its install hint instead of a bare ModuleNotFoundError.
+        from otuformer.downstream.measure.runtime import run_measure
+
         outcome = run_measure(
             prepared,
             command_line=format_user_command(ctx, values, COMMAND),

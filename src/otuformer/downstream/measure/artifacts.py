@@ -250,6 +250,12 @@ SUMMARY_TABLE_COLUMNS = (
 
 DEFINITION_COLUMNS = ("table", "column", "unit", "definition", "method", "missing_rule")
 
+#: Geometry keys whose exported column carries the structured-value suffix.
+METRIC_COLUMN_ALIASES = {
+    "component_areas_px2": "component_areas_px2_json",
+    "component_area_fractions": "component_area_fractions_json",
+}
+
 SKELETON_RECORD_FIELDS = (
     "object_key",
     "status",
@@ -280,7 +286,7 @@ def base_metric_columns() -> tuple[str, ...]:
 
 def metrics_columns() -> tuple[str, ...]:
     columns = base_metric_columns()
-    return columns + physical_columns(columns)
+    return columns + physical_columns(columns) + tuple(PHYSICAL_LIST_COLUMNS.values())
 
 
 def physical_columns(columns: Iterable[str]) -> tuple[str, ...]:
@@ -682,7 +688,10 @@ class MeasurementTables:
             "source_bbox_json": _source_bbox(ref.payload),
         }
         if result.status == STATUS_MEASURED and result.frame is not None:
-            row.update(result.metrics)
+            mapped = dict(result.metrics)
+            for source_name, column in METRIC_COLUMN_ALIASES.items():
+                mapped[column] = mapped.pop(source_name, None)
+            row.update(mapped)
             self._axis_fields(row, result)
         row.update(self._skeleton_fields(result))
         scale = job.pixel_size_um

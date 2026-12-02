@@ -309,6 +309,31 @@ def test_calibration_dimensions_and_missing_values(tmp_path):
     assert row["a1_projection_span_um"] == ""
 
 
+def test_component_evidence_is_exported(tmp_path):
+    mask = np.zeros((10, 12), dtype=bool)
+    mask[1:5, 1:6] = True  # area 20
+    mask[7:9, 9:11] = True  # area 4
+    ref = make_ref()
+    result = measured(ref, mask, options=options(), pixel_size_um=2.0)
+    out = tmp_path / "out"
+    with MeasurementTables(out, skeleton_enabled=False) as tables:
+        tables.append_image(job_for([ref], pixel_size_um=2.0), ImageResult("a.png", (result,)))
+    row = read_csv(out / METRICS_FILE)[0]
+    assert json.loads(row["component_areas_px2_json"]) == [20, 4]
+    assert json.loads(row["component_area_fractions_json"]) == pytest.approx([20 / 24, 4 / 24])
+    assert json.loads(row["component_areas_um2_json"]) == [80, 16]
+    assert row["component_count"] == "2"
+
+    # Uncalibrated rows keep the pixel list and leave the physical list empty.
+    plain = measured(ref, mask, options=options())
+    out2 = tmp_path / "out2"
+    with MeasurementTables(out2, skeleton_enabled=False) as tables:
+        tables.append_image(job_for([ref]), ImageResult("a.png", (plain,)))
+    row = read_csv(out2 / METRICS_FILE)[0]
+    assert json.loads(row["component_areas_px2_json"]) == [20, 4]
+    assert row["component_areas_um2_json"] == ""
+
+
 def _write_metrics(path: Path, rows) -> Path:
     columns = (
         "object_key",

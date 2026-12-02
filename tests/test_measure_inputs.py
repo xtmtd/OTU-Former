@@ -172,6 +172,8 @@ def test_selected_category_failure_scope(tmp_path):
         issue.code == "empty_segmentation" for issue in prepared.source_diagnostics
     )
     assert prepared.category_inventory[0]["annotation_count"] == 1
+    # Exported identity must match metrics.csv, not the bundle-local role name.
+    assert prepared.category_inventory[0]["source_id"].startswith("instances:")
 
     everything = prepare_measure(
         coco_options(images, source, tmp_path / "out2"), requested={}
@@ -403,6 +405,72 @@ def test_view_passthrough(tmp_path):
     )
 
 
+def test_mask_symlink_escape_is_rejected(tmp_path):
+    # A mask file link must not smuggle an input from outside the mask root,
+    # including one that lives inside a later --overwrite target.
+    out = tmp_path / "out"
+    out.mkdir()
+    original = out / "original.png"
+    write_mask(original, np.ones((5, 5), dtype=np.uint8))
+    masks = tmp_path / "masks"
+    masks.mkdir()
+    (masks / "a.png").symlink_to(original)
+    with pytest.raises(MeasureInputError) as excinfo:
+        prepare_measure(mask_options(masks, out, overwrite=True), requested={})
+    assert excinfo.value.code == "mask_escape"
+    assert original.is_file()
+
+    # An in-root link still works and its real file is protected.
+    (masks / "a.png").unlink()
+    inner = masks / "real.png"
+    write_mask(inner, np.ones((5, 5), dtype=np.uint8))
+    (masks / "b.png").symlink_to(inner)
+    prepared = prepare_measure(mask_options(masks, tmp_path / "out2"), requested={})
+    assert inner.resolve() in {path.resolve() for path in prepared.protected_paths}
+
+
+def test_rle_declaration_warnings_reach_source_diagnostics(tmp_path):
+    from pycocotools import mask as mask_utils
+
+    raster = np.zeros((20, 20), dtype=np.uint8)
+    raster[0:10, 0:10] = 1
+    rle = mask_utils.encode(np.asfortranarray(raster))
+    rle["counts"] = rle["counts"].decode("ascii")
+    images, source = write_coco_case(
+        tmp_path,
+        [
+            coco_annotation(
+                1, segmentation=rle, area=101, bbox=[0.0, 0.0, 10.0, 10.5]
+            )
+        ],
+    )
+    prepared = prepare_measure(
+        MeasureOptions(
+            input_images_dir=images, coco_instances=source, out_dir=tmp_path / "out"
+        ),
+        requested={},
+    )
+    assert {issue.code for issue in prepared.source_diagnostics} == {
+        "rle_area_mismatch",
+        "rle_bbox_mismatch",
+    }
+    from otuformer.downstream.measure.artifacts import build_measure_record
+
+    record = build_measure_record(
+        prepared,
+        status="running",
+        outcome=None,
+        started_at="2026-01-01T00:00:00+00:00",
+        ended_at=None,
+        artifacts=(),
+        diagnostics={},
+    )
+    assert {item["code"] for item in record["source_diagnostics"]} == {
+        "rle_area_mismatch",
+        "rle_bbox_mismatch",
+    }
+
+
 def test_dependency_preflight_is_lazy(tmp_path, monkeypatch):
     masks = tmp_path / "masks"
     write_mask(masks / "m.png", np.ones((4, 4), dtype=np.uint8))
@@ -412,6 +480,11 @@ def test_dependency_preflight_is_lazy(tmp_path, monkeypatch):
     assert "otuformer[measure]" in str(excinfo.value)
     assert not (tmp_path / "out").exists()
 
+    monkeypatch.undo()
+    monkeypatch.setitem(sys.modules, "threadpoolctl", None)
+    with pytest.raises(MeasureInputError) as excinfo:
+        prepare_measure(mask_options(masks, tmp_path / "out"), requested={})
+    assert "threadpoolctl" in str(excinfo.value)
     monkeypatch.undo()
     images = tmp_path / "images"
     write_image(images / "a.png")

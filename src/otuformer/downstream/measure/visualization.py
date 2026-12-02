@@ -171,11 +171,12 @@ def _overlay_figure(
         filter_result.coverage != "disabled" for filter_result in result.filters
     )
     panels = 2 if filtering else 1
-    figure, axes = plt.subplots(
-        1, panels, figsize=(7.2 * panels, 7.6), squeeze=False
+    figure, grid = plt.subplots(
+        1, panels, figsize=(7.4 * panels, 8.6), squeeze=False
     )
-    axes = axes[0]
+    axes = grid[0]
     height, width = mask.shape
+    handles = []
     for position, axis in enumerate(axes):
         filtered = position == 1 and filtering
         _draw_panel(
@@ -184,9 +185,29 @@ def _overlay_figure(
         axis.set_xlim(0, width)
         axis.set_ylim(height, 0)
         axis.set_aspect("equal")
-        axis.set_title("filtered: short-local-upward-excursion sections" if filtered else "raw sections")
-    _figure_text(figure, result, pixel_size_um, mask)
-    figure.tight_layout(rect=(0, 0, 1, 0.84))
+        axis.set_title(
+            "filtered: short-local-upward-excursion sections"
+            if filtered
+            else "raw sections"
+        )
+        if not handles:
+            handles = axis.get_legend_handles_labels()
+        legend = axis.get_legend()
+        if legend is not None:
+            legend.remove()
+    lines = _figure_text(figure, result, pixel_size_um, mask)
+    # A dedicated statistics band and one shared legend keep the specimen clear.
+    band = min(0.55, 0.03 * len(lines) + 0.04)
+    figure.subplots_adjust(bottom=0.12, top=1.0 - band, wspace=0.08)
+    if handles[0]:
+        figure.legend(
+            handles[0],
+            handles[1],
+            loc="lower center",
+            ncol=3,
+            fontsize=6,
+            framealpha=0.9,
+        )
     return figure
 
 
@@ -300,17 +321,23 @@ def _draw_skeleton(axis, result: ObjectResult) -> None:
         label="skeleton",
     )
     for branch in skeleton.branches:
-        if not branch["removed"]:
-            continue
         indices = np.asarray(branch["node_indices"], dtype=int)
         points = skeleton.nodes_xy[indices]
+        removed = bool(branch["removed"])
         axis.plot(
             points[:, 0],
             points[:, 1],
-            color="tab:red",
+            color="tab:red" if removed else "tab:gray",
             linewidth=1.0,
-            linestyle=":",
+            linestyle=":" if removed else "-",
             alpha=0.7,
+        )
+        middle = points[len(points) // 2]
+        axis.annotate(
+            f"b{branch['branch_id']}" + (" (removed)" if removed else ""),
+            (middle[0], middle[1]),
+            fontsize=6,
+            color="tab:red" if removed else "0.35",
         )
     for record, colour, label in (
         (skeleton.raw, "tab:orange", "raw main path"),
@@ -369,10 +396,39 @@ def _figure_text(
             f" long={int(np.asarray(stats.long_run, dtype=bool).sum())}"
             f" uncertain={int(np.asarray(stats.uncertain, dtype=bool).sum())}"
         )
+    if result.skeleton is not None:
+        skeleton = result.skeleton
+        raw = skeleton.raw or {}
+        lines.append(
+            f"skeleton: raw {skeleton.status} ({_reason_text(skeleton.reason)}); "
+            f"endpoints {raw.get('endpoint_count')}, junctions {raw.get('junction_count')}"
+        )
+        if skeleton.pruned is not None:
+            pruned = skeleton.pruned
+            lines.append(
+                f"  pruned {pruned.get('status')} ({_reason_text(pruned.get('reason'))}); "
+                f"removed branches {pruned.get('removed_branch_count')}; "
+                "path uses the pruned graph"
+            )
+        else:
+            lines.append("  path uses the raw skeleton graph")
     warnings = _warnings(result, mask)
     if warnings:
         lines.append("WARNING: " + "; ".join(warnings))
-    figure.text(0.02, 0.80, "\n".join(lines), fontsize=7.5, va="top", family="monospace")
+    figure.text(
+        0.01,
+        0.985,
+        "\n".join(lines),
+        fontsize=7.5,
+        va="top",
+        family="monospace",
+        bbox={"facecolor": "white", "edgecolor": "0.8", "alpha": 0.9},
+    )
+    return lines
+
+
+def _reason_text(reason: str | None) -> str:
+    return reason if reason else "path available"
 
 
 def _summary_text(summary: AxisSummary, pixel_size_um: float | None) -> str:
