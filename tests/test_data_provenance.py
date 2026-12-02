@@ -285,3 +285,20 @@ def test_validation_record_serializes_category_definitions_and_mask_paths(tmp_pa
     assert validation["methods"]["panoptic_decode"]
     assert "polygon_rasterization" not in validation["methods"]
     assert validation["methods"]["tolerances"]["rle_panoptic_pixel"] == 1e-6
+
+
+def test_snapshot_drift_error_survives_a_process_boundary(tmp_path):
+    import pickle
+
+    from otuformer.data.provenance import SnapshotDriftError
+    from otuformer.data.records import FileSnapshot
+
+    snapshot = FileSnapshot(
+        path=tmp_path / "a.png", sha256="0" * 64, size_bytes=1
+    )
+    error = SnapshotDriftError(snapshot, "sha256")
+    restored = pickle.loads(pickle.dumps(error))
+    assert type(restored) is SnapshotDriftError
+    assert restored.snapshot == snapshot
+    assert restored.reason == "sha256"
+    assert str(restored) == str(error)

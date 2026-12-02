@@ -20,6 +20,10 @@ class SnapshotDriftError(RuntimeError):
         self.snapshot = snapshot
         self.reason = reason
 
+    def __reduce__(self):
+        """Keep the error cross-process: pool workers must be able to raise it."""
+        return (type(self), (self.snapshot, self.reason))
+
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
