@@ -459,10 +459,28 @@ _DOWNSTREAM_LEAVES: dict[str, dict[str, dict[str, Any]]] = {
 for leaf, parameters in _DOWNSTREAM_LEAVES.items():
     if leaf != "downstream classify evaluate":
         parameters["device"] = {"choices": list(DOWNSTREAM_DEVICE_CHOICES)}
+#: The measurement leaf is not a classify operation: no model, feature mode or
+#: split applies, so it keeps its own restriction table and validator.
+MEASURE_COMMAND = "downstream measure"
+_CONSTRAINTS[MEASURE_COMMAND] = {
+    "input_images_dir": {"path_role": "images_dir"},
+    "coco_instances": {"path_role": "annotation_source"},
+    "mask_dir": {"path_role": "images_dir"},
+    "mask_kind": {"choices": ["binary", "labels", "alpha"]},
+    "section_filter": {"choices": ["none", "continuity"]},
+    "axes_file": {"path_role": "corrections"},
+    "calibration_file": {"path_role": "corrections"},
+    "out_dir": {"path_role": "output_dir"},
+}
+
 _CONSTRAINTS.update(_DOWNSTREAM_LEAVES)
 
 #: Leaves whose output is a directory that must exist or be created.
-_OUTPUT_DIR_COMMANDS = (*_OUTPUT_DIR_COMMANDS, *_DOWNSTREAM_LEAVES)
+_OUTPUT_DIR_COMMANDS = (
+    *_OUTPUT_DIR_COMMANDS,
+    *_DOWNSTREAM_LEAVES,
+    MEASURE_COMMAND,
+)
 
 #: Downstream leaf -> the operation name its log and payload use.
 _DOWNSTREAM_OPERATION = {
@@ -837,6 +855,126 @@ def validate_downstream(
             raise ValueError(
                 f"--score-method {method} requires --gallery-data"
             )
+
+
+
+def validate_measure_options(
+    values: Mapping[str, object],
+    *,
+    explicit_options: frozenset[str] = frozenset(),
+) -> None:
+    """Deterministic, input-independent checks for ``downstream measure``.
+
+    Data-dependent checks (category names, mask encodings, output overlap) belong
+    to the measurement input adapter, which can see the real sources. These
+    checks only reject combinations the command can never satisfy.
+    """
+    def given(name: str) -> bool:
+        value = values.get(name)
+        return value is not None and value != "" and value is not False
+
+    coco = given("coco_instances")
+    masks = given("mask_dir")
+    if coco and masks:
+        raise ValueError(
+            "--coco-instances and --mask-dir are mutually exclusive: one input "
+            "mode per run"
+        )
+    if not coco and not masks:
+        raise ValueError(
+            "an input mode is required: pass --coco-instances with "
+            "--input-images-dir, or --mask-dir"
+        )
+    if coco:
+        if not given("input_images_dir"):
+            raise ValueError(
+                "--coco-instances requires --input-images-dir so masks decode "
+                "against the measured images"
+            )
+        if "mask_kind" in explicit_options:
+            raise ValueError(
+                "--mask-kind describes PNG masks; it does not apply to "
+                "--coco-instances"
+            )
+    else:
+        if given("input_images_dir"):
+            raise ValueError(
+                "--input-images-dir does not apply to --mask-dir; figures draw on "
+                "the mask itself"
+            )
+        if given("categories"):
+            raise ValueError(
+                "--categories filters COCO category names; --mask-dir has no "
+                "category schema"
+            )
+
+    kind = str(values.get("mask_kind") or "binary").lower()
+    if kind not in ("binary", "labels", "alpha"):
+        raise ValueError(
+            "--mask-kind must be one of: binary, labels, alpha; got "
+            f"{values.get('mask_kind')!r}"
+        )
+    mode = str(values.get("section_filter") or "continuity").lower()
+    if mode not in ("none", "continuity"):
+        raise ValueError(
+            "--section-filter must be one of: none, continuity; got "
+            f"{values.get('section_filter')!r}"
+        )
+    if mode == "none":
+        inactive = [
+            name
+            for name in (
+                "filter_window_fraction",
+                "filter_mad_multiplier",
+                "filter_max_excursion_fraction",
+            )
+            if name in explicit_options
+        ]
+        if inactive:
+            options = ", ".join("--" + name.replace("_", "-") for name in inactive)
+            raise ValueError(
+                f"--section-filter none makes {options} inactive; drop the option "
+                "or enable continuity filtering"
+            )
+
+    _check_measure_positive(values.get("section_step_px", 1.0), "--section-step-px")
+    _check_measure_positive(
+        values.get("filter_mad_multiplier", 3.0), "--filter-mad-multiplier"
+    )
+    _check_measure_fraction(
+        values.get("filter_window_fraction", 0.10), "--filter-window-fraction"
+    )
+    _check_measure_fraction(
+        values.get("filter_max_excursion_fraction", 0.05),
+        "--filter-max-excursion-fraction",
+    )
+    if given("pixel_size_um"):
+        _check_measure_positive(values["pixel_size_um"], "--pixel-size-um")
+    if given("skeleton_prune_length_px"):
+        _check_measure_positive(
+            values["skeleton_prune_length_px"], "--skeleton-prune-length-px"
+        )
+    cpus = values.get("cpus", 8)
+    if not isinstance(cpus, int) or isinstance(cpus, bool) or cpus < 1:
+        raise ValueError("--cpus must be a positive integer")
+
+
+def _check_measure_positive(value: object, option: str) -> None:
+    try:
+        parsed = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{option} must be a finite number; got {value!r}") from exc
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise ValueError(f"{option} must be finite and positive; got {value!r}")
+
+
+def _check_measure_fraction(value: object, option: str) -> None:
+    try:
+        parsed = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{option} must be a finite number; got {value!r}") from exc
+    if not math.isfinite(parsed) or not 0 < parsed <= 1:
+        raise ValueError(f"{option} must be a finite number in (0, 1]; got {value!r}")
 
 
 def _check_fraction(option: str, value: object, low: float, high: float) -> None:
@@ -1280,7 +1418,9 @@ def validate_constraints(
             str(item) for item in rules.get("yes", {}).get("unresolved", ())
         )
 
-    if command in _DOWNSTREAM_LEAVES:
+    if command == MEASURE_COMMAND:
+        validate_measure_options(values, explicit_options=explicit_options)
+    elif command in _DOWNSTREAM_LEAVES:
         validate_downstream(
             _DOWNSTREAM_OPERATION[command], values, explicit_options=explicit_options
         )

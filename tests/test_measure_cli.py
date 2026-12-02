@@ -1,0 +1,317 @@
+"""``otuformer downstream measure`` leaf: help, constraints, schema and smoke."""
+
+import re
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+from typer.testing import CliRunner
+
+from measure_fixtures import (
+    coco_annotation,
+    rectangle,
+    write_coco_case,
+    write_mask,
+)
+from otuformer.cli.main import app
+from otuformer.cli_schema import build_argv, export_cli_schema, render_parameter_card
+
+RUNNER = CliRunner()
+LEAF = "downstream measure"
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def plain(text: str) -> str:
+    return _ANSI.sub("", text)
+
+
+def mask_dir(tmp_path: Path) -> Path:
+    masks = tmp_path / "masks"
+    binary = np.zeros((6, 10), dtype=np.uint8)
+    binary[1:5, 1:9] = 1
+    write_mask(masks / "a.png", binary)
+    return masks
+
+
+def test_measure_help_defaults_panels_and_docs():
+    result = RUNNER.invoke(app, ["downstream", "measure", "--help"])
+    assert result.exit_code == 0, result.output
+    text = plain(result.output)
+    for option in (
+        "--input-images-dir",
+        "--coco-instances",
+        "--categories",
+        "--mask-dir",
+        "--mask-kind",
+        "--section-step-px",
+        "--section-filter",
+        "--filter-window-fraction",
+        "--filter-mad-multiplier",
+        "--filter-max-excursion-fraction",
+        "--axes-file",
+        "--pixel-size-um",
+        "--calibration-file",
+        "--skeleton-length",
+        "--skeleton-prune-length-px",
+        "--cpus",
+        "--visualise",
+        "--out-dir",
+        "--overwrite",
+    ):
+        assert option in text
+    for panel in (
+        "Input",
+        "Sections and filtering",
+        "Axes and calibration",
+        "Skeleton",
+        "Runtime and output",
+    ):
+        assert panel in text
+    assert "[default: binary]" in text
+    assert "[default: continuity]" in text
+    assert "[default: 0.1]" in text
+    assert "[default: 3.0]" in text
+    assert "[default: 0.05]" in text
+    assert "[default: 8]" in text
+    for absent in ("--checkpoint", "--device", "--seed", "--resume", "--batch-size"):
+        assert absent not in text
+    squashed = "".join(text.split())
+    assert "downstream-measure.md" in squashed
+    assert "docs/commands" in squashed
+    assert "--mask-dirmasks" in squashed
+
+
+def test_measure_mode_and_explicit_inactive_options(tmp_path):
+    masks = mask_dir(tmp_path)
+    out = tmp_path / "out"
+    both = RUNNER.invoke(
+        app,
+        [
+            "downstream", "measure",
+            "--mask-dir", str(masks),
+            "--coco-instances", str(tmp_path / "ann.json"),
+            "--input-images-dir", str(tmp_path / "images"),
+            "--out-dir", str(out),
+        ],
+    )
+    assert both.exit_code == 2
+    assert "mutually exclusive" in both.output
+
+    none = RUNNER.invoke(app, ["downstream", "measure", "--out-dir", str(out)])
+    assert none.exit_code == 2
+    assert "input mode is required" in none.output
+
+    image_root = RUNNER.invoke(
+        app,
+        [
+            "downstream", "measure",
+            "--mask-dir", str(masks),
+            "--input-images-dir", str(tmp_path / "images"),
+            "--out-dir", str(out),
+        ],
+    )
+    assert image_root.exit_code == 2
+
+    categories = RUNNER.invoke(
+        app,
+        [
+            "downstream", "measure",
+            "--mask-dir", str(masks),
+            "--categories", "Head",
+            "--out-dir", str(out),
+        ],
+    )
+    assert categories.exit_code == 2
+
+    images, source = write_coco_case(
+        tmp_path,
+        [coco_annotation(1, segmentation=[rectangle(0, 0, 4, 4)])],
+    )
+    mask_kind = RUNNER.invoke(
+        app,
+        [
+            "downstream", "measure",
+            "--coco-instances", str(source),
+            "--input-images-dir", str(images),
+            "--mask-kind", "binary",
+            "--out-dir", str(out),
+        ],
+    )
+    assert mask_kind.exit_code == 2
+    assert "--mask-kind" in mask_kind.output
+
+    missing_root = RUNNER.invoke(
+        app,
+        ["downstream", "measure", "--coco-instances", str(source), "--out-dir", str(out)],
+    )
+    assert missing_root.exit_code == 2
+    assert "--input-images-dir" in missing_root.output
+
+    for values in (
+        ["--section-step-px", "0"],
+        ["--filter-window-fraction", "1.5"],
+        ["--filter-mad-multiplier", "-1"],
+        ["--filter-max-excursion-fraction", "0"],
+        ["--pixel-size-um", "0"],
+        ["--skeleton-prune-length-px", "-2"],
+        ["--cpus", "0"],
+        ["--section-filter", "invalid"],
+        ["--mask-kind", "invalid"],
+    ):
+        result = RUNNER.invoke(
+            app,
+            ["downstream", "measure", "--mask-dir", str(masks), "--out-dir", str(out), *values],
+        )
+        assert result.exit_code == 2, (values, result.output)
+
+    inactive = RUNNER.invoke(
+        app,
+        [
+            "downstream", "measure",
+            "--mask-dir", str(masks),
+            "--out-dir", str(out),
+            "--section-filter", "none",
+            "--filter-mad-multiplier", "2",
+        ],
+    )
+    assert inactive.exit_code == 2
+    assert "inactive" in inactive.output
+    assert not out.exists()
+
+
+def test_measure_schema_and_copyable_argv():
+    schema = export_cli_schema(LEAF)
+    assert set(schema["commands"]) == {LEAF}
+    entry = schema["commands"][LEAF]
+    assert entry["path"] == LEAF
+    assert len(entry["parameters"]) == 19
+    assert "backbone" in (entry["help"] or "")
+    assert "downstream-measure.md" in (entry["help"] or "")
+    parameters = {item["name"]: item for item in entry["parameters"]}
+    assert parameters["categories"]["multiple"] is True
+    assert parameters["mask_kind"]["choices"] is None  # validated by the leaf
+    assert parameters["out_dir"]["required"] is True
+    assert parameters["overwrite"]["is_flag"] is True
+
+    argv = build_argv(
+        LEAF,
+        {
+            "coco_instances": "ann/instances.json",
+            "input_images_dir": "images",
+            "out_dir": "out",
+            "categories": ["Head", "Pronotum"],
+            "visualise": True,
+        },
+        executable=("otuformer",),
+    )
+    assert argv[:3] == ["otuformer", "downstream", "measure"]
+    assert "--checkpoint" not in argv
+    assert argv.count("--categories") == 2
+    assert "--visualise" in argv
+
+    card = render_parameter_card(
+        LEAF, {"mask_dir": "masks", "out_dir": "out"}
+    )
+    assert LEAF in card
+    assert "--mask-dir" in card or "mask_dir" in card
+
+
+def test_measure_cli_tiny_end_to_end(tmp_path):
+    masks = mask_dir(tmp_path)
+    out = tmp_path / "out"
+    result = RUNNER.invoke(
+        app,
+        ["downstream", "measure", "--mask-dir", str(masks), "--out-dir", str(out), "--cpus", "1"],
+    )
+    assert result.exit_code == 0, result.output
+    assert (out / "metrics.csv").is_file()
+    assert (out / "logs" / "downstream-measure.log").is_file()
+    assert (out / "run_provenance.json").is_file()
+    assert not (out / "log.txt").exists()
+
+    images, source = write_coco_case(
+        tmp_path,
+        [coco_annotation(1, segmentation=[rectangle(0, 0, 4, 4)])],
+    )
+    coco_out = tmp_path / "coco"
+    coco = RUNNER.invoke(
+        app,
+        [
+            "downstream", "measure",
+            "--coco-instances", str(source),
+            "--input-images-dir", str(images),
+            "--out-dir", str(coco_out),
+            "--cpus", "1",
+        ],
+    )
+    assert coco.exit_code == 0, coco.output
+
+    # A crowd-only run is unsupported input: measurements exist, exit is nonzero.
+    crowd_images, crowd_source = write_coco_case(
+        tmp_path / "crowd",
+        [coco_annotation(1, segmentation=[rectangle(0, 0, 4, 4)], iscrowd=1)],
+    )
+    crowd_out = tmp_path / "crowd-out"
+    crowd = RUNNER.invoke(
+        app,
+        [
+            "downstream", "measure",
+            "--coco-instances", str(crowd_source),
+            "--input-images-dir", str(crowd_images),
+            "--out-dir", str(crowd_out),
+            "--cpus", "1",
+        ],
+    )
+    assert crowd.exit_code == 1
+    assert (crowd_out / "metrics.csv").is_file()
+
+    # Input errors exit 2 before anything is written.
+    bad_out = tmp_path / "bad"
+    bad = RUNNER.invoke(
+        app,
+        ["downstream", "measure", "--mask-dir", str(tmp_path / "missing"), "--out-dir", str(bad_out)],
+    )
+    assert bad.exit_code == 2
+    assert not bad_out.exists()
+
+    rejected = RUNNER.invoke(
+        app,
+        [
+            "downstream", "measure",
+            "--mask-dir", str(masks),
+            "--out-dir", str(tmp_path / "c"),
+            "--checkpoint", "m.pth",
+        ],
+    )
+    assert rejected.exit_code == 2
+
+
+def test_help_without_measure_dependencies(monkeypatch):
+    monkeypatch.setitem(sys.modules, "skimage", None)
+    monkeypatch.setitem(sys.modules, "threadpoolctl", None)
+    monkeypatch.setitem(sys.modules, "pycocotools", None)
+    result = RUNNER.invoke(app, ["downstream", "measure", "--help"])
+    assert result.exit_code == 0, result.output
+    schema = export_cli_schema(LEAF)
+    assert LEAF in schema["commands"]
+    assert schema["commands"][LEAF]["parameters"]
+
+
+def test_skeleton_and_visualise_flags_reach_the_run(tmp_path):
+    masks = mask_dir(tmp_path)
+    out = tmp_path / "out"
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "measure",
+            "--mask-dir", str(masks),
+            "--out-dir", str(out),
+            "--visualise",
+            "--skeleton-prune-length-px", "2",
+            "--cpus", "1",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert (out / "skeleton_paths.jsonl").is_file()
+    assert (out / "visualisations").is_dir()
