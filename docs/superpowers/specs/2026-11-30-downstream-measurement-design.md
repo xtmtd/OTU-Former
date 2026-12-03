@@ -4,7 +4,11 @@ Date: 2026-11-30
 Status: Approved by the operator and implemented as `otuformer downstream measure` (2026-12-02).
 The design facts below remain the contract; delivery evidence lives in the
 implementation plan and the command manual.
-Current delivery boundary (2026-12-03): approved naming and interval-policy fixes plus audit corrections remain local and uncommitted. No staging, commits, installation, training, version changes, push, tag, or release is authorized.
+Current delivery boundary (2026-12-03): the interval-policy, naming, audit and logging changes were committed and pushed with explicit operator approval as `2b7891d7324bbb18e7216d22e5470a7d0fbd3f28`. No version/tag/release change occurred. Subsequent joint-axis/tail implementation was approved inline after the third review. The operator then approved exact-query optimization and retaining functionality despite the original wall budget; all five tasks are implemented in the uncommitted worktree with final evidence in the follow-up plan. No new staging, commit, push or installation is authorized.
+
+Rare-high retention revision: low remains Scott KDE; high now uses probe-compatible64-bin sigma1 smoothed histogram plus128-bin sigma2 stability check, preserving the locked six-scan high group. Atomic summary/definition publication, interrupted-table invalidation, saved-figure existence checks and independent overlay statistics layout are included in the supplement.
+
+Implemented follow-up: [Joint-axis and tail diagnostics design supplement](2026-12-03-measurement-joint-diagnostics-design.md) and [execution plan](../plans/2026-12-03-measurement-joint-diagnostics.md). These specify a single cross-axis parameter with default `none` opt-out and three explicit strategies (diagnose/either/both), revised by operator after cost measurements, independent disabled low/high controls, region diagnostics and removal of visual minimum representatives. They are implemented in the uncommitted worktree, including CLI/runtime, additive artifacts, source-aware figures and README/commands/workflow guidance. The pre-implementation audit revision pins measured time/RSS targets (later accepted as nonblocking costs by operator), independent support/derived states, source-specific denominators, a two-fit consensus decision table and original/joint region panels. The second review additionally pins closed-file chunked hashing, digest/size-bound spool references, per-record rollback on publication failure, candidate-only run preservation and a discriminating continuous-window fixture. The third review additionally pins flush-before-commit, failure-safe close/terminal reporting and separate computed versus published counts for partially published images. Its delivery scope includes both READMEs, paired command manuals and the measurement workflow skill/references; those user-facing pages are now synchronized. Supplement §§3–7 supersede the corresponding CLI/filter/visualisation contracts below; original geometry and historical evidence remain intact.
 
 ## 1. Intent and evidence boundary
 
@@ -54,10 +58,10 @@ One object record is one source annotation, regardless of category; annotation i
 **Confirmed first-version input contract:** no-COCO measurement accepts only existing PNG masks in a recursively scanned directory, using the explicit encodings below. A PNG photograph is not a mask merely because it is PNG. Do not threshold, segment or otherwise infer a mask from ordinary photographs; JPEG/JPG files are rejected as measurement masks.
 
 - `binary`: grayscale uint8 values must be exactly 0/1 or 0/255; all foreground pixels in one file form one object, including disconnected regions.
-- `labels`: integer grayscale IDs, 0 background, one object per nonzero ID, including disconnected regions sharing an ID.
+- `labels`: original8/16-bit integer grayscale IDs (reject packed1/2/4-bit grayscale before any conversion), 0 background, one object per nonzero ID, including disconnected regions sharing an ID.
 - `alpha`: an RGBA image with a uint8 binary alpha channel whose values are exactly 0/1 or 0/255; alpha defines one object, RGB supplies optional display pixels.
 
-Reject palette PNG, RGB mask images, ambiguous channel layouts, soft alpha, and lossy formats rather than guessing their meaning.
+Require a single-frame PNG with a single 13-byte IHDR as the first chunk. Reject multi-frame PNGs, palette PNGs, RGB mask images, ambiguous channel layouts, soft alpha, and lossy formats rather than guessing their meaning.
 
 Binary input does not imply one object per connected component. Object identity is the relative mask path plus its label ID, or the explicit single-object identifier in binary/alpha mode. No class name is inferred. Mask-mode visualisations draw directly on the PNG mask; no photograph association, mapping CSV or original-image root is supported.
 
@@ -178,20 +182,20 @@ Save path coordinates, endpoint chord distance, path length and, if the chord is
 When continuity filtering is enabled, one object overlay image has two equal-scale panels: raw measurements and filtered measurements. Without filtering, use one panel. Each panel includes:
 
 - mask outline, centroid, reference axes and angles, axis IDs and optional display aliases;
-- actual min/max section segments and endpoint markers for each axis;
+- actual max section segments and endpoint markers for each axis; minimum stays in exported data;
 - the actual section nearest each median, labelled `median representative`, not an exact median segment unless equal;
-- numeric min/max/mean/median, projection span, finite/assessable/retained counts, assessment coverage with `assessable_count / finite_count` and fraction, and calibrated values where present; explicitly label the filtered panel as short-local-upward-excursion filtering;
+- numeric max/mean/median, projection span, finite/assessable/retained counts, assessment coverage with `assessable_count / finite_count` and fraction, and calibrated values where present; explicitly label the filtered panel as short-local-upward-excursion filtering;
 - only applicable values: unavailable measurements show their reason, not zero;
 - deduplicated coincident sections and deterministic text placement.
 
-Mean values appear in the statistics box only. Raw and filtered representative sections belong to their respective panels. Preserve warnings for ambiguous axes, fragmented objects, filter uncertainty and border contact. Minimum sections near tips may be very short but remain represented as requested.
+Mean values appear in the statistics box only. Raw and filtered representative sections belong to their respective panels. Preserve warnings for ambiguous axes, fragmented objects, filter uncertainty and border contact. Minimum sections near tips remain exported as data, but the joint-diagnostics supplement removes all visual minimum representatives/text.
 
 When skeleton measurement is enabled, show the selected component's full original skeleton faintly and the selected main path and endpoints prominently in the same panels. When pruning is requested, distinguish removed branches and state that the path uses the pruned graph. This is the same path in both section panels: section filtering does not affect it. Mark ignored foreground components and their area proportion. Without a usable path, show the skeleton and status rather than a fabricated curve.
 
 Whenever `--visualise` is enabled, save per-object, per-axis diagnostic plots in addition to the mask overlay:
 
 1. **Unfiltered position profile:** all policy-selected section lengths against scan position, with distinct excluded, retained-long-candidate, uncertain-support and unassessable markers overlaid without deleting original points.
-2. **Unfiltered distribution histogram:** finite original policy-selected section lengths, sample count and step. Use Freedman–Diaconis binning with at most 100 bins; if IQR is zero but values differ, use Sturges binning subject to the same cap. If all values are equal, use a single bin. Save actual bin edges. Missing values are counted but not histogrammed as zero.
+2. **Unfiltered distribution histogram:** finite original policy-selected section lengths, sample count and step. Use the supplement's bounded display rule: 64 bins for at least 128 finite samples, otherwise max(1,min(64,n//2)); constant values use a single bin. KDE decisions use a separate fixed density grid. Save actual bin edges. Missing values are counted but not histogrammed as zero.
 
 There is no separate flag to suppress these diagnostics when `--visualise` is requested. Use `--save-sections` to export the sampled values and every interval alongside figures; without it, summaries and histogram bin evidence remain, but the complete sampled profile is not exported. Histograms do not replace position profiles: they discard continuity information. Large labels use a separate figure legend/statistics area rather than obscuring the specimen.
 

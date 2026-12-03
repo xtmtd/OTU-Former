@@ -164,6 +164,28 @@ rather than a preference.
 
 ## Measurement failures
 
+- Joint support and derived profile have independent statuses: available support
+  with an empty/single-pixel derived mask retains valid support counts/RLE.
+  outer-span+diagnose is not applicable, not a classification failure.
+- `none` skips dual-axis queries by default; explicit diagnose adds computation even without plots. Preserve the feature and
+  report measured costs; never silently coarsen centre queries to speed it up.
+- High now uses probe-compatible64-bin sigma1 histogram plus128-bin sigma2 check, not global Scott KDE which smoothed away the locked six-scan group. Display bins do not tune this. Inspect separate high density evidence and fixed-resolution agreement.
+- For mask-directory inputs, supply one static PNG per mask with a single 13-byte IHDR as its first chunk. Multi-frame PNGs are rejected rather than silently measuring only frame 1.
+- PNG labels require original8/16-bit grayscale IDs; packed1/2/4-bit grayscale is rejected before conversion, binary requires original8-bit grayscale. Skeleton category summaries use skeleton_status/skeleton_pruned_status, not section-stage status inference. Near-constant display histograms use one positive-width bin without changing high screening. Metadata any_two_or_more_excluded_count differs from all_three_excluded_count; full_masks lists original/joint section tables separately.
+- Near-constant source values can make64/128 high histogram boundaries unrepresentable; only high becomes unavailable (`unrepresentable_histogram_edges`), preserving original/low/continuity. Original16-bit RGBA alpha is rejected before Pillow downcast; use actual8-bit hard-alpha input, never convert implicitly. Inputs/jobs/requested backgrounds are reverified before overwrite, then workers check again.
+- Summary tail counts require assessable methods; disabled/unavailable zeros in object action counters are not assessed zeros. Stage summary values require available status. Diagnostic figures carry bounded metadata with object-key joins to full density evidence; distinguish support pixel RLE from tail profile-index runs.
+- Raising high ratio to0.9 only relaxes valley depth; fit disagreement (Jaccard<.95), high fraction>.15, boundary/gap/long runs still retain candidates. Ask for an exact object/axis before changing protections. Summary count means finite contributing objects; empty physical rows without calibration and unavailable screened rows are expected. Never fill them with zero. Profile/histogram legends sit below data; overlay captions align to the actual image-panel center.
+- If high values remain after enabling the ratio, inspect `high_reason` and both fits: `no_tail` means no eligible split; `primary_only` preserves unconfirmed candidates. High exclusions also require <=15% of finite scans and short internal spatial runs. Do not infer a bug or relax safeguards from zero exclusions alone.
+- A tail candidate is not necessarily excluded: one-fit-only, unstable density resolution
+  or spatial safeguards preserve candidate flags/runs with no exclusion. Inspect
+  original/joint panels separately before adjusting independent low/high ratios.
+- `diagnostics.publication.tables` distinguishes provisional committed rows from
+  valid published rows. On support corruption, a failed run can retain two
+  computed metric rows but only the first valid support record; inspect failure
+  object/image keys and stage. Flush/close failure invalidates the affected file,
+  keeps unrelated valid artifacts and writes failed terminal provenance where
+  possible. Plot-only failures retain valid metrics/RLE and report partial.
+
 - `missing_measure_dependency` means scikit-image is absent: install
   `otuformer[measure]`, and `otuformer[measure,annotations]` when COCO instances
   are read. Never install without approval.

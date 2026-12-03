@@ -129,6 +129,14 @@ def _validate_options(options: MeasureOptions, explicit: frozenset[str]) -> None
             "invalid_section_interval_policy",
             "--section-interval-policy must be one of: longest, outer-span",
         )
+    if options.section_cross_axis_policy not in {"none", "diagnose", "either", "both"}:
+        raise MeasureInputError("invalid_cross_axis_policy", "--section-cross-axis-policy must be none, diagnose, either or both")
+    if options.section_interval_policy == "outer-span" and options.section_cross_axis_policy in {"either", "both"}:
+        raise MeasureInputError("incompatible_cross_axis_policy", "either/both require --section-interval-policy longest")
+    for name in ("filter_low_valley_ratio", "filter_high_valley_ratio"):
+        value = getattr(options, name)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or not 0 < value < 1):
+            raise MeasureInputError("invalid_valley_ratio", f"--{name.replace('_', '-')} must be finite in (0, 1)")
     _require_finite_positive(options.filter_mad_multiplier, "--filter-mad-multiplier")
     _require_fraction(options.filter_window_fraction, "--filter-window-fraction")
     _require_fraction(
@@ -431,19 +439,40 @@ def decode_mask_png(
     data: bytes, mask_kind: str, *, reference: str
 ) -> tuple[np.ndarray, tuple[int, ...]]:
     """Decode one explicit PNG mask, rejecting ambiguous or lossy payloads."""
+    # Pillow expands packed grayscale IDs and downcasts 16-bit RGBA.
+    if not data.startswith(b'\x89PNG\r\n\x1a\n'):
+        raise MaskDecodeError('unsupported_mask_format', f'{reference} must be a PNG mask')
+    if len(data) < 33 or data[8:16] != b'\0\0\0\rIHDR':
+        raise MaskDecodeError('unreadable_mask', f'{reference} must start with a 13-byte PNG IHDR')
+    depth, color = data[24], data[25]
+    if mask_kind == 'alpha' and (depth != 8 or color != 6):
+        raise MaskDecodeError('unsupported_mask_mode', f'alpha mask {reference} needs original 8-bit RGBA PNG; use --mask-kind binary for an 8-bit grayscale mask')
+    if mask_kind == 'binary' and (depth != 8 or color != 0):
+        raise MaskDecodeError('unsupported_mask_mode', f'binary mask {reference} needs original 8-bit grayscale PNG')
+    if mask_kind == 'labels' and (depth not in (8, 16) or color != 0):
+        raise MaskDecodeError('unsupported_mask_mode', f'label mask {reference} needs original 8-bit or 16-bit grayscale PNG; packed IDs are not converted')
+
+    # Pillow accepts a second IHDR and uses it instead of the validated depth.
+    offset = 33
+    while offset + 12 <= len(data):
+        size = int.from_bytes(data[offset:offset + 4], 'big')
+        kind = data[offset + 4:offset + 8]
+        if kind == b'IHDR':
+            raise MaskDecodeError('unreadable_mask', f'{reference} contains a second PNG IHDR')
+        if kind == b'IEND':
+            break
+        offset += 12 + size
     try:
         with Image.open(io.BytesIO(data)) as image:
+            if image.n_frames != 1:
+                raise MaskDecodeError('unsupported_mask_format', f'{reference} must be a single-frame PNG mask')
             image.load()
-            image_format = image.format
             mode = image.mode
             payload = np.asarray(image)
+    except MaskDecodeError:
+        raise
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise MaskDecodeError("unreadable_mask", f"{reference} is not an image: {exc}")
-    if image_format != "PNG":
-        raise MaskDecodeError(
-            "unsupported_mask_format",
-            f"{reference} must be a PNG mask, got {image_format!r}",
-        )
     if mask_kind == "binary":
         if mode != "L":
             raise MaskDecodeError(

@@ -160,9 +160,14 @@ target: "Which masks should I measure — COCO instances with an image root, or 
 directory of PNG masks? Is the target the whole annotated region, or a part
 whose contour you have defined?" State that the returned axes are geometric and
 that default filtering is a heuristic; ask whether the operator wants raw only
-(`--section-filter none`) or the default continuity panel pair.
+(`--section-filter none`) or the default continuity panel pair. Explain that
+joint `none` skips support by default; explicit `diagnose` runs without deletion; use `either/both` only for an
+explicit derived comparison. Low/high ratios are independent and off by default. Explain low KDE versus rare-high64/128 smoothed histograms; no anatomical guarantee.
+Show original/joint candidate regions in diagnostics before asking to tune them.
 
 [中文] 在提出 `downstream measure` 之前，先确认输入模式与测量目标：“要测量的是
 哪些掩膜——带图像根目录的 COCO 实例，还是 PNG 掩膜目录？目标是整个标注区域，还是
 你已经定义好轮廓的某个部位？”同时说明返回的轴是几何轴，默认过滤只是启发式，并询问
-是要只看原始截面（`--section-filter none`）还是默认的连续性双面板。
+是要关闭连续性过滤（`--section-filter none`）还是默认的连续性双面板。说明双轴
+默认 `none` 跳过支持计算；显式 `diagnose` 运行且不删除；`either/both` 用于显式派生对照。低高值阈值独立且默认
+关闭；低值用 KDE，高值用64/128箱平滑直方图保留稀少群，不保证解剖准确，调参前先展示 diagnostics 中 original/joint 的候选区域。

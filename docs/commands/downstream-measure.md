@@ -66,9 +66,9 @@ alpha and ambiguous layouts are rejected instead of being guessed.
 
 ### `--mask-kind`
 
-PNG encoding for `--mask-dir`: `alpha` (RGBA whose alpha channel is exactly 0/1 or
+PNG encoding for `--mask-dir`: `alpha` (original8-bit RGBA whose alpha channel is exactly0/1 or
 0/255, the usual cutout export), `binary` (one 8-bit grayscale channel holding
-0/1 or 0/255) or `labels` (integer ids, one object per nonzero id). The value must
+0/1 or 0/255) or `labels` (original8/16-bit grayscale integer IDs, one object per nonzero ID). Original1/2/4-bit packed grayscale is rejected before Pillow conversion; it is never expanded into different label IDs. Use a single-frame PNG with one 13-byte `IHDR` as its first chunk. Multi-frame PNGs are rejected, not measured from their first frame. The value must
 match the files: an RGBA cutout read as `binary`, or a grayscale mask read as
 `alpha`, is rejected per file with an actionable reason. The option is an error
 with `--coco-instances`.
@@ -97,6 +97,30 @@ intervals resolve to the first interval in sorted coordinate order. This is a
 geometric convention, not body-interval or anatomical-region detection.
 
 **Default:** `longest`.
+
+### `--section-cross-axis-policy`
+
+`none` (default) skips all dual-axis queries and reports support as disabled; original geometry, independent tail screening and six plots remain available. Explicit `diagnose` classifies original foreground pixel centres by longest-interval support in both axes, without changing original measurements. `either` also measures a derived mask retaining only centres selected by both axes; `both` retains centres selected by at least one axis. Derived `aN_joint_*` fields never replace original geometry, axes, skeleton or raw/continuity statistics. Both directions use the same original mask once; there is no iterative cleaning or anatomical body identification.
+
+`outer-span` with `diagnose` keeps legacy measurements and reports joint support as not applicable; `either/both` require `longest`. Exact centre queries cost extra time even without plots: locked whole-mask examples took about 2.5–4.7 seconds per object on the development machine after optimization, versus roughly 0.07–0.11 seconds for the old numerical baseline. These are sample timings, not a throughput guarantee.
+
+### `--filter-low-valley-ratio`
+
+Optional low-tail screening threshold, finite in `(0,1)`; disabled by default. Smaller ratios demand deeper density valleys. This control is independent of high-tail and continuity screening. KDE uses Scott bandwidth plus a 1.25-bandwidth check; candidates are the union of proposals, and exclusions require their stable, spatially eligible intersection. Natural taper can still trigger candidates.
+
+### `--filter-high-valley-ratio`
+
+If64/128 equal-width boundaries cannot be represented (near-constant floating-point values), high alone reports `unrepresentable_histogram_edges` and leaves original/low/continuity evidence unchanged.
+
+High screening preserves rare separated groups using 64 equal-width bins with Gaussian sigma=1 bin and a 128-bin sigma=2 check (nearest boundary mode, explicit endpoint peaks; same physical smoothing scale). Prominence is max(3% smoothed peak count, 0.5); candidates are the union and stable spatial exclusions the intersection. Fixed screen bins are independent of display bins; low screening remains KDE. The locked rare-high example retains its six scans at ratio .15/.30. This is numerical detection, not anatomical validation.
+
+A ratio of0.9 relaxes valley depth only: it does not relax Jaccard>=0.95, cutoff agreement<=5% of observed range, high fraction<=15%, bounded short internal runs, or the rightmost-peak-pair requirement. A visually small internal peak is not necessarily the eligible extreme high group.
+
+Enabling this control does not force an upper-tail deletion. `high_reason=no_tail` means no eligible separated high group; `primary_only` means the primary 64-bin smoothed histogram proposed a group but the 128-bin check did not. Candidates are preserved while exclusions stay empty. Stable proposals must also pass the spatial safeguards (at most 15% of finite scans, short internal runs bounded by finite unflagged neighbors). Inspect per-axis high reason/candidate/excluded counts and both density fits before tuning. Large broad high regions are deliberately not automatically deleted.
+
+Optional independent high-tail valley ratio in `(0,1)`; disabled by default. High candidates must also be small, short and spatially bounded. Broad plateaus or unstable fits remain candidates without exclusion. `--section-filter none` disables continuity only, not explicitly enabled tails or joint support.
+
+Each profile source fits its own pre-screen finite values. High-tail/retained fractions use that source's finite count; the low central fraction uses finite samples inside the original continuous central window. Extra `aN_screened_*` and `aN_joint_screened_*` summaries combine exclusions once; existing filtered fields remain continuity-only.
 
 ### `--section-filter`
 
@@ -188,14 +212,19 @@ serially in the calling process.
 
 ### `--visualise`
 
-Write the per-object overlay plus unfiltered position profiles and span
-histograms. Filtering adds a second, equally scaled overlay panel.
+`diagnostics.png` metadata records methods, controls, counts and overlaps. `any_two_or_more_excluded_count` counts exclusions shared by at least two methods; `all_three_excluded_count` is the three-way intersection. Its object-key join into `diagnostics.section_diagnostics` provides full density/stability evidence; full_masks lists original sections.csv and joint joint_sections.csv separately; optional full masks live in section/tail-run exports.
+
+Profile/histogram symbol and density legends occupy a separate band below the plotting area. Overlay captions are centered under each actual image panel, with independent text space.
+
+`overlay.png` maps panels directly to `metrics.csv`: original row uses `aN_raw_*`, `aN_filtered_*` (continuity only), and `aN_screened_*` (union of enabled continuity/low/high exclusions). Explicit either/both adds a joint row with `aN_joint_raw_*`, `aN_joint_filtered_*`, `aN_joint_screened_*`. Only enabled filtering stages add panels. Each panel prints its field prefixes and max/mean/median/count or unavailable reason; max and median-nearest lines come from that exact source/stage. A median representative need not have the numerical median length. Diagnose reports support without a joint measurement row; none reports disabled support. Geometry/skeleton remain original. Candidate/excluded regions and conflicts remain in `diagnostics.png`.
+
+Write six figures per measured object: overlay, two position profiles, two histograms and `diagnostics.png`. Original curves remain visible. Diagnostics separate original/joint source rows, low/high candidate versus excluded sampled segments and dual-axis support classes. Outer-span dashed measurement spans can cross gaps; only actual foreground intervals receive solid candidate highlighting. Maximum and median representatives remain; minimum markers/text are omitted while minimum data remains exported. Display histograms use up to 64 bins (half the finite sample count for n<128, one for constants), independently of low-KDE/high-histogram decisions. If float rounding duplicates display edges, a single positive-width near-constant display bin preserves every finite count without changing numerical high availability.
 
 **Default:** off.
 
 ### `--save-sections`
 
-Write `sections.csv` and `section_intervals.jsonl`. They are the largest outputs
+Write `sections.csv`, `section_intervals.jsonl`, `joint_sections.csv`, `joint_intervals.jsonl`, `joint_support.jsonl` and `tail_runs.jsonl`. They are the largest outputs
 by far and are only needed for interval-level review, so they stay off by default;
 the per-axis summaries in `metrics.csv` and the `--visualise` figures do not depend
 on them.
@@ -238,6 +267,8 @@ failures leave partial output in place.
 
 ## Outputs
 
+Each measured object has six requested figures. Source-aware diagnostics retain original silhouettes and distinguish numerical candidate/exclusion evidence from anatomical interpretation; numerical minima remain in data only.
+
 With `--visualise`, figures are grouped under
 `visualisations/<image-stem>__<12-character-image-key-hash>/`, then by object.
 The readable image stem is preserved, including Unicode; unsafe characters are
@@ -252,12 +283,13 @@ Existing run directories are not renamed.
   scans, decision flags and local baselines; written only with `--save-sections`.
 - `section_intervals.jsonl` keeps every foreground interval, its image
   endpoints and the gaps between intervals; written only with `--save-sections`.
+- `joint_sections.csv` / `joint_intervals.jsonl` preserve derived scans on the original frame/grid; they are empty for none/diagnose. `joint_support.jsonl` records original-coordinate row RLE and independent support/derived states. Successful support survives derived empty/single-pixel failure. `tail_runs.jsonl` preserves primary/check/candidate/excluded runs independently, including candidates without exclusions. These four files require `--save-sections`.
 - `axes.csv` is an editable correction template; re-supply it with
   `--axes-file` to keep or change individual directions. Every angle column,
   including `pca_angle_deg`, uses the same modulo-180 convention from image +x
   toward image +y.
 - `metrics_summary.csv` reports category coverage, outcome counters, view and
-  scale warnings plus allowlisted scalar statistics per category and unit.
+  scale warnings plus allowlisted scalar statistics per category and unit. It includes all original/joint raw/filtered/screened length statistics, joint support areas, tail candidate/excluded counts and cutoffs, and source/retained sample counts. Each row's `count` is the number of objects contributing finite values (not the sum of scans). Tail diagnostics contribute only for assessable methods; stage values/counts contribute only when that stage is available. Disabled/unavailable object action counts may be0 but never enter those category means. Skeleton raw/pruned values use their own skeleton_status/skeleton_pruned_status, including calibrated copies; the section-stage status rule does not apply to skeleton fields. Disabled/unavailable measurements and uncalibrated physical values are empty; count=0 has no min/max/mean/median. Object IDs, coordinates, vectors and section indices are not pooled category measurements.
 - `metric_definitions.csv` names every column, its unit, estimator and
   missing-value rule.
 - `skeleton_paths.jsonl` exists only when skeleton measurement was requested,
@@ -265,7 +297,19 @@ Existing run directories are not renamed.
 - `logs/downstream-measure.log` and `run_provenance.json` record the requested
   and effective settings, sources, coordinate methods and per-figure outcomes.
 
+Support classification and derived-profile availability are separate. Regular provenance retains aggregate support/tail evidence even without section exports. Saved spools and final artifact hashes use bounded reads. A corrupted support record aborts publication with failed status while preserving prior valid rows and computed counts; a late flush/close error invalidates the affected artifact. `diagnostics.publication` distinguishes provisional commits from valid published rows and retains the failing object identity. Plot-only failures retain valid measurements/RLE and report partial, nonzero outcome.
+
 ## Examples
+
+```bash
+otuformer downstream measure --mask-dir masks --out-dir measured \
+  --section-cross-axis-policy diagnose --visualise
+
+# Explicit derived comparison plus independent conservative low-tail screening:
+otuformer downstream measure --mask-dir masks --out-dir compared \
+  --section-cross-axis-policy both --filter-low-valley-ratio 0.15 \
+  --visualise --save-sections
+```
 
 Uncalibrated PNG masks with the default continuity filter:
 

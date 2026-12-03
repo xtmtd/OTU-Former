@@ -284,6 +284,23 @@ needs `--mask-kind binary`, and integer ids need `labels`.
   occupied length and outer span remains auditable. This is not anatomical
   interval detection: touching appendages can remain connected, and longest is
   only a geometric heuristic.
+- Read overlay panels by printed metrics.csv prefix: original `aN_raw/filtered/screened_*`, explicit derived `aN_joint_raw/filtered/screened_*`. Filtered is continuity only; screened combines enabled continuity/low/high exclusions. Unavailable summaries never fall back to raw; median-nearest lines are representatives, not numerical medians.
+- `--section-cross-axis-policy none` (default) skips dual-axis queries; tail screening and plots remain available. Explicit `diagnose` computes original foreground-centre
+  support in both directions, without changing original values. `either` keeps
+  both-selected support, `both` keeps at-least-one-selected support, exported as
+  `aN_joint_*`. Both require longest; outer-span+diagnose reports not applicable.
+  No iteration or PCA update. Exact centre diagnosis adds seconds per whole mask
+  in the locked sample; coarse public scan spacing does not coarsen this map.
+- Low/high valley ratios are separate optional controls in `(0,1)`, both off by
+  default. Low proposals use Scott/1.25 KDE; high uses fixed64/128 equal-width smoothed histograms (sigma1/2 nearest, endpoint maxima). Candidates are primary/check proposal union; only stable spatial
+  consensus intersection is excluded. Original filtered is continuity-only;
+  screened summaries add tails without replacing original values. Keep source
+  denominators and continuous original support bounds distinct.
+- `diagnostics.png` separates original/joint low/high candidate regions and exact
+  support classes; six plots per measured object. Max/median are drawn; min stays
+  in data. Display histogram bins (up to 64) do not control low-KDE/high-histogram decisions.
+  Optional joint section/interval/support-RLE and tail-run exports follow
+  `--save-sections`; regular provenance has aggregate evidence without runs.
 - `--section-step-px` trades detail for runtime; coarser steps can miss a narrow
   raw peak and reduce local filter references. Point the operator at
   `--visualise` before changing defaults.

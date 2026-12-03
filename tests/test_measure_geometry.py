@@ -273,6 +273,8 @@ def test_representative_ties():
         section_length_px=np.array([4.0, 12.0, 12.0, 6.0, 12.0]),
         endpoints_xy=np.zeros((5, 2, 2)),
         support_span_px=5.0,
+        support_lower_px=0.0,
+        support_upper_px=5.0,
         step_px=1.0,
     )
     summary = summarize_sections(profile)

@@ -329,7 +329,7 @@ def test_map_bounded_limits_and_cancels_queued_work():
     assert state["consumed"] == [0, 1]
 
 
-def test_parallel_worker_failure_stops_and_reports(tmp_path):
+def test_parallel_worker_failure_stops_and_reports(tmp_path, monkeypatch):
     images, source = write_coco_case(
         tmp_path,
         [
@@ -358,8 +358,12 @@ def test_parallel_worker_failure_stops_and_reports(tmp_path):
         requested={},
     )
     assert len(prepared.jobs) == 2
-    # Remove one measured image after preflight: its worker cannot read it.
-    (images / "b.png").unlink()
+    # Drift after the pre-output check must still be rejected by the worker.
+    verify = runtime_module._verify_sources
+    def change_after_check(value):
+        verify(value)
+        (images / 'b.png').unlink()
+    monkeypatch.setattr(runtime_module, '_verify_sources', change_after_check)
     outcome = run(prepared)
     assert outcome.status == "failed"
     assert outcome.exit_code == 1
@@ -424,18 +428,23 @@ def test_consumed_image_results_are_released(tmp_path, monkeypatch):
     assert max(alive_after_absorb) <= 2
 
 
-def test_failed_run_reports_the_evidence_that_completed(tmp_path):
+def test_failed_run_reports_the_evidence_that_completed(tmp_path, monkeypatch):
     masks = two_mask_dir(tmp_path)
     prepared = mask_run(tmp_path, masks, "partial", visualise=True, cpus=1)
-    # The second image disappears after preflight: its worker fails mid-run.
-    (masks / "b.png").unlink()
+    # The second image disappears after the pre-output recheck, failing mid-run.
+    verify = runtime_module._verify_sources
+    def change_after_check(value):
+        verify(value)
+        (masks / 'b.png').unlink()
+    monkeypatch.setattr(runtime_module, '_verify_sources', change_after_check)
     outcome = run(prepared)
     assert outcome.status == "failed"
     assert outcome.exit_code == 1
     diagnostics = outcome.record["diagnostics"]
     assert diagnostics["image_job_count"] == 1
     assert diagnostics["successful_measurement_object_count"] == 1
-    assert diagnostics["plot_count"] == 5
+    from otuformer.downstream.measure.visualization import figure_names
+    assert diagnostics["plot_count"] == len(figure_names())
     assert diagnostics["plot_error_count"] == 0
     assert len(diagnostics["worker_policies"]) == 1
     # The record describes the attempt, not only the completed prefix.
@@ -470,7 +479,8 @@ def test_figure_directory_failure_keeps_measurements(tmp_path, monkeypatch):
     assert outcome.record["outcome"] == "partial"
     diagnostics = outcome.record["diagnostics"]
     assert diagnostics["successful_measurement_object_count"] == 2
-    assert diagnostics["plot_error_count"] == 10
+    from otuformer.downstream.measure.visualization import figure_names
+    assert diagnostics["plot_error_count"] == 2 * len(figure_names())
     assert all(item["status"] == "error" for item in diagnostics["plots"])
     # Numerical evidence is written even though no figure could be.
     assert len(read_csv(tmp_path / "figfail" / METRICS_FILE)) == 2
@@ -494,7 +504,8 @@ def test_saved_figures_are_hashed_artifacts(tmp_path):
         for item in outcome.record["diagnostics"]["plots"]
         if item["status"] == "saved"
     ]
-    assert len(saved) == 10
+    from otuformer.downstream.measure.visualization import figure_names
+    assert len(saved) == 2 * len(figure_names())
     artifacts = {item["path"]: item for item in outcome.record["artifacts"]}
     for relative in saved:
         entry = artifacts[relative]
@@ -577,16 +588,9 @@ def test_snapshot_drift(tmp_path):
     changed = np.zeros((6, 10), dtype=np.uint8)
     changed[2:4, 2:4] = 1
     write_mask(masks / "a.png", changed)
-    outcome = run(prepared)
-    assert outcome.status == "failed"
-    assert outcome.exit_code == 1
-    assert outcome.record["failure"]["code"] in (
-        "SnapshotDriftError",
-        "input_changed",
-    )
-    # A failed run still reports the counts it reached before aborting.
-    assert outcome.record["diagnostics"]["image_job_count"] == 0
-    assert outcome.record["diagnostics"]["successful_measurement_object_count"] == 0
+    with pytest.raises(MeasureInputError, match='changed after preflight'):
+        run(prepared)
+    assert not (tmp_path / 'drift').exists()
 
 
 def test_source_file_drift_is_rejected_before_output(tmp_path):
@@ -671,7 +675,8 @@ def test_visualisation_paths_are_run_relative(tmp_path, cpus):
     paths = [item["path"] for item in outcome.record["diagnostics"]["plots"]]
     assert paths and all(path.startswith("visualisations/") for path in paths)
     assert all((tmp_path / "plots" / path).is_file() for path in paths)
-    assert len(paths) == 10  # five figures for each of two objects
+    from otuformer.downstream.measure.visualization import figure_names
+    assert len(paths) == 2 * len(figure_names())
     expected = {
         Path(key).stem + "__" + hashlib.sha256(key.encode()).hexdigest()[:12]
         for key in ("a.png", "b.png")

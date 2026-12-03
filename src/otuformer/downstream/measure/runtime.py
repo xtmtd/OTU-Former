@@ -13,6 +13,8 @@ import os
 import re
 import sys
 import time
+import shutil
+from dataclasses import replace
 from collections import deque
 from concurrent.futures import Future, ProcessPoolExecutor
 from datetime import datetime, timezone
@@ -48,7 +50,9 @@ from .artifacts import (
     write_definitions,
     write_summary,
 )
-from .filtering import filter_profile, profile_summaries
+from .filtering import filter_profile, profile_summaries, screen_profile
+from .joint import joint_support
+from .diagnostics import compact_support, aggregate_evidence
 from .geometry import GeometryError, measure_region, reference_axes, sample_sections
 from .inputs import MeasureInputError, decode_job, validate_output_separation
 from .records import (
@@ -148,6 +152,22 @@ def measure_object(
         raw_summaries.append(raw)
         filtered_summaries.append(filtered)
 
+    if options.section_cross_axis_policy == 'none':
+        from .records import JointResult
+        joint = JointResult('disabled', 'disabled', 'not_requested', 'disabled', 'none')
+    else:
+        joint = joint_support(mask, frame, policy=options.section_cross_axis_policy,
+                              interval_policy=options.section_interval_policy, profiles=tuple(profiles))
+    screens = tuple(screen_profile(p, f, low_ratio=options.filter_low_valley_ratio,
+                                   high_ratio=options.filter_high_valley_ratio) for p, f in zip(profiles, filters))
+    joint_filters = tuple(filter_profile(p, mode=options.section_filter,
+        window_fraction=options.filter_window_fraction, mad_multiplier=options.filter_mad_multiplier,
+        max_excursion_fraction=options.filter_max_excursion_fraction) for p in joint.profiles)
+    joint_summaries = tuple(profile_summaries(p, f) for p, f in zip(joint.profiles, joint_filters))
+    joint = replace(joint, filters=joint_filters, raw_summaries=tuple(s[0] for s in joint_summaries),
+                    filtered_summaries=tuple(s[1] for s in joint_summaries))
+    joint_screens = tuple(screen_profile(p, f, low_ratio=options.filter_low_valley_ratio,
+                                       high_ratio=options.filter_high_valley_ratio) for p, f in zip(joint.profiles, joint_filters))
     skeleton = None
     if options.skeleton_enabled:
         skeleton = measure_skeleton(
@@ -162,6 +182,9 @@ def measure_object(
         metrics=metrics,
         frame=frame,
         profiles=tuple(profiles),
+        joint=joint,
+        screens=screens,
+        joint_screens=joint_screens,
         filters=tuple(filters),
         raw_summaries=tuple(raw_summaries),
         filtered_summaries=tuple(filtered_summaries),
@@ -186,7 +209,6 @@ def measure_image(job: ImageJob, options: MeasureOptions) -> ImageResult:
             override_angle_deg=job.overrides.get(ref.object_key),
             pixel_size_um=job.pixel_size_um,
         )
-        results.append(result)
         if options.visualise and result.status == STATUS_MEASURED and mask is not None:
             directory = _object_directory(Path(options.out_dir), job, result)
             outcomes = render_object(
@@ -208,6 +230,9 @@ def measure_image(job: ImageJob, options: MeasureOptions) -> ImageResult:
                         diagnostics=outcome.diagnostics,
                     )
                 )
+        if result.status == STATUS_MEASURED and mask is not None:
+            result = compact_support(result, options.out_dir, mask.shape, options.save_sections)
+        results.append(result)
     return ImageResult(
         image_key=job.image_key,
         objects=tuple(results),
@@ -372,6 +397,7 @@ def _new_aggregate() -> dict[str, Any]:
         "plots": [],
         "object_error_rows": [],
         "worker_policies": [],
+        "section_diagnostics": [],
     }
 
 
@@ -381,6 +407,7 @@ def _absorb(aggregate: dict[str, Any], result: ImageResult) -> None:
     aggregate["worker_policies"].append(result.worker_policy)
     for item in result.objects:
         if item.status == STATUS_MEASURED:
+            aggregate["section_diagnostics"].append(aggregate_evidence(item))
             aggregate["successful_measurement_object_count"] += 1
             continue
         if item.status == STATUS_ERROR:
@@ -429,8 +456,8 @@ def _execute(
     aggregate["cpus_effective"] = workers
 
     def consume(job: ImageJob, result: ImageResult) -> None:
-        tables.append_image(job, result)
         _absorb(aggregate, result)
+        tables.append_image(job, result)
         bar.update(1)
 
     # Progress stays on stderr, outside the stdout run log.
@@ -526,6 +553,7 @@ def _diagnostics(prepared: PreparedRun, aggregate: dict[str, Any]) -> dict[str, 
         "cpus_effective": aggregate["cpus_effective"],
         "duration_seconds": aggregate["duration_seconds"],
         "worker_policies": aggregate["worker_policies"],
+        "section_diagnostics": aggregate["section_diagnostics"],
     }
 
 
@@ -567,7 +595,17 @@ def _utc_now() -> str:
 
 
 def _verify_sources(prepared: PreparedRun) -> None:
-    for snapshot in prepared.source_snapshots:
+    snapshots = list(prepared.source_snapshots)
+    for job in prepared.jobs:
+        snapshots.append(job.snapshot)
+        if prepared.options.visualise and job.background is not None:
+            snapshots.append(job.background)
+    seen = set()
+    for snapshot in snapshots:
+        key = (snapshot.path.resolve(), snapshot.sha256)
+        if key in seen:
+            continue
+        seen.add(key)
         try:
             read_verified_bytes(snapshot)
         except SnapshotDriftError as exc:
@@ -617,6 +655,8 @@ def run_measure(
     diagnostics: dict[str, Any] = {}
     status, outcome, exit_code = "completed", "complete", 0
     failure: dict[str, Any] | None = None
+    publication = {}
+    finalization_errors = []
     try:
         print(command_line)
         print(parameter_block)
@@ -638,14 +678,17 @@ def run_measure(
         )
         _execute(prepared, tables, aggregate)
         artifacts.extend(tables.close())
-        tables = None
+        publication = tables.publication
+        finalization_errors.extend(tables.close_errors)
+        if tables.close_errors:
+            raise OSError('measurement output finalization failed')
         summary_rows = summarize_metrics(
             out_dir / METRICS_FILE,
             prepared.category_inventory,
             prepared.selected_image_count,
         )
-        write_summary(out_dir / SUMMARY_FILE, summary_rows)
-        write_definitions(out_dir / DEFINITIONS_FILE)
+        _publish_final_table(out_dir / SUMMARY_FILE, write_summary, summary_rows)
+        _publish_final_table(out_dir / DEFINITIONS_FILE, write_definitions)
         diagnostics = _diagnostics(prepared, aggregate)
         status, outcome, exit_code = _outcome(prepared, diagnostics)
         print(
@@ -672,25 +715,51 @@ def run_measure(
     except Exception as exc:  # unexpected work failure: abort, keep partial evidence
         status, outcome, exit_code = "failed", None, 1
         failure = {"code": type(exc).__name__, "message": str(exc)}
+        for key in ('object_key', 'image_key', 'artifact', 'stage'):
+            if getattr(exc, key, None) is not None:
+                failure[key] = getattr(exc, key)
         print(f"measurement failed: {type(exc).__name__}: {exc}")
     finally:
-        if tables is not None:
-            artifacts.extend(tables.close())
-        sys.stdout = terminal
-        logger.close()
-
+        try:
+            if tables is not None:
+                artifacts.extend(tables.close())
+                publication = tables.publication
+                for error in tables.close_errors:
+                    if error not in finalization_errors:
+                        finalization_errors.append(error)
+        except Exception as exc:
+            finalization_errors.append({'stage': 'tables_close', 'message': str(exc)})
+        finally:
+            sys.stdout = terminal
+            try:
+                logger.close()
+            except Exception as exc:
+                finalization_errors.append({'stage': 'log_close', 'message': str(exc)})
+        shutil.rmtree(out_dir / '.joint-spools', ignore_errors=True)
+    if finalization_errors:
+        status, outcome, exit_code = 'failed', None, 1
+        if failure is None:
+            failure = {'code': 'finalization_failed', 'message': 'output finalization failed'}
     if status != "completed":
         # Keep the evidence that did complete before the failure.
         diagnostics = _diagnostics(prepared, aggregate)
+    diagnostics['publication'] = publication
+    diagnostics['finalization_errors'] = finalization_errors
     artifacts = _closed_artifacts(
         out_dir,
         artifacts,
+        invalid_artifacts={name for name, state in publication.get('tables', {}).items() if state['validity'] == 'invalid'},
+        errors=finalization_errors,
         saved_plots=[
             entry["path"]
             for entry in diagnostics.get("plots", ())
             if entry.get("status") == "saved"
         ],
     )
+    if finalization_errors:
+        status, outcome, exit_code = 'failed', None, 1
+        if failure is None:
+            failure = {'code': 'finalization_failed', 'message': 'output finalization failed'}
     ended_at = _utc_now()
     record = build_measure_record(
         prepared,
@@ -702,7 +771,11 @@ def run_measure(
         diagnostics=diagnostics,
         failure=failure,
     )
-    write_json_atomic(record, out_dir / PROVENANCE_FILE)
+    try:
+        write_json_atomic(record, out_dir / PROVENANCE_FILE)
+    except Exception as exc:
+        print(f'measurement failed: terminal provenance could not be saved: {exc}', file=terminal)
+        raise
     if status == "completed":
         print(_completion_message(outcome, diagnostics, out_dir))
     return RunOutcome(status=status, exit_code=exit_code, record=record)
@@ -733,10 +806,21 @@ def _write_record(prepared, out_dir, **kwargs) -> None:
     )
 
 
+def _publish_final_table(path: Path, writer, *args) -> None:
+    temporary = path.with_name('.' + path.name + '.tmp')
+    try:
+        writer(temporary, *args)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _closed_artifacts(
     out_dir: Path,
     artifacts: Iterable[dict[str, Any]],
     saved_plots: Iterable[str] = (),
+    invalid_artifacts: Iterable[str] = (),
+    errors: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Hash the closed artifacts once, including the log and the new tables."""
     names = {
@@ -751,16 +835,24 @@ def _closed_artifacts(
     }
     collected = list(artifacts)
     existing = {entry["path"] for entry in collected}
-    for name in sorted(names - existing):
-        path = out_dir / name
-        if path.is_file() and not path.is_symlink():
-            collected.append(_artifact_entry(out_dir, path))
+    def collect(relative, *, expected=False):
+        path = out_dir / relative
+        try:
+            if path.is_file() and not path.is_symlink():
+                collected.append(_artifact_entry(out_dir, path))
+            elif expected:
+                raise OSError('saved artifact missing, symlink or not a regular file')
+        except Exception as exc:
+            if errors is None:
+                raise
+            errors.append({'artifact': relative, 'stage': 'artifact_hash', 'message': str(exc)})
+
+    for name in sorted(names - existing - set(invalid_artifacts)):
+        collect(name)
     # Only figures reported as saved are deliverables; a failed figure must not
     # appear as a published artifact.
     for relative in saved_plots:
         if relative in existing:
             continue
-        path = out_dir / relative
-        if path.is_file() and not path.is_symlink():
-            collected.append(_artifact_entry(out_dir, path))
+        collect(relative, expected=True)
     return sorted(collected, key=lambda entry: entry["path"])

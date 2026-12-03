@@ -42,6 +42,9 @@ class MeasureOptions:
     mask_kind: str = "alpha"
     section_step_px: float = 1.0
     section_interval_policy: str = "longest"
+    section_cross_axis_policy: str = "none"
+    filter_low_valley_ratio: float | None = None
+    filter_high_valley_ratio: float | None = None
     section_filter: str = "continuity"
     filter_window_fraction: float = 0.10
     filter_mad_multiplier: float = 3.0
@@ -140,6 +143,8 @@ class SectionProfile:
     occupied_length_px: np.ndarray
     endpoints_xy: np.ndarray
     support_span_px: float
+    support_lower_px: float
+    support_upper_px: float
     step_px: float
     longest_interval_length_px: np.ndarray
     section_length_px: np.ndarray
@@ -179,6 +184,60 @@ class AxisSummary:
 
 
 @dataclass(frozen=True)
+class TailDecision:
+    status: str
+    reason: str | None
+    cutoff_px: float | None
+    check_cutoff_px: float | None
+    candidate_source: str
+    primary_candidate: np.ndarray
+    check_candidate: np.ndarray
+    candidate: np.ndarray
+    excluded: np.ndarray
+    diagnostics: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ScreenResult:
+    low: TailDecision
+    high: TailDecision
+    excluded: np.ndarray
+    summary: AxisSummary
+    reasons: tuple[tuple[str, ...], ...]
+
+
+@dataclass(frozen=True)
+class SpoolRef:
+    relative_path: str
+    expected_bytes: int
+    sha256: str
+    object_key: str
+    width: int
+    height: int
+    support_status: str
+    derived_status: str
+
+
+@dataclass(frozen=True)
+class JointResult:
+    """Original-mask support evidence independent of derived-profile availability."""
+    support_status: str
+    support_reason: str | None
+    derived_status: str
+    derived_reason: str | None
+    policy: str
+    support_counts: tuple[int, int, int, int] | None = None
+    retained_count: int | None = None
+    support_codes: np.ndarray | None = None
+    support_origin_xy: tuple[int, int] | None = None
+    support_spool: SpoolRef | None = None
+    profiles: tuple[SectionProfile, ...] = ()
+    filters: tuple[FilterResult, ...] = ()
+    raw_summaries: tuple[AxisSummary, ...] = ()
+    filtered_summaries: tuple[AxisSummary, ...] = ()
+
+
+@dataclass(frozen=True)
 class SkeletonResult:
     """Optional skeleton evidence for the largest foreground component."""
 
@@ -207,6 +266,9 @@ class ObjectResult:
     raw_summaries: tuple[AxisSummary, ...]
     filtered_summaries: tuple[AxisSummary, ...]
     skeleton: SkeletonResult | None = None
+    joint: JointResult | None = None
+    screens: tuple[ScreenResult, ...] = ()
+    joint_screens: tuple[ScreenResult, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -56,9 +56,9 @@ COCO 实例标注文件。每个被选中的标注都必须带有可解码的分
 
 ### `--mask-kind`
 
-`--mask-dir` 的 PNG 编码：`alpha`（RGBA 且 alpha 通道严格为 0/1 或 0/255，常见的
+`--mask-dir` 的 PNG 编码：`alpha`（原始8位 RGBA 且 alpha 通道严格为 0/1 或 0/255，常见的
 抠图导出格式）、`binary`（单通道 8 位灰度，取值 0/1 或 0/255）或 `labels`（整数
-ID，每个非零 ID 一个对象）。取值必须与文件一致：把 RGBA 抠图按 `binary` 读，或把
+ID，限定原始8/16位灰度，每个非零 ID 一个对象）。原始1/2/4位打包灰度在转换前拒绝，不会放大改号。只接受单帧 PNG；首块必须是唯一的 13 字节 `IHDR`。多帧 PNG 会被拒绝，不会只测第一帧。取值必须与文件一致：把 RGBA 抠图按 `binary` 读，或把
 灰度掩膜按 `alpha` 读，都会逐文件被拒绝并给出可操作的说明。与
 `--coco-instances` 一起使用属于错误。
 
@@ -82,6 +82,33 @@ ID，每个非零 ID 一个对象）。取值必须与文件一致：把 RGBA �
 或解剖区域。
 
 **默认值：** `longest`。
+
+### `--section-cross-axis-policy`
+
+默认 `none`：跳过双轴查询，支持状态为 disabled；原始测量、独立低／高值筛选和六张图仍可使用。显式 `diagnose`：在原始前景像素中心计算双轴最长区间支持，仅诊断，不改变原测量。`either` 另测量“两轴都选中”的派生掩膜，`both` 另测量“至少一轴选中”的派生掩膜。`aN_joint_*` 不覆盖原几何、PCA、骨架和原始／连续性统计。两轴只使用同一原掩膜计算一次，不迭代清理，也不识别解剖主体。
+
+`outer-span + diagnose` 保留兼容测量，双轴支持标记为不适用；`either/both` 必须使用 `longest`。即使不绘图，精确分类仍有额外开销：开发机锁定整虫样本优化后每对象约 2.5–4.7 秒，旧数值基线约 0.07–0.11 秒；这不是吞吐量保证。
+
+### `--filter-low-valley-ratio`
+
+独立低值尾群筛选，有限数值 `(0,1)`，默认关闭；越小要求谷越深。Scott KDE 和 1.25 倍带宽复核分别提案，候选取并集，只有稳定且通过空间条件的交集才排除。正常收尖也可能成为候选。
+
+### `--filter-high-valley-ratio`
+
+若近常量浮点数无法表示64/128个有效等宽箱边界，仅高值方法标记为 `unrepresentable_histogram_edges`，原始／低值／连续性证据不变。
+
+高值采用固定 64 等宽箱、sigma=1 箱高斯平滑，并用 128 箱、sigma=2 箱复核（nearest 边界，显式端点峰，相同物理平滑尺度）。峰 prominence 为 max(平滑峰计数的 3%, 0.5)；候选取并集，稳定且通过空间保护的交集才排除。筛选分箱独立于展示分箱，低值继续用 KDE。锁定稀少高值样本在 .15/.30 下恢复原 6 条截面；不代表解剖真值。
+
+ratio=0.9 只放宽谷深，不改变 Jaccard>=0.95、阈值差<=全范围5%、高值占比<=15%、短且内部有界的空间规则，以及仅最右相邻峰对的要求。视觉上的内部小峰不一定是可筛选的极高值群。
+
+启用不代表一定排除高值。`high_reason=no_tail` 表示没有合格的分离高值群；
+`primary_only` 表示主 64 箱平滑直方图提出候选，而 128 箱复核未确认；候选保留，排除为空。
+稳定提案还须满足高值占有限截面不超过 15%、短且两端有有限非候选邻居等空间保护。
+请先查看各轴 high reason／candidate／excluded 以及两次密度拟合，再调参数；宽广高值区域不会自动删除。
+
+独立高值尾群阈值，范围 `(0,1)`，默认关闭。还需满足少量、短段及两端有正常截面的空间条件；宽平台和不稳定提案只诊断不排除。`--section-filter none` 仅关闭原连续性规则，不关闭显式启用的尾群或双轴支持。
+
+原始／派生来源分别拟合筛选前的有限值。高值比例及保留率使用当前来源的有限总数；低值中央比例使用原连续支撑中央窗口内的当前来源有限数。新增 `aN_screened_*`／`aN_joint_screened_*` 只合并排除一次；原 filtered 字段仍仅代表连续性。
 
 ### `--section-filter`
 
@@ -160,16 +187,27 @@ ID，每个非零 ID 一个对象）。取值必须与文件一致：把 RGBA �
 
 ### `--visualise`
 
-写出逐对象叠加图以及未过滤位置曲线和跨度直方图。启用过滤时会增加第二个等比例
-叠加面板。
+`diagnostics.png` 元数据记录方法、控制参数、候选／排除及重叠计数；按对象键联查 `diagnostics.section_diagnostics` 获取完整密度／稳定性证据，完整 mask 导航按 original 的 sections.csv、joint 的 joint_sections.csv 分开列出；见可选截面与 tail-run 导出。any_two_or_more_excluded_count 表示至少两种方法重叠，all_three_excluded_count 才是三者交集。
+
+profile／histogram 的符号与密度图例放在绘图区下方独立区域；overlay 注释按实际图像面板中心对齐。
+
+`overlay.png` 直接对应 `metrics.csv`：原始行分别展示 `aN_raw_*`、仅连续性过滤的
+`aN_filtered_*`、启用连续性／低值／高值排除并集的 `aN_screened_*`。显式 either/both
+增加联合行，对应 `aN_joint_raw_*`、`aN_joint_filtered_*`、`aN_joint_screened_*`；
+仅启用的处理增加面板。面板打印字段前缀、max／mean／median／数量或不可用原因；代表线
+来自该来源与处理阶段，median-nearest 代表截面长度不一定等于数值中位数。diagnose 只诊断支持，
+不增加联合测量行；none 显示支持关闭。几何／骨架仍来自原掩膜。候选、排除区域和冲突见 `diagnostics.png`。
+
+写出六张图：逐对象叠加、双轴位置曲线、双轴直方图和 diagnostics 区域诊断图。
+原始／联合来源分别标识，取消 min 图线与文字但保留数据，使用独立于低值 KDE／高值直方图决策的最多64箱展示。浮点舍入使边界重复时，显示退为单个有宽度的近常量箱，计数不丢失，也不改变 high 状态。
 
 **默认值：** 关闭。
 
 ### `--save-sections`
 
-写出 `sections.csv` 与 `section_intervals.jsonl`。它们是体积最大的输出，只有做区间
-级复查时才需要，因此默认关闭；`metrics.csv` 中的逐轴汇总与 `--visualise` 图件都不依赖
-这两个文件。
+写出 `sections.csv`、`section_intervals.jsonl`、`joint_sections.csv`、`joint_intervals.jsonl`、
+`joint_support.jsonl` 与 `tail_runs.jsonl`。它们体积较大，因此默认关闭；逐轴汇总和图件
+不依赖这些文件。
 
 **默认值：** 关闭。
 
@@ -201,6 +239,8 @@ ID，每个非零 ID 一个对象）。取值必须与文件一致：把 RGBA �
 
 ## 输出
 
+每个可视化对象输出六张图：overlay、两轴 profile、两轴 histogram 和 `diagnostics.png`。诊断图分开标识 original/joint、低高值候选与实际排除、双轴冲突。`outer-span` 虚线表示可跨背景的测量跨度，实线仅标真实前景。取消 min 图线及文字，CSV 最小值继续保留。直方图最多 64 箱，n<128 时为有限数的一半（至少一箱），常量一箱；展示分箱不控制低值 KDE／高值固定分箱决策。
+
 启用 `--visualise` 时，图件先按
 `visualisations/<图像名>__<12位图像身份哈希>/` 分组，再按对象分目录。
 图像名保留完整可读部分（包括中文）；替换不安全字符，仅在超过文件系统字节上限时
@@ -213,9 +253,11 @@ ID，每个非零 ID 一个对象）。取值必须与文件一致：把 RGBA �
   `--save-sections` 时写出。
 - `section_intervals.jsonl` 保存每个前景区间、其图像端点以及区间之间的空隙；仅在
   `--save-sections` 时写出。
+- `joint_sections.csv`、`joint_intervals.jsonl` 保持原坐标与扫描网格，none／diagnose 时为空。`joint_support.jsonl` 保存原图坐标 RLE 与独立支持／派生状态；`tail_runs.jsonl` 独立保存四类 mask，即使有候选无排除也保留候选。四文件仅在 `--save-sections` 时写出。
 - `axes.csv` 是可编辑的校正模板；用 `--axes-file` 回传即可保留或修改单个方向。
   包括 `pca_angle_deg` 在内的所有角度列都使用同一约定：从图像 +x 指向 +y、按 180
   取模。
+汇总新增联合支持面积、低高候选／排除计数与阈值、来源和保留截面数，原始／联合各阶段长度汇总均保留。每行 `count` 指提供有效数值的对象数，而不是截面数之和。尾群诊断仅纳入 assessable 方法；各阶段值与计数仅纳入 available 阶段。对象行未运行方法的操作计数仍可为0，但不参与分类均值。骨架 raw/pruned 及标定量使用自己的 skeleton_status／skeleton_pruned_status，不使用截面状态规则。未标定的物理量、关闭或不可用量为空；count=0 时不填零。ID、坐标、方向向量与截面索引不做分类汇总。
 - `metrics_summary.csv` 报告类别覆盖、结果计数、视角与尺度警告，以及按类别和单位
   的许可标量统计。
 - `metric_definitions.csv` 列出每一列的名称、单位、估计方法与缺失值规则。
@@ -223,7 +265,19 @@ ID，每个非零 ID 一个对象）。取值必须与文件一致：把 RGBA �
 - `logs/downstream-measure.log` 与 `run_provenance.json` 记录请求与实际设置、
   来源、坐标方法与逐图结果。
 
+不保存截面时，provenance 仍有汇总证据。分块哈希及逐支持记录回滚避免整文件内存读取和半行登记。失败运行的 `diagnostics.publication` 区分临时提交数与最终有效行数，保留失败对象身份；flush/close 失败的产物不登记为有效。仅绘图失败则保留数值和 RLE，报告 partial、非零退出。
+
 ## 示例
+
+```bash
+otuformer downstream measure --mask-dir masks --out-dir measured \
+  --section-cross-axis-policy diagnose --visualise
+
+# 显式派生对照，并独立启用保守低值筛选：
+otuformer downstream measure --mask-dir masks --out-dir compared \
+  --section-cross-axis-policy both --filter-low-valley-ratio 0.15 \
+  --visualise --save-sections
+```
 
 未标定 PNG 掩膜，使用默认连续性过滤：
 

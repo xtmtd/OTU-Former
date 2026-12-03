@@ -190,7 +190,13 @@ def test_measure_schema_and_copyable_argv():
     assert set(schema["commands"]) == {LEAF}
     entry = schema["commands"][LEAF]
     assert entry["path"] == LEAF
-    assert len(entry["parameters"]) == 21
+    from inspect import signature
+    from otuformer.cli.downstream_measure import measure_command
+    assert len(entry["parameters"]) == len(signature(measure_command).parameters) - 1
+    assert {'section_cross_axis_policy', 'filter_low_valley_ratio', 'filter_high_valley_ratio'} <= {p['name'] for p in entry['parameters']}
+    cross = next(p for p in entry['parameters'] if p['name'] == 'section_cross_axis_policy')
+    assert cross['default'] == {'kind': 'value', 'value': 'none'}
+    assert 'none' in str(cross)
     assert "backbone" in (entry["help"] or "")
     assert "downstream-measure.md" in (entry["help"] or "")
     parameters = {item["name"]: item for item in entry["parameters"]}

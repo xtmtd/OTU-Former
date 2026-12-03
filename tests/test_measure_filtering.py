@@ -28,6 +28,8 @@ def profile_of(
         section_length_px=values.copy(),
         endpoints_xy=np.full((values.size, 2, 2), np.nan),
         support_span_px=support_span,
+        support_lower_px=float(offsets[0]) if len(offsets) else 0.,
+        support_upper_px=(float(offsets[0]) if len(offsets) else 0.) + support_span,
         step_px=step,
     )
 

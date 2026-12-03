@@ -284,6 +284,8 @@ def base_metric_columns() -> tuple[str, ...]:
         for kind in ("raw", "filtered"):
             columns.extend(f"{axis}_{kind}_{name}" for name in SUMMARY_COLUMNS)
     columns.extend(SKELETON_COLUMNS)
+    from .diagnostics import metric_columns
+    columns.extend(metric_columns())
     return tuple(columns)
 
 
@@ -306,7 +308,8 @@ def physical_columns(columns: Iterable[str]) -> tuple[str, ...]:
 
 
 def section_columns() -> tuple[str, ...]:
-    columns = list(SECTION_COLUMNS)
+    from .diagnostics import SECTION_DIAGNOSTICS
+    columns = list(SECTION_COLUMNS) + list(SECTION_DIAGNOSTICS)
     for name in SECTION_COLUMNS:
         if name.endswith("_px"):
             columns.append(name[: -len("_px")] + "_um")
@@ -319,9 +322,14 @@ def axes_columns() -> tuple[str, ...]:
 
 def definition_rows() -> list[dict[str, str]]:
     """One definition row per output column, generated from the schema itself."""
+    from .diagnostics import JOINT_SECTIONS_FILE, JOINT_INTERVALS_FILE, SUPPORT_FILE, TAIL_RUNS_FILE
     rows: list[dict[str, str]] = []
     for table, columns in (
         (METRICS_FILE, metrics_columns()),
+        (JOINT_SECTIONS_FILE, section_columns() + ('source_profile_index',)),
+        (JOINT_INTERVALS_FILE, INTERVAL_FIELDS),
+        (SUPPORT_FILE, ('object_key','support_status','support_reason','derived_status','derived_reason','policy','width','height','support_counts','retained_count','runs','code_definitions')),
+        (TAIL_RUNS_FILE, ('object_key','source','axis_id','side','status','source_finite_count','support_lower_px','support_upper_px','runs')),
         (SECTIONS_FILE, section_columns()),
         (INTERVALS_FILE, INTERVAL_FIELDS),
         (AXES_FILE, AXES_COLUMNS),
@@ -329,7 +337,7 @@ def definition_rows() -> list[dict[str, str]]:
         (SKELETON_FILE, SKELETON_RECORD_FIELDS),
     ):
         for column in columns:
-            unit, definition, method, missing = _describe(column)
+            unit, definition, method, missing = _table_definition(table, column) or _describe(column)
             rows.append(
                 {
                     "table": table,
@@ -510,12 +518,75 @@ def _describe(column: str) -> tuple[str, str, str, str]:
         if unit == "text":
             unit = unit_kind
         return unit, definition, method, "Empty cell means unavailable, not zero."
+    diagnostic = _diagnostic_definition(column)
+    if diagnostic is not None:
+        return diagnostic
     return (
         unit,
         "Fixed schema column; see the command manual for its interpretation.",
         "Copied from its source record.",
         "Empty cell means unavailable, not zero.",
     )
+
+
+def _table_definition(table, column):
+    if table not in {'joint_support.jsonl', 'tail_runs.jsonl'}:
+        return None
+    shared = {
+        'object_key': ('text', 'Stable object identity; joins metrics.csv and object provenance.'),
+        'support_lower_px': ('px', 'Original continuous lower normal-projection bound.'),
+        'support_upper_px': ('px', 'Original continuous upper normal-projection bound.'),
+        'source_finite_count': ('count', 'Finite samples in this source before exclusions.'),
+        'axis_id': ('index', 'Reference axis 1 or 2.'),
+        'status': ('text', 'Tail method status: disabled, unavailable or assessable.'),
+        'source': ('text', 'Measurement source: original or joint.'),
+        'side': ('text', 'Independent low or high tail method.'),
+    }
+    support = {
+        'width': ('px', 'Original image width in pixels.'),
+        'height': ('px', 'Original image height in pixels.'),
+        'runs': ('json', 'Support RLE entries [row, start_column, end_column_exclusive, code] in original image coordinates; background omitted.'),
+        'code_definitions': ('json', 'Code mapping: 1 both_selected, 2 axis1_only, 3 axis2_only, 4 both_secondary; 0 background omitted.'),
+        'support_counts': ('count', 'Foreground counts for codes 1,2,3,4 in that order; null unless classification available.'),
+        'retained_count': ('count', 'Foreground pixel count retained by chosen joint policy; null unless support available.'),
+        'policy': ('text', 'none skips support; diagnose keeps original; either retains code1; both retains codes1/2/3.'),
+        'support_status': ('text', 'Classification status independent of derived resampling availability.'),
+        'support_reason': ('text', 'Reason support classification is disabled, unavailable or not applicable; null when available.'),
+        'derived_status': ('text', 'Derived profile availability; diagnose/none do not request derived measurements.'),
+        'derived_reason': ('text', 'Independent derived profile status reason; does not invalidate successful support.'),
+    }
+    entry = (support if table == 'joint_support.jsonl' else {
+        'runs': ('json', 'Independent primary_candidate, check_candidate, candidate and excluded arrays of [start_index, end_index_inclusive, start_offset_px, end_offset_px]; inclusive profile-index runs, not pixel RLE.')
+    }).get(column) or shared.get(column)
+    if entry is None:
+        return None
+    return entry[0], entry[1], 'Exact support codes or source-local tail decisions; see method/status fields and object provenance.', 'Null denotes unavailable/not requested; an empty runs array means that particular mask has no entries.'
+
+
+def _diagnostic_definition(column):
+    from .diagnostics import metric_columns, SECTION_DIAGNOSTICS
+    original = column.replace('_um2', '_px2').removesuffix('_um') + ('_px' if column.endswith('_um') else '')
+    if original not in metric_columns() and column not in SECTION_DIAGNOSTICS and column not in {'source_profile_index','support_status','support_reason','derived_status','derived_reason','policy','width','height','support_counts','retained_count','runs','code_definitions','source','side','source_finite_count','support_lower_px','support_upper_px'}:
+        return None
+    unit = _unit_of(column)
+    if column.endswith(('_count', '_index')):
+        unit = 'count'
+    if column.endswith(('_candidate', '_excluded')):
+        unit = 'flag'
+    meaning = column.replace('_', ' ')
+    if 'support lower' in meaning or 'support upper' in meaning:
+        definition = 'Original continuous pixel-square normal-projection boundary, relative to original centroid; reused unchanged for derived profiles.'
+    elif 'source finite count' in meaning:
+        definition = 'Finite section count for this source before continuity or tail exclusions; not another source denominator.'
+    elif 'cutoff' in meaning:
+        definition = 'Tail valley length cutoff from the primary fit (or check fit when primary is absent); check cutoff identifies the low 1.25 Scott or high128-bin sigma2 proposal. Consensus exclusions require both fits.'
+    elif 'candidate' in meaning or 'excluded' in meaning:
+        definition = 'Independent tail evidence: candidates are the union of fit proposals; exclusions are their stable spatially eligible intersection. Screened exclusion also includes continuity.'
+    elif 'joint' in meaning:
+        definition = 'Joint-axis evidence: support classification and derived availability are independent. Diagnose preserves original support; either retains both-selected, both retains at-least-one-selected. Original measurements are unchanged. Field: ' + meaning + '.'
+    else:
+        definition = 'Screened section evidence combines independent continuity/low/high exclusions once, using this source finite values, five retained and at least half finite samples. Field: ' + meaning + '.'
+    return unit, definition, 'Exact original-frame support; low Scott/1.25 KDE, high64/128-bin sigma1/2 smoothed histogram consensus; no anatomical inference.', 'Empty means disabled, not requested or unavailable as specified by companion status/reason.'
 
 
 _EXPLICIT_UNITS = {
@@ -644,12 +715,20 @@ class MeasurementTables:
         self._writers: dict[str, csv.DictWriter] = {}
         self._open(METRICS_FILE, self._metrics_columns)
         if self.save_sections:
+            from .diagnostics import SUPPORT_FILE, JOINT_SECTIONS_FILE, JOINT_INTERVALS_FILE, TAIL_RUNS_FILE
             self._open(SECTIONS_FILE, self._section_columns)
             self._open_intervals()
+            self._open(JOINT_SECTIONS_FILE, self._section_columns + ('source_profile_index',))
+            self._open_jsonl(JOINT_INTERVALS_FILE)
+            self._open_jsonl(TAIL_RUNS_FILE)
+            self._handles[SUPPORT_FILE] = (self.out_dir / SUPPORT_FILE).open('w+b')
         self._open(AXES_FILE, AXES_COLUMNS)
         if self.skeleton_enabled:
             self._open_jsonl(SKELETON_FILE)
         self._closed = False
+        self.close_errors = []
+        self.publication = {'tables': {name: {'provisional_committed_rows': 0, 'valid_published_rows': 0,
+            'validity': 'pending', 'reason': None} for name in self._handles}, 'images_fully_published': 0}
 
     def _open(self, name: str, columns: Sequence[str]) -> None:
         handle = (self.out_dir / name).open("w", encoding="utf-8", newline="")
@@ -675,24 +754,62 @@ class MeasurementTables:
         if not self._closed:
             self.close()
 
+    def _write_record(self, name: str, value, *, jsonl: bool = False) -> None:
+        state = self.publication['tables'][name]
+        try:
+            if state['validity'] == 'invalid':
+                raise OSError(f'{name}: artifact already invalid')
+            if jsonl:
+                text = _json(value) + '\n'
+                written = self._handles[name].write(text)
+                if written != len(text):
+                    raise OSError(f'{name}: short write')
+            else:
+                self._writers[name].writerow(value)
+            self._handles[name].flush()
+        except BaseException as exc:
+            state.update(validity='invalid', valid_published_rows=0, reason=f'write: {type(exc).__name__}: {exc}')
+            raise
+
     def append_image(self, job: ImageJob, result: ImageResult) -> None:
         scale = job.pixel_size_um
         for object_result in result.objects:
             row = self._metric_row(job, object_result)
-            self._writers[METRICS_FILE].writerow(
-                {name: _fmt(row.get(name)) for name in self._metrics_columns}
-            )
+            self._write_record(METRICS_FILE,
+                {name: _fmt(row.get(name)) for name in self._metrics_columns})
+            self.publication['tables'][METRICS_FILE]['provisional_committed_rows'] += 1
             if self.save_sections:
+                from dataclasses import replace
+                from .diagnostics import SUPPORT_FILE, JOINT_SECTIONS_FILE, JOINT_INTERVALS_FILE, TAIL_RUNS_FILE, tail_runs
+                from .publication import publish_support
+                if object_result.joint and object_result.joint.support_spool:
+                    publish_support(self.out_dir, self._handles[SUPPORT_FILE], object_result.joint.support_spool,
+                        object_key=object_result.ref.object_key, image_key=job.image_key,
+                        width=job.width, height=job.height, joint=object_result.joint,
+                        state=self.publication['tables'][SUPPORT_FILE])
                 self._append_sections(job, object_result, scale)
+                joint = object_result.joint
+                if joint and joint.profiles:
+                    derived = replace(object_result, profiles=joint.profiles, filters=joint.filters,
+                        raw_summaries=joint.raw_summaries, filtered_summaries=joint.filtered_summaries,
+                        screens=object_result.joint_screens)
+                    self._append_sections(job, derived, scale, sections_file=JOINT_SECTIONS_FILE, intervals_file=JOINT_INTERVALS_FILE)
+                for record in tail_runs(object_result):
+                    self._write_record(TAIL_RUNS_FILE, record, jsonl=True)
+                    self.publication['tables'][TAIL_RUNS_FILE]['provisional_committed_rows'] += 1
             if object_result.status == STATUS_MEASURED and object_result.frame is not None:
-                self._writers[AXES_FILE].writerow(
+                self._write_record(AXES_FILE,
                     {
                         name: _fmt(value)
                         for name, value in self._axes_row(job, object_result).items()
                     }
                 )
+                self.publication['tables'][AXES_FILE]['provisional_committed_rows'] += 1
             if self.skeleton_enabled and object_result.status == STATUS_MEASURED:
                 self._write_skeleton_row(object_result, scale)
+                self.publication['tables'][SKELETON_FILE]['provisional_committed_rows'] += 1
+
+        self.publication['images_fully_published'] += 1
 
     # -- metrics ------------------------------------------------------------
     def _metric_row(self, job: ImageJob, result: ObjectResult) -> dict[str, Any]:
@@ -726,6 +843,7 @@ class MeasurementTables:
                 mapped[column] = mapped.pop(source_name, None)
             row.update(mapped)
             self._axis_fields(row, result)
+            self._diagnostic_fields(row, result)
         row.update(self._skeleton_fields(result))
         scale = job.pixel_size_um
         for column in self._physical_columns:
@@ -821,6 +939,34 @@ class MeasurementTables:
             for kind, summary in (("raw", raw), ("filtered", filtered)):
                 self._summary_fields(row, f"{axis}_{kind}", summary)
 
+    def _diagnostic_fields(self, row, result):
+        from .diagnostics import tail_fields
+        joint = result.joint
+        if joint:
+            row['section_cross_axis_policy'] = joint.policy
+            for key in ('support_status', 'support_reason', 'derived_status', 'derived_reason'):
+                row['joint_' + key] = getattr(joint, key)
+            counts = joint.support_counts
+            for i, name in enumerate(('both_selected', 'axis1_only', 'axis2_only', 'both_secondary')):
+                row['joint_' + name + '_px2'] = counts[i] if counts is not None else None
+            row['joint_retained_px2'] = joint.retained_count
+        for source, profiles, screens in (('', result.profiles, result.screens), ('joint_', joint.profiles if joint else (), result.joint_screens)):
+            for i, (profile, screen) in enumerate(zip(profiles, screens)):
+                prefix = f'a{i+1}_' + source
+                row[prefix+'support_lower_px'] = profile.support_lower_px
+                row[prefix+'support_upper_px'] = profile.support_upper_px
+                row[prefix+'source_finite_count'] = int(np.isfinite(profile.section_length_px).sum())
+                row.update({prefix+key: value for key, value in tail_fields(screen).items()})
+                self._summary_fields(row, prefix+'screened', screen.summary)
+                if source:
+                    self._summary_fields(row, prefix+'raw', joint.raw_summaries[i])
+                    self._summary_fields(row, prefix+'filtered', joint.filtered_summaries[i])
+        if joint and not joint.profiles:
+            for axis in ('a1', 'a2'):
+                for kind in ('raw', 'filtered', 'screened'):
+                    row[f'{axis}_joint_{kind}_status'] = joint.derived_status
+                    row[f'{axis}_joint_{kind}_reason'] = joint.derived_reason
+
     @staticmethod
     def _summary_fields(row: dict[str, Any], prefix: str, summary: AxisSummary) -> None:
         row[f"{prefix}_status"] = summary.status
@@ -883,12 +1029,11 @@ class MeasurementTables:
 
     # -- sections -----------------------------------------------------------
     def _append_sections(
-        self, job: ImageJob, result: ObjectResult, scale: float | None
+        self, job: ImageJob, result: ObjectResult, scale: float | None,
+        *, sections_file: str = SECTIONS_FILE, intervals_file: str = INTERVALS_FILE,
     ) -> None:
         if result.frame is None:
             return
-        writer = self._writers[SECTIONS_FILE]
-        intervals_handle = self._handles[INTERVALS_FILE]
         for position, profile in enumerate(result.profiles):
             filters = result.filters[position]
             axis_id = profile.axis_id
@@ -932,11 +1077,18 @@ class MeasurementTables:
                     "threshold_px": float(filters.threshold_px[index]),
                     "reason_codes_json": list(filters.reasons[index]),
                 }
+                if position < len(result.screens):
+                    from .diagnostics import section_fields
+                    row.update(section_fields(result.screens[position], index))
+                if sections_file != SECTIONS_FILE:
+                    row['source_profile_index'] = index
                 for name in self._section_columns:
                     if name.endswith("_um"):
                         source_name = name[: -len("_um")] + "_px"
                         row[name] = _scale(row.get(source_name), scale)
-                writer.writerow({name: _fmt(row.get(name)) for name in self._section_columns})
+                fields = self._section_columns + (('source_profile_index',) if sections_file != SECTIONS_FILE else ())
+                self._write_record(sections_file, {name: _fmt(row.get(name)) for name in fields})
+                self.publication['tables'][sections_file]['provisional_committed_rows'] += 1
 
                 intervals_xy = _intervals_xy(intervals, offset, centroid, u, v)
                 record = {
@@ -963,7 +1115,8 @@ class MeasurementTables:
                     ),
                     "gaps_t_um": (gaps * scale).tolist() if scale is not None else None,
                 }
-                intervals_handle.write(_json(record) + "\n")
+                self._write_record(intervals_file, record, jsonl=True)
+                self.publication['tables'][intervals_file]['provisional_committed_rows'] += 1
 
     # -- axes ---------------------------------------------------------------
     def _axes_row(self, job: ImageJob, result: ObjectResult) -> dict[str, Any]:
@@ -1017,23 +1170,38 @@ class MeasurementTables:
             "pruned": _path_record(skeleton.pruned) if skeleton.pruned else None,
             "pixel_size_um": pixel_size_um,
         }
-        self._handles[SKELETON_FILE].write(_json(_jsonable(record)) + "\n")
+        self._write_record(SKELETON_FILE, _jsonable(record), jsonl=True)
 
     # -- closing ------------------------------------------------------------
     def close(self) -> tuple[dict[str, Any], ...]:
         if self._closed:
             return ()
+        entries = []
+        for name, handle in self._handles.items():
+            state = self.publication['tables'][name]
+            try:
+                handle.flush()
+            except Exception as exc:
+                state.update(validity='invalid', reason=f'flush: {exc}')
+                self.close_errors.append({'artifact': name, 'stage': 'flush', 'message': str(exc)})
+            try:
+                handle.close()
+            except Exception as exc:
+                state.update(validity='invalid', reason=f'close: {exc}')
+                self.close_errors.append({'artifact': name, 'stage': 'close', 'message': str(exc)})
+            if state['validity'] == 'invalid':
+                state['valid_published_rows'] = 0
+                continue
+            try:
+                entry = _artifact_entry(self.out_dir, self.out_dir / name)
+            except Exception as exc:
+                state.update(validity='invalid', reason=f'hash: {exc}')
+                self.close_errors.append({'artifact': name, 'stage': 'hash', 'message': str(exc)})
+                continue
+            state.update(validity='valid', valid_published_rows=state['provisional_committed_rows'])
+            entries.append(entry)
         self._closed = True
-        for handle in self._handles.values():
-            handle.close()
-        written = [METRICS_FILE, AXES_FILE]
-        if self.save_sections:
-            written.extend([SECTIONS_FILE, INTERVALS_FILE])
-        if self.skeleton_enabled:
-            written.append(SKELETON_FILE)
-        return tuple(
-            _artifact_entry(self.out_dir, self.out_dir / name) for name in written
-        )
+        return tuple(entries)
 
 
 def _source_value(payload: dict[str, Any], name: str) -> Any:
@@ -1121,11 +1289,12 @@ def _jsonable(value: Any) -> Any:
 
 
 def _artifact_entry(out_dir: Path, path: Path, rows: int | None = None) -> dict[str, Any]:
-    data = Path(path).read_bytes()
+    from .diagnostics import file_digest
+    size, digest = file_digest(path)
     entry = {
         "path": Path(path).relative_to(out_dir).as_posix(),
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "bytes": len(data),
+        "sha256": digest,
+        "bytes": size,
     }
     if rows is not None:
         entry["rows"] = int(rows)
@@ -1179,6 +1348,26 @@ PIXEL_SUMMARY_METRICS = (
     "skeleton_removed_graph_length_px",
 )
 
+PIXEL_SUMMARY_METRICS += tuple(
+    f'{axis}_{source}{kind}_{stat}_px'
+    for axis in ('a1', 'a2')
+    for source, kinds in (('', ('screened',)), ('joint_', ('raw', 'filtered', 'screened')))
+    for kind in kinds for stat in ('min', 'max', 'mean', 'median')
+)
+
+PIXEL_SUMMARY_METRICS += tuple('joint_'+name+'_px2' for name in
+    ('both_selected', 'axis1_only', 'axis2_only', 'both_secondary', 'retained'))
+PIXEL_SUMMARY_METRICS += tuple(
+    f'{axis}_{source}{side}_{cutoff}_px'
+    for axis in ('a1', 'a2') for source in ('', 'joint_')
+    for side in ('low', 'high') for cutoff in ('cutoff', 'check_cutoff'))
+
+COUNT_SUMMARY_METRICS = tuple(
+    f'{axis}_{source}{name}'
+    for axis in ('a1', 'a2') for source in ('', 'joint_')
+    for name in ('source_finite_count', 'raw_count', 'filtered_count', 'screened_count',
+                 'low_candidate_count', 'low_excluded_count', 'high_candidate_count', 'high_excluded_count'))
+
 DIMENSIONLESS_SUMMARY_METRICS = (
     "bbox_extent",
     "eccentricity",
@@ -1198,6 +1387,7 @@ def _summary_metric_plan() -> tuple[tuple[str, str], ...]:
         elif name.endswith("_px"):
             plan.append((name[: -len("_px")] + "_um", "um"))
     plan.extend((name, "dimensionless") for name in DIMENSIONLESS_SUMMARY_METRICS)
+    plan.extend((name, 'count') for name in COUNT_SUMMARY_METRICS)
     return tuple(plan)
 
 
@@ -1272,6 +1462,8 @@ def summarize_metrics(
             sample = calibrated if unit in ("um", "um2") else measured
             values = []
             for row in sample:
+                if not _summary_method_available(row, metric):
+                    continue
                 text = row.get(metric, "")
                 if text in ("", None):
                     continue
@@ -1284,6 +1476,26 @@ def summarize_metrics(
                 {**base, "unit": unit, "metric": metric, **statistics}
             )
     return summaries
+
+
+def _summary_method_available(row, metric):
+    if metric.startswith('skeleton_raw_'):
+        return row.get('skeleton_status') == 'available'
+    if metric.startswith('skeleton_pruned_'):
+        return row.get('skeleton_pruned_status') == 'available'
+    if not metric.startswith(('a1_', 'a2_')):
+        return True
+    for side in ('low', 'high'):
+        marker = '_' + side + '_'
+        if marker in metric:
+            prefix = metric.split(marker, 1)[0] + marker
+            return row.get(prefix + 'status') == 'assessable'
+    for kind in ('raw', 'filtered', 'screened'):
+        marker = '_' + kind + '_'
+        if marker in metric:
+            prefix = metric.split(marker, 1)[0] + marker
+            return row.get(prefix + 'status') == 'available'
+    return True
 
 
 def _statistics(values: list[float]) -> dict[str, Any]:
@@ -1337,6 +1549,9 @@ def build_measure_record(
         "categories": list(options.categories),
         "section_step_px": options.section_step_px,
         "section_interval_policy": options.section_interval_policy,
+        "section_cross_axis_policy": options.section_cross_axis_policy,
+        "filter_low_valley_ratio": options.filter_low_valley_ratio,
+        "filter_high_valley_ratio": options.filter_high_valley_ratio,
         "section_filter": options.section_filter,
         "filter_window_fraction": options.filter_window_fraction,
         "filter_mad_multiplier": options.filter_mad_multiplier,
@@ -1423,7 +1638,13 @@ def build_measure_record(
             "offset_phase": "k * step from the centroid projection",
             "sampled_gap_semantics": "a sampled empty section splits runs; sub-step gaps do not",
             "skeleton": 'skimage.morphology.skeletonize(method="zhang")',
-            "histogram": "Freedman-Diaconis capped at 100 bins",
+            "histogram": "display-only: min(64,max(1,n//2)) equal-width bins; constant single bin",
+            "joint_support": "exact original foreground-centre lines intersect exposed pixel-square boundaries; half-open crossings; bit-identical query reuse only; one pass original frame",
+            "tail_density": "low:512 grid Scott KDE plus 1.25 Scott; high:64/128 equal-width histogram gaussian sigma1/2 bins nearest boundary, prominence max(.03*peak,.5), endpoint maxima; proposal union stable spatial intersection; independent display bins",
+            "tail_stability": {"cutoff_range_fraction": 0.05, "jaccard_minimum": 0.95, "peak_prominence": 0.03, "minimum_finite": 20},
+            "tail_spatial": {"low_peak_max_fraction": 0.20, "central_bounds_fraction": [0.30, 0.70], "central_candidate_max_fraction": 0.20, "high_cutoff_min_fraction": 0.65, "high_candidate_max_fraction": 0.15, "high_run_max_span_fraction": 0.10},
+            "screening": "source-local finite denominator; low central fraction uses finite central-window count; five retained and at least half source finite samples",
+            "publication": "1MiB closed-file hashes; worker digest/size spool; flush-before-record-commit; independent artifact close validity",
         },
         "sources": [
             {

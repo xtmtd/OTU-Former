@@ -68,7 +68,7 @@ def test_overlay_panels_and_representatives():
             assert axis.get_aspect() == 1.0
         labels = [text.get_text() for axis in figure.axes for text in axis.texts]
         assert any("median representative" in label for label in labels)
-        assert not any("mean" in label for label in labels)
+        assert not any("mean" in label for label in labels if "_*:" not in label)  # text statistics only
         lines = [
             line
             for axis in figure.axes
@@ -222,6 +222,8 @@ def visualization_profile_with_gap():
         section_length_px=values.copy(),
         endpoints_xy=np.full((9, 2, 2), np.nan),
         support_span_px=8.0,
+        support_lower_px=0.0,
+        support_upper_px=8.0,
         step_px=1.0,
     )
     ref = make_ref()
@@ -253,7 +255,7 @@ def test_filter_none_adds_no_assessment_markers():
         assert not any("unassessable" in label for label in labels)
         assert not any("excluded" in label for label in labels)
         legend_labels = [
-            item.get_text() for item in figure.axes[0].get_legend().get_texts()
+            item.get_text() for item in figure.legends[0].get_texts()
         ]
         assert legend_labels == ["unfiltered selected section length"]
         # Only the line and the finite-sample marker line are drawn.
@@ -361,13 +363,13 @@ def test_plot_failure_keeps_other_figures(tmp_path, monkeypatch):
     monkeypatch.setattr(visualization.Figure, "savefig", failing_save)
     out = tmp_path / "figures"
     outcomes = render_object(None, mask, result, out_dir=out, pixel_size_um=None)
-    assert len(outcomes) == 5
+    assert len(outcomes) == len(visualization.figure_names())
     failed = [item for item in outcomes if item.status == "error"]
     assert len(failed) == 1
     assert failed[0].path == "axis-1-histogram.png"
     assert "disk full" in (failed[0].reason or "")
     saved = [item for item in outcomes if item.status == "saved"]
-    assert len(saved) == 4
+    assert len(saved) == len(visualization.figure_names()) - 1
     assert all((out / item.path).is_file() for item in saved)
     assert not (out / failed[0].path).exists()
     assert visualization.plt.get_fignums() == []
@@ -384,6 +386,7 @@ def test_render_object_writes_expected_names_and_diagnostics(tmp_path):
         "axis-1-histogram.png",
         "axis-2-profile.png",
         "axis-2-histogram.png",
+        "diagnostics.png",
     ]
     assert all(item.status == "saved" for item in outcomes)
     assert all((out / item.path).is_file() for item in outcomes)

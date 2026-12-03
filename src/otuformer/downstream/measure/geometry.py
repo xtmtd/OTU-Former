@@ -224,6 +224,13 @@ def _corner_coordinates(
     return x * u[0] + y * u[1], x * v[0] + y * v[1]
 
 
+def longest_interval_index(intervals: np.ndarray) -> int:
+    """First sorted interval within endpoint-roundoff of the longest length."""
+    lengths = np.diff(intervals, axis=1)[:, 0]
+    tolerance = 32 * np.finfo(np.float64).eps * max(1., float(np.abs(intervals).max()))
+    return int(np.flatnonzero(lengths >= lengths.max() - tolerance)[0])
+
+
 def sample_sections(
     mask: np.ndarray,
     frame: AxisFrame,
@@ -231,6 +238,8 @@ def sample_sections(
     axis_id: int,
     step_px: float,
     interval_policy: str = "longest",
+    offsets_px: np.ndarray | None = None,
+    support_bounds_px: tuple[float, float] | None = None,
 ) -> SectionProfile:
     """Sample one section-line family at centroid-relative offsets along its normal."""
     if axis_id not in (1, 2):
@@ -253,8 +262,6 @@ def sample_sections(
     u_corners, v_corners = _corner_coordinates(rows, cols, u, v)
     u_corners = u_corners - centre_u
     v_corners = v_corners - centre_v
-    u_min = u_corners.min(axis=1)
-    u_max = u_corners.max(axis=1)
     v_min = v_corners.min(axis=1)
     v_max = v_corners.max(axis=1)
 
@@ -263,23 +270,24 @@ def sample_sections(
     diagonal = float(math.hypot(*mask.shape))
     tolerance = TIE_TOLERANCE * max(1.0, diagonal)
 
-    k_min = int(math.ceil((lower - tolerance) / step_px))
-    k_max = int(math.ceil((upper - tolerance) / step_px)) - 1
-    if k_max < k_min:
-        offsets = np.empty(0, dtype=np.float64)
+    if (offsets_px is None) != (support_bounds_px is None):
+        raise ValueError("offsets and support bounds must be supplied together")
+    if offsets_px is not None:
+        offsets = np.asarray(offsets_px, dtype=np.float64)
+        bounds = np.asarray(support_bounds_px, dtype=np.float64)
+        if (offsets.ndim != 1 or not np.isfinite(offsets).all()
+                or not (np.diff(offsets) > 0).all()
+                or bounds.shape != (2,) or not np.isfinite(bounds).all()
+                or bounds[0] > bounds[1]):
+            raise ValueError("invalid section offsets or support bounds")
+        lower, upper = map(float, bounds)
     else:
-        offsets = np.arange(k_min, k_max + 1, dtype=np.float64) * step_px
-
-    order = np.argsort((v_min + v_max) / 2.0)
-    centre_sorted = ((v_min + v_max) / 2.0)[order]
-    v_min_sorted = v_min[order]
-    v_max_sorted = v_max[order]
-    half_max = float(np.max((v_max - v_min) / 2.0)) if v_max.size else 0.0
-
-    edge_start_u = u_corners[order]
-    edge_start_v = v_corners[order]
-    edge_end_u = np.roll(edge_start_u, -1, axis=1)
-    edge_end_v = np.roll(edge_start_v, -1, axis=1)
+        k_min = int(math.ceil((lower - tolerance) / step_px))
+        k_max = int(math.ceil((upper - tolerance) / step_px)) - 1
+        if k_max < k_min:
+            offsets = np.empty(0, dtype=np.float64)
+        else:
+            offsets = np.arange(k_min, k_max + 1, dtype=np.float64) * step_px
 
     intervals: list[np.ndarray] = []
     outer = np.full(offsets.size, np.nan)
@@ -287,30 +295,15 @@ def sample_sections(
     longest = np.full(offsets.size, np.nan)
     selected = np.full(offsets.size, np.nan)
     endpoints = np.full((offsets.size, 2, 2), np.nan)
-    for index, offset in enumerate(offsets):
-        left = int(np.searchsorted(centre_sorted, offset - half_max, side="left"))
-        right = int(np.searchsorted(centre_sorted, offset + half_max, side="right"))
-        if right <= left:
-            intervals.append(np.empty((0, 2)))
-            continue
-        active = (v_min_sorted[left:right] <= offset) & (
-            offset < v_max_sorted[left:right]
-        )
-        merged = _section_intervals(
-            edge_start_u[left:right][active],
-            edge_start_v[left:right][active],
-            edge_end_u[left:right][active],
-            edge_end_v[left:right][active],
-            offset,
-            tolerance,
-        )
+    for index, merged in _iter_square_slices(u_corners, v_corners, offsets, tolerance):
+        offset = offsets[index]
         intervals.append(merged)
         if merged.size == 0:
             continue
         outer[index] = float(merged[-1, 1] - merged[0, 0])
         lengths = merged[:, 1] - merged[:, 0]
         occupied[index] = float(np.sum(lengths))
-        longest_index = int(np.argmax(lengths))  # first sorted interval wins ties
+        longest_index = longest_interval_index(merged)
         longest[index] = float(lengths[longest_index])
         if interval_policy == "outer-span":
             selected[index] = outer[index]
@@ -332,8 +325,97 @@ def sample_sections(
         section_interval_policy=interval_policy,
         endpoints_xy=endpoints,
         support_span_px=float(upper - lower),
+        support_lower_px=lower,
+        support_upper_px=upper,
         step_px=float(step_px),
     )
+
+
+def iter_intervals_at_offsets(mask, frame, *, axis_id, offsets_px):
+    """Yield exact independent line queries without accumulating their intervals."""
+    if axis_id not in (1, 2):
+        raise ValueError(f"unknown section axis: {axis_id!r}")
+    offsets = np.asarray(offsets_px, dtype=np.float64)
+    if offsets.ndim != 1 or not np.isfinite(offsets).all():
+        raise ValueError("query offsets must be a finite vector")
+    mask = np.asarray(mask, dtype=bool)
+    u, v = frame.vectors_xy[axis_id - 1], frame.vectors_xy[2 - axis_id]
+    edges = _exposed_edges(mask)
+    projected = (edges - frame.centroid_xy) @ np.column_stack((u, v))
+    su, sv = projected[:, 0, 0], projected[:, 0, 1]
+    eu, ev = projected[:, 1, 0], projected[:, 1, 1]
+    low, high = np.minimum(sv, ev), np.maximum(sv, ev)
+    order = np.argsort(low)
+    low, high = low[order], high[order]
+    su, sv, eu, ev = (x[order] for x in (su, sv, eu, ev))
+    tolerance = TIE_TOLERANCE * max(1.0, math.hypot(*mask.shape))
+    for first in range(0, len(offsets), 256):
+        block = offsets[first:first + 256]
+        # A half-open edge cannot cross any query outside its projection range.
+        candidates = (low <= block.max()) & (block.min() < high)
+        yield from _block_intervals(first, block, low[candidates], high[candidates],
+                                    su[candidates], sv[candidates], eu[candidates], ev[candidates],
+                                    tolerance)
+
+
+def _block_intervals(base, offsets, low, high, su, sv, eu, ev, tolerance):
+    # Fragmented masks can still have many candidates; retain the scratch cap.
+    chunk = max(1, min(256, 131072 // max(1, len(low))))
+    for first in range(0, len(offsets), chunk):
+        query = offsets[first:first + chunk]
+        crossing = (low[None, :] <= query[:, None]) & (query[:, None] < high[None, :])
+        positions = np.full(crossing.shape, np.inf)
+        qi, ei = np.nonzero(crossing)
+        positions[qi, ei] = su[ei] + (eu[ei] - su[ei]) * (query[qi] - sv[ei]) / (ev[ei] - sv[ei])
+        positions.sort(axis=1)
+        for local, row in enumerate(positions):
+            ends = row[np.isfinite(row)]
+            if len(ends) % 2:
+                raise FloatingPointError("unpaired boundary crossing")
+            intervals = ends.reshape(-1, 2)
+            merged = []
+            for start, end in intervals:
+                if merged and start <= merged[-1][1] + tolerance:
+                    merged[-1][1] = max(merged[-1][1], float(end))
+                else:
+                    merged.append([float(start), float(end)])
+            yield base + first + local, np.asarray(merged, dtype=float).reshape(-1, 2)
+
+
+def _exposed_edges(mask):
+    """Pixel-square edges without shared interior edges, in image coordinates."""
+    padded = np.pad(mask, 1)
+    pieces = []
+    for neighbour, delta in (
+        (padded[:-2, 1:-1], ((0, 0), (1, 0))),
+        (padded[2:, 1:-1], ((0, 1), (1, 1))),
+        (padded[1:-1, :-2], ((0, 0), (0, 1))),
+        (padded[1:-1, 2:], ((1, 0), (1, 1))),
+    ):
+        rows, cols = np.nonzero(mask & ~neighbour)
+        origin = np.column_stack((cols, rows))
+        pieces.append(origin[:, None, :] + np.asarray(delta)[None, :, :])
+    return np.concatenate(pieces).astype(float)
+
+
+def _iter_square_slices(u_corners, v_corners, offsets, tolerance):
+    """Prepared pixel slices shared by public sampling and centre queries."""
+    v_min, v_max = v_corners.min(axis=1), v_corners.max(axis=1)
+    centres = (v_min + v_max) / 2.0
+    order = np.argsort(centres)
+    centres = centres[order]
+    v_min, v_max = v_min[order], v_max[order]
+    half_max = float(np.max((v_max - v_min) / 2.0)) if v_max.size else 0.0
+    su, sv = u_corners[order], v_corners[order]
+    eu, ev = np.roll(su, -1, axis=1), np.roll(sv, -1, axis=1)
+    for index, offset in enumerate(offsets):
+        left = int(np.searchsorted(centres, offset - half_max, side="left"))
+        right = int(np.searchsorted(centres, offset + half_max, side="right"))
+        active = (v_min[left:right] <= offset) & (offset < v_max[left:right])
+        yield index, _section_intervals(
+            su[left:right][active], sv[left:right][active],
+            eu[left:right][active], ev[left:right][active], offset, tolerance,
+        )
 
 
 def _section_intervals(

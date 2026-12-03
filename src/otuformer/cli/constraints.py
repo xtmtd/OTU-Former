@@ -468,6 +468,9 @@ _CONSTRAINTS[MEASURE_COMMAND] = {
     "mask_dir": {"path_role": "images_dir"},
     "mask_kind": {"choices": ["binary", "labels", "alpha"]},
     "section_filter": {"choices": ["none", "continuity"]},
+    "section_cross_axis_policy": {"choices": ["none", "diagnose", "either", "both"]},
+    "filter_low_valley_ratio": {"gt": 0, "lt": 1},
+    "filter_high_valley_ratio": {"gt": 0, "lt": 1},
     "axes_file": {"path_role": "corrections"},
     "calibration_file": {"path_role": "corrections"},
     "out_dir": {"path_role": "output_dir"},
@@ -920,6 +923,15 @@ def validate_measure_options(
             "--section-interval-policy must be one of: longest, outer-span; got "
             f"{values.get('section_interval_policy')!r}"
         )
+    cross = str(values.get("section_cross_axis_policy") or "none").lower()
+    if cross not in ("none", "diagnose", "either", "both"):
+        raise ValueError("--section-cross-axis-policy must be none, diagnose, either or both")
+    if interval_policy == "outer-span" and cross in ("either", "both"):
+        raise ValueError("either/both require --section-interval-policy longest")
+    for name in ("filter_low_valley_ratio", "filter_high_valley_ratio"):
+        value = values.get(name)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 < value < 1):
+            raise ValueError(f"--{name.replace('_', '-')} must be finite in (0, 1)")
     mode = str(values.get("section_filter") or "continuity").lower()
     if mode not in ("none", "continuity"):
         raise ValueError(

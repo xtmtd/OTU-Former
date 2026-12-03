@@ -141,7 +141,14 @@ step at a time. Never run an analysis because this Skill was loaded.
     default `length`/`width` aliases only order projection spans. Section
     lengths default to the longest single interval (`--section-interval-policy
     outer-span` restores the legacy span across gaps); all interval evidence is
-    retained. This geometric choice does not identify body tissue: connected
+    retained. `--section-cross-axis-policy none` defaults to skipping dual-axis queries;
+    explicit `diagnose` adds exact same-position evidence without deletion; `either`/`both` add separately named
+    joint measurements, never anatomy. Low uses Scott/1.25 KDE; high uses 64/128 smoothed histograms (sigma1/2), preserving rare-high groups with stable spatial consensus. Independent `--filter-low-valley-ratio`
+    and `--filter-high-valley-ratio` default off; `--section-filter none` disables
+    continuity only. Start with `diagnostics.png`, preserve original/joint source
+    labels and candidate/excluded differences; min is data-only, not an overlay
+    representative. Exact diagnosis costs extra time; do not suppress it silently.
+    This geometric choice does not identify body tissue: connected
     appendages may be in the same interval, and longest is not anatomy. The
     default continuity filter is an engineering heuristic that can absorb broad
     bulges and cannot prove
