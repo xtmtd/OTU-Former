@@ -138,9 +138,13 @@ step at a time. Never run an analysis because this Skill was loaded.
     through `extract`/`classify`, never propose photograph segmentation, mask
     repair or photo association for mask inputs, and ask for the target before
     the first run. Its reference axes are PCA section-line directions, the
-    default `length`/`width` aliases only order projection spans, an outer span
-    across intervals includes empty space, and the default continuity filter is
-    an engineering heuristic that can absorb broad bulges and cannot prove
+    default `length`/`width` aliases only order projection spans. Section
+    lengths default to the longest single interval (`--section-interval-policy
+    outer-span` restores the legacy span across gaps); all interval evidence is
+    retained. This geometric choice does not identify body tissue: connected
+    appendages may be in the same interval, and longest is not anatomy. The
+    default continuity filter is an engineering heuristic that can absorb broad
+    bulges and cannot prove
     appendage absence. A `Head` mask is whole-mask geometry, not a
     mandible-free head capsule; report anatomical head measurements as undefined
     until a contour definition is agreed. Read `metrics.csv`, `sections.csv`,

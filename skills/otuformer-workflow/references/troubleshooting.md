@@ -170,6 +170,10 @@ rather than a preference.
 - `output_input_overlap` means `--out-dir` equals, contains or sits inside an
   input directory (symlinks included). Choose a sibling directory; `--overwrite`
   does not lift this check.
+- `unsupported_mask_mode` (or `nonbinary_alpha`) means the file encoding does not
+  match `--mask-kind`, which defaults to `alpha`: pass `--mask-kind binary` for a
+  0/1 or 0/255 grayscale mask, or `labels` for integer ids. A run where every mask
+  fails this way exits 1 and prints the same hint.
 - `unknown_category` and `empty_category_selection` are checked against the
   source schema before any output exists. Report the available names from the
   message instead of guessing a category.

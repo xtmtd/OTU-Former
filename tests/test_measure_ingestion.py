@@ -253,3 +253,31 @@ def test_missing_segmentation_is_annotation_local(tmp_path):
     assert [(i.reference, i.code) for i in bundle.annotation_issues] == [
         (1, "missing_segmentation")
     ]
+
+
+def test_measure_policy_isolates_out_of_bounds_and_invalid_polygons(tmp_path):
+    out_of_bounds = annotation(1, segmentation=[polygon(0, 0, 4, 4)])
+    outside = annotation(2, segmentation=[[10, 10, 40, 10, 40, 40, 10, 40]])
+    images, source = build(tmp_path, [out_of_bounds, outside])
+
+    bundle = read_dataset(
+        images, coco_instances=source, annotation_policy="measurement"
+    )
+    assert bundle.validation.valid
+    assert {a["id"] for a in bundle.annotations_for("a.png", "instances")} == {1, 2}
+    assert [(issue.reference, issue.code) for issue in bundle.annotation_issues] == [
+        (2, "polygon_out_of_bounds")
+    ]
+    assert bundle.validation.polygon_diagnostics[0]["annotation_id"] == 1
+
+    malformed = annotation(2, segmentation=[["a", "b", "c", "d", "e", "f"]])
+    bad_source = write_json(tmp_path / "ann" / "malformed.json", source_with(
+        annotation(1, segmentation=[polygon(0, 0, 4, 4)]), malformed
+    ))
+    bundle = read_dataset(
+        images, coco_instances=bad_source, annotation_policy="measurement"
+    )
+    assert bundle.validation.valid
+    assert [(issue.reference, issue.code) for issue in bundle.annotation_issues] == [
+        (2, "invalid_polygon")
+    ]

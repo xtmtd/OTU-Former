@@ -271,16 +271,24 @@ feature table or GPU is involved, so never route a measurement request through
 `extract` or `classify`; and never propose automatic photograph segmentation
 here. Confirm the input mode first: `--coco-instances` with
 `--input-images-dir` (optionally `--categories` by exact name), or `--mask-dir`
-with `--mask-kind binary|labels|alpha`, where only PNG masks are accepted.
+with `--mask-kind alpha|binary|labels`, where only PNG masks are accepted. The
+default is `alpha` (RGBA cutouts with a binary alpha channel); a grayscale mask
+needs `--mask-kind binary`, and integer ids need `labels`.
 
 - Ask for the measurement target before the first run. The reference axes are
   PCA section-line directions, not anatomical axes, and the default
   `length`/`width` aliases are which projection span is greater, not body axes.
+- `--section-interval-policy` defaults to `longest`, so each section uses its
+  longest single continuous interval for filtering and summaries; `outer-span`
+  restores legacy endpoint-to-endpoint length across gaps. Every interval,
+  occupied length and outer span remains auditable. This is not anatomical
+  interval detection: touching appendages can remain connected, and longest is
+  only a geometric heuristic.
 - `--section-step-px` trades detail for runtime; coarser steps can miss a narrow
   raw peak and reduce local filter references. Point the operator at
   `--visualise` before changing defaults.
 - The default `--section-filter continuity` flags short local upward excursions
-  against a 10% including-sample baseline with a `3 x 1.4826 x MAD` threshold and
+  against a 10% including-sample baseline on the selected interval length, with a `3 x 1.4826 x MAD` threshold and
   a fixed `2 px` floor; runs longer than 5% of the scan-offset span stay
   retained. Say plainly that this is an engineering heuristic, that broad bulges
   can be absorbed into the baseline, and that retained runs do not prove the
@@ -293,8 +301,9 @@ with `--mask-kind binary|labels|alpha`, where only PNG masks are accepted.
 - `--skeleton-length` adds a largest-component geodesic path; supply
   `--skeleton-prune-length-px` only when the operator wants reviewed branch
   cleanup, and show the raw and pruned evidence together.
-- Read `metrics.csv`, `sections.csv`, `section_intervals.jsonl`,
-  `metrics_summary.csv` and `run_provenance.json` together. Category coverage
+- Read `metrics.csv`, `metrics_summary.csv` and `run_provenance.json` together,
+  plus `sections.csv`/`section_intervals.jsonl` only when the run used
+  `--save-sections`; they are the largest outputs and are off by default. Category coverage
   keeps the pre-filter image denominator; a partial run exits nonzero while
   keeping completed tables, and a failed figure is reported per figure.
 - `Head` category masks do not establish a mandible-free head capsule. Report

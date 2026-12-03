@@ -36,6 +36,57 @@ def coco_options(images: Path, source: Path, out: Path, **kwargs) -> MeasureOpti
     )
 
 
+@pytest.mark.parametrize("text", [
+    "object_key,image_key,geometry_sha256,override_angle_deg\nobj,a.png,hash\n",
+    "object_key,image_key,geometry_sha256,override_angle_deg\nobj,a.png,hash,,extra\n",
+    "object_key,image_key,geometry_sha256,override_angle_deg,override_angle_deg\nobj,a.png,hash,,25\n",
+])
+def test_correction_csv_rejects_ambiguous_rows(tmp_path, text):
+    from otuformer.downstream.measure.inputs import _read_axes_rows
+
+    path = tmp_path / "axes.csv"
+    path.write_text(text)
+    with pytest.raises(MeasureInputError, match="column|cell"):
+        _read_axes_rows(path)
+
+
+def test_correction_csv_normalizes_header_whitespace(tmp_path):
+    from otuformer.downstream.measure.inputs import _read_axes_rows
+
+    path = tmp_path / "axes.csv"
+    path.write_text(" object_key ,image_key,geometry_sha256,override_angle_deg\nobj,a.png,hash,25\n")
+    assert _read_axes_rows(path)["obj"]["override_angle_deg"] == "25"
+
+
+def test_calibration_snapshot_matches_consumed_bytes(tmp_path, monkeypatch):
+    import hashlib
+    from otuformer.downstream.measure import inputs
+
+    masks = tmp_path / "masks"
+    write_mask(masks / "a.png", np.ones((4, 6), dtype=np.uint8))
+    calibration = tmp_path / "scale.csv"
+    original = b"image_key,pixel_size_um\na.png,2\n"
+    calibration.write_bytes(original)
+    read_calibration = inputs._read_calibration
+
+    def mutate_after_read(*args, **kwargs):
+        rows = read_calibration(*args, **kwargs)
+        calibration.write_text("image_key,pixel_size_um\na.png,3\n")
+        return rows
+
+    monkeypatch.setattr(inputs, "_read_calibration", mutate_after_read)
+    prepared = prepare_measure(mask_options(
+        masks, tmp_path / "out", mask_kind="binary", calibration_file=calibration,
+    ))
+    assert prepared.jobs[0].pixel_size_um == 2.0
+    snapshot = next(s for s in prepared.source_snapshots if s.path == calibration)
+    assert snapshot.sha256 == hashlib.sha256(original).hexdigest()
+    from otuformer.downstream.measure.runtime import run_measure
+    with pytest.raises(MeasureInputError, match="input changed after preflight"):
+        run_measure(prepared, command_line="measure", parameter_block="{}")
+    assert not (tmp_path / "out").exists()
+
+
 def test_png_encodings_and_recursive_ids(tmp_path):
     masks = tmp_path / "masks"
     binary_unity = np.zeros((6, 6), dtype=np.uint8)
@@ -72,7 +123,9 @@ def test_png_encodings_and_recursive_ids(tmp_path):
     assert ref.label_id == 1
     assert decoded.sum() == 32
 
-    prepared = prepare_measure(mask_options(masks, tmp_path / "out"), requested={})
+    prepared = prepare_measure(
+        mask_options(masks, tmp_path / "out", mask_kind="binary"), requested={}
+    )
     by_key = {job.image_key: job for job in prepared.jobs}
     assert sorted(by_key) == ["a/same.png", "b/same.png", "c.png", "d.png", "e.png"]
     # Identical basenames in different directories are distinct object keys.
@@ -101,6 +154,33 @@ def test_png_encodings_and_recursive_ids(tmp_path):
     # A different file name for the alpha payload is not the same geometry.
     geometries = [obj.geometry_sha256 for job in prepared.jobs for obj in job.objects]
     assert len(set(geometries)) == len(geometries) == 7
+
+
+def test_alpha_is_the_default_mask_encoding(tmp_path):
+    masks = tmp_path / "cutouts"
+    rgba = np.zeros((5, 7, 4), dtype=np.uint8)
+    rgba[1:4, 2:6, 3] = 255  # 0/255 hard alpha
+    write_mask(masks / "cutout.png", rgba)
+    prepared = prepare_measure(
+        MeasureOptions(mask_dir=masks, out_dir=tmp_path / "out"), requested={}
+    )
+    job = prepared.jobs[0]
+    assert job.objects[0].payload["mask_kind"] == "alpha"
+    (ref, mask), = decode_job(job)
+    assert mask is not None and mask.sum() == 12
+    assert ref.issues == ()
+
+    # A grayscale mask under the alpha default is a local, actionable error.
+    grayscale = tmp_path / "gray"
+    gray = np.zeros((4, 4), dtype=np.uint8)
+    gray[1:3, 1:3] = 1
+    write_mask(grayscale / "m.png", gray)
+    ready = prepare_measure(
+        MeasureOptions(mask_dir=grayscale, out_dir=tmp_path / "out2"), requested={}
+    )
+    reason = ready.jobs[0].objects[0].issues[0]
+    assert reason.code == "unsupported_mask_mode"
+    assert "--mask-kind binary" in reason.message
 
 
 def test_malformed_mask_files_stay_local(tmp_path):
@@ -186,6 +266,33 @@ def test_selected_category_failure_scope(tmp_path):
     ]
     assert len(elytron) == 1
     assert [issue.code for issue in elytron[0].issues] == ["empty_segmentation"]
+
+
+def test_bad_polygon_beside_a_valid_object_is_isolated(tmp_path):
+    images = tmp_path / "images"
+    write_image(images / "a.png")
+    source = write_json(
+        tmp_path / "ann" / "instances.json",
+        coco_source(
+            [
+                coco_annotation(1, category_id=1, segmentation=[rectangle(0, 0, 4, 4)]),
+                coco_annotation(
+                    2,
+                    category_id=1,
+                    segmentation=[[10, 10, 40, 10, 40, 40, 10, 40]],
+                ),
+            ],
+            categories=[{"id": 1, "name": "Head"}],
+        ),
+    )
+    prepared = prepare_measure(
+        coco_options(images, source, tmp_path / "out"), requested={}
+    )
+    objects = [obj for job in prepared.jobs for obj in job.objects]
+    assert [obj.annotation_id for obj in objects] == [1, 2]
+    assert objects[0].issues == ()
+    assert [issue.code for issue in objects[1].issues] == ["polygon_out_of_bounds"]
+    assert prepared.selected_image_count == 1
 
 
 def test_crowd_segmentation_precedence(tmp_path):

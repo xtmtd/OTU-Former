@@ -1,7 +1,7 @@
-"""Single-pass short-local-upward-excursion sections over original outer spans.
+"""Single-pass short-local-upward-excursion filtering of selected section lengths.
 
 The rule is an auditable engineering heuristic: it excludes whole sections whose
-outer span rises briefly above a local, including-sample median baseline. It does
+selected length rises briefly above a local, including-sample median baseline. It does
 not identify appendages, repair masks or re-estimate axes.
 """
 
@@ -68,7 +68,7 @@ def filter_profile(
     max_excursion_fraction: float,
 ) -> FilterResult:
     """Classify every sampled section once from the unchanged original curve."""
-    values = np.asarray(profile.outer_span_px, dtype=np.float64)
+    values = np.asarray(profile.section_length_px, dtype=np.float64)
     offsets = np.asarray(profile.offsets_px, dtype=np.float64)
     count = values.size
     finite = np.isfinite(values)
@@ -197,9 +197,9 @@ def filter_profile(
 def profile_summaries(
     profile: SectionProfile, result: FilterResult
 ) -> tuple[AxisSummary, AxisSummary]:
-    """Raw and filtered summaries over the same original outer-span values."""
+    """Raw and filtered summaries over the same policy-selected section values."""
     raw = summarize_sections(profile)
-    values = np.asarray(profile.outer_span_px, dtype=np.float64)
+    values = np.asarray(profile.section_length_px, dtype=np.float64)
     finite = np.isfinite(values)
     finite_count = int(finite.sum())
     if result.coverage == COVERAGE_DISABLED:

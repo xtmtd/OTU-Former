@@ -40,12 +40,13 @@ def run(prepared, name: str = "run"):
 
 
 def two_mask_dir(tmp_path) -> Path:
+    """RGBA cutouts with binary alpha: the default --mask-kind."""
     masks = tmp_path / "masks"
-    first = np.zeros((6, 10), dtype=np.uint8)
-    first[1:5, 1:9] = 1
+    first = np.zeros((6, 10, 4), dtype=np.uint8)
+    first[1:5, 1:9, 3] = 255
     write_mask(masks / "a.png", first)
-    second = np.zeros((8, 8), dtype=np.uint8)
-    second[2:6, 2:6] = 1
+    second = np.zeros((8, 8, 4), dtype=np.uint8)
+    second[2:6, 2:6, 3] = 255
     write_mask(masks / "b.png", second)
     return masks
 
@@ -55,10 +56,58 @@ def read_csv(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
-def test_serial_and_spawn_equal_and_ordered(tmp_path):
+def test_image_directory_keeps_long_name_and_separates_same_basenames(tmp_path):
+    import hashlib
+
+    stem = "Lucanidae_Asealini_male_IMG_20260313_00001_dor_Aesalus_qiaoweipengi"
+    keys = [f"{stem}.png", f"nested/{stem}.png", f"{stem}_another.png"]
+    names = [runtime_module._image_directory_name(tmp_path, key) for key in keys]
+    assert names[0] == f"{stem}__{hashlib.sha256(keys[0].encode()).hexdigest()[:12]}"
+    assert len(set(names)) == len(keys)
+    for name in names:
+        (tmp_path / name).mkdir()
+
+
+def test_image_directory_sanitized_names_keep_distinct_identities(tmp_path):
+    keys = ["parent/a b.png", "parent/a_b.png", "parent/a_b.jpg"]
+    names = [runtime_module._image_directory_name(tmp_path, key) for key in keys]
+    assert all(name.startswith("a_b__") for name in names)
+    assert len(set(names)) == len(keys)
+    assert runtime_module._image_directory_name(tmp_path, "甲虫.png").startswith("甲虫__")
+
+
+def test_image_directory_truncates_utf8_to_filesystem_byte_limit(tmp_path, monkeypatch):
+    import hashlib
+
+    monkeypatch.setattr(runtime_module.os, "pathconf", lambda path, name: 80)
+    key = "nested/" + "甲虫" * 100 + ".png"
+    name = runtime_module._image_directory_name(tmp_path / "absent", key)
+    suffix = "__" + hashlib.sha256(key.encode()).hexdigest()[:12]
+    assert name.endswith(suffix)
+    assert 77 <= len(name.encode("utf-8")) <= 80
+    assert name.startswith("甲虫")
+    (tmp_path / name).mkdir()
+
+
+def test_visualisation_name_collision_is_rejected_before_overwrite(tmp_path, monkeypatch):
     masks = two_mask_dir(tmp_path)
-    serial = run(mask_run(tmp_path, masks, "serial", cpus=1))
-    parallel = run(mask_run(tmp_path, masks, "parallel", cpus=2))
+    out = tmp_path / "out"
+    out.mkdir()
+    sentinel = out / "keep.txt"
+    sentinel.write_text("existing")
+    prepared = mask_run(tmp_path, masks, "out", visualise=True, overwrite=True)
+    monkeypatch.setattr(runtime_module, "_image_directory_name", lambda *args: "collision")
+    with pytest.raises(MeasureInputError, match="collision"):
+        run(prepared)
+    assert sentinel.read_text() == "existing"
+    assert sorted(p.name for p in out.iterdir()) == ["keep.txt"]
+
+
+@pytest.mark.parametrize("policy", ["longest", "outer-span"])
+def test_serial_and_spawn_equal_and_ordered(tmp_path, policy):
+    masks = two_mask_dir(tmp_path)
+    serial = run(mask_run(tmp_path, masks, "serial", cpus=1, save_sections=True, section_interval_policy=policy))
+    parallel = run(mask_run(tmp_path, masks, "parallel", cpus=2, save_sections=True, section_interval_policy=policy))
     assert serial.exit_code == 0 and parallel.exit_code == 0
     for name in (METRICS_FILE, SECTIONS_FILE, "section_intervals.jsonl", "axes.csv"):
         one = (tmp_path / "serial" / name).read_text()
@@ -321,14 +370,33 @@ def test_parallel_worker_failure_stops_and_reports(tmp_path):
     )
 
 
+def test_sections_are_optional(tmp_path):
+    masks = two_mask_dir(tmp_path)
+    default = run(mask_run(tmp_path, masks, "plain", cpus=1))
+    assert default.exit_code == 0
+    assert not (tmp_path / "plain" / SECTIONS_FILE).exists()
+    assert not (tmp_path / "plain" / "section_intervals.jsonl").exists()
+    assert default.record["diagnostics"]["sections_saved"] is False
+    paths = {item["path"] for item in default.record["artifacts"]}
+    assert SECTIONS_FILE not in paths
+
+    saved = run(mask_run(tmp_path, masks, "with-sections", cpus=1, save_sections=True))
+    assert saved.exit_code == 0
+    assert (tmp_path / "with-sections" / SECTIONS_FILE).is_file()
+    assert (tmp_path / "with-sections" / "section_intervals.jsonl").is_file()
+    assert saved.record["diagnostics"]["sections_saved"] is True
+    paths = {item["path"] for item in saved.record["artifacts"]}
+    assert SECTIONS_FILE in paths
+
+
 def test_consumed_image_results_are_released(tmp_path, monkeypatch):
     import gc
     import weakref
 
     masks = tmp_path / "many"
     for index in range(3):
-        block = np.zeros((6, 8), dtype=np.uint8)
-        block[1:5, 1:7] = 1
+        block = np.zeros((6, 8, 4), dtype=np.uint8)
+        block[1:5, 1:7, 3] = 255
         write_mask(masks / f"m{index}.png", block)
 
     refs: list[weakref.ref] = []
@@ -354,6 +422,86 @@ def test_consumed_image_results_are_released(tmp_path, monkeypatch):
     # Each image's evidence is released once its tables are written; only the
     # image being absorbed may still be alive.
     assert max(alive_after_absorb) <= 2
+
+
+def test_failed_run_reports_the_evidence_that_completed(tmp_path):
+    masks = two_mask_dir(tmp_path)
+    prepared = mask_run(tmp_path, masks, "partial", visualise=True, cpus=1)
+    # The second image disappears after preflight: its worker fails mid-run.
+    (masks / "b.png").unlink()
+    outcome = run(prepared)
+    assert outcome.status == "failed"
+    assert outcome.exit_code == 1
+    diagnostics = outcome.record["diagnostics"]
+    assert diagnostics["image_job_count"] == 1
+    assert diagnostics["successful_measurement_object_count"] == 1
+    assert diagnostics["plot_count"] == 5
+    assert diagnostics["plot_error_count"] == 0
+    assert len(diagnostics["worker_policies"]) == 1
+    # The record describes the attempt, not only the completed prefix.
+    assert diagnostics["cpus_requested"] == 1
+    assert diagnostics["cpus_effective"] == 1
+    assert diagnostics["duration_seconds"] > 0.0
+    # The completed tables and figures survive and are consistent with the record.
+    rows = read_csv(tmp_path / "partial" / METRICS_FILE)
+    assert len(rows) == 1
+    saved = [item["path"] for item in diagnostics["plots"]]
+    assert all((tmp_path / "partial" / path).is_file() for path in saved)
+    artifacts = {item["path"] for item in outcome.record["artifacts"]}
+    assert set(saved) <= artifacts
+
+
+def test_figure_directory_failure_keeps_measurements(tmp_path, monkeypatch):
+    from pathlib import Path as _Path
+
+    masks = two_mask_dir(tmp_path)
+    real_mkdir = _Path.mkdir
+
+    def failing_mkdir(self, *args, **kwargs):
+        if self.name == "visualisations":
+            raise PermissionError("figure directory denied")
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(_Path, "mkdir", failing_mkdir)
+    prepared = mask_run(tmp_path, masks, "figfail", visualise=True, cpus=1)
+    outcome = run(prepared)
+    assert outcome.status == "completed"
+    assert outcome.exit_code == 1
+    assert outcome.record["outcome"] == "partial"
+    diagnostics = outcome.record["diagnostics"]
+    assert diagnostics["successful_measurement_object_count"] == 2
+    assert diagnostics["plot_error_count"] == 10
+    assert all(item["status"] == "error" for item in diagnostics["plots"])
+    # Numerical evidence is written even though no figure could be.
+    assert len(read_csv(tmp_path / "figfail" / METRICS_FILE)) == 2
+    assert not (tmp_path / "figfail" / "visualisations").exists()
+    # A failed figure never appears as a published artifact.
+    assert not any(
+        item["path"].startswith("visualisations/")
+        for item in outcome.record["artifacts"]
+    )
+
+
+def test_saved_figures_are_hashed_artifacts(tmp_path):
+    import hashlib
+
+    masks = two_mask_dir(tmp_path)
+    prepared = mask_run(tmp_path, masks, "plots-ok", visualise=True, cpus=1)
+    outcome = run(prepared)
+    assert outcome.exit_code == 0
+    saved = [
+        item["path"]
+        for item in outcome.record["diagnostics"]["plots"]
+        if item["status"] == "saved"
+    ]
+    assert len(saved) == 10
+    artifacts = {item["path"]: item for item in outcome.record["artifacts"]}
+    for relative in saved:
+        entry = artifacts[relative]
+        data = (tmp_path / "plots-ok" / relative).read_bytes()
+        assert entry["bytes"] == len(data)
+        assert entry["sha256"] == hashlib.sha256(data).hexdigest()
+        assert entry["bytes"] > 0
 
 
 def test_no_objects_or_valid_crowd_only(tmp_path):
@@ -436,7 +584,9 @@ def test_snapshot_drift(tmp_path):
         "SnapshotDriftError",
         "input_changed",
     )
-    assert outcome.record["diagnostics"] == {}
+    # A failed run still reports the counts it reached before aborting.
+    assert outcome.record["diagnostics"]["image_job_count"] == 0
+    assert outcome.record["diagnostics"]["successful_measurement_object_count"] == 0
 
 
 def test_source_file_drift_is_rejected_before_output(tmp_path):
@@ -475,12 +625,55 @@ def test_supported_threadpools_limited_during_compute(tmp_path):
         assert policies[0]["supported_pools"] == 0
 
 
-def test_visualisation_paths_are_run_relative(tmp_path):
+@pytest.mark.parametrize("interactive", [False, True])
+def test_progress_is_terminal_only_and_not_saved(tmp_path, monkeypatch, capsys, interactive):
+    monkeypatch.setattr(runtime_module, "show_progress_bar", lambda: interactive)
     masks = two_mask_dir(tmp_path)
-    prepared = mask_run(tmp_path, masks, "plots", visualise=True, cpus=1)
+    outcome = run(mask_run(tmp_path, masks, "out", cpus=1))
+    assert outcome.exit_code == 0
+    log = (tmp_path / "out" / "logs" / "downstream-measure.log").read_text()
+    assert "progress 1/2 images" not in log
+    assert "progress 2/2 images" not in log
+    assert "Measure:" not in log
+    assert "\r" not in log
+    assert "measuring 2 image(s)" in log
+    assert "measurement results: 2 measured" in log
+    captured = capsys.readouterr()
+    assert ("Measure:" in captured.err) == interactive
+
+
+def test_progress_bar_requires_an_interactive_terminal(monkeypatch):
+    class _NotATerminal:
+        def isatty(self):
+            return False
+
+    class _Terminal:
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr(runtime_module.sys, "stderr", _NotATerminal())
+    assert runtime_module.show_progress_bar() is False
+    monkeypatch.setattr(runtime_module.sys, "stderr", _Terminal())
+    assert runtime_module.show_progress_bar() is True
+    # A logger-wrapped stream without isatty is treated as non-interactive.
+    monkeypatch.setattr(runtime_module.sys, "stderr", object())
+    assert runtime_module.show_progress_bar() is False
+
+
+@pytest.mark.parametrize("cpus", [1, 2])
+def test_visualisation_paths_are_run_relative(tmp_path, cpus):
+    import hashlib
+
+    masks = two_mask_dir(tmp_path)
+    prepared = mask_run(tmp_path, masks, "plots", visualise=True, cpus=cpus)
     outcome = run(prepared)
     assert outcome.exit_code == 0
     paths = [item["path"] for item in outcome.record["diagnostics"]["plots"]]
     assert paths and all(path.startswith("visualisations/") for path in paths)
     assert all((tmp_path / "plots" / path).is_file() for path in paths)
     assert len(paths) == 10  # five figures for each of two objects
+    expected = {
+        Path(key).stem + "__" + hashlib.sha256(key.encode()).hexdigest()[:12]
+        for key in ("a.png", "b.png")
+    }
+    assert {Path(path).parts[1] for path in paths} == expected

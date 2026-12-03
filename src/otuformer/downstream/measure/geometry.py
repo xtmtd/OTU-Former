@@ -59,6 +59,9 @@ def _pca(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             "orientation_unavailable_zero_moment",
             "the mask has no second moment to estimate an orientation",
         )
+    # A covariance matrix is positive semidefinite; eigh can still return a tiny
+    # negative eigenvalue for collinear pixels, which must not reach sqrt().
+    values = np.clip(values, 0.0, None)
     if np.isclose(values[0], values[1], rtol=1e-12, atol=0.0):
         # Exact isotropy: a deterministic +x reference, not a claimed direction.
         principal = np.array([1.0, 0.0])
@@ -183,7 +186,7 @@ def measure_region(mask: np.ndarray) -> dict:
         "ellipse_major_px": float(4.0 * math.sqrt(eigenvalues[0])),
         "ellipse_minor_px": float(4.0 * math.sqrt(eigenvalues[1])),
         "eccentricity": float(
-            math.sqrt(1.0 - eigenvalues[1] / eigenvalues[0])
+            math.sqrt(max(0.0, 1.0 - min(1.0, eigenvalues[1] / eigenvalues[0])))
             if eigenvalues[0] > 0
             else 0.0
         ),
@@ -227,12 +230,15 @@ def sample_sections(
     *,
     axis_id: int,
     step_px: float,
+    interval_policy: str = "longest",
 ) -> SectionProfile:
     """Sample one section-line family at centroid-relative offsets along its normal."""
     if axis_id not in (1, 2):
         raise ValueError(f"unknown section axis: {axis_id!r}")
     if not (np.isfinite(step_px) and step_px > 0):
         raise ValueError(f"section step must be finite and positive: {step_px!r}")
+    if interval_policy not in {"longest", "outer-span"}:
+        raise ValueError(f"unknown section interval policy: {interval_policy!r}")
     mask = np.asarray(mask, dtype=bool)
     if not mask.any():
         raise GeometryError("empty_mask", "the mask has no foreground pixels")
@@ -278,6 +284,8 @@ def sample_sections(
     intervals: list[np.ndarray] = []
     outer = np.full(offsets.size, np.nan)
     occupied = np.full(offsets.size, np.nan)
+    longest = np.full(offsets.size, np.nan)
+    selected = np.full(offsets.size, np.nan)
     endpoints = np.full((offsets.size, 2, 2), np.nan)
     for index, offset in enumerate(offsets):
         left = int(np.searchsorted(centre_sorted, offset - half_max, side="left"))
@@ -300,9 +308,16 @@ def sample_sections(
         if merged.size == 0:
             continue
         outer[index] = float(merged[-1, 1] - merged[0, 0])
-        occupied[index] = float(np.sum(merged[:, 1] - merged[:, 0]))
-        start = merged[0, 0]
-        end = merged[-1, 1]
+        lengths = merged[:, 1] - merged[:, 0]
+        occupied[index] = float(np.sum(lengths))
+        longest_index = int(np.argmax(lengths))  # first sorted interval wins ties
+        longest[index] = float(lengths[longest_index])
+        if interval_policy == "outer-span":
+            selected[index] = outer[index]
+            start, end = merged[0, 0], merged[-1, 1]
+        else:
+            selected[index] = longest[index]
+            start, end = merged[longest_index]
         endpoints[index, 0] = _absolute_point(start, offset, centroid, u, v)
         endpoints[index, 1] = _absolute_point(end, offset, centroid, u, v)
 
@@ -312,6 +327,9 @@ def sample_sections(
         intervals_px=tuple(intervals),
         outer_span_px=outer,
         occupied_length_px=occupied,
+        longest_interval_length_px=longest,
+        section_length_px=selected,
+        section_interval_policy=interval_policy,
         endpoints_xy=endpoints,
         support_span_px=float(upper - lower),
         step_px=float(step_px),
@@ -376,8 +394,8 @@ def _absolute_point(
 def summarize_sections(
     profile: SectionProfile, *, keep: np.ndarray | None = None
 ) -> AxisSummary:
-    """Outer-span statistics over retained finite sections of one axis family."""
-    values = profile.outer_span_px
+    """Selected-policy statistics over retained finite sections of one axis family."""
+    values = profile.section_length_px
     finite = np.isfinite(values)
     if keep is not None:
         finite = finite & np.asarray(keep, dtype=bool)

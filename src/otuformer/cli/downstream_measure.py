@@ -53,10 +53,11 @@ def measure_command(
         rich_help_panel="Input",
     ),
     mask_kind: str = typer.Option(
-        "binary",
+        "alpha",
         "--mask-kind",
-        help="PNG mask encoding: binary (0/1 or 0/255), labels (integer ids), "
-        "alpha (binary RGBA alpha). Mask mode only.",
+        help="PNG mask encoding: alpha (binary RGBA alpha, the default for cutout "
+        "exports), binary (0/1 or 0/255 grayscale), or labels (integer ids). "
+        "Mask mode only.",
         case_sensitive=False,
         rich_help_panel="Input",
     ),
@@ -65,6 +66,14 @@ def measure_command(
         "--section-step-px",
         help="Scan-offset spacing in original pixels. Coarser steps can miss narrow "
         "raw peaks and reduce local filter references.",
+        rich_help_panel="Sections and filtering",
+    ),
+    section_interval_policy: str = typer.Option(
+        "longest",
+        "--section-interval-policy",
+        help="Per-section length used for filtering and summaries: longest single "
+        "interval (default) or legacy outer span across intervals.",
+        case_sensitive=False,
         rich_help_panel="Sections and filtering",
     ),
     section_filter: str = typer.Option(
@@ -97,8 +106,11 @@ def measure_command(
     axes_file: Path | None = typer.Option(
         None,
         "--axes-file",
-        help="Per-object angle corrections exported by a previous run. Blank "
-        "override_angle_deg keeps the automatic PCA direction.",
+        help="Per-object angle corrections exported by a previous run. "
+        "override_angle_deg is in degrees from image +x toward image +y (clockwise "
+        "on screen), normalized modulo 180, so 10 and 190 name the same line. "
+        "Blank keeps the automatic PCA direction; the angle sets section-line axis "
+        "1 and axis 2 is perpendicular.",
         path_type=Path,
         rich_help_panel="Axes and calibration",
     ),
@@ -119,15 +131,20 @@ def measure_command(
     skeleton_length: bool = typer.Option(
         False,
         "--skeleton-length",
-        help="Measure a skeleton main path on the largest foreground component, "
-        "with fragmentation diagnostics.",
+        help="Measure a skeleton main path on the largest foreground component: "
+        "skeletonize it, build a weighted 8-neighbour pixel graph, and report the "
+        "endpoint pair with the greatest shortest-path distance, its chord, the "
+        "path/chord ratio, endpoint and junction counts, and ignored component "
+        "area. A centre-line estimate, not anatomical body length.",
         rich_help_panel="Skeleton",
     ),
     skeleton_prune_length_px: float | None = typer.Option(
         None,
         "--skeleton-prune-length-px",
-        help="Remove terminal skeleton branches no longer than this pixel length in "
-        "one pass. Implies --skeleton-length.",
+        help="Remove terminal skeleton branches (endpoint to first junction) no "
+        "longer than this pixel length in one simultaneous pass, keeping junctions, "
+        "then report the pruned path beside the raw one. Implies --skeleton-length; "
+        "no threshold is guessed.",
         rich_help_panel="Skeleton",
     ),
     cpus: int = typer.Option(
@@ -142,6 +159,14 @@ def measure_command(
         "--visualise",
         help="Write mask/section overlays plus unfiltered position profiles and "
         "span histograms.",
+        rich_help_panel="Runtime and output",
+    ),
+    save_sections: bool = typer.Option(
+        False,
+        "--save-sections",
+        help="Write the long per-section table (sections.csv) and the interval JSONL. "
+        "Off by default: they are the largest outputs and are only needed for "
+        "interval-level review.",
         rich_help_panel="Runtime and output",
     ),
     out_dir: Path = typer.Option(
@@ -187,6 +212,7 @@ def measure_command(
         "mask_dir": mask_dir,
         "mask_kind": mask_kind,
         "section_step_px": section_step_px,
+        "section_interval_policy": section_interval_policy,
         "section_filter": section_filter,
         "filter_window_fraction": filter_window_fraction,
         "filter_mad_multiplier": filter_mad_multiplier,
@@ -198,6 +224,7 @@ def measure_command(
         "skeleton_prune_length_px": skeleton_prune_length_px,
         "cpus": cpus,
         "visualise": visualise,
+        "save_sections": save_sections,
         "out_dir": out_dir,
         "overwrite": overwrite,
     }
@@ -209,6 +236,7 @@ def measure_command(
         mask_dir=mask_dir,
         mask_kind=mask_kind.lower(),
         section_step_px=section_step_px,
+        section_interval_policy=section_interval_policy.lower(),
         section_filter=section_filter.lower(),
         filter_window_fraction=filter_window_fraction,
         filter_mad_multiplier=filter_mad_multiplier,
@@ -220,6 +248,7 @@ def measure_command(
         skeleton_prune_length_px=skeleton_prune_length_px,
         cpus=cpus,
         visualise=visualise,
+        save_sections=save_sections,
         out_dir=out_dir,
         overwrite=overwrite,
     )
@@ -276,10 +305,10 @@ def _settings(ctx: typer.Context, values: dict[str, object]) -> str:
         if explicit:
             requested[name] = rendered
     return (
-        "Requested settings: "
-        + json.dumps(requested, sort_keys=True, default=str)
-        + "\nEffective settings: "
-        + json.dumps(effective, sort_keys=True, default=str)
+        "Requested settings:\n"
+        + json.dumps(requested, sort_keys=True, default=str, ensure_ascii=False, indent=2)
+        + "\nEffective settings:\n"
+        + json.dumps(effective, sort_keys=True, default=str, ensure_ascii=False, indent=2)
     )
 
 

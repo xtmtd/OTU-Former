@@ -92,6 +92,52 @@ def test_overlay_panels_and_representatives():
         visualization.plt.close(figure)
 
 
+def test_overlay_outline_matches_the_measured_bbox():
+    mask = np.zeros((20, 30), dtype=bool)
+    mask[2:6, 4:11] = True
+    result = measure(mask)
+    figure = _overlay_figure(None, mask, result, None)
+    try:
+        for axis in figure.axes:
+            segments = np.concatenate(
+                [item.get_segments() for item in axis.collections if len(item.get_segments())]
+            )
+            xs = segments[..., 0]
+            ys = segments[..., 1]
+            assert xs.min() == pytest.approx(result.metrics["bbox_xmin_px"])
+            assert xs.max() == pytest.approx(result.metrics["bbox_xmax_px"])
+            assert ys.min() == pytest.approx(result.metrics["bbox_ymin_px"])
+            assert ys.max() == pytest.approx(result.metrics["bbox_ymax_px"])
+            # No half-pixel drift or vertical flip from contour-cell mapping.
+            assert axis.get_ylim()[0] > axis.get_ylim()[1]
+    finally:
+        visualization.plt.close(figure)
+
+
+def test_outline_is_the_unit_square_of_each_pixel():
+    single = np.zeros((3, 3), dtype=bool)
+    single[1, 1] = True
+    segments = visualization._outline_segments(single)
+    assert len(segments) == 4
+    found = {tuple(map(tuple, segment)) for segment in segments}
+    assert found == {
+        ((1.0, 1.0), (2.0, 1.0)),  # top
+        ((1.0, 2.0), (2.0, 2.0)),  # bottom
+        ((1.0, 1.0), (1.0, 2.0)),  # left
+        ((2.0, 1.0), (2.0, 2.0)),  # right
+    }
+    # No segment may be diagonal: every edge shares one coordinate.
+    for segment in segments:
+        assert (
+            segment[0][0] == segment[1][0] or segment[0][1] == segment[1][1]
+        )
+
+    block = np.ones((3, 4), dtype=bool)
+    outline = visualization._outline_segments(block)
+    for segment in outline:
+        assert segment[0][0] == segment[1][0] or segment[0][1] == segment[1][1]
+
+
 def test_overlay_physical_units():
     mask = np.ones((12, 12), dtype=bool)
     result = measure(mask)
@@ -107,6 +153,24 @@ def test_overlay_physical_units():
         visualization.plt.close(plain)
 
 
+@pytest.mark.parametrize("policy", ["longest", "outer-span"])
+def test_all_figures_name_the_interval_policy(policy):
+    mask = fragmented_mask()
+    result = measure(mask, options=options(section_interval_policy=policy))
+    figures = [
+        _overlay_figure(None, mask, result, None),
+        visualization._profile_figure(result.profiles[0], result.filters[0], result, None),
+        visualization._histogram_figure(result.profiles[0], result, None),
+    ]
+    try:
+        for figure in figures:
+            text = figure_texts(figure) + " " + " ".join(a.get_title() for a in figure.axes)
+            assert f"interval policy: {policy}" in text
+    finally:
+        for figure in figures:
+            visualization.plt.close(figure)
+
+
 def test_profiles_keep_excluded_points_and_reasons(tmp_path):
     mask = np.ones((5, 12), dtype=bool)
     mask[2, 0:12] = True
@@ -117,10 +181,83 @@ def test_profiles_keep_excluded_points_and_reasons(tmp_path):
     figure = visualization._profile_figure(profile, filter_result, result, None)
     try:
         labels = [line.get_label() for line in figure.axes[0].get_lines()]
-        assert "unfiltered outer span" in labels
+        assert "unfiltered selected section length" in labels
         # Every finite sample stays drawn, whatever its decision.
         raw_points = figure.axes[0].lines[0].get_ydata()
         assert len(raw_points) == int(np.isfinite(profile.outer_span_px).sum())
+    finally:
+        visualization.plt.close(figure)
+
+
+def test_profile_line_keeps_sampled_gaps():
+    profile = visualization_profile_with_gap()
+    result = profile[0]
+    figure = visualization._profile_figure(
+        profile[1], profile[2], result, None
+    )
+    try:
+        line = figure.axes[0].lines[0]
+        assert line.get_label() == "unfiltered selected section length"
+        assert len(line.get_ydata()) == profile[1].offsets_px.size
+        assert np.isnan(line.get_ydata()).any()  # a gap is not bridged
+        marker_line = figure.axes[0].lines[1]
+        assert len(marker_line.get_ydata()) == int(
+            np.isfinite(profile[1].section_length_px).sum()
+        )
+    finally:
+        visualization.plt.close(figure)
+
+
+def visualization_profile_with_gap():
+    from otuformer.downstream.measure.records import SectionProfile
+
+    values = np.array([18.0, 18.0, 18.0, np.nan, np.nan, np.nan, 18.0, 18.0, 18.0])
+    profile = SectionProfile(
+        axis_id=1,
+        offsets_px=np.arange(9, dtype=float),
+        intervals_px=tuple(np.empty((0, 2)) for _ in values),
+        outer_span_px=values,
+        occupied_length_px=values.copy(),
+        longest_interval_length_px=values.copy(),
+        section_length_px=values.copy(),
+        endpoints_xy=np.full((9, 2, 2), np.nan),
+        support_span_px=8.0,
+        step_px=1.0,
+    )
+    ref = make_ref()
+    result = measure_object(
+        ref, np.ones((5, 9), dtype=bool), options(), override_angle_deg=0.0
+    )
+    from otuformer.downstream.measure.filtering import filter_profile
+
+    filters = filter_profile(
+        profile,
+        mode="continuity",
+        window_fraction=0.10,
+        mad_multiplier=3.0,
+        max_excursion_fraction=0.05,
+    )
+    return result, profile, filters
+
+
+def test_filter_none_adds_no_assessment_markers():
+    mask = np.ones((10, 12), dtype=bool)
+    result = measure(mask, options=options(section_filter="none"))
+    assert result.filters[0].coverage == "disabled"
+    figure = visualization._profile_figure(
+        result.profiles[0], result.filters[0], result, None
+    )
+    try:
+        labels = [line.get_label() for line in figure.axes[0].get_lines()]
+        assert labels[0] == "unfiltered selected section length"
+        assert not any("unassessable" in label for label in labels)
+        assert not any("excluded" in label for label in labels)
+        legend_labels = [
+            item.get_text() for item in figure.axes[0].get_legend().get_texts()
+        ]
+        assert legend_labels == ["unfiltered selected section length"]
+        # Only the line and the finite-sample marker line are drawn.
+        assert len(figure.axes[0].get_lines()) == 2
     finally:
         visualization.plt.close(figure)
 

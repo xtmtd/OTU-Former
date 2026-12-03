@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import numpy as np
+from tqdm import tqdm
 
 from otuformer.data.provenance import SnapshotDriftError, read_verified_bytes
 from otuformer.utils.io import (
@@ -67,8 +68,6 @@ from .skeleton import measure_skeleton
 from .visualization import render_object
 
 VISUALISATION_DIR = "visualisations"
-PROGRESS_INTERVAL_SECONDS = 5.0
-PROGRESS_INTERVAL_IMAGES = 25
 
 _THREAD_LIMITER = None
 
@@ -133,7 +132,8 @@ def measure_object(
     filtered_summaries = []
     for axis_id in (1, 2):
         profile = sample_sections(
-            mask, frame, axis_id=axis_id, step_px=options.section_step_px
+            mask, frame, axis_id=axis_id, step_px=options.section_step_px,
+            interval_policy=options.section_interval_policy,
         )
         result = filter_profile(
             profile,
@@ -243,8 +243,22 @@ def _safe_stem(text: str, fallback: str) -> str:
     return cleaned or fallback
 
 
+def _image_directory_name(out_dir: Path, image_key: str) -> str:
+    stem = re.sub(r"[^\w.-]+", "_", Path(image_key).stem).lstrip("._-") or "image"
+    suffix = "__" + hashlib.sha256(image_key.encode("utf-8")).hexdigest()[:12]
+    ancestor = out_dir / VISUALISATION_DIR
+    while not ancestor.exists():
+        ancestor = ancestor.parent
+    # Windows has no pathconf; use the usual 255-byte component ceiling there.
+    limit = os.pathconf(ancestor, "PC_NAME_MAX") if hasattr(os, "pathconf") else 255
+    if limit <= len(suffix):
+        raise MeasureInputError("visualisation_name_limit", "image directory byte limit is too small")
+    prefix = stem.encode("utf-8")[: limit - len(suffix)].decode("utf-8", errors="ignore")
+    return prefix + suffix
+
+
 def _object_directory(out_dir: Path, job: ImageJob, result: ObjectResult) -> Path:
-    image_stem = _safe_stem(Path(job.image_key).stem, "image")
+    image_stem = _image_directory_name(out_dir, job.image_key)
     ref = result.ref
     if ref.category_name:
         label = f"{_safe_stem(ref.category_name, 'category')}__ann-{ref.annotation_id}"
@@ -346,6 +360,9 @@ def _map_bounded(
 
 def _new_aggregate() -> dict[str, Any]:
     return {
+        "cpus_requested": 0,
+        "cpus_effective": 0,
+        "duration_seconds": 0.0,
         "image_job_count": 0,
         "successful_measurement_object_count": 0,
         "failed_object_count": 0,
@@ -393,7 +410,9 @@ def _absorb(aggregate: dict[str, Any], result: ImageResult) -> None:
 
 
 def _execute(
-    prepared: PreparedRun, tables: MeasurementTables
+    prepared: PreparedRun,
+    tables: MeasurementTables,
+    aggregate: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     options = prepared.options
     jobs = list(prepared.jobs)
@@ -404,58 +423,55 @@ def _execute(
         + (" (serial)" if workers == 1 else "")
     )
     started = time.monotonic()
-    last_progress = started
-    aggregate = _new_aggregate()
+    if aggregate is None:
+        aggregate = _new_aggregate()
+    aggregate["cpus_requested"] = int(options.cpus)
+    aggregate["cpus_effective"] = workers
 
     def consume(job: ImageJob, result: ImageResult) -> None:
-        nonlocal last_progress, aggregate
         tables.append_image(job, result)
         _absorb(aggregate, result)
-        now = time.monotonic()
-        done = aggregate["image_job_count"]
-        if (
-            done == 1
-            or done % PROGRESS_INTERVAL_IMAGES == 0
-            or now - last_progress >= PROGRESS_INTERVAL_SECONDS
-            or done == total
-        ):
-            _report_progress(aggregate, total, now - started)
-            last_progress = now
+        bar.update(1)
 
-    if workers == 1:
-        _load_numerical_backends()
-        _apply_thread_limits()
-        for job in jobs:
-            consume(job, measure_image(job, options))
-    else:
-        context = get_context("spawn")
-        with ProcessPoolExecutor(
-            max_workers=workers,
-            mp_context=context,
-            initializer=_worker_initializer,
-        ) as pool:
-            try:
-                _map_bounded(
-                    jobs,
-                    workers=workers,
-                    submit=lambda job: pool.submit(_worker_measure, job, options),
-                    consume=consume,
-                )
-            except BaseException:
-                # Already-running workers cannot be killed safely; queued work
-                # is cancelled and the pool shuts down without new submissions.
-                pool.shutdown(wait=False, cancel_futures=True)
-                raise
-
-    duration = time.monotonic() - started
-    print(f"measured {total} image(s) in {duration:.2f} s")
-    aggregate.update(
-        {
-            "cpus_requested": int(options.cpus),
-            "cpus_effective": workers,
-            "duration_seconds": round(duration, 3),
-        }
+    # Progress stays on stderr, outside the stdout run log.
+    bar = tqdm(
+        total=total,
+        desc="Measure",
+        ncols=120,
+        disable=not show_progress_bar(),
+        file=sys.stderr,
     )
+    try:
+        if workers == 1:
+            _load_numerical_backends()
+            _apply_thread_limits()
+            for job in jobs:
+                consume(job, measure_image(job, options))
+        else:
+            context = get_context("spawn")
+            with ProcessPoolExecutor(
+                max_workers=workers,
+                mp_context=context,
+                initializer=_worker_initializer,
+            ) as pool:
+                try:
+                    _map_bounded(
+                        jobs,
+                        workers=workers,
+                        submit=lambda job: pool.submit(_worker_measure, job, options),
+                        consume=consume,
+                    )
+                except BaseException:
+                    # Already-running workers cannot be killed safely; queued work
+                    # is cancelled and the pool shuts down without new submissions.
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    raise
+    finally:
+        bar.close()
+        # The elapsed time and worker settings describe the attempt, so a failed
+        # or interrupted run reports them too.
+        aggregate["duration_seconds"] = round(time.monotonic() - started, 3)
+    print(f"measured {total} image(s) in {aggregate['duration_seconds']:.2f} s")
     return aggregate
 
 
@@ -464,13 +480,10 @@ def _worker_measure(job: ImageJob, options: MeasureOptions) -> ImageResult:
     return measure_image(job, options)
 
 
-def _report_progress(aggregate: dict[str, Any], total: int, elapsed: float) -> None:
-    print(
-        f"progress {aggregate['image_job_count']}/{total} images | "
-        f"measured {aggregate['successful_measurement_object_count']} "
-        f"failed {aggregate['failed_object_count']} "
-        f"unsupported {aggregate['unsupported_crowd_count']} | {elapsed:.1f} s"
-    )
+def show_progress_bar() -> bool:
+    """Only an interactive terminal gets a bar; redirected output stays clean."""
+    terminal = getattr(sys.stderr, "terminal", sys.stderr)
+    return bool(getattr(terminal, "isatty", lambda: False)())
 
 
 def _diagnostics(prepared: PreparedRun, aggregate: dict[str, Any]) -> dict[str, Any]:
@@ -497,6 +510,7 @@ def _diagnostics(prepared: PreparedRun, aggregate: dict[str, Any]) -> dict[str, 
         ],
         "failed_object_count": aggregate["failed_object_count"],
         "unsupported_crowd_count": aggregate["unsupported_crowd_count"],
+        "sections_saved": bool(prepared.options.save_sections),
         "plot_count": aggregate["plot_count"],
         "plot_error_count": aggregate["plot_error_count"],
         "plots": aggregate["plots"],
@@ -513,6 +527,24 @@ def _diagnostics(prepared: PreparedRun, aggregate: dict[str, Any]) -> dict[str, 
         "duration_seconds": aggregate["duration_seconds"],
         "worker_policies": aggregate["worker_policies"],
     }
+
+
+ENCODING_CODES = frozenset(
+    {
+        "unsupported_mask_mode",
+        "unsupported_mask_format",
+        "nonbinary_mask",
+        "nonbinary_alpha",
+        "unsupported_label_depth",
+    }
+)
+
+
+def _encoding_mismatch_only(diagnostics: dict[str, Any]) -> bool:
+    rows = diagnostics.get("object_error_rows") or ()
+    return bool(rows) and all(
+        set(row.get("reason_codes") or ()) <= ENCODING_CODES for row in rows
+    )
 
 
 def _outcome(
@@ -552,6 +584,16 @@ def run_measure(
     out_dir = Path(options.out_dir)
     validate_output_separation(out_dir, input_roots=prepared.protected_paths)
     _verify_sources(prepared)
+    if options.visualise:
+        names: dict[str, str] = {}
+        for job in prepared.jobs:
+            name = _image_directory_name(out_dir, job.image_key)
+            if name in names and names[name] != job.image_key:
+                raise MeasureInputError(
+                    "visualisation_name_collision",
+                    f"visualisation directory collision: {names[name]!r} and {job.image_key!r}",
+                )
+            names[name] = job.image_key
     try:
         check_output_dir(
             out_dir, overwrite=options.overwrite, protected_paths=prepared.protected_paths
@@ -570,6 +612,8 @@ def run_measure(
     sys.stdout = logger
     tables: MeasurementTables | None = None
     artifacts: list[dict[str, Any]] = []
+    # Created before work starts so a failure still reports what did complete.
+    aggregate = _new_aggregate()
     diagnostics: dict[str, Any] = {}
     status, outcome, exit_code = "completed", "complete", 0
     failure: dict[str, Any] | None = None
@@ -587,8 +631,12 @@ def run_measure(
             diagnostics={},
             failure=None,
         )
-        tables = MeasurementTables(out_dir, skeleton_enabled=options.skeleton_enabled)
-        aggregate = _execute(prepared, tables)
+        tables = MeasurementTables(
+            out_dir,
+            skeleton_enabled=options.skeleton_enabled,
+            save_sections=options.save_sections,
+        )
+        _execute(prepared, tables, aggregate)
         artifacts.extend(tables.close())
         tables = None
         summary_rows = summarize_metrics(
@@ -607,6 +655,16 @@ def run_measure(
             f"{diagnostics['unsupported_crowd_count']} unsupported crowd, "
             f"{diagnostics['plot_error_count']} plot error(s)"
         )
+        if (
+            diagnostics["successful_measurement_object_count"] == 0
+            and _encoding_mismatch_only(diagnostics)
+        ):
+            print(
+                "every mask was rejected for its PNG encoding: --mask-kind "
+                "defaults to alpha (RGBA with binary alpha); pass --mask-kind "
+                "binary for 0/1 or 0/255 grayscale masks, or --mask-kind labels "
+                "for integer ids"
+            )
     except KeyboardInterrupt:
         status, outcome, exit_code = "interrupted", None, 130
         failure = {"code": "interrupted", "message": "measurement was interrupted"}
@@ -621,7 +679,18 @@ def run_measure(
         sys.stdout = terminal
         logger.close()
 
-    artifacts = _closed_artifacts(out_dir, artifacts)
+    if status != "completed":
+        # Keep the evidence that did complete before the failure.
+        diagnostics = _diagnostics(prepared, aggregate)
+    artifacts = _closed_artifacts(
+        out_dir,
+        artifacts,
+        saved_plots=[
+            entry["path"]
+            for entry in diagnostics.get("plots", ())
+            if entry.get("status") == "saved"
+        ],
+    )
     ended_at = _utc_now()
     record = build_measure_record(
         prepared,
@@ -665,7 +734,9 @@ def _write_record(prepared, out_dir, **kwargs) -> None:
 
 
 def _closed_artifacts(
-    out_dir: Path, artifacts: Iterable[dict[str, Any]]
+    out_dir: Path,
+    artifacts: Iterable[dict[str, Any]],
+    saved_plots: Iterable[str] = (),
 ) -> list[dict[str, Any]]:
     """Hash the closed artifacts once, including the log and the new tables."""
     names = {
@@ -682,6 +753,14 @@ def _closed_artifacts(
     existing = {entry["path"] for entry in collected}
     for name in sorted(names - existing):
         path = out_dir / name
+        if path.is_file() and not path.is_symlink():
+            collected.append(_artifact_entry(out_dir, path))
+    # Only figures reported as saved are deliverables; a failed figure must not
+    # appear as a published artifact.
+    for relative in saved_plots:
+        if relative in existing:
+            continue
+        path = out_dir / relative
         if path.is_file() and not path.is_symlink():
             collected.append(_artifact_entry(out_dir, path))
     return sorted(collected, key=lambda entry: entry["path"])

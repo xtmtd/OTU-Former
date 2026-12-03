@@ -39,8 +39,9 @@ class MeasureOptions:
     coco_instances: Path | None = None
     categories: tuple[str, ...] = ()
     mask_dir: Path | None = None
-    mask_kind: str = "binary"
+    mask_kind: str = "alpha"
     section_step_px: float = 1.0
+    section_interval_policy: str = "longest"
     section_filter: str = "continuity"
     filter_window_fraction: float = 0.10
     filter_mad_multiplier: float = 3.0
@@ -52,6 +53,7 @@ class MeasureOptions:
     skeleton_prune_length_px: float | None = None
     cpus: int = 8
     visualise: bool = False
+    save_sections: bool = False
     out_dir: Path = field(default_factory=Path)
     overwrite: bool = False
 
@@ -129,7 +131,7 @@ class AxisFrame:
 
 @dataclass(frozen=True)
 class SectionProfile:
-    """Outer-span and interval evidence for one section-line axis family."""
+    """Selected section lengths and unchanged interval evidence for one axis family."""
 
     axis_id: int
     offsets_px: np.ndarray
@@ -139,6 +141,9 @@ class SectionProfile:
     endpoints_xy: np.ndarray
     support_span_px: float
     step_px: float
+    longest_interval_length_px: np.ndarray
+    section_length_px: np.ndarray
+    section_interval_policy: str = "longest"
 
 
 @dataclass(frozen=True)
@@ -159,7 +164,7 @@ class FilterResult:
 
 @dataclass(frozen=True)
 class AxisSummary:
-    """Raw or filtered outer-span statistics for one axis family."""
+    """Raw or filtered policy-selected section statistics for one axis family."""
 
     status: str
     reason: str | None

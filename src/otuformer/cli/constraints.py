@@ -914,6 +914,12 @@ def validate_measure_options(
             "--mask-kind must be one of: binary, labels, alpha; got "
             f"{values.get('mask_kind')!r}"
         )
+    interval_policy = str(values.get("section_interval_policy") or "longest").lower()
+    if interval_policy not in ("longest", "outer-span"):
+        raise ValueError(
+            "--section-interval-policy must be one of: longest, outer-span; got "
+            f"{values.get('section_interval_policy')!r}"
+        )
     mode = str(values.get("section_filter") or "continuity").lower()
     if mode not in ("none", "continuity"):
         raise ValueError(

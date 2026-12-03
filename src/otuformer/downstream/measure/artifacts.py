@@ -60,6 +60,7 @@ COMMON_COLUMNS = (
     "view_source",
     "pixel_size_um",
     "scale_source",
+    "section_interval_policy",
 )
 
 REGION_COLUMNS = (
@@ -169,6 +170,8 @@ SECTION_COLUMNS = (
     "axis_id",
     "section_index",
     "offset_px",
+    "section_length_px",
+    "longest_interval_length_px",
     "outer_span_px",
     "occupied_length_px",
     "interval_count",
@@ -342,13 +345,19 @@ def definition_rows() -> list[dict[str, str]]:
 
 _BASE_DEFINITIONS: dict[str, tuple[str, str, str]] = {
     "area": ("count", "Foreground pixel count of the whole annotation mask.", "count of foreground pixels"),
+    "bbox_xmin": ("coordinate", "Left pixel-edge bound of the foreground mask.", "minimum foreground column"),
+    "bbox_ymin": ("coordinate", "Top pixel-edge bound of the foreground mask.", "minimum foreground row"),
+    "bbox_xmax": ("coordinate", "Right exclusive pixel-edge bound of the foreground mask.", "maximum foreground column + 1"),
+    "bbox_ymax": ("coordinate", "Bottom exclusive pixel-edge bound of the foreground mask.", "maximum foreground row + 1"),
+    "axis_id": ("index", "Section-line axis identity, 1 or 2.", "reference axis order"),
+    "section_index": ("index", "Zero-based sample index in increasing scan-offset order.", "offset enumeration"),
     "bbox_extent": ("dimensionless", "Foreground area divided by its pixel-edge bounding-box area.", "area_px2 / bbox area"),
     "perimeter_crofton": ("length", "4-direction Crofton perimeter estimate of the whole mask.", "skimage.measure.perimeter_crofton(directions=4)"),
     "equivalent_area_diameter": ("length", "Diameter of a disc with the measured foreground area.", "sqrt(4 * area / pi)"),
     "eigenvalue_1": ("area", "Larger population covariance eigenvalue of foreground pixel centres.", "np.linalg.eigh of pixel-centre covariance"),
     "eigenvalue_2": ("area", "Smaller population covariance eigenvalue of foreground pixel centres.", "np.linalg.eigh of pixel-centre covariance"),
-    "ellipse_major": ("length", "Major axis of the equivalent-area ellipse.", "4 * sqrt(eigenvalue_1)"),
-    "ellipse_minor": ("length", "Minor axis of the equivalent-area ellipse.", "4 * sqrt(eigenvalue_2)"),
+    "ellipse_major": ("length", "Major axis of the second-moment equivalent ellipse; its area need not equal mask area.", "4 * sqrt(eigenvalue_1)"),
+    "ellipse_minor": ("length", "Minor axis of the second-moment equivalent ellipse; its area need not equal mask area.", "4 * sqrt(eigenvalue_2)"),
     "eccentricity": ("dimensionless", "Equivalent-ellipse eccentricity, 0 when circular.", "sqrt(1 - eigenvalue_2 / eigenvalue_1)"),
     "convex_hull_area": ("area", "Raster convex-hull area of the whole mask.", "skimage.morphology.convex_hull_image"),
     "solidity": ("dimensionless", "Foreground area divided by convex-hull area.", "area / hull area"),
@@ -361,6 +370,7 @@ _BASE_DEFINITIONS: dict[str, tuple[str, str, str]] = {
     "feret_max": ("length", "Maximum caliper diameter of the whole mask.", "regionprops feret_diameter_max"),
     "pca_anisotropy": ("dimensionless", "(eigenvalue_1 - eigenvalue_2) / (eigenvalue_1 + eigenvalue_2).", "population covariance eigenvalues"),
     "orientation_ambiguous": ("boolean", "True when PCA anisotropy is below the 0.10 diagnostic cutoff.", "pca_anisotropy < 0.10"),
+    "section_interval_policy": ("enum", "Section length policy: longest single interval or outer-span across all intervals.", "explicit section interval policy"),
     "direction_source": ("enum", "Whether axis 1 came from PCA or a per-object override.", "axes correction binding"),
     "length_axis": ("count", "Axis id (1 or 2) whose whole-mask projection span is greater; ties favour axis 1.", "argmax of projection spans"),
     "width_axis": ("count", "The other axis id after assigning the greater span to length_axis.", "remaining axis id"),
@@ -378,14 +388,14 @@ _BASE_DEFINITIONS: dict[str, tuple[str, str, str]] = {
     "support_span": ("length", "Whole-mask support span along the scan-offset direction.", "pixel-square support projection"),
     "filter_status": ("enum", "Whether the continuity filter was applied to this axis family.", "section filter option"),
     "assessment_coverage": ("enum", "none, partial or complete assessment over the original finite sections.", "assessable_count / finite_count"),
-    "finite_count": ("count", "Sections with a finite outer span, before filtering decisions.", "isfinite(outer_span)"),
+    "finite_count": ("count", "Sections with a finite policy-selected length, before filtering decisions.", "isfinite(section_length)"),
     "assessable_count": ("count", "Sections whose local window held at least five finite references.", "including-sample local window"),
     "assessment_fraction": ("dimensionless", "assessable_count divided by finite_count.", "assessable_count / finite_count"),
     "unassessable_count": ("count", "Finite sections without enough local references.", "finite_count - assessable_count"),
-    "candidate_count": ("count", "Sections classified as short local upward candidates.", "outer_span - local median > threshold"),
+    "candidate_count": ("count", "Sections classified as short local upward candidates.", "section_length - local median > threshold"),
     "retained_count": ("count", "Finite sections not excluded by filtering.", "finite_count - excluded_count"),
     "excluded_count": ("count", "Sections excluded as short supported upward excursions.", "candidate run and neighbour rules"),
-    "long_run_count": ("count", "Candidate sections retained because the run is too long.", "run extent > 0.05 * support span"),
+    "long_run_count": ("count", "Candidate sections retained because the run is too long.", "run extent > maximum_excursion_fraction * support span"),
     "uncertain_count": ("count", "Candidate sections retained for missing or unsupportive neighbours.", "edge or support rule"),
     "excluded_fraction": ("dimensionless", "excluded_count divided by finite_count.", "excluded_count / finite_count"),
     "long_run_fraction": ("dimensionless", "long_run_count divided by finite_count.", "long_run_count / finite_count"),
@@ -393,30 +403,32 @@ _BASE_DEFINITIONS: dict[str, tuple[str, str, str]] = {
     "status": ("enum", "Availability status of the value or record.", "explicit outcome code"),
     "reason": ("text", "Machine-readable reason for an unavailable or retained value.", "explicit outcome code"),
     "count": ("count", "Number of sections contributing to the statistic.", "finite retained sections"),
-    "min": ("length", "Minimum outer span over contributing sections.", "actual section value"),
-    "max": ("length", "Maximum outer span over contributing sections.", "actual section value"),
-    "mean": ("length", "Mean outer span over contributing sections.", "arithmetic mean over sections"),
-    "median": ("length", "Median outer span over contributing sections.", "numeric median over sections"),
+    "min": ("length", "Minimum policy-selected section length over contributing sections.", "actual section value"),
+    "max": ("length", "Maximum policy-selected section length over contributing sections.", "actual section value"),
+    "mean": ("length", "Mean policy-selected section length over contributing sections.", "arithmetic mean over sections"),
+    "median": ("length", "Median policy-selected section length over contributing sections.", "numeric median over sections"),
     "min_section_index": ("index", "Section index of the minimum; ties use the lowest offset.", "argmin over offsets"),
     "max_section_index": ("index", "Section index of the maximum; ties use the lowest offset.", "argmax over offsets"),
     "median_section_index": ("index", "Section index nearest the numeric median; ties use the lowest offset.", "argmin |value - median|"),
     "offset": ("length", "Scan offset from the profile phase origin.", "k * step"),
+    "section_length": ("length", "Policy-selected length of one sampled section.", "longest interval by default; outer span when requested"),
+    "longest_interval_length": ("length", "Maximum single interval length in one section.", "max(end - start) over sorted intervals"),
     "outer_span": ("length", "Distance between the extreme support endpoints of one section.", "merged interval endpoints"),
     "occupied_length": ("length", "Sum of foreground interval lengths in one section.", "sum of interval lengths"),
     "interval_count": ("count", "Number of disjoint foreground intervals in one section.", "merged pixel-square slices"),
     "gap_length": ("length", "Outer span minus occupied length for one section.", "outer_span - occupied_length"),
-    "endpoint_0": ("coordinate", "Absolute image coordinate of the first extreme section endpoint.", "support slice endpoint"),
-    "endpoint_1": ("coordinate", "Absolute image coordinate of the second extreme section endpoint.", "support slice endpoint"),
-    "valid": ("boolean", "True when the section had a finite outer span.", "isfinite(outer_span)"),
+    "endpoint_0": ("coordinate", "Absolute image coordinate of the first policy-selected section endpoint.", "selected interval or outer-span endpoint"),
+    "endpoint_1": ("coordinate", "Absolute image coordinate of the second policy-selected section endpoint.", "selected interval or outer-span endpoint"),
+    "valid": ("boolean", "True when the section had a finite selected length.", "isfinite(section_length)"),
     "reference_count": ("count", "Finite samples inside the local window, including the assessed sample.", "including-sample local window"),
     "assessable": ("boolean", "True when the section had at least five local references.", "reference_count >= 5"),
     "candidate": ("boolean", "True when the section exceeded its local deviation threshold.", "strict upward inequality"),
     "excluded": ("boolean", "True when the section was excluded by the continuity rule.", "candidate run and neighbour rules"),
     "retained": ("boolean", "True when a valid section is not excluded.", "valid and not excluded"),
-    "long_run": ("boolean", "True when the candidate run exceeded the extent limit.", "run extent > 0.05 * support span"),
+    "long_run": ("boolean", "True when the candidate run exceeded the extent limit.", "run extent > maximum_excursion_fraction * support span"),
     "uncertain": ("boolean", "True when a candidate run lacked supported non-candidate neighbours.", "edge or support rule"),
-    "local_median": ("length", "Median outer span of the local including-sample window.", "np.median of the window"),
-    "threshold": ("length", "Local deviation threshold applied to the assessed section.", "max(3 * 1.4826 * MAD, 2 px)"),
+    "local_median": ("length", "Median selected section length of the local including-sample window.", "np.median of the window"),
+    "threshold": ("length", "Local deviation threshold applied to the assessed section.", "max(mad_multiplier * 1.4826 * MAD, 2 px)"),
     "reason_codes_json": ("json", "Machine-readable decision codes for the row.", "explicit outcome codes"),
     "intervals_t": ("length", "Signed along-axis interval endpoints relative to the centroid.", "pixel-square slice union"),
     "intervals_xy": ("coordinate", "Absolute image endpoints of every section interval.", "centroid + along * u + offset * v"),
@@ -490,18 +502,13 @@ _BASE_DEFINITIONS: dict[str, tuple[str, str, str]] = {
 
 def _describe(column: str) -> tuple[str, str, str, str]:
     """Unit, definition, method and missing rule for one output column."""
-    unit = _unit_of(column)
     base = _base_name(column)
     entry = _BASE_DEFINITIONS.get(base)
+    unit = _unit_of(column)
     if entry is not None:
-        _unit_kind, definition, method = entry
-        if unit in ("px", "um"):
-            definition = definition
-        elif unit in ("px2", "um2") and _unit_kind == "length":
-            definition = definition.replace("length", "area", 1)
-        return unit, definition, method, "Empty cell means unavailable, not zero."
-    if base in _BASE_DEFINITIONS:
-        _unit_kind, definition, method = _BASE_DEFINITIONS[base]
+        unit_kind, definition, method = entry
+        if unit == "text":
+            unit = unit_kind
         return unit, definition, method, "Empty cell means unavailable, not zero."
     return (
         unit,
@@ -550,17 +557,28 @@ def _unit_of(column: str) -> str:
 
 
 def _base_name(column: str) -> str:
-    name = column
+    if column in _BASE_DEFINITIONS:
+        return column
+    name = column.removesuffix("_json")
     for prefix in ("a1_", "a2_", "skeleton_"):
         if name.startswith(prefix):
             name = name[len(prefix):]
-    for prefix in ("raw_", "filtered_"):
-        if name.startswith(prefix):
-            name = name[len(prefix):]
-    for suffix in ("_px2", "_px", "_um2", "_um", "_json"):
+    for suffix in ("_px2", "_px", "_um2", "_um", "_json", "_deg"):
         if name.endswith(suffix):
             name = name[: -len(suffix)]
             break
+    if name in _BASE_DEFINITIONS:
+        return name
+    for prefix in ("raw_", "filtered_"):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+    if name in ("axis_1_angle", "axis_2_angle"):
+        return "angle"
+    if name in ("projection_span_1", "projection_span_2"):
+        return "projection_span"
+    for prefix in ("centroid", "phase_origin", "endpoint_0", "endpoint_1"):
+        if name in (prefix + "_x", prefix + "_y"):
+            return prefix
     return name
 
 
@@ -581,6 +599,9 @@ def _fmt(value: Any) -> str:
         return format(number, ".17g")
     if isinstance(value, np.ndarray):
         return _json(value.tolist())
+    if isinstance(value, (list, tuple, dict)):
+        # Structured cells are JSON in the contract, not Python reprs.
+        return _json(list(value) if isinstance(value, tuple) else value)
     return str(value)
 
 
@@ -605,9 +626,16 @@ def _scale(value: Any, factor: float | None) -> Any:
 class MeasurementTables:
     """Parent-owned, fixed-header writers; one buffered image at a time."""
 
-    def __init__(self, out_dir: Path, *, skeleton_enabled: bool) -> None:
+    def __init__(
+        self,
+        out_dir: Path,
+        *,
+        skeleton_enabled: bool,
+        save_sections: bool = True,
+    ) -> None:
         self.out_dir = Path(out_dir)
         self.skeleton_enabled = bool(skeleton_enabled)
+        self.save_sections = bool(save_sections)
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self._metrics_columns = metrics_columns()
         self._physical_columns = physical_columns(base_metric_columns())
@@ -615,9 +643,10 @@ class MeasurementTables:
         self._handles: dict[str, Any] = {}
         self._writers: dict[str, csv.DictWriter] = {}
         self._open(METRICS_FILE, self._metrics_columns)
-        self._open(SECTIONS_FILE, self._section_columns)
+        if self.save_sections:
+            self._open(SECTIONS_FILE, self._section_columns)
+            self._open_intervals()
         self._open(AXES_FILE, AXES_COLUMNS)
-        self._open_intervals()
         if self.skeleton_enabled:
             self._open_jsonl(SKELETON_FILE)
         self._closed = False
@@ -653,7 +682,8 @@ class MeasurementTables:
             self._writers[METRICS_FILE].writerow(
                 {name: _fmt(row.get(name)) for name in self._metrics_columns}
             )
-            self._append_sections(job, object_result, scale)
+            if self.save_sections:
+                self._append_sections(job, object_result, scale)
             if object_result.status == STATUS_MEASURED and object_result.frame is not None:
                 self._writers[AXES_FILE].writerow(
                     {
@@ -684,6 +714,9 @@ class MeasurementTables:
             "view_source": job.view_source,
             "pixel_size_um": job.pixel_size_um,
             "scale_source": job.scale_source,
+            "section_interval_policy": (
+                result.profiles[0].section_interval_policy if result.profiles else None
+            ),
             "source_area_px2": _source_value(ref.payload, "area"),
             "source_bbox_json": _source_bbox(ref.payload),
         }
@@ -724,7 +757,7 @@ class MeasurementTables:
             raw = result.raw_summaries[position]
             filtered = result.filtered_summaries[position]
             scan_vector = frame.vectors_xy[1 - position]
-            values = np.asarray(profile.outer_span_px, dtype=np.float64)
+            values = np.asarray(profile.section_length_px, dtype=np.float64)
             finite = int(np.isfinite(values).sum())
             assessable = int(np.asarray(filters.assessable, dtype=bool).sum())
             excluded = int(np.asarray(filters.excluded, dtype=bool).sum())
@@ -867,7 +900,9 @@ class MeasurementTables:
                 offset = float(profile.offsets_px[index])
                 outer = float(profile.outer_span_px[index])
                 occupied = float(profile.occupied_length_px[index])
-                valid = bool(np.isfinite(outer))
+                selected = float(profile.section_length_px[index])
+                longest = float(profile.longest_interval_length_px[index])
+                valid = bool(np.isfinite(selected))
                 endpoints = profile.endpoints_xy[index]
                 gaps = _gaps(intervals)
                 row = {
@@ -875,6 +910,8 @@ class MeasurementTables:
                     "axis_id": axis_id,
                     "section_index": index,
                     "offset_px": offset,
+                    "section_length_px": selected,
+                    "longest_interval_length_px": longest,
                     "outer_span_px": outer,
                     "occupied_length_px": occupied,
                     "interval_count": int(intervals.shape[0]),
@@ -989,15 +1026,13 @@ class MeasurementTables:
         self._closed = True
         for handle in self._handles.values():
             handle.close()
+        written = [METRICS_FILE, AXES_FILE]
+        if self.save_sections:
+            written.extend([SECTIONS_FILE, INTERVALS_FILE])
+        if self.skeleton_enabled:
+            written.append(SKELETON_FILE)
         return tuple(
-            _artifact_entry(self.out_dir, self.out_dir / name)
-            for name in (
-                METRICS_FILE,
-                SECTIONS_FILE,
-                INTERVALS_FILE,
-                AXES_FILE,
-                *((SKELETON_FILE,) if self.skeleton_enabled else ()),
-            )
+            _artifact_entry(self.out_dir, self.out_dir / name) for name in written
         )
 
 
@@ -1301,6 +1336,7 @@ def build_measure_record(
         "mask_kind": options.mask_kind,
         "categories": list(options.categories),
         "section_step_px": options.section_step_px,
+        "section_interval_policy": options.section_interval_policy,
         "section_filter": options.section_filter,
         "filter_window_fraction": options.filter_window_fraction,
         "filter_mad_multiplier": options.filter_mad_multiplier,
@@ -1312,6 +1348,7 @@ def build_measure_record(
         "skeleton_prune_length_px": options.skeleton_prune_length_px,
         "cpus": options.cpus,
         "visualise": options.visualise,
+        "save_sections": options.save_sections,
         "overwrite": options.overwrite,
     }
     return {

@@ -1,5 +1,7 @@
 """``otuformer downstream measure`` leaf: help, constraints, schema and smoke."""
 
+import csv
+import json
 import re
 import sys
 from pathlib import Path
@@ -27,10 +29,12 @@ def plain(text: str) -> str:
 
 
 def mask_dir(tmp_path: Path) -> Path:
+    """An RGBA cutout with binary alpha: the default --mask-kind."""
     masks = tmp_path / "masks"
-    binary = np.zeros((6, 10), dtype=np.uint8)
-    binary[1:5, 1:9] = 1
-    write_mask(masks / "a.png", binary)
+    rgba = np.zeros((6, 10, 4), dtype=np.uint8)
+    rgba[..., 0:3] = 180
+    rgba[1:5, 1:9, 3] = 255
+    write_mask(masks / "a.png", rgba)
     return masks
 
 
@@ -68,7 +72,7 @@ def test_measure_help_defaults_panels_and_docs():
         "Runtime and output",
     ):
         assert panel in text
-    assert "[default: binary]" in text
+    assert "[default: alpha]" in text
     assert "[default: continuity]" in text
     assert "[default: 0.1]" in text
     assert "[default: 3.0]" in text
@@ -157,6 +161,7 @@ def test_measure_mode_and_explicit_inactive_options(tmp_path):
         ["--skeleton-prune-length-px", "-2"],
         ["--cpus", "0"],
         ["--section-filter", "invalid"],
+        ["--section-interval-policy", "invalid"],
         ["--mask-kind", "invalid"],
     ):
         result = RUNNER.invoke(
@@ -185,12 +190,13 @@ def test_measure_schema_and_copyable_argv():
     assert set(schema["commands"]) == {LEAF}
     entry = schema["commands"][LEAF]
     assert entry["path"] == LEAF
-    assert len(entry["parameters"]) == 19
+    assert len(entry["parameters"]) == 21
     assert "backbone" in (entry["help"] or "")
     assert "downstream-measure.md" in (entry["help"] or "")
     parameters = {item["name"]: item for item in entry["parameters"]}
     assert parameters["categories"]["multiple"] is True
     assert parameters["mask_kind"]["choices"] is None  # validated by the leaf
+    assert "--section-interval-policy" in parameters["section_interval_policy"]["opts"]
     assert parameters["out_dir"]["required"] is True
     assert parameters["overwrite"]["is_flag"] is True
 
@@ -215,6 +221,22 @@ def test_measure_schema_and_copyable_argv():
     )
     assert LEAF in card
     assert "--mask-dir" in card or "mask_dir" in card
+
+
+def test_measure_log_formats_settings_as_multiline_json(tmp_path):
+    masks = mask_dir(tmp_path)
+    out = tmp_path / "out"
+    result = RUNNER.invoke(app, [
+        "downstream", "measure", "--mask-dir", str(masks),
+        "--out-dir", str(out), "--cpus", "1",
+    ])
+    assert result.exit_code == 0, result.output
+    # Drop timestamp prefixes, preserving indentation within the JSON blocks.
+    lines = (out / "logs" / "downstream-measure.log").read_text().splitlines()
+    body = "\n".join(line.split("] ", 1)[-1] for line in lines)
+    assert 'Requested settings:\n{\n  "cpus": 1,' in body
+    assert 'Effective settings:\n{\n  "axes_file": null,' in body
+    assert '\n  "section_interval_policy": "longest",\n' in body
 
 
 def test_measure_cli_tiny_end_to_end(tmp_path):
@@ -321,6 +343,30 @@ def test_missing_measure_dependency_reports_the_install_hint(tmp_path, monkeypat
     assert "threadpoolctl" in result.output
     assert "otuformer[measure]" in result.output
     assert not out.exists()
+
+
+def test_encoding_mismatch_names_the_alternatives(tmp_path):
+    masks = tmp_path / "gray"
+    gray = np.zeros((4, 4), dtype=np.uint8)
+    gray[1:3, 1:3] = 1
+    write_mask(masks / "a.png", gray)  # grayscale 0/1 under the alpha default
+    out = tmp_path / "out"
+    result = RUNNER.invoke(
+        app,
+        [
+            "downstream", "measure",
+            "--mask-dir", str(masks),
+            "--out-dir", str(out),
+            "--cpus", "1",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "defaults to alpha" in result.output
+    assert "--mask-kind binary" in result.output
+    with (out / "metrics.csv").open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    # One reason code per object, not one per decoding attempt.
+    assert json.loads(rows[0]["reason_codes_json"]) == ["unsupported_mask_mode"]
 
 
 def test_skeleton_and_visualise_flags_reach_the_run(tmp_path):

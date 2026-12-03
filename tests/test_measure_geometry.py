@@ -111,6 +111,50 @@ def test_oblique_section_independent_clipping():
     assert widths.max() > 24.0
 
 
+def test_section_interval_policy_selects_longest_or_outer_span():
+    mask = np.zeros((8, 18), dtype=bool)
+    mask[2:6, 1:5] = True
+    mask[2:6, 10:17] = True
+    frame = reference_axes(mask, override_angle_deg=0.0)
+
+    longest = sample_sections(
+        mask, frame, axis_id=1, step_px=1.0, interval_policy="longest"
+    )
+    outer = sample_sections(
+        mask, frame, axis_id=1, step_px=1.0, interval_policy="outer-span"
+    )
+    index = next(
+        i for i, intervals in enumerate(longest.intervals_px)
+        if intervals.shape == (2, 2)
+    )
+    intervals = longest.intervals_px[index]
+    lengths = intervals[:, 1] - intervals[:, 0]
+    assert lengths.tolist() == [4.0, 7.0]
+    assert longest.longest_interval_length_px[index] == 7.0
+    assert longest.occupied_length_px[index] == 11.0
+    assert longest.outer_span_px[index] == 16.0
+    assert longest.section_length_px[index] == 7.0
+    assert outer.section_length_px[index] == 16.0
+    # The selected longest-interval endpoints are the interval with greatest
+    # length, not the outer endpoints spanning the gap.
+    assert longest.endpoints_xy[index, 0, 0] == pytest.approx(10.0)
+    assert longest.endpoints_xy[index, 1, 0] == pytest.approx(17.0)
+    assert outer.endpoints_xy[index, 0, 0] == pytest.approx(1.0)
+    assert outer.endpoints_xy[index, 1, 0] == pytest.approx(17.0)
+
+
+def test_longest_interval_ties_choose_first_sorted_interval():
+    mask = np.zeros((8, 18), dtype=bool)
+    mask[2:6, 1:5] = True
+    mask[2:6, 10:14] = True
+    profile = sample_sections(
+        mask, reference_axes(mask, override_angle_deg=0.0), axis_id=1, step_px=1.0,
+    )
+    assert np.all(profile.section_length_px == 4.0)
+    np.testing.assert_allclose(profile.endpoints_xy[:, 0, 0], 1.0)
+    np.testing.assert_allclose(profile.endpoints_xy[:, 1, 0], 5.0)
+
+
 def test_sections_keep_holes_and_components():
     mask = np.zeros((9, 20), dtype=bool)
     mask[2:6, 1:9] = True  # left block
@@ -131,6 +175,8 @@ def test_sections_keep_holes_and_components():
     assert profile.outer_span_px[plain] == pytest.approx(
         intervals[-1, 1] - intervals[0, 0]
     )
+    assert profile.longest_interval_length_px[plain] == pytest.approx(8.0)
+    assert profile.section_length_px[plain] == pytest.approx(8.0)
     holed = counts.index(3)
     assert profile.outer_span_px[holed] == pytest.approx(
         profile.outer_span_px[plain]
@@ -223,6 +269,8 @@ def test_representative_ties():
         intervals_px=(np.empty((0, 2)),) * 5,
         outer_span_px=np.array([4.0, 12.0, 12.0, 6.0, 12.0]),
         occupied_length_px=np.zeros(5),
+        longest_interval_length_px=np.array([4.0, 12.0, 12.0, 6.0, 12.0]),
+        section_length_px=np.array([4.0, 12.0, 12.0, 6.0, 12.0]),
         endpoints_xy=np.zeros((5, 2, 2)),
         support_span_px=5.0,
         step_px=1.0,
@@ -247,3 +295,19 @@ def test_sections_do_not_build_pixel_by_sample_matrix():
         if intervals.size:
             assert np.all(intervals[:, 1] >= intervals[:, 0])
             assert np.all(np.diff(intervals[:, 0]) > 0)
+
+
+def test_collinear_pixels_clamp_rounding_and_stay_measurable():
+    mask = np.zeros((10, 10), dtype=bool)
+    mask[1, 1] = True
+    mask[3, 6] = True  # non-axis-aligned collinear pair
+    region = measure_region(mask)
+    assert region["eigenvalue_2_px2"] >= 0.0
+    assert region["ellipse_minor_px"] == 0.0
+    assert 0.0 <= region["eccentricity"] <= 1.0
+    frame = reference_axes(mask)
+    assert frame.pca_anisotropy == pytest.approx(1.0)
+    for axis_id in (1, 2):
+        profile = sample_sections(mask, frame, axis_id=axis_id, step_px=1.0)
+        assert profile.offsets_px.size >= 1
+        assert np.isfinite(profile.outer_span_px).any()

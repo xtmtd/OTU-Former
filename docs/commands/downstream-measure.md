@@ -66,11 +66,14 @@ alpha and ambiguous layouts are rejected instead of being guessed.
 
 ### `--mask-kind`
 
-PNG encoding for `--mask-dir`: `binary` (0/1 or 0/255 foreground), `labels`
-(integer ids, one object per nonzero id) or `alpha` (RGB plus a binary alpha
-channel). The option is an error with `--coco-instances`.
+PNG encoding for `--mask-dir`: `alpha` (RGBA whose alpha channel is exactly 0/1 or
+0/255, the usual cutout export), `binary` (one 8-bit grayscale channel holding
+0/1 or 0/255) or `labels` (integer ids, one object per nonzero id). The value must
+match the files: an RGBA cutout read as `binary`, or a grayscale mask read as
+`alpha`, is rejected per file with an actionable reason. The option is an error
+with `--coco-instances`.
 
-**Default:** `binary`.
+**Default:** `alpha`.
 
 ### `--section-step-px`
 
@@ -80,10 +83,26 @@ local filter references.
 
 **Default:** `1.0`.
 
+### `--section-interval-policy`
+
+Selects the per-section length used by continuity filtering, raw/filtered
+summaries, and position/histogram plots. `longest` uses the longest single
+continuous interval on each scan line; `outer-span` reproduces the legacy
+first-to-last endpoint distance, including gaps between intervals. All interval
+endpoints, `longest_interval_length_px`, occupied length, and outer span are
+preserved during calculation and exported in `sections.csv` and
+`section_intervals.jsonl` with `--save-sections`. `metrics.csv` records the
+policy beside each measured object's summaries, and figures name it explicitly. Equal longest
+intervals resolve to the first interval in sorted coordinate order. This is a
+geometric convention, not body-interval or anatomical-region detection.
+
+**Default:** `longest`.
+
 ### `--section-filter`
 
-`continuity` applies the downward-blind, upward-only short-excursion heuristic;
-`none` keeps raw sections only. Raw evidence is preserved either way.
+`continuity` applies the downward-blind, upward-only short-excursion heuristic
+to the policy-selected section length; `none` keeps raw sections only. Raw
+evidence is preserved either way.
 
 **Default:** `continuity`.
 
@@ -98,7 +117,7 @@ profile edges and sampled empty sections.
 ### `--filter-mad-multiplier`
 
 Upward threshold in scaled median absolute deviations. A section is a candidate
-when its outer span exceeds the including-sample local median by more than
+when its selected section length exceeds the including-sample local median by more than
 `max(multiplier * 1.4826 * MAD, 2 px)`.
 
 **Default:** `3.0`.
@@ -113,9 +132,12 @@ anatomical length of any appendage.
 
 ### `--axes-file`
 
-Per-object angle corrections exported by a previous run. Blank
-`override_angle_deg` keeps the automatic PCA direction; a supplied angle defines
-section-line axis 1 and the axis 2 perpendicular.
+Per-object angle corrections exported by a previous run. `override_angle_deg` is
+written in degrees measured from image +x toward image +y, which is clockwise on
+a normal display because y grows downward, and is normalized modulo 180, so
+`10`, `190` and `-170` all name the same line; a line has no direction. The angle
+fixes the section-line axis 1 and axis 2 is its perpendicular, while scan offsets
+still advance along the normal. Blank keeps the automatic PCA direction.
 
 **Default:** none.
 
@@ -135,15 +157,25 @@ CSV with `image_key,pixel_size_um` rows. A per-image value overrides
 
 ### `--skeleton-length`
 
-Measure a skeleton and main path on the largest foreground component of each
-object, with fragmentation and ignored-area diagnostics.
+Measure a centre-line on the largest 8-connected component of each object:
+skeletonize it, build a weighted pixel graph, and take the endpoint pair with the
+greatest shortest-path distance. The output reports that path length in pixels
+and calibrated units, its straight endpoint chord, the path/chord ratio, endpoint
+and junction counts, and the area ignored because it belongs to other components.
+It answers "how long and how bent is the thin centre line?", not "how long is the
+body": a skeleton can be shorter than the projection span, and loops have no
+endpoint pair at all.
 
 **Default:** off.
 
 ### `--skeleton-prune-length-px`
 
-Remove terminal skeleton branches no longer than this pixel threshold in one
-simultaneous pass, preserving junctions. Supplying it implies `--skeleton-length`.
+Short spine-like spurs (a few pixels at a leg tip or a ragged edge) can divert the
+geodesic, so this threshold names terminal branches, meaning an endpoint up to its
+first junction, whose pixel length is at most the value. All qualifying branches
+are removed in one simultaneous pass, junctions are kept, and the main path is
+recomputed on the pruned graph. Raw and pruned paths are both reported, so the
+effect stays auditable. Supplying it implies `--skeleton-length`.
 
 **Default:** none, which prunes nothing.
 
@@ -158,6 +190,15 @@ serially in the calling process.
 
 Write the per-object overlay plus unfiltered position profiles and span
 histograms. Filtering adds a second, equally scaled overlay panel.
+
+**Default:** off.
+
+### `--save-sections`
+
+Write `sections.csv` and `section_intervals.jsonl`. They are the largest outputs
+by far and are only needed for interval-level review, so they stay off by default;
+the per-axis summaries in `metrics.csv` and the `--visualise` figures do not depend
+on them.
 
 **Default:** off.
 
@@ -179,14 +220,17 @@ failures leave partial output in place.
 
 - `--mask-dir` mode accepts only PNG files. Each file is one image identity, and
   binary or alpha files hold one object while label files hold one object per
-  nonzero id; disconnected regions with the same identity stay one object.
+  nonzero id; disconnected regions with the same identity stay one object. The
+  default encoding is `alpha`, so a grayscale mask needs `--mask-kind binary`.
 - `--coco-instances` mode reads the shared instance source, so identity,
   category-reference and path checks stay source-fatal while segmentation
   problems stay attached to their annotation.
 - Crowd annotations keep their source identity but receive no individual
   geometry; they are counted separately and excluded from size summaries.
 - Fragmented masks are measured together, with component counts and area
-  proportions, and a warning that outer spans may cross gaps.
+  proportions. By default, section lengths use the longest single interval;
+  `outer-span` includes intervening gaps. Neither identifies an anatomical body
+  interval.
 - View metadata is passed through only when the source declares it; a missing,
   blank, invalid or conflicting value becomes `unknown` with a diagnostic.
 - Scale and correction inputs must already match the measured images; no
@@ -194,14 +238,24 @@ failures leave partial output in place.
 
 ## Outputs
 
+With `--visualise`, figures are grouped under
+`visualisations/<image-stem>__<12-character-image-key-hash>/`, then by object.
+The readable image stem is preserved, including Unicode; unsafe characters are
+replaced, and only overlong stems are shortened to the filesystem byte limit.
+The hash includes the relative image path and extension, keeping identical
+basenames separate. Naming collisions are rejected before output is overwritten.
+Existing run directories are not renamed.
+
 - `metrics.csv` holds one row per annotation or label with identity, status,
   region metrics, both axis families, filtered evidence and skeleton fields.
 - `sections.csv` holds one row per axis and sampled position, including empty
-  scans, decision flags and local baselines.
+  scans, decision flags and local baselines; written only with `--save-sections`.
 - `section_intervals.jsonl` keeps every foreground interval, its image
-  endpoints and the gaps between intervals.
+  endpoints and the gaps between intervals; written only with `--save-sections`.
 - `axes.csv` is an editable correction template; re-supply it with
-  `--axes-file` to keep or change individual directions.
+  `--axes-file` to keep or change individual directions. Every angle column,
+  including `pca_angle_deg`, uses the same modulo-180 convention from image +x
+  toward image +y.
 - `metrics_summary.csv` reports category coverage, outcome counters, view and
   scale warnings plus allowlisted scalar statistics per category and unit.
 - `metric_definitions.csv` names every column, its unit, estimator and
@@ -219,6 +273,14 @@ Uncalibrated PNG masks with the default continuity filter:
 otuformer downstream measure \
     --mask-dir masks/ \
     --out-dir runs/measure-masks
+```
+
+RGBA cutouts measured through their binary alpha channel (the default encoding):
+
+```bash
+otuformer downstream measure \
+    --mask-dir runs/segment/cutouts/ \
+    --out-dir runs/measure-cutouts
 ```
 
 Multi-category COCO input with calibration and the complete diagnostic set:
@@ -247,13 +309,13 @@ otuformer downstream measure \
   is reported and the deterministic `+x` reference is used rather than claiming
   a meaningful axis.
 - A whole-mask projection span can exceed every actual section length, and an
-  outer span across several intervals includes empty space; interval endpoints,
-  occupied length and gaps stay in `sections.csv` for inspection.
+  `outer-span` across several intervals includes empty space; interval endpoints,
+  longest interval, occupied length and gaps stay in the section artifacts for inspection.
 - Filtering is an engineering heuristic, not appendage removal. Broad bulges
   raise the local baseline and may produce no candidates, a continuous
   appendage rarely creates a short excursion, and runs at a profile edge or
   beside unsampled support stay retained as uncertain.
-- The `2 px` floor is an outer-span amplitude in input pixels. It is not a count
+- The `2 px` floor is a selected-section-length amplitude in input pixels. It is not a count
   of scan intervals, so changing `--section-step-px` does not rescale it, while
   the window and run limit follow the object's support span.
 - A profile with too little local support reports unavailable filtered
@@ -270,9 +332,14 @@ otuformer downstream measure \
   before changing filter options; no option combination is a validated
   biological threshold.
 - A partial run exits nonzero while keeping completed tables, and a requested
-  figure that fails is reported per figure.
+  figure that fails is reported per figure. Section tables are diagnostic
+  evidence: keep the default when they are not being read, and add
+  `--save-sections` when the interval endpoints matter.
 - Do not point `--overwrite` at a directory holding inputs; the command refuses
   an overlapping output even without it.
+- A skeleton path is a weighted geodesic through skeleton centres: it can be
+  shorter than the projection span, it bends with the shape, and pruning only
+  edits that graph, never the mask or the sections.
 - No photograph segmentation, mask repair, photo association for mask inputs or
   automatic anatomical naming is performed.
 
@@ -281,3 +348,5 @@ otuformer downstream measure \
 - First delivery of the command, with the `measure` extra for mask input
   (`otuformer[measure]`) and the existing `annotations` extra for COCO input
   (`otuformer[measure,annotations]`). No earlier behaviour is superseded.
+- `--mask-kind` now defaults to `alpha`, matching cutout exports with a binary
+  alpha channel; grayscale masks must pass `--mask-kind binary`.

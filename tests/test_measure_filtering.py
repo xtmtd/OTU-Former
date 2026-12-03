@@ -24,6 +24,8 @@ def profile_of(
         intervals_px=tuple(np.empty((0, 2)) for _ in values),
         outer_span_px=values,
         occupied_length_px=np.where(np.isfinite(values), values, np.nan),
+        longest_interval_length_px=values.copy(),
+        section_length_px=values.copy(),
         endpoints_xy=np.full((values.size, 2, 2), np.nan),
         support_span_px=support_span,
         step_px=step,
@@ -39,6 +41,20 @@ def run(values, *, window_fraction=0.10, mad_multiplier=3.0, max_excursion_fract
         mad_multiplier=mad_multiplier,
         max_excursion_fraction=max_excursion_fraction,
     )
+
+
+def test_filter_and_summaries_use_selected_lengths_not_outer_evidence():
+    profile = profile_of([10, 10, 10, 10, 20, 10, 10])
+    profile = dataclasses.replace(profile, outer_span_px=np.full(7, 100.0))
+    result = filter_profile(
+        profile, mode="continuity", window_fraction=0.1,
+        mad_multiplier=3.0, max_excursion_fraction=0.05,
+    )
+    raw, filtered = profile_summaries(profile, result)
+    assert result.excluded[4]
+    assert raw.maximum == 20.0
+    assert filtered.maximum == 10.0
+    np.testing.assert_array_equal(profile.outer_span_px, 100.0)
 
 
 def test_including_sample_strict_threshold():

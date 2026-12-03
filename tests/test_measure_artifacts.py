@@ -112,6 +112,39 @@ def job_for(refs, *, pixel_size_um=None, view="unknown", view_source="none") -> 
     )
 
 
+@pytest.mark.parametrize("policy,expected", [("longest", 7.0), ("outer-span", 16.0)])
+def test_interval_policy_is_auditable_in_metrics_sections_and_provenance(tmp_path, policy, expected):
+    from measure_fixtures import write_mask
+    from otuformer.downstream.measure.runtime import run_measure
+
+    mask = np.zeros((8, 18), dtype=np.uint8)
+    mask[2:6, 1:5] = 255
+    mask[2:6, 10:17] = 255
+    masks = tmp_path / "masks"
+    write_mask(masks / "a.png", mask)
+    out = tmp_path / "out"
+    prepared = prepare_measure(MeasureOptions(
+        mask_dir=masks, mask_kind="binary", out_dir=out, cpus=1,
+        section_interval_policy=policy, save_sections=True, pixel_size_um=2.0,
+    ))
+    outcome = run_measure(prepared, command_line="measure", parameter_block="{}")
+    assert outcome.exit_code == 0
+    row = read_csv(out / METRICS_FILE)[0]
+    assert row["section_interval_policy"] == policy
+    assert float(row["a1_raw_max_px"]) == expected
+    assert outcome.record["effective"]["section_interval_policy"] == policy
+    sections = [r for r in read_csv(out / SECTIONS_FILE) if r["axis_id"] == "1" and r["valid"] == "true"]
+    assert sections
+    for section in sections:
+        assert float(section["section_length_px"]) == expected
+        assert float(section["section_length_um"]) == 2 * expected
+        assert float(section["longest_interval_length_px"]) == 7.0
+        assert float(section["outer_span_px"]) == 16.0
+        assert float(section["occupied_length_px"]) == 11.0
+    definitions = {(r["table"], r["column"]): r for r in read_csv(out / DEFINITIONS_FILE)}
+    assert "longest" in definitions[(METRICS_FILE, "section_interval_policy")]["definition"]
+
+
 def test_tables_roundtrip_and_join_keys(tmp_path):
     ref = make_ref()
     result = measured(ref, block_mask(), options=options(skeleton_length=True))
@@ -178,6 +211,30 @@ def test_tables_roundtrip_and_join_keys(tmp_path):
     assert skeleton["object_key"] == "obj"
     for field in ("status", "reason", "nodes_xy_px", "edges", "branches", "raw", "pruned"):
         assert field in skeleton
+
+
+def test_pruned_path_indices_join_the_exported_nodes(tmp_path):
+    mask = np.zeros((9, 15), dtype=bool)
+    mask[4, 0:15] = True
+    mask[2:5, 7] = True  # short stub pruned at 2.5 px
+    ref = make_ref()
+    result = measured(
+        ref, mask, options=options(skeleton_prune_length_px=2.5)
+    )
+    assert result.skeleton is not None and result.skeleton.pruned is not None
+    out = tmp_path / "out"
+    with MeasurementTables(out, skeleton_enabled=True) as tables:
+        tables.append_image(job_for([ref]), ImageResult("a.png", (result,)))
+    record = json.loads((out / SKELETON_FILE).read_text().splitlines()[0])
+    nodes = record["nodes_xy_px"]
+    pruned = record["pruned"]
+    assert pruned["node_indices"]
+    for index, point in zip(pruned["node_indices"], pruned["points_xy_px"]):
+        assert 0 <= index < len(nodes)
+        assert nodes[index] == pytest.approx(point)
+    # The raw path uses the same index space.
+    for index, point in zip(record["raw"]["node_indices"], record["raw"]["points_xy_px"]):
+        assert nodes[index] == pytest.approx(point)
 
 
 def test_error_and_crowd_rows_keep_identity_only(tmp_path):
@@ -576,6 +633,20 @@ def test_requested_empty_skeleton_file(tmp_path):
     assert not (out2 / SKELETON_FILE).exists()
 
 
+def test_metric_definitions_explain_all_exported_columns():
+    rows = definition_rows()
+    assert not [(r["table"], r["column"]) for r in rows if r["definition"].startswith("Fixed schema")]
+    lookup = {(r["table"], r["column"]): r for r in rows}
+    assert "unpruned" in lookup[(METRICS_FILE, "skeleton_raw_path_px")]["definition"]
+    assert "endpoint" in lookup[(SECTIONS_FILE, "endpoint_0_x_px")]["definition"]
+    assert lookup[(METRICS_FILE, "a1_vector_x")]["unit"] == "dimensionless"
+    assert lookup[(METRICS_FILE, "component_count")]["unit"] == "count"
+    assert lookup[(SECTIONS_FILE, "valid")]["unit"] == "boolean"
+    assert "second-moment" in lookup[(METRICS_FILE, "ellipse_major_px")]["definition"]
+    assert "mad_multiplier" in lookup[(SECTIONS_FILE, "threshold_px")]["method"]
+    assert "maximum_excursion_fraction" in lookup[(SECTIONS_FILE, "long_run")]["method"]
+
+
 def test_definitions_cover_every_column_once_per_table(tmp_path):
     rows = definition_rows()
     pairs = [(row["table"], row["column"]) for row in rows]
@@ -586,6 +657,18 @@ def test_definitions_cover_every_column_once_per_table(tmp_path):
     written = read_csv(tmp_path / DEFINITIONS_FILE)
     assert len(written) == len(rows)
     assert set(written[0]) == {"table", "column", "unit", "definition", "method", "missing_rule"}
+
+
+def test_metric_definitions_report_concrete_units():
+    units = {
+        (row["table"], row["column"]): row["unit"]
+        for row in definition_rows()
+    }
+    for column in ("area_px2", "eigenvalue_1_px2", "convex_hull_area_px2"):
+        assert units[(METRICS_FILE, column)] == "px2"
+    for column in ("area_um2", "eigenvalue_1_um2", "convex_hull_area_um2"):
+        assert units[(METRICS_FILE, column)] == "um2"
+    assert units[(METRICS_FILE, "bbox_extent")] == "dimensionless"
 
 
 def test_run_record_preserves_unselected_issues(tmp_path):

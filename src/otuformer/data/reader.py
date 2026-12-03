@@ -186,7 +186,9 @@ def read_dataset(
 
     if ROLE_PANOPTIC in sources and panoptic_masks_dir is not None:
         sources = _resolve_panoptic_masks(panoptic_masks_dir, sources, records, report)
-    _validate_selected_annotations(report, sources, records, annotation_policy)
+    _validate_selected_annotations(
+        report, sources, records, annotation_policy, annotation_issues
+    )
     _validate_panoptic_masks(report, sources, records)
     _collect_geometry_diagnostics(
         report, sources, records, annotation_policy, annotation_issues

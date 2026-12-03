@@ -124,6 +124,11 @@ def _validate_options(options: MeasureOptions, explicit: frozenset[str]) -> None
                 "inactive; drop the option or enable continuity filtering",
             )
     _require_finite_positive(options.section_step_px, "--section-step-px")
+    if options.section_interval_policy not in {"longest", "outer-span"}:
+        raise MeasureInputError(
+            "invalid_section_interval_policy",
+            "--section-interval-policy must be one of: longest, outer-span",
+        )
     _require_finite_positive(options.filter_mad_multiplier, "--filter-mad-multiplier")
     _require_fraction(options.filter_window_fraction, "--filter-window-fraction")
     _require_fraction(
@@ -261,9 +266,11 @@ def validate_output_separation(
 # --- files -----------------------------------------------------------------
 
 
-def _read_axes_rows(path: Path) -> dict[str, dict[str, str]]:
+def _read_axes_rows(
+    path: Path, *, snapshots: list[FileSnapshot] | None = None
+) -> dict[str, dict[str, str]]:
     rows: dict[str, dict[str, str]] = {}
-    for row in _read_strict_csv(path, AXES_COLUMNS, "--axes-file"):
+    for row in _read_strict_csv(path, AXES_COLUMNS, "--axes-file", snapshots=snapshots):
         key = row["object_key"]
         if key in rows:
             raise MeasureInputError(
@@ -273,9 +280,11 @@ def _read_axes_rows(path: Path) -> dict[str, dict[str, str]]:
     return rows
 
 
-def _read_calibration(path: Path) -> dict[str, float]:
+def _read_calibration(
+    path: Path, *, snapshots: list[FileSnapshot] | None = None
+) -> dict[str, float]:
     values: dict[str, float] = {}
-    for row in _read_strict_csv(path, CALIBRATION_COLUMNS, "--calibration-file"):
+    for row in _read_strict_csv(path, CALIBRATION_COLUMNS, "--calibration-file", snapshots=snapshots):
         key = row["image_key"]
         if key in values:
             raise MeasureInputError(
@@ -288,11 +297,13 @@ def _read_calibration(path: Path) -> dict[str, float]:
 
 
 def _read_strict_csv(
-    path: Path, columns: tuple[str, ...], label: str
+    path: Path, columns: tuple[str, ...], label: str,
+    *, snapshots: list[FileSnapshot] | None = None,
 ) -> list[dict[str, str]]:
     try:
-        with Path(path).open("r", encoding="utf-8-sig", newline="") as handle:
-            reader = csv.DictReader(handle)
+        data, snapshot = snapshot_bytes(Path(path))
+        with io.StringIO(data.decode("utf-8-sig"), newline="") as handle:
+            reader = csv.DictReader(handle, strict=True)
             header = tuple(name.strip() for name in (reader.fieldnames or ()))
             missing = [name for name in columns if name not in header]
             if missing:
@@ -300,7 +311,22 @@ def _read_strict_csv(
                     "invalid_correction_file",
                     f"{label} is missing column(s): {', '.join(missing)}",
                 )
-            return [dict(row) for row in reader]
+            if not all(header) or len(set(header)) != len(header):
+                raise MeasureInputError(
+                    "invalid_correction_file", f"{label} has empty or duplicate columns",
+                )
+            reader.fieldnames = list(header)
+            rows = []
+            for row in reader:
+                if None in row or any(value is None for value in row.values()):
+                    raise MeasureInputError(
+                        "invalid_correction_file",
+                        f"{label} row {reader.line_num} has missing or extra cells",
+                    )
+                rows.append(dict(row))
+            if snapshots is not None:
+                snapshots.append(snapshot)
+            return rows
     except FileNotFoundError as exc:
         raise MeasureInputError(
             "missing_correction_file", f"{label} does not exist: {path}"
@@ -422,7 +448,8 @@ def decode_mask_png(
         if mode != "L":
             raise MaskDecodeError(
                 "unsupported_mask_mode",
-                f"binary mask {reference} needs one 8-bit grayscale channel, got {mode!r}",
+                f"binary mask {reference} needs one 8-bit grayscale channel, got "
+                f"{mode!r}; use --mask-kind alpha for an RGBA cutout",
             )
         foreground = _binary_foreground(
             payload, code="nonbinary_mask", reference=reference
@@ -432,7 +459,8 @@ def decode_mask_png(
         if mode != "RGBA":
             raise MaskDecodeError(
                 "unsupported_mask_mode",
-                f"alpha mask {reference} needs RGBA, got {mode!r}",
+                f"alpha mask {reference} needs RGBA, got {mode!r}; use "
+                "--mask-kind binary for a grayscale mask",
             )
         alpha = payload[..., 3]
         foreground = _binary_foreground(
@@ -462,7 +490,8 @@ def decode_mask_png(
     else:
         raise MaskDecodeError(
             "unsupported_mask_mode",
-            f"label mask {reference} needs an integer grayscale mode, got {mode!r}",
+            f"label mask {reference} needs an integer grayscale mode, got {mode!r}; "
+            "use --mask-kind binary or alpha for a two-value mask",
         )
     found = tuple(int(value) for value in np.unique(labels) if int(value) != 0)
     if not found:
@@ -841,9 +870,13 @@ def prepare_measure(
     _require_dependencies(options)
     validate_output_separation(options.out_dir, input_roots=_input_roots(options))
 
-    axes_rows = _read_axes_rows(options.axes_file) if options.axes_file else {}
+    correction_snapshots: list[FileSnapshot] = []
+    axes_rows = (
+        _read_axes_rows(options.axes_file, snapshots=correction_snapshots)
+        if options.axes_file else {}
+    )
     calibration = (
-        _read_calibration(options.calibration_file)
+        _read_calibration(options.calibration_file, snapshots=correction_snapshots)
         if options.calibration_file
         else {}
     )
@@ -884,14 +917,7 @@ def prepare_measure(
         jobs=tuple(calibrated),
         selected_image_count=len(image_keys),
         category_inventory=inventory,
-        source_snapshots=(
-            sources
-            + tuple(
-                snapshot_bytes(Path(path))[1]
-                for path in (options.axes_file, options.calibration_file)
-                if path is not None
-            )
-        ),
+        source_snapshots=sources + tuple(correction_snapshots),
         protected_paths=tuple(dict.fromkeys(protected)),
         source_diagnostics=diagnostics,
         requested=dict(requested or {}),
@@ -971,6 +997,8 @@ def decode_job(
 
 
 def _with_issue(ref: ObjectRef, exc: MaskDecodeError) -> ObjectRef:
+    if any(issue.code == exc.code for issue in ref.issues):
+        return ref
     issue = _issue(
         exc.code,
         str(exc),

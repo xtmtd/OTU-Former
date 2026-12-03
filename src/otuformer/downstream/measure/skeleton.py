@@ -291,11 +291,21 @@ def measure_skeleton(
     pruned = None
     if prune_length_px is not None:
         kept, branches, removed_length = _prune(pixels, branches, prune_length_px)
-        pruned_nodes, pruned_edges, pruned_graph = _graph_from_pixels(kept)
+        pruned_nodes, _pruned_edges, pruned_graph = _graph_from_pixels(kept)
         pruned_degrees = _degrees(pruned_graph)
         pruned = _with_units(
             _main_path(pruned_nodes, pruned_graph, pruned_degrees), pixel_size_um
         )
+        # The pruned graph renumbers its nodes; the exported ``nodes_xy_px`` array
+        # keeps the original numbering, so map the path back to that index space.
+        original_index = {pixel: position for position, pixel in enumerate(pixels)}
+        remap = [original_index[pixel] for pixel in kept]
+        pruned["node_indices"] = [
+            remap[int(node)] for node in pruned["node_indices"]
+        ]
+        pruned["points_xy_px"] = [
+            [float(x), float(y)] for x, y in nodes[pruned["node_indices"]]
+        ]
         pruned["removed_branch_count"] = sum(
             1 for branch in branches if branch["removed"]
         )
@@ -303,10 +313,6 @@ def measure_skeleton(
         pruned["removed_graph_length_um"] = _calibrated(
             removed_length, pixel_size_um
         )
-        pruned["nodes_xy_px"] = [
-            [float(x), float(y)] for x, y in pruned_nodes
-        ]
-        pruned["edges"] = np.asarray(pruned_edges, dtype=np.int64).tolist()
     else:
         pruned = None
 

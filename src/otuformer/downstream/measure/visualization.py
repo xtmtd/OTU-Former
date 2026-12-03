@@ -16,6 +16,7 @@ matplotlib.use("Agg", force=True)
 
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
+from matplotlib.collections import LineCollection  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 
 from .records import (  # noqa: E402
@@ -38,6 +39,16 @@ MARKER_STYLES = {
 }
 
 
+def figure_names() -> tuple[str, ...]:
+    return (
+        OVERLAY_FILE,
+        "axis-1-profile.png",
+        "axis-1-histogram.png",
+        "axis-2-profile.png",
+        "axis-2-histogram.png",
+    )
+
+
 def render_object(
     photo: np.ndarray | None,
     mask: np.ndarray,
@@ -50,7 +61,19 @@ def render_object(
     if result.status != STATUS_MEASURED or result.frame is None:
         return ()
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        # A figure-directory failure is a per-figure outcome: the numerical
+        # measurement is already complete and must still reach the tables.
+        return tuple(
+            PlotOutcome(
+                path=name,
+                status="error",
+                reason=f"{type(exc).__name__}: {exc}",
+            )
+            for name in figure_names()
+        )
     outcomes: list[PlotOutcome] = []
     outcomes.append(
         _render_figure(
@@ -100,7 +123,7 @@ def _render_figure(
         figure.savefig(path, dpi=140)
         payload = dict(diagnostics or {})
         if histogram_profile is not None:
-            edges, counts, missing = histogram(histogram_profile.outer_span_px)
+            edges, counts, missing = histogram(histogram_profile.section_length_px)
             payload = {
                 "object_key": object_key,
                 "axis_id": axis_id,
@@ -229,13 +252,13 @@ def _draw_panel(
         )
     else:
         axis.imshow(mask, extent=extent, cmap="gray", vmin=0, vmax=1)
-    axis.contour(
-        np.asarray(mask, dtype=float),
-        levels=[0.5],
-        colors="tab:blue",
-        linewidths=1.0,
-        extent=extent,
-    )
+    outline = _outline_segments(mask)
+    if outline.size:
+        axis.add_collection(
+            LineCollection(
+                outline, colors="tab:blue", linewidths=1.0, zorder=2
+            )
+        )
 
     frame = result.frame
     centroid = frame.centroid_xy
@@ -306,6 +329,42 @@ def _draw_panel(
     axis.legend(loc="upper right", fontsize=6, framealpha=0.85)
 
 
+def _outline_segments(mask: np.ndarray) -> np.ndarray:
+    """Mask boundary in pixel-edge coordinates, one segment per exposed edge.
+
+    ``contour`` maps array indices onto ``extent`` (cell centres, fixed y
+    direction), so it cannot align with the imshow pixel grid; these edges use
+    the same ``(row, col)`` unit-square convention as every measurement.
+    """
+    mask = np.asarray(mask, dtype=bool)
+    height, width = mask.shape
+    empty_row = np.zeros((1, width), dtype=bool)
+    empty_col = np.zeros((height, 1), dtype=bool)
+    above = np.vstack([empty_row, mask[:-1]])
+    below = np.vstack([mask[1:], empty_row])
+    left = np.hstack([empty_col, mask[:, :-1]])
+    right = np.hstack([mask[:, 1:], empty_col])
+    pieces: list[np.ndarray] = []
+    for exposed, start, end in (
+        (mask & ~above, (0, 0), (1, 0)),  # top edge: (col, row) -> (col+1, row)
+        (mask & ~below, (0, 1), (1, 1)),  # bottom edge
+        (mask & ~left, (0, 0), (0, 1)),  # left edge
+        (mask & ~right, (1, 0), (1, 1)),  # right edge
+    ):
+        rows, cols = np.nonzero(exposed)
+        if rows.size == 0:
+            continue
+        segments = np.empty((rows.size, 2, 2), dtype=np.float64)
+        segments[:, 0, 0] = cols + start[0]
+        segments[:, 0, 1] = rows + start[1]
+        segments[:, 1, 0] = cols + end[0]
+        segments[:, 1, 1] = rows + end[1]
+        pieces.append(segments)
+    if not pieces:
+        return np.empty((0, 2, 2), dtype=np.float64)
+    return np.concatenate(pieces)
+
+
 def _draw_skeleton(axis, result: ObjectResult) -> None:
     skeleton = result.skeleton
     if skeleton is None or skeleton.nodes_xy.size == 0:
@@ -371,7 +430,10 @@ def _figure_text(
     pixel_size_um: float | None,
     mask: np.ndarray,
 ) -> None:
-    lines = [f"object {result.ref.object_key}"]
+    lines = [
+        f"object {result.ref.object_key}",
+        f"interval policy: {result.profiles[0].section_interval_policy}",
+    ]
     for position, profile in enumerate(result.profiles):
         summary = result.raw_summaries[position]
         filtered = result.filtered_summaries[position]
@@ -383,15 +445,15 @@ def _figure_text(
         lines.append(
             "  raw: "
             + _summary_text(summary, pixel_size_um)
-            + f" | n={stats.assessable.size} finite={int(np.isfinite(profile.outer_span_px).sum())}"
+            + f" | n={stats.assessable.size} finite={int(np.isfinite(profile.section_length_px).sum())}"
         )
         lines.append("  filtered: " + _summary_text(filtered, pixel_size_um))
-        finite = int(np.isfinite(profile.outer_span_px).sum())
+        finite = int(np.isfinite(profile.section_length_px).sum())
         assessable = int(np.asarray(stats.assessable, dtype=bool).sum())
         fraction = f"{assessable / finite:.3f}" if finite else "n/a"
         lines.append(
             f"  assessment {stats.coverage} {assessable}/{finite} ({fraction})"
-            f" retained={int(np.asarray(~stats.excluded & np.isfinite(profile.outer_span_px)).sum())}"
+            f" retained={int(np.asarray(~stats.excluded & np.isfinite(profile.section_length_px)).sum())}"
             f" excluded={int(np.asarray(stats.excluded, dtype=bool).sum())}"
             f" long={int(np.asarray(stats.long_run, dtype=bool).sum())}"
             f" uncertain={int(np.asarray(stats.uncertain, dtype=bool).sum())}"
@@ -496,19 +558,28 @@ def _profile_figure(
     pixel_size_um: float | None,
 ) -> Figure:
     figure, axis = plt.subplots(figsize=(7.2, 3.6))
-    values = np.asarray(profile.outer_span_px, dtype=np.float64)
+    values = np.asarray(profile.section_length_px, dtype=np.float64)
     offsets = np.asarray(profile.offsets_px, dtype=np.float64)
     finite = np.isfinite(values)
+    # The line keeps every sampled position, so an empty section breaks it
+    # instead of being bridged; markers are drawn only at finite samples.
+    axis.plot(
+        offsets,
+        values,
+        color="tab:blue",
+        linewidth=1.0,
+        label="unfiltered selected section length",
+    )
     axis.plot(
         offsets[finite],
         values[finite],
-        color="tab:blue",
-        linewidth=1.0,
+        linestyle="none",
         marker="o",
         markersize=2.5,
-        label="unfiltered outer span",
+        color="tab:blue",
     )
-    for name, (marker, colour, label) in MARKER_STYLES.items():
+    markers = () if filter_result.coverage == "disabled" else MARKER_STYLES.items()
+    for name, (marker, colour, label) in markers:
         mask = _marker_mask(name, filter_result, finite)
         if not mask.any():
             continue
@@ -522,10 +593,10 @@ def _profile_figure(
             label=label,
         )
     axis.set_xlabel("scan offset (px)")
-    axis.set_ylabel("outer span (px)")
+    axis.set_ylabel("selected section length (px)")
     axis.set_title(
         f"axis {profile.axis_id} unfiltered position profile "
-        f"(step {profile.step_px:g} px)"
+        f"(step {profile.step_px:g} px; interval policy: {profile.section_interval_policy})"
     )
     axis.grid(alpha=0.25)
     axis.legend(fontsize=6, loc="best")
@@ -543,6 +614,8 @@ def _profile_figure(
 
 
 def _marker_mask(name: str, filter_result: FilterResult, finite: np.ndarray) -> np.ndarray:
+    if filter_result.coverage == "disabled":
+        return np.zeros_like(finite, dtype=bool)
     if name == "excluded":
         return np.asarray(filter_result.excluded, dtype=bool) & finite
     if name == "long_run":
@@ -555,7 +628,7 @@ def _marker_mask(name: str, filter_result: FilterResult, finite: np.ndarray) -> 
 def _histogram_figure(
     profile: SectionProfile, result: ObjectResult, pixel_size_um: float | None
 ) -> Figure:
-    edges, counts, missing = histogram(profile.outer_span_px)
+    edges, counts, missing = histogram(profile.section_length_px)
     figure, axis = plt.subplots(figsize=(6.0, 3.6))
     if edges is None:
         axis.text(0.5, 0.5, "no finite sections", ha="center", va="center")
@@ -566,11 +639,12 @@ def _histogram_figure(
         axis.bar([centre], counts, width=(edges[1] - edges[0]), align="center")
     else:
         axis.stairs(counts, edges, fill=True)
-    axis.set_xlabel("unfiltered outer span (px)")
+    axis.set_xlabel("unfiltered selected section length (px)")
     axis.set_ylabel("sections")
     axis.set_title(
-        f"axis {profile.axis_id} span distribution "
-        f"(n={int(counts.sum())}, step {profile.step_px:g} px)"
+        f"axis {profile.axis_id} section length distribution "
+        f"(n={int(counts.sum())}, step {profile.step_px:g} px)\n"
+        f"interval policy: {profile.section_interval_policy}"
     )
     axis.text(
         0.99,
