@@ -128,6 +128,18 @@ class _FakeSource:
                 },
             )()
 
+    def iter_grids(self, rows, *, feature_source, batch_size, num_workers):
+        from otuformer.downstream.segment.records import ViewRequest
+
+        for start in range(0, len(rows), max(1, batch_size)):
+            chunk = rows[start : start + max(1, batch_size)]
+            views = list(
+                self.prepare_views(
+                    [ViewRequest(row=row) for row in chunk], num_workers=num_workers
+                )
+            )
+            yield from self.encode_views(views, feature_source=feature_source)
+
     def encode_views(self, views, *, feature_source):  # noqa: ARG002
         from otuformer.downstream.segment.records import SegmentGrid
         from otuformer.vision.geometry import patch_support, pixel_support

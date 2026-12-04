@@ -239,6 +239,7 @@ class PredictionWriter:
         provenance: Mapping[str, Any],
         output_bbox_format: str = "xywh",
         requested_keys: Iterable[str] = (),
+        images: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> None:
         if task not in ("discovery", "semantic"):
             raise ValueError(f"unknown prediction task {task!r}")
@@ -251,6 +252,7 @@ class PredictionWriter:
         self.provenance = dict(provenance)
         self.output_bbox_format = output_bbox_format
         self.requested_keys = tuple(requested_keys)
+        self.images = {key: dict(value) for key, value in (images or {}).items()}
         self.rows: dict[str, dict[str, Any]] = {}
         self.objects: list[dict[str, Any]] = []
         _atomic_write(self.root / CLASS_MAP, _json(schema.to_json()))
@@ -264,11 +266,13 @@ class PredictionWriter:
             schema=self.schema,
             output_bbox_format=self.output_bbox_format,
         )
+        identity = self.images.get(prediction.image_key, {})
         row = {
             "image_key": prediction.image_key,
             "status": "success",
-            "width": int(prediction.labels.shape[1]),
-            "height": int(prediction.labels.shape[0]),
+            "width": int(identity.get("width", prediction.labels.shape[1])),
+            "height": int(identity.get("height", prediction.labels.shape[0])),
+            "image_sha256": str(identity.get("image_sha256", "")),
             **{
                 key: written[key]
                 for key in (
@@ -315,6 +319,7 @@ class PredictionWriter:
                 "region_count": 0,
                 "width": 0,
                 "height": 0,
+                "image_sha256": "",
             }
         ordered = [
             self.rows[key]

@@ -91,6 +91,30 @@ def _accumulate(
     width, height = int(row.width), int(row.height)
     accumulated = np.zeros((class_count, height, width), dtype=np.float64)
     votes = np.zeros((height, width), dtype=np.int32)
+    if not getattr(source, "online", True):
+        grid = next(
+            iter(
+                source.iter_grids(
+                    [row], feature_source="block-grid", batch_size=1, num_workers=0
+                )
+            )
+        )
+        with torch.no_grad():
+            logits = head(grid.descriptors.unsqueeze(0))[0].to(torch.float64)
+        patch = grid.identity.get("patch_hw")
+        reconstruction = reconstruct_source(
+            logits,
+            grid.coverage,
+            grid.trace,
+            patch_hw=(int(patch[0]), int(patch[1])),
+            source_rect=(0, 0, int(row.width), int(row.height)),
+        )
+        values = reconstruction.values.numpy()
+        support = reconstruction.support.numpy()
+        accumulated[:, support] += values[:, support]
+        votes[support] += 1
+        return accumulated, votes, 1
+
     pending = [
         ViewRequest(row=row, source_rect=window) for window in windows
     ]

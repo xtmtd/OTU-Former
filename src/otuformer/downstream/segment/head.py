@@ -279,12 +279,51 @@ def _validate_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _base_grid(source: Any, row: SegmentRow) -> SegmentGrid:
+    """One deterministic whole-image grid (online or cached)."""
+    return next(
+        iter(
+            source.iter_grids(
+                [row], feature_source="block-grid", batch_size=1, num_workers=0
+            )
+        )
+    )
+
+
 def _base_target(truth: SemanticTruth, source: Any, row: SegmentRow) -> tuple[torch.Tensor, bool]:
     """Deterministic base-view eligibility, resolved before any shuffling."""
-    view = next(iter(source.prepare_views([ViewRequest(row=row)])))
-    grid = source.encode_views([view], feature_source="block-grid")[0]
+    grid = _base_grid(source, row)
     _labels, valid = _eligibility_mask(truth, grid)
     return valid, bool(valid.any())
+
+
+def _batch_grids(
+    source: Any,
+    rows: list[SegmentRow],
+    *,
+    augmentation: str,
+    seed: int,
+    epoch: int,
+) -> tuple[SegmentGrid, ...]:
+    """Grids for one batch: augmented online views or plain deterministic ones."""
+    if augmentation == "none" or not source.online:
+        return tuple(
+            source.iter_grids(
+                rows,
+                feature_source="block-grid",
+                batch_size=max(1, len(rows)),
+                num_workers=0,
+            )
+        )
+    requests = [
+        ViewRequest(
+            row=row,
+            augmentation=augmentation,
+            augmentation_seed=_augmentation_seed(seed, epoch, row.image_key),
+        )
+        for row in rows
+    ]
+    return source.encode_views(list(source.prepare_views(requests)), feature_source="block-grid")
 
 
 def _make_head(channels: int, class_count: int, device: torch.device) -> torch.nn.Conv2d:
@@ -337,8 +376,7 @@ def fit_head(
     )
     counts = torch.zeros(class_count, dtype=torch.int64)
     for row in retained:
-        view = next(iter(source.prepare_views([ViewRequest(row=row)])))
-        grid = source.encode_views([view], feature_source="block-grid")[0]
+        grid = _base_grid(source, row)
         counts += _class_pixel_counts(truths[row.image_key], grid, class_count)
     if bool((counts[1:] == 0).any()):
         raise ValueError(
@@ -411,32 +449,21 @@ def fit_head(
         batches = 0
         for start in range(0, len(order), resolved["batch_size"]):
             chunk = order[start : start + resolved["batch_size"]]
-            requests = []
-            for position in chunk:
-                row = retained[position]
-                requests.append(
-                    ViewRequest(
-                        row=row,
-                        augmentation=resolved["augmentation"],
-                        augmentation_seed=_augmentation_seed(
-                            resolved["seed"], epoch, row.image_key
-                        )
-                        if resolved["augmentation"] != "none"
-                        else None,
-                    )
-                )
-            views = list(source.prepare_views(requests))
-            grids = source.encode_views(views, feature_source="block-grid")
+            batch_rows = [retained[position] for position in chunk]
+            grids = _batch_grids(
+                source,
+                batch_rows,
+                augmentation=resolved["augmentation"],
+                seed=resolved["seed"],
+                epoch=epoch,
+            )
             batch_loss = torch.zeros((), dtype=torch.float64)
             supervised = 0
-            for grid, row in zip(grids, (retained[position] for position in chunk)):
+            for grid, row in zip(grids, batch_rows):
                 truth = truths[row.image_key]
                 labels, valid = _eligibility_mask(truth, grid)
                 if not bool(valid.any()):
-                    base = next(
-                        iter(source.prepare_views([ViewRequest(row=row)]))
-                    )
-                    grid = source.encode_views([base], feature_source="block-grid")[0]
+                    grid = _base_grid(source, row)
                     labels, valid = _eligibility_mask(truth, grid)
                     if not bool(valid.any()):
                         raise ValueError(
@@ -642,8 +669,7 @@ def _validate(
     counts = np.zeros((class_count, class_count), dtype=np.int64)
     with torch.no_grad():
         for row in rows:
-            view = next(iter(source.prepare_views([ViewRequest(row=row)])))
-            grid = source.encode_views([view], feature_source="block-grid")[0]
+            grid = _base_grid(source, row)
             logits = head(grid.descriptors.unsqueeze(0))[0]
             truth = truths[row.image_key]
             reconstruction = reconstruct_source(

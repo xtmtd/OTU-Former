@@ -18,10 +18,13 @@ app = typer.Typer(
         "workflow (train, predict, retrieve, knn, calibrate, evaluate).\n\n"
         "Run 'otuformer downstream measure --help' for deterministic geometry of\n"
         "existing COCO instances or explicit PNG masks.\n\n"
+        "Run 'otuformer downstream segment --help' for foreground discovery and\n"
+        "frozen-backbone semantic masks.\n\n"
         "This group is navigation only; it never runs an analysis by itself.\n\n"
         "Docs:\n"
         f"  {docs_url('downstream-classify')}\n"
-        f"  {docs_url('downstream-measure')}"
+        f"  {docs_url('downstream-measure')}\n"
+        f"  {docs_url('downstream-segment')}"
     ),
     no_args_is_help=True,
     context_settings={"help_option_names": ["-h", "--help"]},
