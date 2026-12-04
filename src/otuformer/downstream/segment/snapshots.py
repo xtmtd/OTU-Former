@@ -231,21 +231,25 @@ def require_managed_path(path: Path, out_dir: Path) -> Path:
     """Refuse a managed write that resolves or traverses outside the run root."""
     out = Path(out_dir).resolve()
     target = Path(path)
+    resolved = target.resolve(strict=False)
+    if resolved != out and out not in resolved.parents:
+        raise ValueError(
+            f"managed output {target} resolves outside the run directory {out}"
+        )
     current = target
-    while True:
-        if current == out or current == current.parent:
+    while current != out:
+        try:
+            current.relative_to(out)
+        except ValueError:  # pragma: no cover - resolved containment already decided
             break
         if current.is_symlink():
             raise ValueError(
                 f"managed output {target} traverses the symlink {current}; "
                 "segment writes stay inside the run directory"
             )
+        if current == current.parent:  # pragma: no cover - filesystem root
+            break
         current = current.parent
-    resolved = target.resolve(strict=False)
-    if resolved != out and out not in resolved.parents:
-        raise ValueError(
-            f"managed output {target} resolves outside the run directory {out}"
-        )
     return target
 
 
