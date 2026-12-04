@@ -34,6 +34,7 @@ __all__ = [
     "FeatureContract",
     "LayerSpec",
     "SpatialFeatureForward",
+    "capture_attention_keys",
     "cls_attention_grid",
     "cls_attention_weights",
     "describe_feature_layers",
@@ -651,14 +652,12 @@ def _channels(backbone: torch.nn.Module, patch_hw: tuple[int, int]) -> int:
     raise ValueError("backbone does not report a channel width for its grids")
 
 
-def cls_attention_weights(block, tokens: "torch.Tensor") -> "torch.Tensor":
-    """Per-head softmax attention from the CLS token, ``(B, heads, N)``.
+def _block_qkv(block, tokens: "torch.Tensor") -> tuple["torch.Tensor", "torch.Tensor"]:
+    """Query and key projections of one block, through its own norms/scaling.
 
-    Uses the block's own projections, norms and scale, so the weights are the
-    attention the block computes; no feature or gradient substitute is involved.
+    Shared by CLS attention and raw key capture so the two cannot drift: the
+    layout (heads, head_dim, q/k normalization) is verified once from the block.
     """
-    import torch  # noqa: F401 - typing only, the caller owns the tensor
-
     attn = block.attn
     inputs = block.norm1(tokens)
     batch, count = int(inputs.shape[0]), int(inputs.shape[1])
@@ -668,11 +667,87 @@ def cls_attention_weights(block, tokens: "torch.Tensor") -> "torch.Tensor":
         .permute(2, 0, 3, 1, 4)
     )
     query, key, _ = qkv.unbind(0)
-    query = attn.q_norm(query)
-    key = attn.k_norm(key)
+    return attn.q_norm(query), attn.k_norm(key)
+
+
+def cls_attention_weights(block, tokens: "torch.Tensor") -> "torch.Tensor":
+    """Per-head softmax attention from the CLS token, ``(B, heads, N)``.
+
+    Uses the block's own projections, norms and scale, so the weights are the
+    attention the block computes; no feature or gradient substitute is involved.
+    """
+    attn = block.attn
+    query, key = _block_qkv(block, tokens)
     scale = float(getattr(attn, "scale", attn.head_dim ** -0.5))
     scores = (query[:, :, 0:1] * scale) @ key.transpose(-2, -1)
     return scores.softmax(dim=-1)[:, :, 0]
+
+
+def capture_attention_keys(
+    encoder: torch.nn.Module, images: torch.Tensor, *, layer: str
+) -> torch.Tensor:
+    """Actual per-patch keys of ``layer`` without prefixes, ``(B, D, Hg, Wg)``.
+
+    K is the raw key projection of the real forward path (block norms applied),
+    not a softmax probability, CLS similarity or the block output, and it never
+    receives the backbone's final norm. Any unsupported or non-block layer fails
+    instead of falling back to another representation.
+    """
+    backbone = _backbone(encoder)
+    if images.ndim != 4:
+        raise ValueError(f"expected (B, 3, H, W) input, got {tuple(images.shape)}")
+    resolved = resolve_feature_layers(backbone, layer)
+    if len(resolved) != 1:
+        raise ValueError(
+            f"attention-key capture needs exactly one block, got {list(resolved)}"
+        )
+    block = get_module_by_name(backbone, resolved[0])
+    patch_hw = _patch_size(backbone)
+    prefix = _prefix_count(backbone)
+    height, width = int(images.shape[-2]), int(images.shape[-1])
+    if height % patch_hw[0] or width % patch_hw[1]:
+        raise ValueError(
+            f"input {height}x{width} is not a whole number of {patch_hw} patches"
+        )
+    grid_hw = (height // patch_hw[0], width // patch_hw[1])
+    expected = grid_hw[0] * grid_hw[1] + prefix
+    captured: list[torch.Tensor] = []
+
+    def _capture(module, arguments):
+        if not arguments or not isinstance(arguments[0], torch.Tensor):
+            raise ValueError(
+                f"feature layer {layer!r} received no token tensor; the "
+                "attention layout cannot be verified"
+            )
+        tokens = arguments[0]
+        if int(tokens.shape[1]) != expected:
+            raise ValueError(
+                f"feature layer {layer!r} received {int(tokens.shape[1])} tokens "
+                f"for a {grid_hw[0]}x{grid_hw[1]} grid and {prefix} prefix "
+                "token(s)"
+            )
+        _, key = _block_qkv(block, tokens)
+        if key.ndim != 4 or int(key.shape[2]) != expected:
+            raise ValueError(
+                f"feature layer {layer!r} produced an unsupported key layout "
+                f"{tuple(key.shape)}"
+            )
+        captured.append(key)
+
+    handle = block.register_forward_pre_hook(_capture)
+    try:
+        backbone.forward_features(images)
+    finally:
+        handle.remove()
+    if len(captured) != 1:
+        raise ValueError(f"feature layer {layer!r} must run exactly once")
+    key = captured[0]
+    batch, heads, _, head_dim = (int(value) for value in key.shape)
+    channels = int(heads * head_dim)
+    patches = key[:, :, prefix:, :].permute(0, 2, 1, 3).reshape(
+        batch, expected - prefix, heads * head_dim
+    )
+    return patches.reshape(batch, grid_hw[0], grid_hw[1], channels).permute(0, 3, 1, 2)
 
 
 def cls_attention_grid(

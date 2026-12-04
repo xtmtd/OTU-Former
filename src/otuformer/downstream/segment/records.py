@@ -157,6 +157,28 @@ class SemanticTruth:
 
 
 @dataclass(frozen=True)
+class ViewRequest:
+    """One image view to prepare: a source rectangle plus optional augmentation."""
+
+    row: SegmentRow
+    source_rect: tuple[int, int, int, int] | None = None
+    augmentation: str = "none"
+    augmentation_seed: int | None = None
+
+
+@dataclass(frozen=True)
+class PreparedSegmentView:
+    """The exact view handed to the encoder and replayed on every target."""
+
+    image_key: str
+    rgb: "torch.Tensor"
+    trace: "GeometryTrace"
+    coverage: "torch.Tensor"
+    conservative_valid: "torch.Tensor"
+    source_rect: tuple[int, int, int, int]
+
+
+@dataclass(frozen=True)
 class SegmentGrid:
     """One frozen feature grid with the evidence needed to reconstruct it."""
 

@@ -978,6 +978,11 @@ class SpatialReader:
         # One sealed identity per image key, built from the validated index so a
         # numeric consumer never opens RGB or re-scans the index per call.
         self._samples: dict[str, dict[str, Any]] = self._build_sample_map()
+        # O(1) logical-view lookup; duplicate pairs were rejected by the index.
+        self._views: dict[tuple[str, str], dict[str, Any]] = {
+            (str(entry["sample"]["image_key"]), str(entry["view_id"])): entry
+            for entry in self._index
+        }
         self.overlay: SelectorOverlay | None = None
         # Resolve the selector first: plan validation reads stored support, and it
         # must only read payloads of the selected samples. The whole index is
@@ -2307,13 +2312,10 @@ class SpatialReader:
                 yield self._build_view(entry)
 
     def get_view(self, image_key: str, view_id: str) -> SpatialView:
-        for entry in self._index:
-            if (
-                entry["sample"]["image_key"] == image_key
-                and entry["view_id"] == view_id
-            ):
-                return self._build_view(entry)
-        raise SpatialRecordError(f"no stored view {view_id!r} for {image_key!r}")
+        entry = self._views.get((str(image_key), str(view_id)))
+        if entry is None:
+            raise SpatialRecordError(f"no stored view {view_id!r} for {image_key!r}")
+        return self._build_view(entry)
 
     def view_ids(self, image_key: str) -> tuple[str, ...]:
         return tuple(
