@@ -25,6 +25,7 @@ import torch
 import torch.nn.functional as F
 
 from ..constants import FEATURE_NORM_CHOICES
+from ..utils.position import validate_position_identity
 
 #: Fields that identify the resolved backbone final norm module.
 NORM_MODULE_FIELDS = frozenset({"path", "qualname"})
@@ -106,13 +107,14 @@ class FeatureContract:
     epsilon: float
     normalization: dict[str, Any]
     model_identity: dict[str, Any]
+    position: dict[str, Any] | None = None
 
     @property
     def layer_paths(self) -> tuple[str, ...]:
         return tuple(layer.path for layer in self.layers)
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        payload = {
             "layers": [layer.to_json() for layer in self.layers],
             "input_hw": [int(self.input_hw[0]), int(self.input_hw[1])],
             "patch_hw": [int(self.patch_hw[0]), int(self.patch_hw[1])],
@@ -124,9 +126,18 @@ class FeatureContract:
             "normalization": dict(self.normalization),
             "model_identity": dict(self.model_identity),
         }
+        # Legacy products omit the field entirely; only a recorded policy is
+        # written, so an absent field never implies a cross-size equivalence.
+        if self.position is not None:
+            payload["position"] = dict(self.position)
+        return payload
 
     @classmethod
     def from_json(cls, payload: Mapping[str, Any]) -> "FeatureContract":
+        payload = dict(payload)
+        position = payload.pop("position", None)
+        if position is not None:
+            position = validate_position_identity(position)
         _require_keys(
             payload,
             {
@@ -236,6 +247,7 @@ class FeatureContract:
             epsilon=float(epsilon),
             normalization=dict(normalization),
             model_identity=dict(model_identity),
+            position=position,
         )
 
 
@@ -508,6 +520,7 @@ def resolve_feature_contract(
     model_identity: Mapping[str, Any] | None = None,
     normalization: Mapping[str, Any] | None = None,
     epsilon: float = 1e-12,
+    position: Mapping[str, Any] | None = None,
 ) -> FeatureContract:
     """Verify the backbone capability and freeze one :class:`FeatureContract`.
 
@@ -533,6 +546,24 @@ def resolve_feature_contract(
         )
     prefix = _prefix_count(backbone)
     _verify_positional_embedding(backbone, grid_hw, patch_hw, prefix)
+    if position is not None:
+        position = validate_position_identity(position)
+        if position["target_input_hw"] != [image_size, image_size]:
+            raise ValueError(
+                f"position identity targets {position['target_input_hw']} but the "
+                f"contract fixes {image_size}x{image_size}; a resampled lattice "
+                "must describe the input it is recorded for"
+            )
+        if position["target_grid_hw"] != [grid_hw[0], grid_hw[1]]:
+            raise ValueError(
+                f"position identity target grid {position['target_grid_hw']} does "
+                f"not match the contract patch lattice {list(grid_hw)}"
+            )
+        if int(position["prefix_tokens"]) != prefix:
+            raise ValueError(
+                f"position identity prefix count {position['prefix_tokens']} does "
+                f"not match the backbone's {prefix} prefix token(s)"
+            )
     norm_module, norm_module_meta = _norm_module(backbone, norm)
 
     channels = _channels(backbone, patch_hw)
@@ -563,6 +594,7 @@ def resolve_feature_contract(
             else {"mean": [], "std": [], "space": "unspecified"}
         ),
         model_identity=dict(model_identity or {}),
+        position=None if position is None else dict(position),
     )
 
 

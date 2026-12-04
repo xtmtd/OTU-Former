@@ -681,6 +681,7 @@ def load_checkpoint_encoder(
     architecture: CheckpointArchitecture,
     *,
     image_size: int,
+    allow_position_resample: bool = False,
 ) -> tuple[Any, CheckpointArchitecture]:
     """Rebuild a read-only encoder from a resolved checkpoint architecture.
 
@@ -689,7 +690,15 @@ def load_checkpoint_encoder(
     resolves the register layout, and that encoder is reused unless four
     registers must be added. The returned architecture carries both counts so
     every read-only consumer loads the same verified layout.
+
+    ``allow_position_resample`` opts into G0: when the requested size differs
+    from the size the stored absolute positions were trained at, only their
+    separable 2-D lattice is bicubically interpolated once and the policy is
+    recorded on ``encoder.position_identity``. Without it, a non-native request
+    keeps the previous rejection.
     """
+    from .position import POSITION_ATTR
+
     state_dict = normalize_legacy_projector_keys(architecture.state_dict)
     reject_noncanonical_register_keys(state_dict)
     with preserved_rng():
@@ -717,8 +726,69 @@ def load_checkpoint_encoder(
         resolved = architecture._replace(
             actual_register_tokens=actual, added_register_tokens=added
         )
+        if allow_position_resample:
+            state_dict, identity = _adapt_loaded_positions(
+                encoder=encoder,
+                checkpoint=checkpoint,
+                state_dict=state_dict,
+                image_size=image_size,
+            )
+            if identity is not None:
+                setattr(encoder, POSITION_ATTR, identity)
+            if identity is not None and state_dict is not architecture.state_dict:
+                resolved = resolved._replace(state_dict=state_dict)
         apply_checkpoint_weights(encoder, resolved)
     return encoder, resolved
+
+
+def _adapt_loaded_positions(
+    *,
+    encoder: Any,
+    checkpoint: dict,
+    state_dict: dict,
+    image_size: int,
+) -> tuple[dict, dict[str, object] | None]:
+    """Install the checkpoint's native positions, adapt them, rebind the state."""
+    from .position import adapt_absolute_position, resolve_native_input_hw
+    from .size import resolve_training_image_size
+
+    positions = state_dict.get("backbone.pos_embed")
+    if not isinstance(positions, torch.Tensor):
+        return state_dict, None
+    backbone = encoder.backbone
+    patch_size = getattr(getattr(backbone, "patch_embed", None), "patch_size", None)
+    if patch_size is None:
+        raise ValueError(
+            "checkpoint stores a positional embedding but the backbone declares "
+            "no patch size; the positional layout cannot be verified"
+        )
+    patch_hw = (
+        (patch_size, patch_size)
+        if isinstance(patch_size, int)
+        else tuple(int(value) for value in patch_size)
+    )
+    target_hw = (int(image_size), int(image_size))
+    native_hw = resolve_native_input_hw(
+        pos_tokens=int(positions.shape[1]),
+        prefix_tokens=int(backbone.num_prefix_tokens),
+        patch_hw=patch_hw,
+        recorded_size=resolve_training_image_size(checkpoint),
+    )
+    if native_hw != target_hw:
+        with torch.no_grad():
+            backbone.pos_embed = torch.nn.Parameter(
+                positions.detach().clone(),
+                requires_grad=bool(backbone.pos_embed.requires_grad),
+            )
+    identity = adapt_absolute_position(
+        encoder, native_input_hw=native_hw, target_input_hw=target_hw
+    )
+    if native_hw != target_hw:
+        state_dict = {
+            **state_dict,
+            "backbone.pos_embed": backbone.pos_embed.detach().clone(),
+        }
+    return state_dict, identity
 
 
 def assert_complete_projector(state_dict: dict, projector: torch.nn.Module) -> None:

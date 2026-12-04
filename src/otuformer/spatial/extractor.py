@@ -163,8 +163,13 @@ def _load_checkpoint_encoder(values: Mapping[str, Any]):
         prefer_student=bool(values.get("use_student")),
     )
     image_size = _resolve_size(values, payload)
+    # G0: an explicit non-native --extract-size now adapts the stored absolute
+    # positions once; the native/auto path stays a verified no-op.
     encoder, resolved = load_checkpoint_encoder(
-        payload, architecture, image_size=image_size
+        payload,
+        architecture,
+        image_size=image_size,
+        allow_position_resample=True,
     )
     encoder.eval()
     from ..utils.size import validate_input_size
@@ -565,6 +570,12 @@ def _prepare_checkpoint(
     )
     _validate_spatial_bundle(bundle, values)
     layers = resolve_feature_layers(encoder.backbone, values.get("feature_layers"))
+    from ..utils.position import NATIVE_POLICY, encoder_position_identity
+
+    position_identity = encoder_position_identity(encoder)
+    if position_identity is not None and position_identity["policy"] == NATIVE_POLICY:
+        # Native products keep the legacy serialization: no cross-size claim.
+        position_identity = None
     contract = resolve_feature_contract(
         encoder,
         image_size,
@@ -584,6 +595,7 @@ def _prepare_checkpoint(
             "std": list(IMAGENET_STD),
             "space": "rgb01",
         },
+        position=position_identity,
     )
     # The embedding default stays center-crop; spatial defaults to
     # whole-specimen-pad and an explicit request wins.

@@ -781,3 +781,72 @@ def test_core_extraction_records_finalization_failure(tmp_path, monkeypatch, fau
     envelope = json.loads((request.out_dir / "run_provenance.json").read_text())
     assert envelope["status"] == ("interrupted" if fault == "interrupt" else "failed")
     assert envelope["effective"]["mode"] == "checkpoint"
+
+
+def test_non_native_extract_records_position_identity_and_reopens(tmp_path):
+    """G0: the shared producer adapts a native lattice and records the policy."""
+    from otuformer.spatial.storage import open_spatial_product
+
+    images = write_images(tmp_path / "images")
+    checkpoint = write_checkpoint(tmp_path / "model.pt", image_size=32)
+    values, request = prepared(
+        tmp_path,
+        checkpoint=str(checkpoint),
+        input_images_dir=str(images),
+        extract_size="64",
+    )
+    try:
+        contract = request.contract
+        assert contract is not None
+        identity = contract.position
+        assert identity is not None
+        assert identity["policy"] == "bicubic-fp32-align-corners-false-v1"
+        assert identity["native_input_hw"] == [32, 32]
+        assert identity["target_input_hw"] == [64, 64]
+        assert identity["native_grid_hw"] == [2, 2]
+        assert identity["target_grid_hw"] == [4, 4]
+        assert contract.layers[0].grid_hw == (4, 4)
+        result = extract_spatial(request)
+    finally:
+        request.close()
+
+    assert result["status"] == "completed"
+    manifest = json.loads(
+        (Path(result["out_dir"]) / "spatial_manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["feature_contract"]["position"] == identity
+
+    # Reopen the published product without the model or the original images.
+    checkpoint.unlink()
+    import shutil
+
+    shutil.rmtree(images)
+    reader = open_spatial_product(Path(result["out_dir"]))
+    try:
+        assert reader.contract.position == identity
+        keys = reader.image_keys
+        assert keys
+        view = reader.get_view(keys[0], "base")
+        layer = next(iter(view.features.values()))
+        assert tuple(layer.shape[:2]) == (4, 4)
+    finally:
+        reader.close()
+
+
+def test_native_extract_keeps_legacy_contract_serialization(tmp_path):
+    images = write_images(tmp_path / "images")
+    checkpoint = write_checkpoint(tmp_path / "model.pt", image_size=32)
+    values, request = prepared(
+        tmp_path, checkpoint=str(checkpoint), input_images_dir=str(images)
+    )
+    try:
+        assert request.contract is not None
+        assert request.contract.position is None
+        result = extract_spatial(request)
+    finally:
+        request.close()
+
+    manifest = json.loads(
+        (Path(result["out_dir"]) / "spatial_manifest.json").read_text(encoding="utf-8")
+    )
+    assert "position" not in manifest["feature_contract"]
