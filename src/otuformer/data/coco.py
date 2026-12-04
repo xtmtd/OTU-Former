@@ -27,6 +27,11 @@ STRICT_POLICY = "strict"
 MEASUREMENT_POLICY = "measurement"
 ANNOTATION_POLICIES = (STRICT_POLICY, MEASUREMENT_POLICY)
 
+#: Declared bbox conventions. Standard COCO is ``[x, y, width, height]``; some
+#: producers write ``[xmin, ymin, xmax, ymax]`` with half-open upper bounds.
+BBOX_FORMATS = ("xywh", "xyxy", "auto")
+_BBOX_EPSILON = 1e-6
+
 
 class CocoSourceError(ValueError):
     """Malformed source: the reader converts these to report errors."""
@@ -199,6 +204,7 @@ def index_coco(
     file: FileSnapshot,
     *,
     annotation_policy: str = STRICT_POLICY,
+    input_bbox_format: str = "xywh",
 ) -> SourceIndex:
     """Index one source, raising ``CocoSourceError`` for structural problems."""
     if source_id not in SOURCE_ROLES:
@@ -210,6 +216,25 @@ def index_coco(
         )
     if annotation_policy == MEASUREMENT_POLICY and source_id != ROLE_INSTANCES:
         raise ValueError("measurement annotation policy needs an instance-only source")
+    if input_bbox_format not in BBOX_FORMATS:
+        raise ValueError(
+            f"unknown input bbox format {input_bbox_format!r}; "
+            f"expected one of {BBOX_FORMATS}"
+        )
+    if source_id == ROLE_PANOPTIC and input_bbox_format != "xywh":
+        raise ValueError(
+            "panoptic segment boxes are always standard xywh; the declared "
+            f"bbox format {input_bbox_format!r} applies to instance annotations"
+        )
+    try:
+        # Canonicalize once, before any extent/bounds/raster check sees a box.
+        payload, bbox_format = normalize_instance_bboxes(
+            payload, requested=input_bbox_format
+        )
+    except ValueError as exc:
+        raise CocoSourceError(
+            [_issue("bbox_format_unresolved", str(exc), source_id=source_id)]
+        ) from exc
     issues: list[ValidationIssue] = []
 
     tables = {}
@@ -346,6 +371,217 @@ def index_coco(
         },
         image_keys={},
         annotation_issues=tuple(local_issues),
+        bbox_format=bbox_format,
+    )
+
+
+def normalize_instance_bboxes(
+    payload: dict, *, requested: str
+) -> tuple[dict, dict[str, object]]:
+    """Return a canonical-xywh payload plus the requested/resolved declaration.
+
+    One decision is made per annotation source, never per box. ``auto`` only
+    resolves when the image bounds (and, where available, polygon support) leave
+    exactly one convention standing; otherwise it stops and asks for an explicit
+    mode instead of guessing. The source file is never rewritten: a converted
+    payload is a detached copy that keeps every non-bbox field verbatim.
+    """
+    if requested not in BBOX_FORMATS:
+        raise ValueError(
+            f"unknown input bbox format {requested!r}; expected one of {BBOX_FORMATS}"
+        )
+    annotations = payload.get("annotations")
+    if requested == "xywh":
+        return payload, {
+            "requested": "xywh",
+            "resolved": "xywh",
+            "evidence": {"mode": "declared"},
+        }
+    if not isinstance(annotations, list):
+        # The structural validator reports the missing table; nothing to convert.
+        return payload, {
+            "requested": requested,
+            "resolved": "xywh",
+            "evidence": {"mode": "unavailable"},
+        }
+    if requested == "xyxy":
+        converted = _convert_annotations(annotations)
+        return {**payload, "annotations": converted}, {
+            "requested": "xyxy",
+            "resolved": "xyxy",
+            "evidence": {"mode": "declared", "converted": len(converted)},
+        }
+
+    resolved, evidence = _resolve_auto_convention(payload, annotations)
+    if resolved == "xyxy":
+        return {**payload, "annotations": _convert_annotations(annotations)}, {
+            "requested": "auto",
+            "resolved": "xyxy",
+            "evidence": evidence,
+        }
+    return payload, {
+        "requested": "auto",
+        "resolved": "xywh",
+        "evidence": evidence,
+    }
+
+
+def _xyxy_to_xywh(bbox: list) -> list:
+    x1, y1, x2, y2 = bbox
+    return [x1, y1, x2 - x1, y2 - y1]
+
+
+def _convert_annotations(annotations: list) -> list:
+    converted: list = []
+    for annotation in annotations:
+        bbox = annotation.get("bbox") if isinstance(annotation, dict) else None
+        if (
+            isinstance(bbox, list)
+            and len(bbox) == 4
+            and all(_is_finite_number(value) for value in bbox)
+        ):
+            annotation = {**annotation, "bbox": _xyxy_to_xywh(bbox)}
+        converted.append(annotation)
+    return converted
+
+
+def _resolve_auto_convention(
+    payload: dict, annotations: list
+) -> tuple[str, dict[str, object]]:
+    """Decide the source-wide convention from bounds and polygon support."""
+    extents = _source_image_extents(payload)
+    counts = {"xywh_only": 0, "xyxy_only": 0, "both": 0, "neither": 0, "skipped": 0}
+    if not annotations:
+        return "xywh", {
+            "mode": "no_annotations",
+            "resolved": "xywh",
+            **counts,
+        }
+    for annotation in annotations:
+        bbox = annotation.get("bbox") if isinstance(annotation, dict) else None
+        if not (
+            isinstance(bbox, list)
+            and len(bbox) == 4
+            and all(_is_finite_number(value) for value in bbox)
+        ):
+            counts["skipped"] += 1
+            continue
+        image_id = annotation.get("image_id")
+        extent = extents.get(image_id) if _is_int(image_id) else None
+        if extent is None:
+            counts["skipped"] += 1
+            continue
+        xywh_ok = _fits_xywh(bbox, extent, annotation.get("segmentation"))
+        xyxy_ok = _fits_xyxy(bbox, extent, annotation.get("segmentation"))
+        if xywh_ok and xyxy_ok:
+            counts["both"] += 1
+        elif xywh_ok:
+            counts["xywh_only"] += 1
+        elif xyxy_ok:
+            counts["xyxy_only"] += 1
+        else:
+            counts["neither"] += 1
+
+    evidence = {"mode": "image-bounds+polygon", **counts}
+    if counts["neither"]:
+        raise ValueError(
+            "auto bbox detection stopped: "
+            f"{counts['neither']} annotation box(es) fit neither the xywh nor the "
+            "xyxy convention against the image bounds and polygon support; pass "
+            "--input-bbox-format xywh or xyxy explicitly after checking the source"
+        )
+    if counts["xywh_only"] and counts["xyxy_only"]:
+        raise ValueError(
+            "auto bbox detection stopped: the source mixes conventions "
+            f"({counts['xywh_only']} box(es) fit only xywh, {counts['xyxy_only']} "
+            "only xyxy); pass --input-bbox-format explicitly"
+        )
+    if counts["xywh_only"]:
+        return "xywh", evidence
+    if counts["xyxy_only"]:
+        return "xyxy", evidence
+    raise ValueError(
+        "auto bbox detection stopped: insufficient evidence, every box "
+        f"({counts['both']} checked, {counts['skipped']} skipped) is consistent "
+        "with both the xywh and the xyxy convention; pass --input-bbox-format "
+        "explicitly"
+    )
+
+
+def _source_image_extents(payload: dict) -> dict[int, tuple[int, int]]:
+    extents: dict[int, tuple[int, int]] = {}
+    images = payload.get("images")
+    if not isinstance(images, list):
+        return extents
+    for image in images:
+        if not isinstance(image, dict):
+            continue
+        image_id, width, height = image.get("id"), image.get("width"), image.get("height")
+        if _is_int(image_id) and _is_int(width) and _is_int(height) and width > 0 and height > 0:
+            extents[image_id] = (width, height)
+    return extents
+
+
+def _polygon_bounds(segmentation: Any) -> tuple[float, float, float, float] | None:
+    """Axis-aligned extent of a polygon list, or ``None`` for RLE/absent.
+
+    shortcut: only polygon support contributes mask evidence; verifying an RLE
+    would need a decoder at index time, so those sources rely on bounds.
+    """
+    if not isinstance(segmentation, list) or not segmentation:
+        return None
+    xs: list[float] = []
+    ys: list[float] = []
+    for part in segmentation:
+        if (
+            not isinstance(part, list)
+            or len(part) < 6
+            or len(part) % 2
+            or not all(_is_finite_number(value) for value in part)
+        ):
+            return None
+        xs.extend(float(value) for value in part[0::2])
+        ys.extend(float(value) for value in part[1::2])
+    if not xs:
+        return None
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _fits_xywh(bbox: list, extent: tuple[int, int], segmentation: Any) -> bool:
+    x, y, width, height = (float(value) for value in bbox)
+    image_width, image_height = extent
+    if width < 0 or height < 0 or x < 0 or y < 0:
+        return False
+    if x + width > image_width + _BBOX_EPSILON or y + height > image_height + _BBOX_EPSILON:
+        return False
+    polygon = _polygon_bounds(segmentation)
+    if polygon is None:
+        return True
+    px0, py0, px1, py1 = polygon
+    return (
+        px0 >= x - _BBOX_EPSILON
+        and py0 >= y - _BBOX_EPSILON
+        and px1 <= x + width + _BBOX_EPSILON
+        and py1 <= y + height + _BBOX_EPSILON
+    )
+
+
+def _fits_xyxy(bbox: list, extent: tuple[int, int], segmentation: Any) -> bool:
+    x1, y1, x2, y2 = (float(value) for value in bbox)
+    image_width, image_height = extent
+    if not (x2 > x1 and y2 > y1) or x1 < 0 or y1 < 0:
+        return False
+    if x2 > image_width + _BBOX_EPSILON or y2 > image_height + _BBOX_EPSILON:
+        return False
+    polygon = _polygon_bounds(segmentation)
+    if polygon is None:
+        return True
+    px0, py0, px1, py1 = polygon
+    return (
+        px0 >= x1 - _BBOX_EPSILON
+        and py0 >= y1 - _BBOX_EPSILON
+        and px1 <= x2 + _BBOX_EPSILON
+        and py1 <= y2 + _BBOX_EPSILON
     )
 
 

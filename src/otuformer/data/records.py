@@ -61,6 +61,8 @@ class SourceIndex:
     # Measurement-only policy: structurally invalid annotations keep their
     # identity and issues here instead of invalidating the whole source.
     annotation_issues: tuple[ValidationIssue, ...] = ()
+    # Declared/resolved bbox convention for this source; empty is legacy metadata.
+    bbox_format: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

@@ -18,6 +18,7 @@ import numpy as np
 from PIL import Image
 
 from .coco import (
+    BBOX_FORMATS,
     MEASUREMENT_POLICY,
     ROLE_INSTANCES,
     ROLE_KEYPOINTS,
@@ -81,6 +82,7 @@ def read_dataset(
     selection_policy: str = LEGACY_SELECTION,
     display_only_annotations: bool = False,
     annotation_policy: str = STRICT_POLICY,
+    input_bbox_format: str = "xywh",
 ) -> DataBundle:
     """Read one validated ``DataBundle`` under an explicit selection policy.
 
@@ -105,6 +107,11 @@ def read_dataset(
         raise ValueError(
             f"unknown annotation policy {annotation_policy!r}; "
             f"expected one of {ANNOTATION_POLICIES}"
+        )
+    if input_bbox_format not in BBOX_FORMATS:
+        raise ValueError(
+            f"unknown input bbox format {input_bbox_format!r}; "
+            f"expected one of {BBOX_FORMATS}"
         )
     measurement_policy = annotation_policy == MEASUREMENT_POLICY
     if measurement_policy and display_only_annotations:
@@ -150,7 +157,7 @@ def read_dataset(
     annotation_issues: list[ValidationIssue] = []
     if supplied:
         sources, source_issues, annotation_issues = _load_sources(
-            supplied, annotation_policy
+            supplied, annotation_policy, input_bbox_format
         )
         report.issues.extend(source_issues)
         if not report.valid:
@@ -254,6 +261,7 @@ def _empty_bundle(root: Path, report: ValidationReport) -> DataBundle:
 def _load_sources(
     supplied: dict[str, Path],
     annotation_policy: str = STRICT_POLICY,
+    input_bbox_format: str = "xywh",
 ) -> tuple[dict[str, SourceIndex], list[ValidationIssue], list[ValidationIssue]]:
     """Index each role once; a combined file is parsed once but indexed twice.
 
@@ -278,7 +286,11 @@ def _load_sources(
         payload, snapshot = loaded[resolved]
         try:
             index = index_coco(
-                role, payload, snapshot, annotation_policy=annotation_policy
+                role,
+                payload,
+                snapshot,
+                annotation_policy=annotation_policy,
+                input_bbox_format=input_bbox_format,
             )
         except CocoSourceError as exc:
             for issue in exc.issues:
