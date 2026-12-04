@@ -145,7 +145,7 @@ def validate_request(
                 "inactive_model", "offline discovery evaluation takes no model/source"
             )
         for name in ("device", "batch_size", "num_workers", "input_data", "input_images_dir"):
-            if name in explicit_options or _given(values, name):
+            if name in explicit_options:
                 raise SegmentInputError(
                     "inactive_option",
                     f"{name} is inactive for offline discovery evaluation",
@@ -265,9 +265,15 @@ def run_discover(
             categories=tuple(request.get("categories") or ()),
             annotations_complete=bool(request.get("annotations_complete")),
             input_bbox_format=str(request.get("input_bbox_format") or "xywh"),
-            published_images={key: {"width": 0, "height": 0, "image_sha256": ""} for key in product.keys}
-            if not _given(request, "input_images_dir")
-            else None,
+            published_images={
+                key: {
+                    "width": row["width"],
+                    "height": row["height"],
+                    "image_sha256": row["image_sha256"],
+                }
+                for key, row in product.index.items()
+                if row.get("status") == "success"
+            },
         )
         out = _prepare_out_dir(request, ())
         result = evaluate_product(product, truth, out_dir=out)
@@ -276,20 +282,25 @@ def run_discover(
             exit_code=EXIT_COMPLETE if result["status"] == "complete" else EXIT_PARTIAL,
             record=result,
         )
-    inventory = load_prediction_inventory(
-        image_root=Path(request["input_images_dir"]) if _given(request, "input_images_dir") else None,
-        selection=Path(request["input_data"]) if _given(request, "input_data") else None,
-        spatial_reader=None,
-    )
-    mode = "online" if _given(request, "input_images_dir") else "cached"
     with prepare_source(**_source_kwargs(request)) as source:
-        if mode == "cached":
-            inventory = load_prediction_inventory(
-                image_root=None, selection=None, spatial_reader=source._reader
-            )
+        inventory = load_prediction_inventory(
+            image_root=Path(request["input_images_dir"]) if source.online else None,
+            selection=Path(request["input_data"]) if _given(request, "input_data") else None,
+            spatial_reader=None if source.online else source._reader,
+        )
+        published = {
+            row.image_key: {
+                "width": row.width,
+                "height": row.height,
+                "image_sha256": row.image_sha256,
+            }
+            for row in inventory.rows
+        }
+        joint = _given(request, "truth_data")
         out = _prepare_out_dir(request, inventory.protected_paths)
+        product_dir = out / "predictions" if joint else out
         writer = PredictionWriter(
-            out,
+            product_dir,
             task="discovery",
             schema=_discovery_schema(request),
             provenance={"feature": dict(source.identity), "seed": int(request.get("seed") or 42)},
@@ -325,7 +336,7 @@ def run_discover(
                 failures[row.image_key] = (type(exc).__name__,)
         status = "complete" if not failures else "partial"
         writer.finalize(status=status, failures=failures)
-    record: dict[str, Any] = {"product": str(out), "failures": failures}
+    record: dict[str, Any] = {"product": str(product_dir), "failures": failures}
     if _given(request, "truth_data"):
         truth = load_supervision(
             Path(request["truth_data"]),
@@ -334,9 +345,10 @@ def run_discover(
             categories=tuple(request.get("categories") or ()),
             annotations_complete=bool(request.get("annotations_complete")),
             input_bbox_format=str(request.get("input_bbox_format") or "xywh"),
+            published_images=published,
         )
         evaluation = evaluate_product(
-            open_predictions(out),
+            open_predictions(product_dir),
             truth,
             out_dir=out / "evaluation",
             boundary_tolerance_px=request.get("boundary_tolerance_px"),

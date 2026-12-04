@@ -381,14 +381,9 @@ def load_supervision(
                 f"image {key!r} is confirmed empty but carries annotations",
             )
 
-        void = None
-        if image_root is not None:
-            void = _void_mask(Path(selection), source_row, width, height)
-        elif (source_row.get("void_mask") or "").strip():
-            raise SegmentInputError(
-                "inactive_void",
-                f"image {key!r} names a void mask but no image root was supplied",
-            )
+        # A void mask is a supervision file, not RGB: even a cache/offline row
+        # resolves it relative to the CSV and validates it against the image dims.
+        void = _void_mask(Path(selection), source_row, width, height)
         if void is not None:
             protected.append(void[1].path)
         metadata = {

@@ -65,7 +65,12 @@ def _run(operation: str, values: dict, ctx: typer.Context) -> None:
     except (SegmentInputError, ValueError) as exc:
         typer.echo(f"segment {operation} rejected: {exc}", err=True)
         raise typer.Exit(EXIT_INVALID) from None
-    outcome = runner(values, explicit_options=explicit)
+    try:
+        outcome = runner(values, explicit_options=explicit)
+    except (SegmentInputError, FileExistsError) as exc:
+        # Input-dependent preflight still runs before any output mutation.
+        typer.echo(f"segment {operation} rejected: {exc}", err=True)
+        raise typer.Exit(EXIT_INVALID) from None
     typer.echo(
         f"segment {operation}: {outcome.status} (exit {outcome.exit_code})"
     )
