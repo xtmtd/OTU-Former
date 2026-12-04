@@ -407,27 +407,17 @@ def _cosine_scheduler(
     warmup_epochs: float = 0.0,
     start_warmup_value: float = 0.0,
 ) -> np.ndarray:
-    total_iters = max(1, epochs * niter_per_ep)
-    warmup_iters = int(max(0.0, warmup_epochs) * niter_per_ep)
-    warmup_iters = min(warmup_iters, total_iters)
-    schedule = np.ones(total_iters, dtype=np.float32) * float(final_value)
+    """Pretrain alias of the shared stepwise cosine kernel (arrays unchanged)."""
+    from otuformer.training.step_schedule import cosine_schedule
 
-    if warmup_iters > 0:
-        warmup_schedule = np.linspace(
-            start_warmup_value,
-            base_value,
-            warmup_iters,
-            dtype=np.float32,
-        )
-        schedule[:warmup_iters] = warmup_schedule
-
-    iters = np.arange(total_iters, dtype=np.float32)
-    after = iters[warmup_iters:]
-    if len(after) > 0:
-        schedule[warmup_iters:] = final_value + 0.5 * (base_value - final_value) * (
-            1 + np.cos(np.pi * (after - warmup_iters) / max(1, len(after)))
-        )
-    return schedule
+    return cosine_schedule(
+        base_value,
+        final_value,
+        epochs,
+        niter_per_ep,
+        warmup_epochs=warmup_epochs,
+        start_warmup_value=start_warmup_value,
+    )
 
 
 def _validate_pretrain_epoch_target(

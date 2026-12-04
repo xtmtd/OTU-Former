@@ -1,0 +1,220 @@
+"""Segment training snapshots and the absolute stepwise LR ledger.
+
+The ledger records every scheduled segment with its absolute update range and
+kernel inputs, so a resume (or an interrupted extension) replays the original
+trajectory instead of reconstructing a suffix from the last LR.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+import numpy as np
+
+from ...training.step_schedule import cosine_schedule
+
+__all__ = [
+    "LR_SCHEDULES",
+    "build_lr_ledger",
+    "extend_lr_ledger",
+    "lr_at",
+]
+
+LR_SCHEDULES = ("constant", "warmup-cosine")
+COSINE_KERNEL = "stepwise-cosine-v1"
+CONSTANT_KERNEL = "constant-v1"
+_LEDGER_FIELDS = {
+    "schedule",
+    "kernel_version",
+    "updates_per_epoch",
+    "max_epochs",
+    "final_lr",
+    "segments",
+    "next_update",
+}
+
+
+def _positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    return int(value)
+
+
+def _segment_schedule(segment: Mapping[str, Any]) -> np.ndarray:
+    length = _positive_int(segment["length"], "segment length")
+    if segment["kernel"] == CONSTANT_KERNEL:
+        return np.full(length, np.float32(segment["start_lr"]), dtype=np.float32)
+    if segment["kernel"] != COSINE_KERNEL:
+        raise ValueError(f"unknown LR kernel {segment['kernel']!r}")
+    # ``epochs=1`` expresses an absolute update count; the warmup fraction is
+    # derived from the stored integer update count so the kernel's own flooring
+    # reproduces the original boundary exactly.
+    warmup_updates = min(
+        max(0, int(segment.get("warmup_updates", 0))), length
+    )
+    return cosine_schedule(
+        float(segment["start_lr"]),
+        float(segment["target_lr"]),
+        1,
+        length,
+        warmup_epochs=warmup_updates / length,
+        start_warmup_value=float(segment["start_warmup_value"]),
+    )
+
+
+def _validate_ledger(ledger: Mapping[str, Any]) -> None:
+    if not isinstance(ledger, Mapping) or set(ledger) != _LEDGER_FIELDS:
+        raise ValueError(
+            "LR ledger must hold exactly "
+            f"{sorted(_LEDGER_FIELDS)}, got {sorted(ledger or {})}"
+        )
+    if ledger["schedule"] not in LR_SCHEDULES:
+        raise ValueError(f"unknown LR schedule {ledger['schedule']!r}")
+    updates_per_epoch = _positive_int(ledger["updates_per_epoch"], "updates_per_epoch")
+    previous_end = 0
+    for segment in ledger["segments"]:
+        if not isinstance(segment, Mapping):
+            raise ValueError("each ledger segment must be a mapping")
+        first = int(segment["first_update"])
+        length = _positive_int(segment["length"], "segment length")
+        if first != previous_end:
+            raise ValueError(
+                f"LR ledger segments must be contiguous; expected first_update "
+                f"{previous_end}, got {first}"
+            )
+        previous_end = first + length
+        if first % updates_per_epoch:
+            raise ValueError("ledger segments must start on an epoch boundary")
+    if int(ledger["next_update"]) != previous_end:
+        raise ValueError(
+            f"LR ledger next_update {ledger['next_update']} does not match the "
+            f"scheduled end {previous_end}"
+        )
+
+
+def build_lr_ledger(
+    *,
+    schedule: str,
+    base_lr: float,
+    updates_per_epoch: int,
+    max_epochs: int,
+    warmup_epochs: float = 0.0,
+) -> dict[str, Any]:
+    """Create the absolute segment ledger for a fresh segment-training run."""
+    if schedule not in LR_SCHEDULES:
+        raise ValueError(f"unknown LR schedule {schedule!r}; expected {LR_SCHEDULES}")
+    base_lr = float(base_lr)
+    if not np.isfinite(base_lr) or base_lr <= 0:
+        raise ValueError(f"base_lr must be finite and positive, got {base_lr!r}")
+    updates_per_epoch = _positive_int(updates_per_epoch, "updates_per_epoch")
+    max_epochs = _positive_int(max_epochs, "max_epochs")
+    warmup_epochs = float(warmup_epochs)
+    if not np.isfinite(warmup_epochs) or warmup_epochs < 0:
+        raise ValueError(f"warmup_epochs must be finite and non-negative")
+    horizon = updates_per_epoch * max_epochs
+    if schedule == "constant":
+        segment = {
+            "first_update": 0,
+            "length": horizon,
+            "kernel": CONSTANT_KERNEL,
+            "start_lr": base_lr,
+            "target_lr": base_lr,
+            "warmup_epochs": 0.0,
+            "start_warmup_value": base_lr,
+            "updates_per_epoch": updates_per_epoch,
+        }
+        final_lr = base_lr
+    else:
+        final_lr = 0.01 * base_lr
+        warmup_updates = min(int(warmup_epochs * updates_per_epoch), horizon)
+        segment = {
+            "first_update": 0,
+            "length": horizon,
+            "kernel": COSINE_KERNEL,
+            "start_lr": base_lr,
+            "target_lr": final_lr,
+            "warmup_epochs": warmup_epochs,
+            "warmup_updates": warmup_updates,
+            "start_warmup_value": 0.1 * base_lr,
+            "updates_per_epoch": updates_per_epoch,
+        }
+    ledger = {
+        "schedule": schedule,
+        "kernel_version": COSINE_KERNEL if schedule == "warmup-cosine" else CONSTANT_KERNEL,
+        "updates_per_epoch": updates_per_epoch,
+        "max_epochs": max_epochs,
+        "final_lr": final_lr,
+        "segments": [segment],
+        "next_update": horizon,
+    }
+    _validate_ledger(ledger)
+    return ledger
+
+
+def lr_at(ledger: Mapping[str, Any], update: int) -> float:
+    """Scheduled LR at one absolute (0-based) update index."""
+    _validate_ledger(ledger)
+    if isinstance(update, bool) or not isinstance(update, int):
+        raise ValueError(f"update must be an integer, got {update!r}")
+    if update < 0 or update >= int(ledger["next_update"]):
+        raise ValueError(
+            f"update {update} is outside the scheduled range "
+            f"[0,{ledger['next_update']})"
+        )
+    for segment in ledger["segments"]:
+        first = int(segment["first_update"])
+        if first <= update < first + int(segment["length"]):
+            scheduled = _segment_schedule(segment)
+            return float(scheduled[update - first])
+    raise ValueError(f"update {update} is not covered by any ledger segment")
+
+
+def extend_lr_ledger(
+    ledger: Mapping[str, Any], *, max_epochs: int
+) -> dict[str, Any]:
+    """Append updates beyond the current horizon without touching prior segments."""
+    _validate_ledger(ledger)
+    max_epochs = _positive_int(max_epochs, "max_epochs")
+    updates_per_epoch = int(ledger["updates_per_epoch"])
+    previous_total = int(ledger["next_update"])
+    new_total = updates_per_epoch * max_epochs
+    if new_total <= previous_total:
+        raise ValueError(
+            f"extended max_epochs={max_epochs} keeps {new_total} update(s), not "
+            f"more than the scheduled {previous_total}"
+        )
+    added = new_total - previous_total
+    last_lr = lr_at(ledger, previous_total - 1)
+    if ledger["schedule"] == "constant":
+        segment = {
+            "first_update": previous_total,
+            "length": added,
+            "kernel": CONSTANT_KERNEL,
+            "start_lr": float(ledger["final_lr"]),
+            "target_lr": float(ledger["final_lr"]),
+            "warmup_epochs": 0.0,
+            "start_warmup_value": float(ledger["final_lr"]),
+            "updates_per_epoch": updates_per_epoch,
+        }
+    else:
+        # Same discrete cosine kernel, appended from the last scheduled LR to the
+        # recorded final target; no new warmup.
+        segment = {
+            "first_update": previous_total,
+            "length": added,
+            "kernel": COSINE_KERNEL,
+            "start_lr": float(last_lr),
+            "target_lr": float(ledger["final_lr"]),
+            "warmup_epochs": 0.0,
+            "warmup_updates": 0,
+            "start_warmup_value": float(last_lr),
+            "updates_per_epoch": updates_per_epoch,
+        }
+    extended = {
+        **ledger,
+        "max_epochs": max_epochs,
+        "segments": [*ledger["segments"], segment],
+        "next_update": new_total,
+    }
+    _validate_ledger(extended)
+    return extended
