@@ -7,6 +7,7 @@ trajectory instead of reconstructing a suffix from the last LR.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Mapping
 
 import numpy as np
@@ -218,3 +219,140 @@ def extend_lr_ledger(
     }
     _validate_ledger(extended)
     return extended
+
+
+# -- restricted snapshots ------------------------------------------------
+
+SNAPSHOT_FORMAT = "segment-training-snapshot-v1"
+MARKER_FILENAME = "run_marker.json"
+
+
+def require_managed_path(path: Path, out_dir: Path) -> Path:
+    """Refuse a managed write that resolves or traverses outside the run root."""
+    out = Path(out_dir).resolve()
+    target = Path(path)
+    current = target
+    while True:
+        if current == out or current == current.parent:
+            break
+        if current.is_symlink():
+            raise ValueError(
+                f"managed output {target} traverses the symlink {current}; "
+                "segment writes stay inside the run directory"
+            )
+        current = current.parent
+    resolved = target.resolve(strict=False)
+    if resolved != out and out not in resolved.parents:
+        raise ValueError(
+            f"managed output {target} resolves outside the run directory {out}"
+        )
+    return target
+
+
+def _basic_types(value: Any, where: str) -> None:
+    """Only restricted-load-compatible payloads may be persisted."""
+    import torch
+
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return
+    if isinstance(value, torch.Tensor):
+        return
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            _basic_types(item, where)
+        return
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if not isinstance(key, (str, int)) or isinstance(key, bool):
+                raise ValueError(f"{where} has a non-scalar key {key!r}")
+            _basic_types(item, f"{where}.{key}")
+        return
+    raise ValueError(
+        f"{where} holds {type(value).__name__}, which is not a restricted-load "
+        "snapshot type"
+    )
+
+
+def save_training_snapshot(path: Path, state: Mapping[str, Any]) -> None:
+    """Atomically write a resumable snapshot of basic types and tensors."""
+    import torch
+
+    if state.get("format") != SNAPSHOT_FORMAT:
+        raise ValueError(f"snapshot format must be {SNAPSHOT_FORMAT!r}")
+    _basic_types(dict(state), "snapshot")
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.tmp")
+    torch.save(dict(state), temporary)
+    temporary.replace(target)
+
+
+def _compare_identity(stored: Mapping[str, Any], expected: Mapping[str, Any]) -> None:
+    for key, value in expected.items():
+        if key not in stored:
+            continue
+        if isinstance(value, Mapping) and isinstance(stored[key], Mapping):
+            _compare_identity(stored[key], value)
+        elif stored[key] != value:
+            raise ValueError(
+                f"snapshot {key!r} is {stored[key]!r}, expected {value!r}"
+            )
+
+
+def read_run_marker(out_dir: Path) -> dict[str, Any] | None:
+    import json
+
+    path = Path(out_dir) / MARKER_FILENAME
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"run marker is unreadable: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("run marker must be an object")
+    return payload
+
+
+def write_run_marker(out_dir: Path, payload: Mapping[str, Any]) -> None:
+    import json
+
+    target = require_managed_path(Path(out_dir) / MARKER_FILENAME, out_dir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.tmp")
+    temporary.write_text(json.dumps(dict(payload), sort_keys=True), encoding="utf-8")
+    temporary.replace(target)
+
+
+def load_training_snapshot(
+    path: Path, *, expected: Mapping[str, Any], out_dir: Path
+) -> dict[str, Any]:
+    """Load a resumable snapshot and verify its identity and provenance."""
+    import torch
+
+    target = Path(path)
+    require_managed_path(target, out_dir)
+    if not target.is_file():
+        raise ValueError(f"training snapshot does not exist: {target}")
+    payload = torch.load(target, map_location="cpu", weights_only=True)
+    if not isinstance(payload, dict) or payload.get("format") != SNAPSHOT_FORMAT:
+        raise ValueError(f"{target} is not a segment training snapshot")
+    _basic_types(payload, "snapshot")
+    _compare_identity(payload.get("identity") or {}, expected)
+    if target.name == "head_latest.pth":
+        from ...data.provenance import sha256_bytes
+
+        marker = read_run_marker(out_dir)
+        if marker is None:
+            raise ValueError(
+                "in-place resume needs the run marker written by this run; a "
+                "snapshot copied into place is not the latest epoch"
+            )
+        if int(marker.get("latest_epoch", -1)) != int(payload["epoch"]):
+            raise ValueError(
+                f"run marker records epoch {marker.get('latest_epoch')} but the "
+                f"snapshot holds epoch {payload['epoch']}"
+            )
+        if marker.get("latest_sha256") != sha256_bytes(target.read_bytes()):
+            raise ValueError("run marker hash does not match the latest snapshot bytes")
+    return dict(payload)

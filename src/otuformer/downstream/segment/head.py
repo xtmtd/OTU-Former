@@ -1,0 +1,699 @@
+"""Frozen-backbone linear pixel head: fitting, selection and recovery.
+
+One ``1x1`` convolution turns a complete-block grid into background plus
+selected-class logits. The encoder never receives gradients and stays in eval
+mode; training reuses the shared coverage-normalized reconstruction so the
+supervised logits are evaluated at view pixel centres exactly like prediction.
+Validation reconstructs each original truth-eligible pixel and refuses to score
+an epoch whose prediction does not cover all of them.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import random
+from pathlib import Path
+from typing import Any, Mapping
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from ...data.provenance import canonical_digest, sha256_bytes
+from ...training.step_schedule import cosine_schedule
+from .metrics import pixel_confusion, preflight_dense_metrics, summarize_confusion
+from .reconstruction import reconstruct, reconstruct_source
+from .records import (
+    ClassSchema,
+    SegmentGrid,
+    SegmentRow,
+    SegmentSelection,
+    SemanticTruth,
+    ViewRequest,
+)
+from .snapshots import (
+    SNAPSHOT_FORMAT,
+    build_lr_ledger,
+    extend_lr_ledger,
+    lr_at,
+    load_training_snapshot,
+    require_managed_path,
+    save_training_snapshot,
+    write_run_marker,
+)
+
+__all__ = [
+    "ValidationCoverageError",
+    "fit_head",
+    "load_head",
+    "pixel_class_weights",
+    "semantic_loss",
+]
+
+HEAD_FORMAT = "segment-head-v1"
+
+
+class ValidationCoverageError(RuntimeError):
+    """A validation image has no prediction support on a truth-eligible pixel."""
+
+
+def semantic_loss(
+    logits: torch.Tensor,
+    labels: torch.Tensor,
+    eligible: torch.Tensor,
+    *,
+    ce_weights: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, Mapping[str, torch.Tensor]]:
+    """CE + equal-foreground-class mean soft Dice over ``eligible`` pixels."""
+    if logits.ndim != 2:
+        raise ValueError(f"logits must be [classes, pixels], got {tuple(logits.shape)}")
+    labels = labels.reshape(-1)
+    eligible = eligible.reshape(-1)
+    if int(labels.shape[0]) != int(logits.shape[1]):
+        raise ValueError("logits and labels describe different pixel counts")
+    selected = torch.nonzero(eligible, as_tuple=False).reshape(-1)
+    if int(selected.numel()) == 0:
+        raise ValueError("no eligible pixel in this supervision")
+    logits = logits[:, selected]
+    targets = labels[selected].to(torch.long)
+    class_count = int(logits.shape[0])
+    if int(targets.max()) >= class_count or int(targets.min()) < 0:
+        raise ValueError("supervision ids exceed the head's class channels")
+    cross_entropy = F.cross_entropy(
+        logits.transpose(0, 1),
+        targets,
+        weight=ce_weights,
+        reduction="mean",
+    )
+    probabilities = torch.softmax(logits, dim=0)
+    dice_terms: list[torch.Tensor] = []
+    for class_id in range(1, class_count):
+        truth = (targets == class_id).to(probabilities.dtype)
+        if float(truth.sum()) == 0.0:
+            continue
+        predicted = probabilities[class_id]
+        dice_terms.append(
+            1.0
+            - (2.0 * (predicted * truth).sum() + 1.0)
+            / (predicted.sum() + truth.sum() + 1.0)
+        )
+    dice = (
+        torch.stack(dice_terms).mean()
+        if dice_terms
+        else torch.zeros((), dtype=probabilities.dtype)
+    )
+    return cross_entropy + dice, {"ce": cross_entropy, "dice": dice}
+
+
+def pixel_class_weights(counts: torch.Tensor) -> torch.Tensor:
+    """Inverse-square-root pixel weights normalized to mean one on support."""
+    counts = torch.as_tensor(counts, dtype=torch.float64).reshape(-1)
+    if int(counts.numel()) < 2:
+        raise ValueError("pixel weights need background plus at least one class")
+    if bool((counts < 0).any()):
+        raise ValueError("pixel counts must be nonnegative")
+    supported = counts > 0
+    if not bool(supported[1:].all()):
+        raise ValueError(
+            "a selected foreground class has no eligible training pixel; "
+            "segment fitting refuses infinite class weights"
+        )
+    weights = torch.zeros_like(counts)
+    inverse = 1.0 / torch.sqrt(counts[supported])
+    weights[supported] = inverse / inverse.mean()
+    return weights
+
+
+def _view_pixel_centers(height: int, width: int) -> torch.Tensor:
+    ys = torch.arange(height, dtype=torch.float64) + 0.5
+    xs = torch.arange(width, dtype=torch.float64) + 0.5
+    grid_y, grid_x = torch.meshgrid(ys, xs, indexing="ij")
+    return torch.stack([grid_x.reshape(-1), grid_y.reshape(-1)], dim=-1)
+
+
+def _augmentation_seed(seed: int, epoch: int, image_key: str) -> int:
+    payload = json.dumps([int(seed), int(epoch), image_key], ensure_ascii=False)
+    return int.from_bytes(hashlib.sha256(payload.encode("utf-8")).digest()[:8], "big")
+
+
+def _eligibility_mask(
+    truth: SemanticTruth, grid: SegmentGrid
+) -> tuple[torch.Tensor, torch.Tensor]:
+    from .targets import build_supervised_view
+
+    labels, eligible = build_supervised_view(truth, grid.trace)
+    valid = eligible & grid.conservative_valid
+    return labels, valid
+
+
+def _class_pixel_counts(
+    truth: SemanticTruth, grid: SegmentGrid, class_count: int
+) -> torch.Tensor:
+    labels, valid = _eligibility_mask(truth, grid)
+    selected = labels[valid].to(torch.long)
+    counts = torch.bincount(selected, minlength=class_count)
+    return counts.to(torch.int64)
+
+
+def _checkpoint_identity(source: Any, settings: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "feature": dict(source.identity),
+        "settings": {
+            key: settings[key]
+            # max_epochs is intentionally absent: extending the horizon keeps
+            # the recorded LR prefix and is a supported resume.
+            for key in (
+                "learning_rate",
+                "weight_decay",
+                "seed",
+                "early_stopping_patience",
+                "save_every_epochs",
+                "augmentation",
+                "long_tail",
+                "lr_schedule",
+                "warmup_epochs",
+                "batch_size",
+            )
+            if key in settings
+        },
+    }
+
+
+def _require_disjoint(train: SegmentSelection, val: SegmentSelection) -> None:
+    """Train and validation identities must not share images, content or groups."""
+    if train.schema != val.schema:
+        raise ValueError("train and validation selections use different class schemas")
+    shared_keys = {row.image_key for row in train.rows} & {
+        row.image_key for row in val.rows
+    }
+    if shared_keys:
+        raise ValueError(
+            "train and validation selections share image key(s): "
+            + ", ".join(sorted(shared_keys)[:3])
+        )
+    shared_content = {row.image_sha256 for row in train.rows} & {
+        row.image_sha256 for row in val.rows
+    }
+    if shared_content:
+        raise ValueError(
+            "train and validation selections share image content; filenames alone "
+            "are not specimen identity"
+        )
+    group_column = train.identity.get("group_column")
+    if group_column:
+        train_groups = {
+            str(row.get("group")) for row in train.identity.get("rows", [])
+        }
+        val_groups = {str(row.get("group")) for row in val.identity.get("rows", [])}
+        shared = train_groups & val_groups
+        if shared:
+            raise ValueError(
+                f"train and validation groups overlap on {group_column!r}: "
+                + ", ".join(sorted(shared)[:3])
+            )
+
+
+def _selection_identity(train: SegmentSelection, val: SegmentSelection) -> dict[str, Any]:
+    return {
+        "schema": train.schema.to_json(),
+        "train": train.identity.get("digest"),
+        "val": val.identity.get("digest"),
+    }
+
+
+def _validate_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
+    def positive(name: str) -> float:
+        value = float(settings[name])
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{name} must be finite and positive")
+        return value
+
+    learning_rate = positive("learning_rate")
+    weight_decay = float(settings.get("weight_decay", 0.0))
+    if not math.isfinite(weight_decay) or weight_decay < 0:
+        raise ValueError("weight_decay must be finite and non-negative")
+    max_epochs = int(settings.get("max_epochs", 50))
+    if max_epochs <= 0:
+        raise ValueError("max_epochs must be positive")
+    batch_size = int(settings.get("batch_size", 32))
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+    save_every = int(settings.get("save_every_epochs", 10))
+    if save_every <= 0:
+        raise ValueError("save_every_epochs must be positive")
+    patience = settings.get("early_stopping_patience")
+    if patience is not None and int(patience) <= 0:
+        raise ValueError("early_stopping_patience must be positive when supplied")
+    augmentation = str(settings.get("augmentation", "none"))
+    if augmentation not in ("none", "conservative"):
+        raise ValueError(f"unknown augmentation {augmentation!r}")
+    long_tail = str(settings.get("long_tail", "none"))
+    if long_tail not in ("none", "ce"):
+        raise ValueError(f"unknown long_tail mode {long_tail!r}")
+    schedule = str(settings.get("lr_schedule", "constant"))
+    if schedule not in ("constant", "warmup-cosine"):
+        raise ValueError(f"unknown lr_schedule {schedule!r}")
+    warmup = float(settings.get("warmup_epochs", 0.0))
+    if not math.isfinite(warmup) or warmup < 0:
+        raise ValueError("warmup_epochs must be finite and non-negative")
+    if schedule != "warmup-cosine" and warmup:
+        raise ValueError("warmup_epochs applies only to lr_schedule=warmup-cosine")
+    seed = settings.get("seed", 42)
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError("seed must be a non-negative integer")
+    return {
+        "learning_rate": learning_rate,
+        "weight_decay": weight_decay,
+        "max_epochs": max_epochs,
+        "seed": seed,
+        "early_stopping_patience": None if patience is None else int(patience),
+        "save_every_epochs": save_every,
+        "augmentation": augmentation,
+        "long_tail": long_tail,
+        "lr_schedule": schedule,
+        "warmup_epochs": warmup,
+        "batch_size": batch_size,
+    }
+
+
+def _base_target(truth: SemanticTruth, source: Any, row: SegmentRow) -> tuple[torch.Tensor, bool]:
+    """Deterministic base-view eligibility, resolved before any shuffling."""
+    view = next(iter(source.prepare_views([ViewRequest(row=row)])))
+    grid = source.encode_views([view], feature_source="block-grid")[0]
+    _labels, valid = _eligibility_mask(truth, grid)
+    return valid, bool(valid.any())
+
+
+def _make_head(channels: int, class_count: int, device: torch.device) -> torch.nn.Conv2d:
+    head = torch.nn.Conv2d(channels, class_count, 1)
+    torch.nn.init.zeros_(head.bias)
+    torch.nn.init.xavier_uniform_(head.weight)
+    return head.to(device)
+
+
+def fit_head(
+    source: Any,
+    train: SegmentSelection,
+    val: SegmentSelection,
+    *,
+    out_dir: Path,
+    settings: Mapping[str, Any],
+    resume: Path | None = None,
+) -> Mapping[str, Any]:
+    """Train one frozen-backbone linear head with best/latest recovery."""
+    resolved = _validate_settings(settings)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    class_count = train.schema.class_count
+    preflight_dense_metrics(class_count)
+    from .targets import build_truth
+
+    _require_disjoint(train, val)
+    truths = {row.image_key: build_truth(row, train.schema) for row in train.rows}
+    val_truths = {row.image_key: build_truth(row, val.schema) for row in val.rows}
+
+    retained: list[SegmentRow] = []
+    excluded: list[dict[str, str]] = []
+    for row in train.rows:
+        _valid, usable = _base_target(truths[row.image_key], source, row)
+        if usable:
+            retained.append(row)
+        else:
+            excluded.append(
+                {"image_key": row.image_key, "reason": "no_eligible_loss_pixel"}
+            )
+    if not retained:
+        raise ValueError("no training row keeps an eligible loss pixel")
+    updates_per_epoch = int(math.ceil(len(retained) / resolved["batch_size"]))
+    ledger = build_lr_ledger(
+        schedule=resolved["lr_schedule"],
+        base_lr=resolved["learning_rate"],
+        updates_per_epoch=updates_per_epoch,
+        max_epochs=resolved["max_epochs"],
+        warmup_epochs=resolved["warmup_epochs"],
+    )
+    counts = torch.zeros(class_count, dtype=torch.int64)
+    for row in retained:
+        view = next(iter(source.prepare_views([ViewRequest(row=row)])))
+        grid = source.encode_views([view], feature_source="block-grid")[0]
+        counts += _class_pixel_counts(truths[row.image_key], grid, class_count)
+    if bool((counts[1:] == 0).any()):
+        raise ValueError(
+            "each selected class needs an eligible training pixel before fitting"
+        )
+    ce_weights = (
+        pixel_class_weights(counts) if resolved["long_tail"] == "ce" else None
+    )
+    expected = {
+        "feature": dict(source.identity),
+        **_selection_identity(train, val),
+        "rng": {},
+        "settings": _checkpoint_identity(source, resolved)["settings"],
+    }
+    device = torch.device("cpu")
+    start_epoch = 0
+    global_update = 0
+    best_scores: dict[str, Any] | None = None
+    history: list[dict[str, Any]] = []
+    python_state = random.getstate()
+    numpy_state = np.random.default_rng(resolved["seed"]).bit_generator.state
+    torch_state = torch.get_rng_state()
+    if resume is not None:
+        state = load_training_snapshot(
+            Path(resume), expected=expected, out_dir=out_dir
+        )
+        head = _make_head(int(source.contract.layers[0].channels), class_count, device)
+        head.load_state_dict(state["head"])
+        optimizer = torch.optim.AdamW(
+            head.parameters(),
+            lr=resolved["learning_rate"],
+            weight_decay=resolved["weight_decay"],
+        )
+        optimizer.load_state_dict(state["optimizer"])
+        ledger = _resume_ledger(state["lr_ledger"], resolved, counts, expected)
+        start_epoch = int(state["epoch"])
+        global_update = int(state["global_update"])
+        best_scores = state.get("best")
+        history = list(state.get("history") or [])
+        python_state = _restored(state.get("python_rng"), python_state)
+        numpy_state = _restored(state.get("numpy_rng"), numpy_state)
+        torch_state = _restored(state.get("torch_rng"), torch_state)
+    else:
+        head = _make_head(int(source.contract.layers[0].channels), class_count, device)
+        optimizer = torch.optim.AdamW(
+            head.parameters(),
+            lr=resolved["learning_rate"],
+            weight_decay=resolved["weight_decay"],
+        )
+    random.setstate(python_state)
+    numpy_rng = np.random.default_rng()
+    numpy_rng.bit_generator.state = numpy_state
+    torch.set_rng_state(torch_state)
+
+    best_head: dict[str, torch.Tensor] | None = (
+        None if best_scores is None else dict(best_scores.get("head") or {})
+    )
+    best_score = None if best_scores is None else best_scores.get("score")
+    best_epoch = None if best_scores is None else best_scores.get("epoch")
+    since_best = 0
+    run_id = _run_id(out_dir)
+    head_path = out_dir / "head.pth"
+    latest_path = out_dir / "head_latest.pth"
+    history_path = out_dir / "history.csv"
+
+    for epoch in range(start_epoch, resolved["max_epochs"]):
+        head.train()
+        order = numpy_rng.permutation(len(retained)).tolist()
+        epoch_losses = {"ce": 0.0, "dice": 0.0, "total": 0.0}
+        batches = 0
+        for start in range(0, len(order), resolved["batch_size"]):
+            chunk = order[start : start + resolved["batch_size"]]
+            requests = []
+            for position in chunk:
+                row = retained[position]
+                requests.append(
+                    ViewRequest(
+                        row=row,
+                        augmentation=resolved["augmentation"],
+                        augmentation_seed=_augmentation_seed(
+                            resolved["seed"], epoch, row.image_key
+                        )
+                        if resolved["augmentation"] != "none"
+                        else None,
+                    )
+                )
+            views = list(source.prepare_views(requests))
+            grids = source.encode_views(views, feature_source="block-grid")
+            batch_loss = torch.zeros((), dtype=torch.float64)
+            supervised = 0
+            for grid, row in zip(grids, (retained[position] for position in chunk)):
+                truth = truths[row.image_key]
+                labels, valid = _eligibility_mask(truth, grid)
+                if not bool(valid.any()):
+                    base = next(
+                        iter(source.prepare_views([ViewRequest(row=row)]))
+                    )
+                    grid = source.encode_views([base], feature_source="block-grid")[0]
+                    labels, valid = _eligibility_mask(truth, grid)
+                    if not bool(valid.any()):
+                        raise ValueError(
+                            f"{row.image_key!r} lost all supervision before an update; "
+                            "the run is aborted instead of stepping AdamW without loss"
+                        )
+                height, width = int(grid.trace.view_wh[1]), int(grid.trace.view_wh[0])
+                xy = _view_pixel_centers(height, width)
+                logits = head(grid.descriptors.unsqueeze(0))[0]
+                reconstruction = reconstruct(
+                    logits,
+                    grid.coverage,
+                    xy,
+                    view_hw=(height, width),
+                    patch_hw=(int(grid.identity["patch_hw"][0]), int(grid.identity["patch_hw"][1])),
+                )
+                eligible = valid.reshape(-1) & reconstruction.support
+                if not bool(eligible.any()):
+                    continue
+                loss, parts = semantic_loss(
+                    reconstruction.values, labels.reshape(-1), eligible, ce_weights=ce_weights
+                )
+                batch_loss = batch_loss + loss.to(torch.float64)
+                epoch_losses["ce"] += float(parts["ce"].detach())
+                epoch_losses["dice"] += float(parts["dice"].detach())
+                supervised += 1
+            if supervised == 0:  # pragma: no cover - base view is guaranteed above
+                raise ValueError("a training batch kept no supervision")
+            batch_loss = batch_loss / supervised
+            optimizer.zero_grad(set_to_none=True)
+            learning_rate = lr_at(ledger, global_update)
+            for group in optimizer.param_groups:
+                group["lr"] = learning_rate
+            batch_loss.backward()
+            optimizer.step()
+            global_update += 1
+            batches += 1
+            epoch_losses["total"] += float(batch_loss.detach())
+
+        metrics = _validate(
+            source, head, val.rows, val_truths, val.schema, class_count
+        )
+        score = metrics["foreground_miou"]
+        history.append(
+            {
+                "epoch": epoch + 1,
+                "updates": global_update,
+                "lr": learning_rate,
+                "ce": epoch_losses["ce"] / max(1, batches),
+                "dice": epoch_losses["dice"] / max(1, batches),
+                "total": epoch_losses["total"] / max(1, batches),
+                "foreground_miou": score,
+                "foreground_mdice": metrics["foreground_mdice"],
+            }
+        )
+        improved = score is not None and (best_score is None or score > best_score)
+        if improved:
+            best_score = score
+            best_epoch = epoch + 1
+            best_head = {
+                key: value.detach().clone() for key, value in head.state_dict().items()
+            }
+            since_best = 0
+        else:
+            since_best += 1
+        snapshot = {
+            "format": SNAPSHOT_FORMAT,
+            "run_id": run_id,
+            "epoch": epoch + 1,
+            "global_update": global_update,
+            "head": head.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "best": {
+                "head": best_head,
+                "score": best_score,
+                "epoch": best_epoch,
+            },
+            "history": history,
+            "lr_ledger": ledger,
+            "identity": _checkpoint_identity(source, resolved),
+            "schema": train.schema.to_json(),
+            "python_rng": random.getstate(),
+            "numpy_rng": numpy_rng.bit_generator.state,
+            "torch_rng": torch.get_rng_state(),
+            "excluded_rows": excluded,
+        }
+        save_training_snapshot(latest_path, snapshot)
+        write_run_marker(
+            out_dir,
+            {
+                "run_id": run_id,
+                "latest_epoch": epoch + 1,
+                "latest_sha256": sha256_bytes(latest_path.read_bytes()),
+            },
+        )
+        _write_history(history_path, history)
+        if (epoch + 1) % resolved["save_every_epochs"] == 0 or epoch + 1 == resolved["max_epochs"]:
+            save_training_snapshot(out_dir / f"head_epoch_{epoch + 1:04d}.pth", snapshot)
+        patience = resolved["early_stopping_patience"]
+        if patience is not None and since_best >= patience:
+            break
+
+    if best_head is None or best_score is None:
+        raise ValueError("no epoch produced a selectable foreground mIoU")
+    head.load_state_dict(best_head)
+    metadata = {
+        "format": HEAD_FORMAT,
+        "head": {key: value.detach().clone() for key, value in head.state_dict().items()},
+        "schema": train.schema.to_json(),
+        "feature": dict(source.identity),
+        "network_size": int(source.network_size),
+        "selected_epoch": best_epoch,
+        "score": best_score,
+        "score_name": "foreground_miou",
+        "history": history,
+        "lr_ledger": ledger,
+        "excluded_rows": excluded,
+        "long_tail": {"mode": resolved["long_tail"], "counts": counts.tolist()},
+    }
+    require_managed_path(head_path, out_dir)
+    torch.save(metadata, head_path)
+    return {
+        "status": "completed",
+        "head": str(head_path),
+        "latest": str(latest_path),
+        "best_epoch": best_epoch,
+        "best_score": best_score,
+        "updates": global_update,
+        "updates_per_epoch": updates_per_epoch,
+        "excluded_rows": excluded,
+        "history": history,
+        "lr_ledger": ledger,
+        "class_counts": counts.tolist(),
+        "ce_weights": None if ce_weights is None else ce_weights.tolist(),
+    }
+
+
+def _resume_ledger(
+    stored: Mapping[str, Any],
+    resolved: Mapping[str, Any],
+    counts: torch.Tensor,
+    expected: Mapping[str, Any],
+) -> dict[str, Any]:
+    ledger = dict(stored)
+    if int(ledger["updates_per_epoch"]) * int(ledger["max_epochs"]) < int(ledger["next_update"]):
+        raise ValueError("stored LR ledger is shorter than its next update")
+    if resolved["max_epochs"] > int(ledger["max_epochs"]):
+        ledger = extend_lr_ledger(ledger, max_epochs=resolved["max_epochs"])
+    elif resolved["max_epochs"] < int(ledger["max_epochs"]):
+        raise ValueError(
+            "the requested max_epochs would shorten an existing LR trajectory"
+        )
+    return ledger
+
+
+def _restored(stored: Any, default: Any) -> Any:
+    return default if stored is None else stored
+
+
+def _run_id(out_dir: Path) -> str:
+    marker = out_dir / "run_marker.json"
+    if marker.is_file():
+        try:
+            return str(json.loads(marker.read_text(encoding="utf-8"))["run_id"])
+        except (OSError, ValueError, KeyError):  # pragma: no cover - marker validated on resume
+            pass
+    return canonical_digest({"out_dir": str(out_dir), "pid": os.getpid()})
+
+
+def _write_history(path: Path, history: list[dict[str, Any]]) -> None:
+    import csv
+    import io
+
+    buffer = io.StringIO()
+    writer = csv.DictWriter(
+        buffer,
+        fieldnames=[
+            "epoch",
+            "updates",
+            "lr",
+            "ce",
+            "dice",
+            "total",
+            "foreground_miou",
+            "foreground_mdice",
+        ],
+    )
+    writer.writeheader()
+    for row in history:
+        writer.writerow({key: row.get(key) for key in writer.fieldnames})
+    path.write_text(buffer.getvalue(), encoding="utf-8")
+
+
+def _validate(
+    source: Any,
+    head: torch.nn.Conv2d,
+    rows: tuple[SegmentRow, ...],
+    truths: Mapping[str, SemanticTruth],
+    schema: Any,
+    class_count: int,
+) -> Mapping[str, Any]:
+    head.eval()
+    counts = np.zeros((class_count, class_count), dtype=np.int64)
+    with torch.no_grad():
+        for row in rows:
+            view = next(iter(source.prepare_views([ViewRequest(row=row)])))
+            grid = source.encode_views([view], feature_source="block-grid")[0]
+            logits = head(grid.descriptors.unsqueeze(0))[0]
+            truth = truths[row.image_key]
+            reconstruction = reconstruct_source(
+                logits,
+                grid.coverage,
+                grid.trace,
+                patch_hw=(
+                    int(grid.identity["patch_hw"][0]),
+                    int(grid.identity["patch_hw"][1]),
+                ),
+            )
+            eligible = np.asarray(truth.eligible)
+            support = reconstruction.support.numpy()
+            missing = eligible & ~support
+            if bool(missing.any()):
+                raise ValidationCoverageError(
+                    f"{row.image_key!r} has {int(missing.sum())} truth-eligible "
+                    "pixel(s) without prediction support; the epoch cannot be scored"
+                )
+            predicted = (
+                reconstruction.values.argmax(dim=0).numpy()
+            )
+            counts += pixel_confusion(
+                truth.labels,
+                predicted,
+                eligible,
+                class_count=class_count,
+            )
+    return summarize_confusion(counts)
+
+
+def load_head(
+    path: Path, *, expected_feature: Mapping[str, Any]
+) -> tuple[torch.nn.Conv2d, ClassSchema, Mapping[str, Any]]:
+    """Load an inference head and verify it matches the expected features."""
+    payload = torch.load(Path(path), map_location="cpu", weights_only=True)
+    if payload.get("format") != HEAD_FORMAT:
+        raise ValueError(f"{path} is not a segment inference head")
+    stored = payload.get("feature") or {}
+    for key, value in expected_feature.items():
+        if key in stored and stored[key] != value:
+            raise ValueError(
+                f"head feature {key!r} is {stored[key]!r}, expected {value!r}"
+            )
+    schema = ClassSchema.from_json(payload["schema"])
+    head_state = payload["head"]
+    in_channels = int(head_state["weight"].shape[1])
+    head = torch.nn.Conv2d(in_channels, schema.class_count, 1)
+    head.load_state_dict(head_state)
+    head.eval()
+    for parameter in head.parameters():
+        parameter.requires_grad_(False)
+    return head, schema, payload
