@@ -975,6 +975,9 @@ class SpatialReader:
         self._selected: tuple[str, ...] = tuple(
             dict.fromkeys(entry["sample"]["image_key"] for entry in self._index)
         )
+        # One sealed identity per image key, built from the validated index so a
+        # numeric consumer never opens RGB or re-scans the index per call.
+        self._samples: dict[str, dict[str, Any]] = self._build_sample_map()
         self.overlay: SelectorOverlay | None = None
         # Resolve the selector first: plan validation reads stored support, and it
         # must only read payloads of the selected samples. The whole index is
@@ -2318,6 +2321,34 @@ class SpatialReader:
             for entry in self._index
             if entry["sample"]["image_key"] == image_key
         )
+
+    def sample_identity(self, image_key: str) -> dict[str, Any]:
+        """Sealed top-level sample identity, without metadata or any payload read."""
+        sample = self._samples.get(str(image_key))
+        if sample is None:
+            raise SpatialRecordError(
+                f"no stored sample {image_key!r} in this product"
+            )
+        return dict(sample)
+
+    def _build_sample_map(self) -> dict[str, dict[str, Any]]:
+        """image_key -> immutable identity, from already validated index fields."""
+        samples: dict[str, dict[str, Any]] = {}
+        for entry in self._index:
+            sample = entry["sample"]
+            key = str(sample["image_key"])
+            identity = {
+                "image_key": key,
+                "width": int(sample["width"]),
+                "height": int(sample["height"]),
+                "image_sha256": str(sample["image_sha256"]),
+            }
+            claimed = samples.setdefault(key, identity)
+            if claimed != identity:  # pragma: no cover - _load_index rejects this
+                raise SpatialRecordError(
+                    f"views of {key!r} disagree about their sample identity"
+                )
+        return samples
 
     # -- annotations -----------------------------------------------------
     def annotation_records(self, image_key: str) -> list[dict[str, Any]]:
