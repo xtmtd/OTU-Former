@@ -1,0 +1,246 @@
+"""Whole/sliding prediction: bounded windows, one argmax and final regions."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import torch
+from PIL import Image
+
+from otuformer.downstream.segment.prediction import (
+    WINDOW_LIMIT,
+    _accumulate,
+    plan_windows,
+    predict_semantic,
+)
+from otuformer.downstream.segment.records import SegmentGrid, SegmentRow
+from otuformer.downstream.segment.regions import extract_regions
+from otuformer.vision.geometry import (
+    GeometryOp,
+    apply_geometry,
+    evaluation_view_ops,
+    normalize_tensor,
+    patch_support,
+    pixel_support,
+)
+
+
+def test_window_planning_follows_the_documented_arithmetic():
+    assert plan_windows(10, 10, tile_size=4, overlap=0.0) == (
+        (0, 0, 4, 4),
+        (4, 0, 8, 4),
+        (6, 0, 10, 4),
+        (0, 4, 4, 8),
+        (4, 4, 8, 8),
+        (6, 4, 10, 8),
+        (0, 6, 4, 10),
+        (4, 6, 8, 10),
+        (6, 6, 10, 10),
+    )
+    # Small axes clip to content; one-pixel and trailing edges behave.
+    assert plan_windows(3, 3, tile_size=8, overlap=0.0) == ((0, 0, 3, 3),)
+    assert plan_windows(1, 1, tile_size=1, overlap=0.0) == ((0, 0, 1, 1),)
+    assert plan_windows(5, 1, tile_size=1, overlap=0.5) == (
+        (0, 0, 1, 1),
+        (1, 0, 2, 1),
+        (2, 0, 3, 1),
+        (3, 0, 4, 1),
+        (4, 0, 5, 1),
+    )
+    assert len(plan_windows(90, 40, tile_size=7, overlap=0.25)) == (
+        1 + max(0, 90 - 7 + 4) // 5
+    ) * (1 + max(0, 40 - 7 + 4) // 5)
+    with pytest.raises(ValueError, match="tile_overlap"):
+        plan_windows(10, 10, tile_size=4, overlap=1.0)
+    with pytest.raises(ValueError, match="tile_size"):
+        plan_windows(10, 10, tile_size=0, overlap=0.0)
+
+
+def test_window_limit_is_exact_and_refused_before_enumeration():
+    allowed = plan_windows(4096, 4096, tile_size=64, overlap=0.0)
+    assert len(allowed) == WINDOW_LIMIT == 4096
+    with pytest.raises(ValueError, match="4225"):
+        plan_windows(4097, 4097, tile_size=64, overlap=0.0)
+    with pytest.raises(ValueError, match="15499969"):
+        plan_windows(4000, 4000, tile_size=64, overlap=0.99)
+
+
+class _WindowSource:
+    """Fake online source whose logits are constant per window."""
+
+    def __init__(self, *, size: int = 16, patch: int = 8):
+        self.network_size = size
+        self.patch = patch
+        self.identity = {"patch_hw": [patch, patch]}
+        self.online = True
+        self.last_rects: list[tuple[int, int, int, int]] = []
+
+    def prepare_views(self, requests, *, num_workers=0):  # noqa: ARG002
+        for request in requests:
+            row = request.row
+            rect = request.source_rect or (0, 0, row.width, row.height)
+            self.last_rects.append(rect)
+            image = Image.open(row.image_snapshot.path).convert("RGB")
+            ops = []
+            cropped = image
+            if rect != (0, 0, row.width, row.height):
+                ops.append(
+                    GeometryOp(
+                        "crop",
+                        {
+                            "left": rect[0],
+                            "top": rect[1],
+                            "width": rect[2] - rect[0],
+                            "height": rect[3] - rect[1],
+                        },
+                    )
+                )
+                cropped = image.crop(rect)
+            ops.extend(
+                evaluation_view_ops(
+                    cropped, name="whole-specimen-pad", size=self.network_size
+                )
+            )
+            viewed, trace = apply_geometry(image, ops, track=True)
+            tensor = normalize_tensor(viewed)
+            yield type(
+                "_View",
+                (),
+                {
+                    "image_key": row.image_key,
+                    "rgb": tensor,
+                    "trace": trace,
+                    "coverage": None,
+                    "conservative_valid": None,
+                    "source_rect": rect,
+                },
+            )()
+
+    def encode_views(self, views, *, feature_source):  # noqa: ARG002
+        grids = []
+        for view in views:
+            grid = self.network_size // self.patch
+            _coverage, valid = pixel_support(view.trace)
+            patch_coverage, _patch_valid = patch_support(
+                view.trace,
+                pixel_sampling_valid=valid,
+                grid_hw=(grid, grid),
+                patch_hw=(self.patch, self.patch),
+            )
+            left = view.source_rect[0] == 0
+            vector = torch.tensor([1.0, 0.0]) if left else torch.tensor([0.0, 1.0])
+            descriptors = vector[:, None, None].repeat(1, grid, grid)
+            grids.append(
+                SegmentGrid(
+                    image_key=view.image_key,
+                    descriptors=descriptors,
+                    trace=view.trace,
+                    coverage=torch.as_tensor(patch_coverage, dtype=torch.float32),
+                    conservative_valid=torch.as_tensor(valid),
+                    identity={
+                        **self.identity,
+                        "source_rect": list(view.source_rect),
+                    },
+                )
+            )
+        return tuple(grids)
+
+
+def _head() -> torch.nn.Conv2d:
+    head = torch.nn.Conv2d(2, 2, 1)
+    with torch.no_grad():
+        head.weight.copy_(torch.tensor([[[[0.0]], [[3.0]]], [[[3.0]], [[0.0]]]]))
+        head.bias.zero_()
+    return head
+
+
+def _row(tmp_path, size=(8, 4)) -> SegmentRow:
+    from otuformer.data.provenance import snapshot_bytes
+
+    path = tmp_path / "images" / "a.png"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, (30, 60, 90)).save(path)
+    _data, snapshot = snapshot_bytes(path)
+    return SegmentRow(
+        image_key="a.png",
+        width=size[0],
+        height=size[1],
+        image_sha256=snapshot.sha256,
+        image_snapshot=snapshot,
+        metadata={},
+        annotations=(),
+    )
+
+
+def test_sliding_averages_unit_weight_logits_with_one_argmax(tmp_path):
+    row = _row(tmp_path)
+    source = _WindowSource()
+    prediction = predict_semantic(
+        _head(),
+        source,
+        row,
+        inference_mode="sliding",
+        tile_size=4,
+        tile_overlap=0.0,
+        connectivity=4,
+    )
+    assert source.last_rects == [(0, 0, 4, 4), (4, 0, 8, 4)]
+    assert prediction.diagnostics["windows"] == 2
+    assert prediction.diagnostics["votes_min"] == 1
+    assert prediction.diagnostics["votes_max"] == 1
+    assert prediction.support.all()
+    # Constant opposite logits per window: one final argmax, no leaking.
+    assert (prediction.labels[:, :4] == 1).all()
+    assert (prediction.labels[:, 4:] == 0).all()
+
+
+def test_whole_mode_ignores_tile_options_and_uses_one_window(tmp_path):
+    row = _row(tmp_path)
+    prediction = predict_semantic(_head(), _WindowSource(), row, inference_mode="whole")
+    assert prediction.diagnostics["windows"] == 1
+    assert prediction.diagnostics["tile_size"] is None
+    with pytest.raises(ValueError, match="tile-size"):
+        predict_semantic(
+            _head(), _WindowSource(), row, inference_mode="whole", tile_size=4
+        )
+    with pytest.raises(ValueError, match="cached|cache"):
+        cached = _WindowSource()
+        cached.online = False
+        predict_semantic(
+            _head(), cached, row, inference_mode="sliding", tile_size=4
+        )
+
+
+def test_regions_respect_connectivity_and_scores():
+    labels = np.zeros((5, 5), dtype=np.int32)
+    labels[1, 1] = 1
+    labels[2, 2] = 1
+    labels[3, 3] = 1
+    support = np.ones((5, 5), dtype=bool)
+    probabilities = np.zeros((2, 5, 5), dtype=np.float64)
+    probabilities[1][labels == 1] = 0.8
+
+    four = extract_regions(labels, support, probabilities=probabilities, connectivity=4)
+    eight = extract_regions(labels, support, probabilities=probabilities, connectivity=8)
+    assert len(four) == 3 and len(eight) == 1
+    assert [obj.area for obj in four] == [1, 1, 1]
+    assert eight[0].area == 3
+    assert eight[0].score == pytest.approx(0.8)
+    assert eight[0].score_basis == "mean-class-probability"
+    assert eight[0].bbox_xywh == (1, 1, 3, 3)
+    assert np.array_equal(labels, labels)  # labels are never modified
+
+    counts_only = extract_regions(labels, support, probabilities=None, connectivity=8)
+    assert counts_only[0].score == 0.0
+    assert counts_only[0].score_basis == "unavailable"
+
+
+def test_unsupported_hole_is_not_a_region_and_background_is_skipped():
+    labels = np.zeros((4, 4), dtype=np.int32)
+    labels[:, :2] = 1
+    support = np.ones((4, 4), dtype=bool)
+    support[0, 0] = False  # prediction hole stored as zero in the PNG
+    objects = extract_regions(labels, support, connectivity=4)
+    assert len(objects) == 1
+    assert objects[0].area == 7
+    assert objects[0].mask_rle["size"] == [4, 4]
