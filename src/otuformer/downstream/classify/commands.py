@@ -1172,26 +1172,14 @@ def _metric_rows(evaluation: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 def _render_confusion_matrix(path: Path, classes, normalized) -> None:
     """Render the CSV's row-normalized matrix without hiding large vocabularies."""
-    import matplotlib
+    from otuformer.utils.confusion import render_confusion_matrix
 
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    count = len(classes)
-    figure, axis = plt.subplots(figsize=(max(6, count * 0.45 + 3), max(5, count * 0.45 + 1.5)))
-    try:
-        image = axis.imshow(np.ma.masked_invalid(np.asarray(normalized, dtype=float)),
-                            cmap="Blues", aspect="equal", vmin=0, vmax=1)
-        axis.set_xticks(range(count), classes, rotation=45, ha="right")
-        axis.set_yticks(range(count), classes)
-        axis.set_xlabel("Predicted label")
-        axis.set_ylabel("True label")
-        axis.set_title("Row-normalized confusion matrix (known truth)")
-        figure.colorbar(image, ax=axis, fraction=0.046, pad=0.04)
-        figure.tight_layout()
-        figure.savefig(path, format="pdf")
-    finally:
-        plt.close(figure)
+    render_confusion_matrix(
+        path,
+        classes,
+        normalized,
+        title="Row-normalized confusion matrix (known truth)",
+    )
 
 
 def prepare_evaluate(values: Mapping[str, Any]) -> dict[str, Any]:
