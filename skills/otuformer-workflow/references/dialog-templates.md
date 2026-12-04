@@ -171,3 +171,20 @@ Show original/joint candidate regions in diagnostics before asking to tune them.
 是要关闭连续性过滤（`--section-filter none`）还是默认的连续性双面板。说明双轴
 默认 `none` 跳过支持计算；显式 `diagnose` 运行且不删除；`either/both` 用于显式派生对照。低高值阈值独立且默认
 关闭；低值用 KDE，高值用64/128箱平滑直方图保留稀少群，不保证解剖准确，调参前先展示 diagnostics 中 original/joint 的候选区域。
+
+## Segmentation target (downstream segment)
+
+[English] Before proposing `downstream segment`, ask which product is wanted:
+"Should I find foreground candidates with `discover`, or learn the named pixel
+classes you annotated with `semantic`? Do you have an SSL checkpoint, or a
+completed spatial product?" State that discovery counts are candidate counts,
+that a semantic region is not an instance, and that a part does not add up to an
+insect. Confirm the completeness declaration for every supervised list and
+whether a custom `void_mask` exists. Never promise a physical count, an
+automatic measurement, or calibrated probabilities from rank or region scores.
+
+[中文] 在提出 `downstream segment` 之前，先确认要哪种产品：“是用 `discover`
+发现前景候选，还是用 `semantic` 学习你标注的具名像素类别？有可用的 SSL 检查点，
+还是已完成的空间产品？”同时说明发现计数是候选计数，语义区域不是实例，部位也不
+等于一只昆虫。确认每个有监督列表的完整性声明，以及是否存在自定义 `void_mask`。
+不要承诺物理计数、自动测量，或把排名/区域分数当作校准概率。

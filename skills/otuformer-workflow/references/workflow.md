@@ -327,6 +327,34 @@ needs `--mask-kind binary`, and integer ids need `labels`.
   whole-mask geometry as mask geometry and mark anatomical head length as
   undefined until a target contour is agreed.
 
+### downstream segment
+
+Two consumers of spatial features with different contracts. Route foreground
+questions to `discover` and named-part pixel questions to `semantic`; neither
+performs automatic measurement, and a semantic region is not an instance.
+
+- `downstream segment discover` — MaskCut-style bounded candidate discovery from
+  one frozen block grid; `--max-candidates` is an upper bound, zero candidates is
+  a valid prediction, and candidate scores are rank-derived, not calibrated
+  probabilities. It never fits a downstream model. `--predictions` switches to
+  offline evaluation of a saved product (no model, no RGB).
+- `downstream segment semantic train` — one frozen-backbone 1x1 linear head for
+  mutually exclusive pixel classes (background plus selected names). Head
+  selection is foreground validation mIoU; augmentation and long-tail weights are
+  opt-in. Snapshot resume verifies feature, data, void bytes and settings before
+  writing.
+- `downstream segment semantic predict` — restores the fitted branch, layer, norm
+  and network size; whole or bounded sliding inference; class PNGs always travel
+  with their prediction support.
+- `downstream segment semantic evaluate` — model-free offline scoring of a saved
+  product against an explicit truth list; missing prediction support makes formal
+  coverage incomplete rather than shrinking the denominator.
+
+CPU cost here is a per-stage numerical/postprocessing budget (`--cpus`), not
+measure-style image processes. Partial prediction runs keep successful rows and a
+retry CSV and exit 1; invalid preflight exits 2 (classify currently maps runtime
+errors differently).
+
 ## update
 
 Environment maintenance, not an analysis step: `update --check` is read-only but

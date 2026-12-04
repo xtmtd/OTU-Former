@@ -59,6 +59,18 @@ directory. Never combine resume and overwrite; a patience-stopped snapshot needs
 an explicit new patience window. Do not reuse mismatched heads, calibration or
 cosine galleries.
 
+## Segment recovery
+
+Segment preflight failures leave the output directory untouched. After execution,
+partial prediction products keep every successful image, list failures in
+`per_image.csv`, write a `retry.csv` with only the `image` column and exit 1;
+re-run the retry list into a new directory (prediction has no in-place resume).
+Training resume needs `head_latest.pth` in its own directory plus the run marker;
+a snapshot copied or renamed into place is refused. Offline evaluation of a
+partial product reports incomplete coverage and no formal aggregates. Edited mask
+PNGs invalidate the committed digests and are not evaluated; supply them to
+`downstream measure` instead.
+
 ## Long runs
 
 Use the agent's existing process support, and verify process/log evidence before

@@ -98,6 +98,15 @@ COMMAND_MODULES = {
 # The help-only parents are navigation, so they never reach the single-callback
 # helpers: those leaves are resolved from the runtime Click tree instead.
 TASK_MANUALS = {
+    "downstream-segment": (
+        "downstream segment",
+        (
+            "downstream segment discover",
+            "downstream segment semantic train",
+            "downstream segment semantic predict",
+            "downstream segment semantic evaluate",
+        ),
+    ),
     "downstream-measure": ("downstream measure", ("downstream measure",)),
     "downstream-classify": (
         "downstream classify",

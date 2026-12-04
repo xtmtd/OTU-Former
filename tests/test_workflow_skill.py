@@ -148,6 +148,10 @@ TASK_LEAVES = {
         "downstream classify calibrate",
         "downstream classify evaluate",
         "downstream measure",
+        "downstream segment discover",
+        "downstream segment semantic train",
+        "downstream segment semantic predict",
+        "downstream segment semantic evaluate",
     )
 }
 

@@ -161,7 +161,7 @@ timm backbone name
 
 **Default:** `auto` · **Allowed:** auto, or an integer (common: 224 / 384 / 448; 518 patch-14 only)
 
-Resize/crop size for extraction. 'auto' uses the checkpoint's recorded training size. Common examples: 224, 384, 448 (e.g. 518 for patch-14 models).
+Resize/crop size for extraction. 'auto' uses the checkpoint's recorded training size. Common examples: 224, 384, 448 (e.g. 518 for patch-14 models). An explicit non-native size for `--output-kind spatial` now adapts the checkpoint's absolute positional lattice once (bicubic, float32) and records the native/target grids and policy in the feature contract; native/auto output and fixed ONNX graphs are unchanged, and unaligned or unverified layouts are still refused.
 
 ### `--eval-transform`
 
