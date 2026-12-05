@@ -55,7 +55,9 @@ from .records import (
 __all__ = [
     "FEATURE_SOURCES",
     "SegmentFeatureError",
+    "FEATURE_CONTRACT_KEYS",
     "SegmentFeatureSource",
+    "feature_contract",
     "prepare_source",
 ]
 
@@ -76,6 +78,19 @@ CONSERVATIVE_AUGMENTATION = {
     "rotation": "none",
 }
 
+#: Numeric feature contract: these must match for a head to be reusable. Source
+#: provenance (mode, product id) is recorded but never restricts inference.
+FEATURE_CONTRACT_KEYS = (
+    "checkpoint_sha256",
+    "branch",
+    "model_name",
+    "layer",
+    "norm",
+    "input_hw",
+    "patch_hw",
+    "grid_hw",
+    "position",
+)
 _IDENTITY_KEYS = (
     "mode",
     "checkpoint_sha256",
@@ -162,20 +177,21 @@ class SegmentFeatureSource:
     def prepare_views(
         self, requests: Sequence[ViewRequest], *, num_workers: int = 0
     ) -> Iterator[PreparedSegmentView]:
-        """Yield the exact augmented views for ``requests`` (online only).
-
-        shortcut: rows are decoded sequentially in request order; --num-workers
-        is validated but not used for segment views, because a per-window view
-        must keep its realized trace tied to its own RGB tensor.
-        """
+        """Prepare views on ordered loader workers; encoding stays on the caller."""
         if self._prepared is None:
             raise SegmentFeatureError(
                 "a cached feature source cannot prepare augmented views"
             )
         if int(num_workers) < 0:
             raise SegmentFeatureError("num_workers must be non-negative")
-        for request in requests:
-            yield self._prepare_one(request)
+        if num_workers:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=int(num_workers)) as workers:
+                yield from workers.map(self._prepare_one, requests)
+        else:
+            for request in requests:
+                yield self._prepare_one(request)
 
     def _prepare_one(self, request: ViewRequest) -> PreparedSegmentView:
         from PIL import Image
@@ -210,7 +226,7 @@ class SegmentFeatureSource:
 
         aug_rng = random.Random(request.augmentation_seed)
         if request.augmentation == "conservative":
-            cropped = _photometric(cropped, aug_rng)
+            image = _photometric(image, aug_rng)
             if aug_rng.random() < CONSERVATIVE_AUGMENTATION["hflip_probability"]:
                 ops.append(GeometryOp("hflip", {"from_wh": list(cropped.size)}))
             if aug_rng.random() < CONSERVATIVE_AUGMENTATION["vflip_probability"]:
@@ -420,6 +436,11 @@ def _validated_rect(
     return (x0, y0, x1, y1)
 
 
+def feature_contract(identity: Mapping[str, Any]) -> dict[str, Any]:
+    """The comparable numeric part of a feature identity."""
+    return {key: identity.get(key) for key in FEATURE_CONTRACT_KEYS}
+
+
 def _expected_mismatches(
     identity: Mapping[str, object], expected: Mapping[str, object]
 ) -> list[str]:
@@ -455,13 +476,23 @@ def prepare_source(
             f"unknown feature norm {feature_norm!r}; expected 'backbone' or 'none'"
         )
     if spatial_input is not None:
-        return _prepare_cached(
+        source = _prepare_cached(
             Path(spatial_input),
             branch=branch,
             layer=layer,
             feature_norm=feature_norm,
             expected=expected,
         )
+        stored_branch = source.identity["branch"]
+        if (stored_branch in FEATURE_BRANCHES and stored_branch != branch) or (
+            stored_branch not in FEATURE_BRANCHES and branch == "student"
+        ):
+            source.close()
+            raise SegmentFeatureError("requested branch disagrees with the cache contract")
+        if extract_size not in (None, "", "auto") and int(extract_size) != source.network_size:
+            source.close()
+            raise SegmentFeatureError("requested size disagrees with the cache contract")
+        return source
 
     from ...constants import IMAGENET_MEAN as MEAN, IMAGENET_STD as STD
 

@@ -23,7 +23,25 @@ RUNNER = CliRunner()
 
 
 def _invoke(argv):
-    return RUNNER.invoke(app, argv)
+    import re
+    result = RUNNER.invoke(app, argv, terminal_width=160, color=False)
+    for name in ("stdout_bytes", "stderr_bytes", "output_bytes"):
+        value = getattr(result, name, None)
+        if value is not None:
+            setattr(result, name, re.sub(rb"\x1b\[[0-9;]*m", b"", value))
+    return result
+
+
+def test_feature_contract_preflight_reports_exit_two(tmp_path, monkeypatch):
+    from otuformer.downstream.segment import runtime
+    def reject(*args, **kwargs):
+        raise ValueError("head feature layer mismatch")
+    monkeypatch.setattr(runtime, "run_predict", reject)
+    result = _invoke(["downstream", "segment", "semantic", "predict", "--head", str(tmp_path / "head.pth"),
+                      "--checkpoint", str(tmp_path / "ssl.pth"), "--input-images-dir", str(tmp_path),
+                      "--out-dir", str(tmp_path / "out")])
+    assert result.exit_code == 2
+    assert "head feature layer mismatch" in result.output
 
 
 def test_navigation_and_help_are_available_without_running_anything():

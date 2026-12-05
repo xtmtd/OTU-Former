@@ -80,7 +80,7 @@ def test_uint8_and_uint16_ids_round_trip_and_support_pairs(tmp_path):
     support = np.ones((4, 4), dtype=bool)
     support[0, 0] = False
     writer = _writer(tmp_path / "product")
-    writer.add(_prediction(payload, support, [_object(payload == 2)]))
+    writer.add(_prediction(payload, support, [_object(payload == 2, class_id=2)]))
     writer.finalize(status="complete")
     product = open_predictions(tmp_path / "product", expected_task="semantic")
     restored = product.read("a.png")
@@ -95,7 +95,7 @@ def test_uint8_and_uint16_ids_round_trip_and_support_pairs(tmp_path):
     labels = np.zeros((2, 2), dtype=np.int32)
     labels[0, 0] = 255
     writer = _writer(tmp_path / "wide", schema=wide)
-    writer.add(_prediction(labels))
+    writer.add(_prediction(labels, objects=[_object(labels == 255, class_id=255)]))
     writer.finalize(status="complete")
     assert open_predictions(tmp_path / "wide").read("a.png").labels[0, 0] == 255
 
@@ -107,7 +107,7 @@ def test_uint8_and_uint16_ids_round_trip_and_support_pairs(tmp_path):
     labels = np.zeros((2, 2), dtype=np.int32)
     labels[1, 1] = 65535
     writer = _writer(tmp_path / "huge", schema=huge)
-    writer.add(_prediction(labels))
+    writer.add(_prediction(labels, objects=[_object(labels == 65535, class_id=65535)]))
     writer.finalize(status="complete")
     assert open_predictions(tmp_path / "huge").read("a.png").labels[1, 1] == 65535
 

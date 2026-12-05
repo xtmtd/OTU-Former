@@ -238,6 +238,7 @@ def load_supervision(
     input_bbox_format: str = "xywh",
     expected_schema: ClassSchema | None = None,
     published_images: Mapping[str, object] | None = None,
+    allow_missing_published: bool = False,
 ) -> SegmentSelection:
     """Validate one supervised selection into verify-then-compute rows."""
     if categories and expected_schema is not None:
@@ -304,7 +305,7 @@ def load_supervision(
             if not reference:
                 raise SegmentInputError("empty_reference", "an image reference is empty")
             key = normalize_key(reference)
-            if key not in published_images:
+            if key not in published_images and not allow_missing_published:
                 raise SegmentInputError(
                     "missing_image",
                     f"image {reference!r} is not in the published product",
@@ -319,11 +320,25 @@ def load_supervision(
         seen_keys.add(key)
 
         if image_root is None:
-            published = published_images.get(key)
+            published = (published_images or {}).get(key)
             if not isinstance(published, Mapping):
-                raise SegmentInputError(
-                    "missing_image", f"no published identity for {key!r}"
-                )
+                if not allow_missing_published:
+                    raise SegmentInputError(
+                        "missing_image", f"no published identity for {key!r}"
+                    )
+                # Evaluation keeps the truth identity when the prediction for an
+                # image failed: dimensions come from the COCO declaration and the
+                # evaluator reports the missing coverage instead of refusing.
+                coco_entry = coco_by_key.get(key)
+                if coco_entry is None:
+                    raise SegmentInputError(
+                        "missing_image", f"no published identity for {key!r}"
+                    )
+                published = {
+                    "width": int(coco_entry.get("width") or 0),
+                    "height": int(coco_entry.get("height") or 0),
+                    "image_sha256": "",
+                }
             width = int(published["width"])
             height = int(published["height"])
             image_sha256 = str(published["image_sha256"])
@@ -525,6 +540,8 @@ def load_prediction_inventory(
             resolved_key, path = _strict_reference(root, reference)
             width, height, snapshot = _decode_image(path)
         except SegmentInputError as exc:
+            if exc.code not in {"missing_image", "unreadable_image", "image_decode_failed"}:
+                raise
             failures[key] = (exc.code,)
             continue
         protected.append(path)

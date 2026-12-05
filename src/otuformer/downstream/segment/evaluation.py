@@ -210,6 +210,30 @@ def _class_for(annotation: Mapping[str, Any], schema: ClassSchema) -> int | None
         return None
 
 
+def preflight_evaluation(
+    product: PredictionProduct, truth: SegmentSelection, *, connectivity: int | None = None,
+    boundary_tolerance_px: int | None = None, counts_reference: str | None = None,
+) -> None:
+    """Verify scoring inputs before runtime may replace an existing report."""
+    preflight_dense_metrics(product.schema.class_count)
+    if product.schema.names != truth.schema.names and not (
+        product.task == "discovery" and len(product.schema.names) == len(truth.schema.names) == 1
+    ):
+        raise ValueError("prediction and truth class names disagree")
+    if connectivity is not None and connectivity not in (4, 8):
+        raise ValueError("connectivity must be 4 or 8")
+    for row in truth.rows:
+        _tolerance(row.width, row.height, boundary_tolerance_px)
+        if counts_reference:
+            text = (row.metadata.get(counts_reference) or "").strip()
+            if text and (not np.isfinite(float(text)) or float(text) < 0):
+                raise ValueError("count references must be finite and nonnegative")
+        if row.image_key in product.keys:
+            prediction = product.read(row.image_key)
+            if prediction.labels.shape != (row.height, row.width):
+                raise ValueError("prediction and truth image dimensions disagree")
+
+
 def evaluate_product(
     product: PredictionProduct | Path,
     truth: SegmentSelection,
@@ -224,13 +248,25 @@ def evaluate_product(
         product = open_predictions(product)
     if not isinstance(product, PredictionProduct):
         raise ValueError("evaluate_product needs an opened prediction product")
+    preflight_evaluation(product, truth, connectivity=connectivity,
+                         boundary_tolerance_px=boundary_tolerance_px, counts_reference=counts_reference)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    reconciled = False
     if product.schema.names != truth.schema.names:
-        raise ValueError(
-            "prediction and truth class names disagree; reconcile them explicitly "
-            "by name before scoring"
-        )
+        # Discovery is class-agnostic: its single foreground channel maps onto
+        # the single verified reference class. Semantic products must match names.
+        if (
+            product.task == "discovery"
+            and len(product.schema.names) == 1
+            and len(truth.schema.names) == 1
+        ):
+            reconciled = True
+        else:
+            raise ValueError(
+                "prediction and truth class names disagree; reconcile them "
+                "explicitly by name before scoring"
+            )
     preflight_dense_metrics(product.schema.class_count)
     truth_keys = [row.image_key for row in truth.rows]
     available = set(product.keys)
@@ -277,7 +313,7 @@ def evaluate_product(
         support = np.asarray(prediction.support)
         from .targets import build_truth
 
-        semantic_truth = build_truth(row, product.schema)
+        semantic_truth = build_truth(row, truth.schema)
         eligible = np.asarray(semantic_truth.eligible)
         if labels.shape != eligible.shape:
             raise ValueError(
@@ -328,11 +364,13 @@ def evaluate_product(
             for key in bucket:
                 bucket[key] += int(entry[key])
         summary = summarize_confusion(counts)
+        # Annotation -> channel mapping uses the verified truth schema; the
+        # product schema supplies only the output channel order (same names).
         coverage = per_object_coverage(
             row.annotations,
             predicted,
             support,
-            schema=product.schema,
+            schema=truth.schema,
             width=row.width,
             height=row.height,
         )
@@ -578,9 +616,11 @@ def _coco_metrics(
             "rows": [{"metric": "AP_segm", "value": "N/A", "reason": "missing dependency"}],
         }
     image_ids = {row.image_key: index + 1 for index, row in enumerate(truth.rows)}
+    # Category ids must come from the evaluated COCO source (the verified truth
+    # schema), not from whatever ids the product's source once used.
     category_ids = {
         class_id: int(source_id)
-        for class_id, source_id in enumerate(product.schema.source_ids, start=1)
+        for class_id, source_id in enumerate(truth.schema.source_ids, start=1)
     }
     ground_truth = {
         "images": [
@@ -602,7 +642,7 @@ def _coco_metrics(
     next_id = 1
     for row in truth.rows:
         for annotation in row.annotations:
-            class_id = _class_for(annotation, product.schema)
+            class_id = _class_for(annotation, truth.schema)
             if class_id is None:
                 continue
             if "segmentation" not in annotation:
@@ -674,11 +714,14 @@ def _coco_metrics(
             ap50 = float(evaluator.stats[1])
             ap75 = float(evaluator.stats[2])
             ap_small = float(evaluator.stats[3])
+            all_stats = [float(value) for value in evaluator.stats]
     finally:
         Path(handler.name).unlink(missing_ok=True)
     _write_json(
         out_dir / "coco_id_map.json",
-        {"annotations": id_map, "max_dets": [1, 10, 100], "iou_type": "segm"},
+        {"annotations": id_map, "max_dets": [1, 10, 100], "iou_type": "segm",
+         "area_ranges": evaluator.params.areaRng, "area_labels": evaluator.params.areaRngLbl},
+
     )
     def _value(metric: float) -> Any:
         return "N/A" if metric < 0 else metric
@@ -690,5 +733,14 @@ def _coco_metrics(
         {"metric": "AP_small_segm", "value": _value(ap_small), "reason": "" if ap_small >= 0 else "unavailable"},
         {"metric": "maxDets", "value": "1,10,100", "reason": ""},
     ]
+    names = ["AP_medium_segm", "AP_large_segm", "AR1_segm", "AR10_segm",
+             "AR100_segm", "AR_small_segm", "AR_medium_segm", "AR_large_segm"]
+    rows.extend({"metric": name, "value": _value(value), "reason": "" if value >= 0 else "unavailable"}
+                for name, value in zip(names, all_stats[4:]))
+    provenance_path = out_dir / "run_provenance.json"
+    provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
+    provenance["coco"] = {"annotation_id_map": id_map, "max_dets": [1, 10, 100],
+                          "area_ranges": evaluator.params.areaRng, "iou_type": "segm"}
+    _write_json(provenance_path, provenance)
     status = "N/A" if ap < 0 else "reported"
     return {"status": status, "rows": rows}

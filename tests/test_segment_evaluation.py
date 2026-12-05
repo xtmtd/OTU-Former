@@ -87,6 +87,8 @@ def _mask_object(mask: np.ndarray) -> MaskObject:
 
 
 def _product(tmp_path, labels, support=None, *, schema=SCHEMA, objects=()):
+    if not objects and np.any(labels > 0):
+        objects = (_mask_object(labels > 0),)
     writer = PredictionWriter(
         tmp_path / "predictions",
         task="semantic",

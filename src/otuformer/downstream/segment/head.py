@@ -34,6 +34,7 @@ from .records import (
     SemanticTruth,
     ViewRequest,
 )
+from .features import feature_contract
 from .snapshots import (
     SNAPSHOT_FORMAT,
     build_lr_ledger,
@@ -238,6 +239,9 @@ def _validate_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
     max_epochs = int(settings.get("max_epochs", 50))
     if max_epochs <= 0:
         raise ValueError("max_epochs must be positive")
+    num_workers = int(settings.get("num_workers", 0))
+    if num_workers < 0:
+        raise ValueError("num_workers must be nonnegative")
     batch_size = int(settings.get("batch_size", 32))
     if batch_size <= 0:
         raise ValueError("batch_size must be positive")
@@ -276,6 +280,7 @@ def _validate_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
         "lr_schedule": schedule,
         "warmup_epochs": warmup,
         "batch_size": batch_size,
+        "num_workers": num_workers,
     }
 
 
@@ -304,6 +309,7 @@ def _batch_grids(
     augmentation: str,
     seed: int,
     epoch: int,
+    num_workers: int = 0,
 ) -> tuple[SegmentGrid, ...]:
     """Grids for one batch: augmented online views or plain deterministic ones."""
     if augmentation == "none" or not source.online:
@@ -312,7 +318,7 @@ def _batch_grids(
                 rows,
                 feature_source="block-grid",
                 batch_size=max(1, len(rows)),
-                num_workers=0,
+                num_workers=num_workers,
             )
         )
     requests = [
@@ -323,7 +329,7 @@ def _batch_grids(
         )
         for row in rows
     ]
-    return source.encode_views(list(source.prepare_views(requests)), feature_source="block-grid")
+    return source.encode_views(list(source.prepare_views(requests, num_workers=num_workers)), feature_source="block-grid")
 
 
 def _make_head(channels: int, class_count: int, device: torch.device) -> torch.nn.Conv2d:
@@ -341,11 +347,11 @@ def fit_head(
     out_dir: Path,
     settings: Mapping[str, Any],
     resume: Path | None = None,
+    prepare_output: Any = None,
 ) -> Mapping[str, Any]:
     """Train one frozen-backbone linear head with best/latest recovery."""
     resolved = _validate_settings(settings)
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
     class_count = train.schema.class_count
     preflight_dense_metrics(class_count)
     from .targets import build_truth
@@ -387,8 +393,9 @@ def fit_head(
     )
     expected = {
         "feature": dict(source.identity),
-        **_selection_identity(train, val),
-        "rng": {},
+        "schema": train.schema.to_json(),
+        "train": train.identity.get("digest"),
+        "val": val.identity.get("digest"),
         "settings": _checkpoint_identity(source, resolved)["settings"],
     }
     device = torch.device("cpu")
@@ -412,6 +419,8 @@ def fit_head(
         )
         optimizer.load_state_dict(state["optimizer"])
         ledger = _resume_ledger(state["lr_ledger"], resolved, counts, expected)
+        stopping = state.get("stopping") or {}
+        since_best = int(stopping.get("since_best", 0))
         start_epoch = int(state["epoch"])
         global_update = int(state["global_update"])
         best_scores = state.get("best")
@@ -420,12 +429,17 @@ def fit_head(
         numpy_state = _restored(state.get("numpy_rng"), numpy_state)
         torch_state = _restored(state.get("torch_rng"), torch_state)
     else:
+        # The run seed initializes the head: an ambient torch RNG must not change
+        # the weights a given --seed produces.
+        torch.manual_seed(resolved["seed"])
         head = _make_head(int(source.contract.layers[0].channels), class_count, device)
+        torch_state = torch.get_rng_state()
         optimizer = torch.optim.AdamW(
             head.parameters(),
             lr=resolved["learning_rate"],
             weight_decay=resolved["weight_decay"],
         )
+        since_best = 0
     random.setstate(python_state)
     numpy_rng = np.random.default_rng()
     numpy_rng.bit_generator.state = numpy_state
@@ -436,11 +450,29 @@ def fit_head(
     )
     best_score = None if best_scores is None else best_scores.get("score")
     best_epoch = None if best_scores is None else best_scores.get("epoch")
-    since_best = 0
     run_id = _run_id(out_dir)
     head_path = out_dir / "head.pth"
     latest_path = out_dir / "head_latest.pth"
     history_path = out_dir / "history.csv"
+
+    # Validate every possible write before cleanup or the first training update.
+    names = ["head.pth", "head_latest.pth", "history.csv", "run_marker.json", "run.log"]
+    names.extend(
+        f"head_epoch_{epoch:04d}.pth"
+        for epoch in range(1, resolved["max_epochs"] + 1)
+    )
+    for name in names:
+        require_managed_path(out_dir / name, out_dir)
+        require_managed_path(out_dir / f".{name}.tmp", out_dir)
+    if prepare_output is not None:
+        prepare_output()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    from .runtime import _log_run
+
+    _log_run(out_dir, "train", {"status": "ready", "start_epoch": start_epoch,
+             "feature": dict(source.identity), "data": expected, "settings": resolved,
+             "train_rows": len(retained), "val_rows": len(val.rows), "device": str(device),
+             "group_disjointness": "verified" if train.identity.get("group_column") else "unverified"})
 
     for epoch in range(start_epoch, resolved["max_epochs"]):
         head.train()
@@ -456,9 +488,11 @@ def fit_head(
                 augmentation=resolved["augmentation"],
                 seed=resolved["seed"],
                 epoch=epoch,
+                num_workers=resolved["num_workers"],
             )
-            batch_loss = torch.zeros((), dtype=torch.float64)
-            supervised = 0
+            batch_logits: list[torch.Tensor] = []
+            batch_labels: list[torch.Tensor] = []
+            batch_eligible: list[torch.Tensor] = []
             for grid, row in zip(grids, batch_rows):
                 truth = truths[row.image_key]
                 labels, valid = _eligibility_mask(truth, grid)
@@ -483,16 +517,22 @@ def fit_head(
                 eligible = valid.reshape(-1) & reconstruction.support
                 if not bool(eligible.any()):
                     continue
-                loss, parts = semantic_loss(
-                    reconstruction.values, labels.reshape(-1), eligible, ce_weights=ce_weights
-                )
-                batch_loss = batch_loss + loss.to(torch.float64)
-                epoch_losses["ce"] += float(parts["ce"].detach())
-                epoch_losses["dice"] += float(parts["dice"].detach())
-                supervised += 1
-            if supervised == 0:  # pragma: no cover - base view is guaranteed above
+                batch_logits.append(reconstruction.values)
+                batch_labels.append(labels.reshape(-1))
+                batch_eligible.append(eligible)
+            if not batch_logits:  # pragma: no cover - base view is guaranteed above
                 raise ValueError("a training batch kept no supervision")
-            batch_loss = batch_loss / supervised
+            # One loss over the whole minibatch: Dice pools eligible pixels within
+            # each foreground class across images, then averages classes equally.
+            loss, parts = semantic_loss(
+                torch.cat(batch_logits, dim=1),
+                torch.cat(batch_labels),
+                torch.cat(batch_eligible),
+                ce_weights=ce_weights,
+            )
+            batch_loss = loss.to(torch.float64)
+            epoch_losses["ce"] += float(parts["ce"].detach())
+            epoch_losses["dice"] += float(parts["dice"].detach())
             optimizer.zero_grad(set_to_none=True)
             learning_rate = lr_at(ledger, global_update)
             for group in optimizer.param_groups:
@@ -542,15 +582,15 @@ def fit_head(
                 "epoch": best_epoch,
             },
             "history": history,
+            "stopping": {"since_best": int(since_best)},
             "lr_ledger": ledger,
-            "identity": _checkpoint_identity(source, resolved),
-            "schema": train.schema.to_json(),
+            "identity": expected,
             "python_rng": random.getstate(),
             "numpy_rng": numpy_rng.bit_generator.state,
             "torch_rng": torch.get_rng_state(),
             "excluded_rows": excluded,
         }
-        save_training_snapshot(latest_path, snapshot)
+        save_training_snapshot(latest_path, snapshot, out_dir=out_dir)
         write_run_marker(
             out_dir,
             {
@@ -560,10 +600,14 @@ def fit_head(
             },
         )
         _write_history(history_path, history)
-        if (epoch + 1) % resolved["save_every_epochs"] == 0 or epoch + 1 == resolved["max_epochs"]:
-            save_training_snapshot(out_dir / f"head_epoch_{epoch + 1:04d}.pth", snapshot)
+        _log_run(out_dir, "train", {"status": "epoch_complete", **history[-1]})
         patience = resolved["early_stopping_patience"]
-        if patience is not None and since_best >= patience:
+        stopped = patience is not None and since_best >= patience
+        if (epoch + 1) % resolved["save_every_epochs"] == 0 or epoch + 1 == resolved["max_epochs"] or stopped:
+            save_training_snapshot(
+                out_dir / f"head_epoch_{epoch + 1:04d}.pth", snapshot, out_dir=out_dir
+            )
+        if stopped:
             break
 
     if best_head is None or best_score is None:
@@ -584,7 +628,10 @@ def fit_head(
         "long_tail": {"mode": resolved["long_tail"], "counts": counts.tolist()},
     }
     require_managed_path(head_path, out_dir)
-    torch.save(metadata, head_path)
+    temporary = head_path.with_name(f".{head_path.name}.tmp")
+    require_managed_path(temporary, out_dir)
+    torch.save(metadata, temporary)
+    temporary.replace(head_path)
     return {
         "status": "completed",
         "head": str(head_path),
@@ -654,7 +701,11 @@ def _write_history(path: Path, history: list[dict[str, Any]]) -> None:
     writer.writeheader()
     for row in history:
         writer.writerow({key: row.get(key) for key in writer.fieldnames})
-    path.write_text(buffer.getvalue(), encoding="utf-8")
+    require_managed_path(path, path.parent)
+    temporary = path.with_name(f".{path.name}.tmp")
+    require_managed_path(temporary, path.parent)
+    temporary.write_text(buffer.getvalue(), encoding="utf-8")
+    temporary.replace(path)
 
 
 def _validate(
@@ -708,11 +759,12 @@ def load_head(
     payload = torch.load(Path(path), map_location="cpu", weights_only=True)
     if payload.get("format") != HEAD_FORMAT:
         raise ValueError(f"{path} is not a segment inference head")
-    stored = payload.get("feature") or {}
-    for key, value in expected_feature.items():
-        if key in stored and stored[key] != value:
+    stored = feature_contract(payload.get("feature") or {})
+    expected = feature_contract(expected_feature)
+    for key, value in expected.items():
+        if stored.get(key) != value:
             raise ValueError(
-                f"head feature {key!r} is {stored[key]!r}, expected {value!r}"
+                f"head feature {key!r} is {stored.get(key)!r}, expected {value!r}"
             )
     schema = ClassSchema.from_json(payload["schema"])
     head_state = payload["head"]

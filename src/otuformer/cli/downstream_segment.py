@@ -67,7 +67,7 @@ def _run(operation: str, values: dict, ctx: typer.Context) -> None:
         raise typer.Exit(EXIT_INVALID) from None
     try:
         outcome = runner(values, explicit_options=explicit)
-    except (SegmentInputError, FileExistsError) as exc:
+    except (ValueError, FileExistsError) as exc:
         # Input-dependent preflight still runs before any output mutation.
         typer.echo(f"segment {operation} rejected: {exc}", err=True)
         raise typer.Exit(EXIT_INVALID) from None
@@ -78,46 +78,55 @@ def _run(operation: str, values: dict, ctx: typer.Context) -> None:
 
 
 _SOURCE_OPTIONS = dict(
-    checkpoint=typer.Option(None, "--checkpoint", path_type=Path, help="SSL checkpoint.", rich_help_panel="Source"),
-    spatial_input=typer.Option(None, "--spatial-input", path_type=Path, help="Completed spatial product.", rich_help_panel="Source"),
-    feature_branch=typer.Option("teacher", "--feature-branch", help="SSL branch: teacher (default) or student.", rich_help_panel="Source"),
-    feature_layers=typer.Option(None, "--feature-layers", help="One complete block, e.g. blocks.11. Default: the last.", rich_help_panel="Source"),
-    feature_norm=typer.Option("backbone", "--feature-norm", help="backbone (default) or none.", rich_help_panel="Source"),
-    extract_size=typer.Option("auto", "--extract-size", help="auto (checkpoint size) or a positive network size.", rich_help_panel="Source"),
+    checkpoint=typer.Option(None, "--checkpoint", path_type=Path, help="OTU-Former SSL checkpoint. Online runs require exactly one of --checkpoint or --spatial-input.", rich_help_panel="Feature source"),
+    spatial_input=typer.Option(None, "--spatial-input", path_type=Path, help="Completed spatial-feature product; mutually exclusive with --checkpoint. Cached views must match the requested features.", rich_help_panel="Feature source"),
+    feature_branch=typer.Option("teacher", "--feature-branch", help="SSL branch: teacher | student. Predict inherits the fitted head branch when omitted; explicit values must match.", rich_help_panel="Feature source"),
+    feature_layers=typer.Option(None, "--feature-layers", help="One complete transformer block, e.g. blocks.11. Omitted: last block for discover/train, fitted head block for predict.", rich_help_panel="Feature source"),
+    feature_norm=typer.Option("backbone", "--feature-norm", help="Feature normalization: backbone | none. Predict inherits the fitted head setting when omitted; explicit values must match.", rich_help_panel="Feature source"),
+    extract_size=typer.Option("auto", "--extract-size", help="Network side: auto (checkpoint training size) or a positive patch-compatible integer. Predict inherits the fitted head size; explicit values must match.", rich_help_panel="Feature source"),
 )
 
 
 def discover_command(
     ctx: typer.Context,
-    out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Run/product directory.", rich_help_panel="Output"),
-    overwrite: bool = typer.Option(False, "--overwrite", help="Replace a non-empty output directory.", rich_help_panel="Output"),
     checkpoint: Path | None = _SOURCE_OPTIONS["checkpoint"],
     spatial_input: Path | None = _SOURCE_OPTIONS["spatial_input"],
     feature_branch: str = _SOURCE_OPTIONS["feature_branch"],
     feature_layers: str | None = _SOURCE_OPTIONS["feature_layers"],
     feature_norm: str = _SOURCE_OPTIONS["feature_norm"],
     extract_size: str = _SOURCE_OPTIONS["extract_size"],
-    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", path_type=Path, help="Root of original images.", rich_help_panel="Input"),
-    input_data: Path | None = typer.Option(None, "--input-data", path_type=Path, help="CSV selecting images to predict.", rich_help_panel="Input"),
-    predictions: Path | None = typer.Option(None, "--predictions", path_type=Path, help="Existing discovery product for offline evaluation only.", rich_help_panel="Input"),
-    truth_data: Path | None = typer.Option(None, "--truth-data", path_type=Path, help="CSV of explicit truth rows; enables evaluation.", rich_help_panel="Truth"),
-    coco_instances: Path | None = typer.Option(None, "--coco-instances", path_type=Path, help="COCO truth masks.", rich_help_panel="Truth"),
-    categories: list[str] | None = typer.Option(None, "--categories", help="Reference category for discovery evaluation (exactly one when the source is multi-category).", rich_help_panel="Truth"),
-    annotations_complete: bool = typer.Option(False, "--annotations-complete", help="Attest every participating truth list complete for the selected categories.", rich_help_panel="Truth"),
-    input_bbox_format: str = typer.Option("xywh", "--input-bbox-format", help="Declared COCO box convention: xywh (default), xyxy or auto.", rich_help_panel="Truth"),
-    boundary_tolerance_px: int | None = typer.Option(None, "--boundary-tolerance-px", help="Boundary matching tolerance in original pixels.", rich_help_panel="Truth"),
-    feature_source: str = typer.Option("block-grid", "--feature-source", help="block-grid (default) or attention-k.", rich_help_panel="Algorithm"),
-    max_candidates: int | None = typer.Option(None, "--max-candidates", help="Upper bound on retained candidates.", rich_help_panel="Algorithm"),
-    seed: int = typer.Option(42, "--seed", help="Run seed.", rich_help_panel="Algorithm"),
-    device: str = typer.Option("auto", "--device", help="auto, cpu, cuda or mps.", rich_help_panel="Compute"),
-    batch_size: int = typer.Option(32, "--batch-size", help="Encoding batch size.", rich_help_panel="Compute"),
-    num_workers: int = typer.Option(4, "--num-workers", help="Loader workers (0 = caller loads).", rich_help_panel="Compute"),
-    cpus: int = typer.Option(8, "--cpus", help="Per-stage numerical/postprocessing CPU budget.", rich_help_panel="Compute"),
-    save_object_crops: bool = typer.Option(False, "--save-object-crops", help="Write one tight RGBA crop per candidate.", rich_help_panel="Exports"),
-    save_masked_image: bool = typer.Option(False, "--save-masked-image", help="Write a transparent foreground cutout.", rich_help_panel="Exports"),
-    save_overlay: bool = typer.Option(False, "--save-overlay", help="Write class/ID overlays for inspection.", rich_help_panel="Exports"),
-    output_bbox_format: str = typer.Option("xywh", "--output-bbox-format", help="Object CSV box columns: xywh (default) or xyxy.", rich_help_panel="Exports"),
+    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", path_type=Path, help="Root of original images. Required with --checkpoint and for RGB exports from a cache.", rich_help_panel="Feature source"),
+    input_data: Path | None = typer.Option(None, "--input-data", path_type=Path, help="Selection CSV with an image column. Omitted: truth images when --truth-data is given, otherwise all source images.", rich_help_panel="Input data"),
+    predictions: Path | None = typer.Option(None, "--predictions", path_type=Path, help="Saved prediction product for offline evaluation, with no checkpoint or spatial input. Keep --out-dir separate from this product.", rich_help_panel="Input data"),
+    truth_data: Path | None = typer.Option(None, "--truth-data", path_type=Path, help="CSV selecting the exact truth images to evaluate. Discover uses it to enable joint evaluation; failures cannot silently reduce this truth set.", rich_help_panel="Input data"),
+    coco_instances: Path | None = typer.Option(None, "--coco-instances", path_type=Path, help="COCO JSON supplying instance masks and named categories for the selected truth rows.", rich_help_panel="Input data"),
+    categories: list[str] | None = typer.Option(None, "--categories", help="Exact reference category name. Discovery uses one class; required for multi-category COCO input.", rich_help_panel="Input data"),
+    annotations_complete: bool = typer.Option(False, "--annotations-complete", help="Attest exhaustive annotations for selected categories. Otherwise declare completeness per CSV row; unmarked pixels are not assumed background.", rich_help_panel="Input data"),
+    input_bbox_format: str = typer.Option("xywh", "--input-bbox-format", help="COCO box format: xywh (default), xyxy or auto.", rich_help_panel="Input data"),
+    boundary_tolerance_px: int | None = typer.Option(None, "--boundary-tolerance-px", help="Positive boundary tolerance in original pixels. Omitted: max(1, floor(0.0025 * image diagonal + 0.5)).", rich_help_panel="Evaluation and reporting"),
+    feature_source: str = typer.Option("block-grid", "--feature-source", help="Descriptor source: block-grid (default) or attention-k.", rich_help_panel="Discovery"),
+    max_candidates: int | None = typer.Option(None, "--max-candidates", help="Maximum retained candidates per image; default: uncapped.", rich_help_panel="Discovery"),
+    seed: int = typer.Option(42, "--seed", help="Random seed.", rich_help_panel="Runtime and reproducibility"),
+    device: str = typer.Option("auto", "--device", help="Device: auto | cpu | cuda | mps. Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
+    batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
+    num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading and image preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
+    cpus: int = typer.Option(8, "--cpus", help="CPU threads for PyTorch and numerical operations; separate from image workers.", rich_help_panel="Runtime and reproducibility"),
+    out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Output directory for the product. With truth evaluation, writes predictions/ and evaluation/ children.", rich_help_panel="Output and safety"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
+    save_object_crops: bool = typer.Option(False, "--save-object-crops", help="Also save tight RGBA crops; requires original RGB.", rich_help_panel="Output and safety"),
+    save_masked_image: bool = typer.Option(False, "--save-masked-image", help="Also save a transparent foreground cutout; requires original RGB.", rich_help_panel="Output and safety"),
+    save_overlay: bool = typer.Option(False, "--save-overlay", help="Also save a class/ID overlay; requires original RGB.", rich_help_panel="Output and safety"),
+    output_bbox_format: str = typer.Option("xywh", "--output-bbox-format", help="Object CSV box format: xywh (default) or xyxy.", rich_help_panel="Output and safety")
 ) -> None:
+    """Find class-agnostic foreground candidates without fitting a model.
+
+    Publishes a binary foreground union, retained candidates, counts and stop
+    reasons; with --truth-data and --coco-instances it also evaluates, and
+    --predictions switches to offline evaluation of an existing product.
+
+    Example:
+      otuformer downstream segment discover --checkpoint ssl.pth --input-images-dir images --out-dir discovery
+    """
     _run(
         "discover",
         {
@@ -156,38 +165,47 @@ def discover_command(
 
 def semantic_train_command(
     ctx: typer.Context,
-    out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Fit directory.", rich_help_panel="Output"),
-    overwrite: bool = typer.Option(False, "--overwrite", help="Replace a non-empty output directory.", rich_help_panel="Output"),
     checkpoint: Path | None = _SOURCE_OPTIONS["checkpoint"],
     spatial_input: Path | None = _SOURCE_OPTIONS["spatial_input"],
     feature_branch: str = _SOURCE_OPTIONS["feature_branch"],
     feature_layers: str | None = _SOURCE_OPTIONS["feature_layers"],
     feature_norm: str = _SOURCE_OPTIONS["feature_norm"],
     extract_size: str = _SOURCE_OPTIONS["extract_size"],
-    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", path_type=Path, help="Root of original images.", rich_help_panel="Input"),
-    train_data: Path = typer.Option(..., "--train-data", path_type=Path, help="CSV of supervised training rows.", rich_help_panel="Input"),
-    val_data: Path = typer.Option(..., "--val-data", path_type=Path, help="CSV of explicit validation rows (disjoint).", rich_help_panel="Input"),
-    coco_instances: Path = typer.Option(..., "--coco-instances", path_type=Path, help="COCO pixel truth.", rich_help_panel="Truth"),
-    categories: list[str] | None = typer.Option(None, "--categories", help="Repeatable exact category name; default all named.", rich_help_panel="Truth"),
-    annotations_complete: bool = typer.Option(False, "--annotations-complete", help="Attest both supervised lists complete for the selected categories.", rich_help_panel="Truth"),
-    input_bbox_format: str = typer.Option("xywh", "--input-bbox-format", help="Declared COCO box convention.", rich_help_panel="Truth"),
-    group_column: str | None = typer.Option(None, "--group-column", help="CSV column checked for group-disjoint splits.", rich_help_panel="Truth"),
-    learning_rate: float = typer.Option(1e-3, "--learning-rate", help="AdamW base learning rate.", rich_help_panel="Optimization"),
-    weight_decay: float = typer.Option(1e-4, "--weight-decay", help="AdamW weight decay.", rich_help_panel="Optimization"),
-    max_epochs: int = typer.Option(50, "--max-epochs", help="Cumulative epoch target.", rich_help_panel="Optimization"),
-    early_stopping_patience: int | None = typer.Option(None, "--early-stopping-patience", help="Epochs without improvement before stopping.", rich_help_panel="Optimization"),
-    lr_schedule: str = typer.Option("constant", "--lr-schedule", help="constant (default) or warmup-cosine.", rich_help_panel="Optimization"),
+    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", path_type=Path, help="Root of original images. Required with --checkpoint and for RGB exports from a cache.", rich_help_panel="Feature source"),
+    train_data: Path = typer.Option(..., "--train-data", path_type=Path, help="CSV of supervised training rows.", rich_help_panel="Input data"),
+    val_data: Path = typer.Option(..., "--val-data", path_type=Path, help="CSV of disjoint validation rows.", rich_help_panel="Input data"),
+    coco_instances: Path = typer.Option(..., "--coco-instances", path_type=Path, help="COCO JSON supplying instance masks and named categories for the selected truth rows.", rich_help_panel="Input data"),
+    categories: list[str] | None = typer.Option(None, "--categories", help="Repeatable exact COCO category name, in class order. Omitted: all named categories; background is class 0.", rich_help_panel="Input data"),
+    annotations_complete: bool = typer.Option(False, "--annotations-complete", help="Attest exhaustive annotations for selected categories. Otherwise declare completeness per CSV row; unmarked pixels are not assumed background.", rich_help_panel="Input data"),
+    input_bbox_format: str = typer.Option("xywh", "--input-bbox-format", help="COCO box format: xywh (default), xyxy or auto.", rich_help_panel="Input data"),
+    group_column: str | None = typer.Option(None, "--group-column", help="Non-empty specimen/group CSV column. Train checks group-disjoint splits; evaluate records group identity only.", rich_help_panel="Input data"),
+    learning_rate: float = typer.Option(1e-3, "--learning-rate", help="AdamW learning rate for the linear head; the encoder stays frozen.", rich_help_panel="Optimization"),
+    weight_decay: float = typer.Option(1e-4, "--weight-decay", help="AdamW weight decay for the linear head.", rich_help_panel="Optimization"),
+    max_epochs: int = typer.Option(50, "--max-epochs", help="Total head-training epochs, including completed epochs on resume. Must be positive.", rich_help_panel="Optimization"),
+    early_stopping_patience: int | None = typer.Option(None, "--early-stopping-patience", help="Epochs without mIoU improvement before stopping; omit to disable.", rich_help_panel="Evaluation and reporting"),
+    lr_schedule: str = typer.Option("constant", "--lr-schedule", help="Learning-rate schedule: constant or warmup-cosine.", rich_help_panel="Optimization"),
     warmup_epochs: float = typer.Option(0.0, "--warmup-epochs", help="Warmup length in epochs (warmup-cosine only).", rich_help_panel="Optimization"),
-    long_tail: str = typer.Option("none", "--long-tail", help="none (default) or ce inverse-sqrt pixel weights.", rich_help_panel="Optimization"),
-    augmentation: str = typer.Option("none", "--augmentation", help="none (default) or conservative.", rich_help_panel="Optimization"),
-    seed: int = typer.Option(42, "--seed", help="Run seed.", rich_help_panel="Optimization"),
-    save_every_epochs: int = typer.Option(10, "--save-every-epochs", help="Interval for resumable epoch snapshots.", rich_help_panel="Recovery"),
-    resume: Path | None = typer.Option(None, "--resume", path_type=Path, help="Verified latest/epoch snapshot to continue.", rich_help_panel="Recovery"),
-    device: str = typer.Option("auto", "--device", help="Device for the frozen encoder.", rich_help_panel="Compute"),
-    batch_size: int = typer.Option(32, "--batch-size", help="Rows per optimizer update.", rich_help_panel="Compute"),
-    num_workers: int = typer.Option(4, "--num-workers", help="Loader workers (0 = caller loads).", rich_help_panel="Compute"),
-    cpus: int = typer.Option(8, "--cpus", help="Per-stage numerical CPU budget.", rich_help_panel="Compute"),
+    long_tail: str = typer.Option("none", "--long-tail", help="Long-tail weighting: none | ce. ce weights cross-entropy by eligible pixel area; Dice remains unweighted.", rich_help_panel="Optimization"),
+    augmentation: str = typer.Option("none", "--augmentation", help="Training views: none | conservative (experimental). Conservative requires checkpoint encoding and original RGB; cache supports none only.", rich_help_panel="Augmentation"),
+    seed: int = typer.Option(42, "--seed", help="Random seed. Must be nonnegative.", rich_help_panel="Runtime and reproducibility"),
+    save_every_epochs: int = typer.Option(10, "--save-every-epochs", help="Save a recovery snapshot every N epochs.", rich_help_panel="Recovery and safety"),
+    resume: Path | None = typer.Option(None, "--resume", path_type=Path, help="Training snapshot. Resupply matching inputs. Only the same run's head_latest.pth can resume in place. Incompatible with --overwrite.", rich_help_panel="Recovery and safety"),
+    device: str = typer.Option("auto", "--device", help="Device: auto | cpu | cuda | mps. Used for checkpoint encoding. The linear head trains on CPU; a cache needs no encoder.", rich_help_panel="Runtime and reproducibility"),
+    batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for head updates and checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
+    num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading and image preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
+    cpus: int = typer.Option(8, "--cpus", help="CPU threads for PyTorch and numerical operations; separate from image workers.", rich_help_panel="Runtime and reproducibility"),
+    out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Output directory.", rich_help_panel="Output and safety"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output. In-place resume is incompatible.", rich_help_panel="Output and safety")
 ) -> None:
+    """Train one frozen-backbone 1x1 linear head for mutually exclusive classes.
+
+    Selects the best head by foreground validation mIoU and writes a portable
+    head.pth plus resumable latest/periodic snapshots. The encoder stays frozen;
+    missing prediction support on a validation pixel aborts the epoch.
+
+    Example:
+      otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances masks.json --annotations-complete --out-dir fit
+    """
     _run(
         "train",
         {
@@ -229,32 +247,39 @@ def semantic_train_command(
 
 def semantic_predict_command(
     ctx: typer.Context,
-    out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Prediction product directory.", rich_help_panel="Output"),
-    overwrite: bool = typer.Option(False, "--overwrite", help="Replace a non-empty output directory.", rich_help_panel="Output"),
-    head: Path = typer.Option(..., "--head", path_type=Path, help="Fitted head.pth.", rich_help_panel="Input"),
+    head: Path = typer.Option(..., "--head", path_type=Path, help="Fitted inference head (head.pth).", rich_help_panel="Input data"),
     checkpoint: Path | None = _SOURCE_OPTIONS["checkpoint"],
     spatial_input: Path | None = _SOURCE_OPTIONS["spatial_input"],
     feature_branch: str = _SOURCE_OPTIONS["feature_branch"],
     feature_layers: str | None = _SOURCE_OPTIONS["feature_layers"],
     feature_norm: str = _SOURCE_OPTIONS["feature_norm"],
     extract_size: str = _SOURCE_OPTIONS["extract_size"],
-    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", path_type=Path, help="Root of original images (required for online encoding).", rich_help_panel="Input"),
-    input_data: Path | None = typer.Option(None, "--input-data", path_type=Path, help="CSV selecting images; default the whole source.", rich_help_panel="Input"),
-    inference_mode: str = typer.Option("whole", "--inference-mode", help="whole (default) or sliding.", rich_help_panel="Inference"),
-    tile_size: int | None = typer.Option(None, "--tile-size", help="Square tile side in original pixels (sliding only).", rich_help_panel="Inference"),
-    tile_overlap: float = typer.Option(0.25, "--tile-overlap", help="Sliding overlap in [0,1).", rich_help_panel="Inference"),
-    connectivity: int = typer.Option(8, "--connectivity", help="Region connectivity: 8 (default) or 4.", rich_help_panel="Inference"),
-    save_object_crops: bool = typer.Option(False, "--save-object-crops", help="Write one tight RGBA crop per region.", rich_help_panel="Exports"),
-    save_masked_image: bool = typer.Option(False, "--save-masked-image", help="Write a transparent foreground cutout.", rich_help_panel="Exports"),
-    save_overlay: bool = typer.Option(False, "--save-overlay", help="Write class/ID overlays for inspection.", rich_help_panel="Exports"),
-    output_bbox_format: str = typer.Option("xywh", "--output-bbox-format", help="Object CSV box columns: xywh (default) or xyxy.", rich_help_panel="Exports"),
-    device: str = typer.Option("auto", "--device", help="Device for the frozen encoder.", rich_help_panel="Compute"),
-    batch_size: int = typer.Option(32, "--batch-size", help="Encoding/window batch size.", rich_help_panel="Compute"),
-    num_workers: int = typer.Option(4, "--num-workers", help="Loader workers (0 = caller loads).", rich_help_panel="Compute"),
-    cpus: int = typer.Option(8, "--cpus", help="Per-stage numerical CPU budget.", rich_help_panel="Compute"),
+    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", path_type=Path, help="Root of original images. Required with --checkpoint and for RGB exports from a cache.", rich_help_panel="Feature source"),
+    input_data: Path | None = typer.Option(None, "--input-data", path_type=Path, help="Selection CSV with an image column. Omitted: all source images.", rich_help_panel="Input data"),
+    inference_mode: str = typer.Option("whole", "--inference-mode", help="Inference: whole | sliding. Sliding requires checkpoint encoding, original RGB and --tile-size; a cache supports whole only.", rich_help_panel="Inference"),
+    tile_size: int | None = typer.Option(None, "--tile-size", help="Square tile side in original-image pixels; required for sliding. Network input size stays fixed by the fitted head.", rich_help_panel="Inference"),
+    tile_overlap: float = typer.Option(0.25, "--tile-overlap", help="Sliding-window overlap in [0,1); overlapping logits are averaged. Do not set explicitly in whole mode.", rich_help_panel="Inference"),
+    connectivity: int = typer.Option(8, "--connectivity", help="Connectivity: 4 | 8 for same-class regions. Changes region counts, not class masks.", rich_help_panel="Evaluation and reporting"),
+    device: str = typer.Option("auto", "--device", help="Device: auto | cpu | cuda | mps. Used for checkpoint encoding. The linear head trains on CPU; a cache needs no encoder.", rich_help_panel="Runtime and reproducibility"),
+    batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
+    num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading and image preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
+    cpus: int = typer.Option(8, "--cpus", help="CPU threads for PyTorch and numerical operations; separate from image workers.", rich_help_panel="Runtime and reproducibility"),
+    out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Output directory.", rich_help_panel="Output and safety"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
+    save_object_crops: bool = typer.Option(False, "--save-object-crops", help="Also save tight RGBA crops; requires original RGB.", rich_help_panel="Output and safety"),
+    save_masked_image: bool = typer.Option(False, "--save-masked-image", help="Also save a transparent foreground cutout; requires original RGB.", rich_help_panel="Output and safety"),
+    save_overlay: bool = typer.Option(False, "--save-overlay", help="Also save a class/ID overlay; requires original RGB.", rich_help_panel="Output and safety"),
+    output_bbox_format: str = typer.Option("xywh", "--output-bbox-format", help="Object CSV box format: xywh (default) or xyxy.", rich_help_panel="Output and safety")
 ) -> None:
-    if input_images_dir is not None and spatial_input is not None:
-        pass  # a cache may be paired with images for exports; validate below
+    """Predict class masks from a fitted head at its trained network size.
+
+    Publishes lossless class PNGs with their prediction support, scored regions
+    and provenance. Use --inference-mode sliding with --tile-size for large
+    images; a completed cache supports whole-image prediction only.
+
+    Example:
+      otuformer downstream segment semantic predict --head fit/head.pth --spatial-input cache --out-dir predictions
+    """
     _run(
         "predict",
         {
@@ -288,19 +313,28 @@ def semantic_predict_command(
 
 def semantic_evaluate_command(
     ctx: typer.Context,
-    out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Evaluation report directory (separate from the product).", rich_help_panel="Output"),
-    overwrite: bool = typer.Option(False, "--overwrite", help="Replace a non-empty report directory.", rich_help_panel="Output"),
-    predictions: Path = typer.Option(..., "--predictions", path_type=Path, help="Prediction product root.", rich_help_panel="Input"),
-    truth_data: Path = typer.Option(..., "--truth-data", path_type=Path, help="Explicit truth rows.", rich_help_panel="Input"),
-    coco_instances: Path = typer.Option(..., "--coco-instances", path_type=Path, help="COCO pixel truth.", rich_help_panel="Input"),
-    categories: list[str] | None = typer.Option(None, "--categories", help="Category names; default: the product's class schema.", rich_help_panel="Input"),
-    annotations_complete: bool = typer.Option(False, "--annotations-complete", help="Attest the truth list complete for the scored categories.", rich_help_panel="Truth"),
-    input_bbox_format: str = typer.Option("xywh", "--input-bbox-format", help="Declared COCO box convention.", rich_help_panel="Truth"),
-    group_column: str | None = typer.Option(None, "--group-column", help="CSV column recorded with the truth identity.", rich_help_panel="Truth"),
-    connectivity: int | None = typer.Option(None, "--connectivity", help="Region connectivity override for counts.", rich_help_panel="Metrics"),
-    boundary_tolerance_px: int | None = typer.Option(None, "--boundary-tolerance-px", help="Boundary tolerance in original pixels.", rich_help_panel="Metrics"),
-    cpus: int = typer.Option(8, "--cpus", help="Metric CPU budget.", rich_help_panel="Compute"),
+    predictions: Path = typer.Option(..., "--predictions", path_type=Path, help="Saved prediction product for offline evaluation, with no checkpoint or spatial input. Keep --out-dir separate from this product.", rich_help_panel="Input data"),
+    truth_data: Path = typer.Option(..., "--truth-data", path_type=Path, help="CSV selecting the exact truth images to evaluate. Discover uses it to enable joint evaluation; failures cannot silently reduce this truth set.", rich_help_panel="Input data"),
+    coco_instances: Path = typer.Option(..., "--coco-instances", path_type=Path, help="COCO JSON supplying instance masks and named categories for the selected truth rows.", rich_help_panel="Input data"),
+    categories: list[str] | None = typer.Option(None, "--categories", help="Repeatable exact category name. Omitted: saved class order; explicit names and order must match the prediction schema.", rich_help_panel="Input data"),
+    annotations_complete: bool = typer.Option(False, "--annotations-complete", help="Attest exhaustive annotations for selected categories. Otherwise declare completeness per CSV row; unmarked pixels are not assumed background.", rich_help_panel="Input data"),
+    input_bbox_format: str = typer.Option("xywh", "--input-bbox-format", help="COCO box format: xywh (default), xyxy or auto.", rich_help_panel="Input data"),
+    group_column: str | None = typer.Option(None, "--group-column", help="Non-empty specimen/group CSV column. Train checks group-disjoint splits; evaluate records group identity only.", rich_help_panel="Input data"),
+    connectivity: int | None = typer.Option(None, "--connectivity", help="Connectivity: 4 | 8. Omitted: saved convention (fallback 8). Recomputes counts only, not saved scored regions or pixel metrics.", rich_help_panel="Evaluation and reporting"),
+    boundary_tolerance_px: int | None = typer.Option(None, "--boundary-tolerance-px", help="Positive boundary tolerance in original pixels. Omitted: max(1, floor(0.0025 * image diagonal + 0.5)).", rich_help_panel="Evaluation and reporting"),
+    cpus: int = typer.Option(8, "--cpus", help="CPU threads for PyTorch and numerical operations.", rich_help_panel="Runtime and reproducibility"),
+    out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Evaluation report directory; separate from the prediction product.", rich_help_panel="Output and safety"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety")
 ) -> None:
+    """Score a saved prediction product offline against explicit truth rows.
+
+    Builds no model and opens no RGB. Missing prediction support or a truth image
+    without a prediction makes formal coverage incomplete instead of shrinking
+    the denominator.
+
+    Example:
+      otuformer downstream segment semantic evaluate --predictions predictions --truth-data test.csv --coco-instances masks.json --annotations-complete --out-dir evaluation
+    """
     _run(
         "evaluate",
         {
@@ -321,7 +355,7 @@ def semantic_evaluate_command(
     )
 
 
-app.command("discover")(discover_command)
-semantic_app.command("train")(semantic_train_command)
-semantic_app.command("predict")(semantic_predict_command)
-semantic_app.command("evaluate")(semantic_evaluate_command)
+app.command("discover", help=f"{discover_command.__doc__}\nDocs:\n  {docs_url('downstream-segment')}")(discover_command)
+semantic_app.command("train", help=f"{semantic_train_command.__doc__}\nDocs:\n  {docs_url('downstream-segment')}")(semantic_train_command)
+semantic_app.command("predict", help=f"{semantic_predict_command.__doc__}\nDocs:\n  {docs_url('downstream-segment')}")(semantic_predict_command)
+semantic_app.command("evaluate", help=f"{semantic_evaluate_command.__doc__}\nDocs:\n  {docs_url('downstream-segment')}")(semantic_evaluate_command)

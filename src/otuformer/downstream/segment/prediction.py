@@ -85,6 +85,7 @@ def _accumulate(
     windows: tuple[tuple[int, int, int, int], ...],
     *,
     batch_size: int,
+    num_workers: int = 0,
 ) -> tuple[np.ndarray, np.ndarray, int]:
     """Mean window logits and one vote per supported window, in source order."""
     class_count = int(head.out_channels)
@@ -120,7 +121,7 @@ def _accumulate(
     ]
     for start in range(0, len(pending), batch_size):
         chunk = pending[start : start + batch_size]
-        views = list(source.prepare_views(chunk))
+        views = list(source.prepare_views(chunk, num_workers=num_workers))
         grids = source.encode_views(views, feature_source="block-grid")
         for grid, view in zip(grids, views):
             with torch.no_grad():
@@ -152,6 +153,7 @@ def predict_semantic(
     tile_overlap: float = 0.25,
     connectivity: int = 8,
     batch_size: int = 32,
+    num_workers: int = 0,
 ) -> ImagePrediction:
     """Predict one image and return final source-space labels, support and regions."""
     from .regions import extract_regions
@@ -178,7 +180,7 @@ def predict_semantic(
             row.width, row.height, tile_size=tile_size, overlap=tile_overlap
         )
     accumulated, votes, window_count = _accumulate(
-        source, head, row, windows, batch_size=int(batch_size)
+        source, head, row, windows, batch_size=int(batch_size), num_workers=num_workers
     )
     supported = votes > 0
     mean_logits = np.zeros_like(accumulated)

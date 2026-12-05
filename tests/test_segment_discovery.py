@@ -101,7 +101,7 @@ def test_discovery_is_deterministic_for_the_same_grid():
     assert first.diagnostics["rejections"] == second.diagnostics["rejections"]
 
 
-def test_six_objects_are_not_truncated_to_three():
+def test_six_object_fixture_is_not_capped_at_three():
     cells: list[list[tuple[int, int]]] = []
     for block_row in range(3):
         for block_col in range(2):

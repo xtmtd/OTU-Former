@@ -154,6 +154,7 @@ def write_prediction(
     regions = {
         "image_key": prediction.image_key,
         "class_map": schema.to_json(),
+        "diagnostics": dict(prediction.diagnostics),
         "objects": [
             {
                 "object_id": obj.object_id,
@@ -257,14 +258,27 @@ class PredictionWriter:
         self.objects: list[dict[str, Any]] = []
         _atomic_write(self.root / CLASS_MAP, _json(schema.to_json()))
 
-    def add(self, prediction: ImagePrediction) -> dict[str, Any]:
+    def add(
+        self,
+        prediction: ImagePrediction,
+        *,
+        rgb: np.ndarray | None = None,
+        output_bbox_format: str | None = None,
+        save_object_crops: bool = False,
+        save_masked_image: bool = False,
+        save_overlay: bool = False,
+    ) -> dict[str, Any]:
         if prediction.image_key in self.rows:
             raise ValueError(f"{prediction.image_key!r} is already published")
         written = write_prediction(
             self.root,
             prediction,
             schema=self.schema,
-            output_bbox_format=self.output_bbox_format,
+            rgb=rgb,
+            output_bbox_format=output_bbox_format or self.output_bbox_format,
+            save_object_crops=save_object_crops,
+            save_masked_image=save_masked_image,
+            save_overlay=save_overlay,
         )
         identity = self.images.get(prediction.image_key, {})
         row = {
@@ -288,10 +302,20 @@ class PredictionWriter:
                 )
             },
             "error": "",
+            "exports": written.get("exports") or {},
         }
         self.rows[prediction.image_key] = row
+        crops = {
+            item["object_id"]: item for item in (written.get("exports") or {}).get("crops", [])
+        }
         for obj in prediction.objects:
-            self.objects.append(_object_row(prediction.image_key, obj, self.schema))
+            entry = _object_row(prediction.image_key, obj, self.schema)
+            crop = crops.get(obj.object_id)
+            if crop is not None:
+                entry["crop_path"] = Path(crop["path"]).relative_to(self.root).as_posix()
+                entry["offset_x"] = int(crop["offset_x"])
+                entry["offset_y"] = int(crop["offset_y"])
+            self.objects.append(entry)
         return row
 
     def finalize(
@@ -484,6 +508,8 @@ class PredictionProduct:
             labels = np.asarray(image)
         if labels.dtype not in (np.dtype(np.uint8), np.dtype(np.uint16)):
             raise ValueError("prediction PNG must hold 8- or 16-bit integer ids")
+        if labels.shape != (int(row["height"]), int(row["width"])):
+            raise ValueError("prediction PNG dimensions disagree with the image identity")
         support = decode_support(json.loads(support_path.read_text(encoding="utf-8")))
         if support.shape != labels.shape:
             raise ValueError(
@@ -493,6 +519,14 @@ class PredictionProduct:
         if int(labels[~support].max(initial=0)) != 0:
             raise ValueError("unsupported pixels must carry storage fill 0")
         regions = json.loads(regions_path.read_text(encoding="utf-8"))
+        if int(labels.max(initial=0)) >= self.schema.class_count:
+            raise ValueError(
+                f"prediction {image_key!r} holds an id outside the class map"
+            )
+        if int(row.get("region_count", 0)) != len(regions.get("objects", [])):
+            raise ValueError(
+                f"prediction {image_key!r} region_count does not match its regions"
+            )
         objects = tuple(
             MaskObject(
                 object_id=str(item["object_id"]),
@@ -505,13 +539,65 @@ class PredictionProduct:
             )
             for item in regions.get("objects", [])
         )
+        from ...data.masks import require_pycocotools
+
+        mask_utils = require_pycocotools()
+        height, width = labels.shape
+        union = np.zeros_like(support)
+        object_ids = set()
+        for obj in objects:
+            if obj.object_id in object_ids or not np.isfinite(obj.score) or not 0 <= obj.score <= 1:
+                raise ValueError("region IDs must be unique and scores finite in [0,1]")
+            object_ids.add(obj.object_id)
+            if not 1 <= obj.class_id < self.schema.class_count:
+                raise ValueError(
+                    f"region {obj.object_id!r} of {image_key!r} uses an unknown class id"
+                )
+            rle = dict(obj.mask_rle)
+            if [int(v) for v in rle.get("size", [])] != [int(height), int(width)]:
+                raise ValueError(
+                    f"region {obj.object_id!r} of {image_key!r} has the wrong RLE size"
+                )
+            counts = rle.get("counts")
+            if isinstance(counts, str):
+                counts = counts.encode("ascii")
+            decoded = np.asarray(
+                mask_utils.decode({"size": [height, width], "counts": counts}),
+                dtype=bool,
+            )
+            if int(decoded.sum()) != obj.area:
+                raise ValueError(
+                    f"region {obj.object_id!r} of {image_key!r} declares area "
+                    f"{obj.area} but decodes to {int(decoded.sum())}"
+                )
+            if not decoded.any() or bool((decoded & ~support).any()):
+                raise ValueError("region must be nonempty and inside prediction support")
+            if bool((decoded & (labels != obj.class_id)).any()):
+                raise ValueError("region RLE disagrees with prediction class labels")
+            union |= decoded
+            ys, xs = np.nonzero(decoded)
+            tight_box = (int(xs.min()), int(ys.min()), int(xs.max()-xs.min()+1), int(ys.max()-ys.min()+1))
+            if tuple(obj.bbox_xywh) != tight_box:
+                raise ValueError("region bbox does not match the RLE bounds")
+            x, y, box_w, box_h = obj.bbox_xywh
+            if box_w <= 0 or box_h <= 0 or x < 0 or y < 0 or x + box_w > width or y + box_h > height:
+                raise ValueError(
+                    f"region {obj.object_id!r} of {image_key!r} has a bbox outside the image"
+                )
+        if not np.array_equal(union, (labels > 0) & support):
+            raise ValueError("region union disagrees with prediction foreground")
+        if row["support_kind"] == "full_canvas" and not support.all():
+            raise ValueError("full_canvas tag disagrees with decoded support")
         _ = encoding
         return ImagePrediction(
             image_key=image_key,
             labels=labels.astype(np.int32),
             support=support,
             objects=objects,
-            diagnostics={"support_kind": row["support_kind"]},
+            diagnostics={
+                "support_kind": row["support_kind"],
+                **(regions.get("diagnostics") or {}),
+            },
         )
 
     def require_full_support(self, image_key: str) -> None:
@@ -524,6 +610,33 @@ class PredictionProduct:
                 f"{image_key!r} has partial prediction support; a PNG-only consumer "
                 "must consume the published support or decline the handoff"
             )
+
+
+def _require_product_path(root: Path, value: Any, directory: str, key: str) -> None:
+    """A published artifact path is relative, contained and symlink-safe."""
+    text = str(value or "")
+    if not text:
+        raise ValueError(f"prediction row {key!r} has an empty artifact path")
+    relative = Path(text)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(
+            f"prediction row {key!r} names an escaping artifact path {text!r}"
+        )
+    if not text.startswith(directory + "/"):
+        raise ValueError(f"prediction row {key!r} points outside {directory}/")
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"prediction artifact {text!r} traverses a symlink")
+    candidate = (root / relative).resolve(strict=False)
+    base = (root / directory).resolve()
+    if root.resolve() not in base.parents:
+        raise ValueError("artifact directory resolves outside the product")
+    if candidate != base and base not in candidate.parents:
+        raise ValueError(
+            f"prediction artifact {text!r} of {key!r} resolves outside {directory}/"
+        )
 
 
 def open_predictions(root: Path, *, expected_task: str | None = None) -> PredictionProduct:
@@ -553,10 +666,13 @@ def open_predictions(root: Path, *, expected_task: str | None = None) -> Predict
         key = row["image_key"]
         if key in index:
             raise ValueError(f"prediction product repeats {key!r}")
-        if row.get("status") == "success" and not str(row.get("mask_path", "")).startswith(
-            MASKS_DIR + "/"
-        ):
-            raise ValueError(f"prediction row {key!r} points outside {MASKS_DIR}/")
+        if row.get("status") == "success":
+            for name, directory in (
+                ("mask_path", MASKS_DIR),
+                ("support_path", MASKS_DIR),
+                ("regions_path", REGIONS_DIR),
+            ):
+                _require_product_path(root, row.get(name), directory, key)
         index[key] = row
     return PredictionProduct(
         root=root.resolve(), manifest=manifest, schema=schema, index=index

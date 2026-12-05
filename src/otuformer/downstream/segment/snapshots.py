@@ -227,10 +227,15 @@ SNAPSHOT_FORMAT = "segment-training-snapshot-v1"
 MARKER_FILENAME = "run_marker.json"
 
 
+def _absolute(path: Path) -> Path:
+    target = Path(path).expanduser()
+    return target if target.is_absolute() else Path.cwd() / target
+
+
 def require_managed_path(path: Path, out_dir: Path) -> Path:
     """Refuse a managed write that resolves or traverses outside the run root."""
-    out = Path(out_dir).resolve()
-    target = Path(path)
+    out = _absolute(out_dir).resolve()
+    target = _absolute(path)
     resolved = target.resolve(strict=False)
     if resolved != out and out not in resolved.parents:
         raise ValueError(
@@ -277,36 +282,53 @@ def _basic_types(value: Any, where: str) -> None:
     )
 
 
-def save_training_snapshot(path: Path, state: Mapping[str, Any]) -> None:
-    """Atomically write a resumable snapshot of basic types and tensors."""
+def save_training_snapshot(
+    path: Path, state: Mapping[str, Any], *, out_dir: Path | None = None
+) -> None:
+    """Atomically write a resumable snapshot of basic types and tensors.
+
+    Every managed target and its temporary sibling is checked before the write:
+    a pre-existing ``history.csv``/snapshot symlink or an escaping temporary path
+    must not let a run overwrite something outside its own directory.
+    """
     import torch
 
     if state.get("format") != SNAPSHOT_FORMAT:
         raise ValueError(f"snapshot format must be {SNAPSHOT_FORMAT!r}")
     _basic_types(dict(state), "snapshot")
     target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.name}.tmp")
+    if out_dir is not None:
+        require_managed_path(target, out_dir)
+        require_managed_path(temporary, out_dir)
+    target.parent.mkdir(parents=True, exist_ok=True)
     torch.save(dict(state), temporary)
     temporary.replace(target)
 
 
-def _compare_identity(stored: Mapping[str, Any], expected: Mapping[str, Any]) -> None:
+def _compare_identity(
+    stored: Mapping[str, Any], expected: Mapping[str, Any], *, where: str = "identity"
+) -> None:
+    """Require every expected binding to be present and equal.
+
+    A missing field is a refusal, not a skip: an older snapshot without the
+    training/validation identity must not silently resume against new truth.
+    """
     for key, value in expected.items():
         if key not in stored:
-            continue
+            raise ValueError(f"snapshot {where}.{key} is missing; resume refused")
         if isinstance(value, Mapping) and isinstance(stored[key], Mapping):
-            _compare_identity(stored[key], value)
+            _compare_identity(stored[key], value, where=f"{where}.{key}")
         elif stored[key] != value:
             raise ValueError(
-                f"snapshot {key!r} is {stored[key]!r}, expected {value!r}"
+                f"snapshot {where}.{key} is {stored[key]!r}, expected {value!r}"
             )
 
 
 def read_run_marker(out_dir: Path) -> dict[str, Any] | None:
     import json
 
-    path = Path(out_dir) / MARKER_FILENAME
+    path = _absolute(out_dir) / MARKER_FILENAME
     if not path.is_file():
         return None
     try:
@@ -324,6 +346,7 @@ def write_run_marker(out_dir: Path, payload: Mapping[str, Any]) -> None:
     target = require_managed_path(Path(out_dir) / MARKER_FILENAME, out_dir)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.name}.tmp")
+    require_managed_path(temporary, out_dir)
     temporary.write_text(json.dumps(dict(payload), sort_keys=True), encoding="utf-8")
     temporary.replace(target)
 
@@ -331,11 +354,20 @@ def write_run_marker(out_dir: Path, payload: Mapping[str, Any]) -> None:
 def load_training_snapshot(
     path: Path, *, expected: Mapping[str, Any], out_dir: Path
 ) -> dict[str, Any]:
-    """Load a resumable snapshot and verify its identity and provenance."""
+    """Load a resumable snapshot and verify its identity and provenance.
+
+    A snapshot inside ``out_dir`` is an in-place resume: its managed path and run
+    marker must match. A snapshot from another directory is the documented
+    branch source and is read-only, so it is not required to live under the new
+    output directory.
+    """
     import torch
 
-    target = Path(path)
-    require_managed_path(target, out_dir)
+    target = _absolute(path)
+    out = _absolute(out_dir).resolve()
+    in_place = target.resolve(strict=False).parent == out
+    if in_place:
+        require_managed_path(target, out_dir)
     if not target.is_file():
         raise ValueError(f"training snapshot does not exist: {target}")
     payload = torch.load(target, map_location="cpu", weights_only=True)
@@ -343,7 +375,7 @@ def load_training_snapshot(
         raise ValueError(f"{target} is not a segment training snapshot")
     _basic_types(payload, "snapshot")
     _compare_identity(payload.get("identity") or {}, expected)
-    if target.name == "head_latest.pth":
+    if in_place and target.name == "head_latest.pth":
         from ...data.provenance import sha256_bytes
 
         marker = read_run_marker(out_dir)
@@ -352,6 +384,8 @@ def load_training_snapshot(
                 "in-place resume needs the run marker written by this run; a "
                 "snapshot copied into place is not the latest epoch"
             )
+        if marker.get("run_id") != payload.get("run_id"):
+            raise ValueError("run marker run_id does not match the snapshot run_id")
         if int(marker.get("latest_epoch", -1)) != int(payload["epoch"]):
             raise ValueError(
                 f"run marker records epoch {marker.get('latest_epoch')} but the "

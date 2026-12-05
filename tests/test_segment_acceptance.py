@@ -134,21 +134,42 @@ def test_cache_train_predict_evaluate_against_independent_pixel_arithmetic(tmp_p
     )
     assert evaluated.exit_code == 0, evaluated.output
 
-    # Independent reference: rebuild the 2x2 confusion from the published PNG and
-    # support for the truth image, and compare the recall-visible foreground mIoU.
+    # Independent reference: decode the truth polygon and the published PNG,
+    # rebuild the 2x2 confusion and the foreground mIoU, and compare with the
+    # evaluator's metrics.csv.
     from otuformer.downstream.segment.artifacts import open_predictions
+    from otuformer.downstream.segment.inputs import load_supervision
+    from otuformer.downstream.segment.targets import build_truth
 
     product = open_predictions(tmp_path / "predictions")
-    prediction = product.read("b.png")
-    labels = np.asarray(prediction.labels)
-    support = np.asarray(prediction.support)
-    assert set(np.unique(labels[support])).issubset({0, 1})
-    metrics = dict(
-        (row["metric"], row["value"])
+    metrics = {
+        row["metric"]: row["value"]
         for row in csv.DictReader((tmp_path / "evaluation" / "metrics.csv").open())
+    }
+    selection = load_supervision(
+        truth, coco_instances=coco, image_root=tmp_path / "images",
+        categories=("Head",), annotations_complete=True,
     )
-    assert float(metrics["foreground_miou"]) <= 1.0
-    assert float(metrics["eligible_pixels"]) > 0
+    truth_labels: dict[str, np.ndarray] = {}
+    for row in selection.rows:
+        truth_labels[row.image_key] = np.asarray(build_truth(row, selection.schema).labels)
+    entries = []
+    for key in ("a.png", "b.png"):
+        prediction = product.read(key)
+        labels = np.where(np.asarray(prediction.support), np.asarray(prediction.labels), 0)
+        truth_image = truth_labels[key]
+        tp = int(((truth_image == 1) & (labels == 1)).sum())
+        fp = int(((truth_image != 1) & (labels == 1)).sum())
+        fn = int(((truth_image == 1) & (labels != 1)).sum())
+        entries.append((tp, fp, fn))
+    tp = sum(entry[0] for entry in entries)
+    fp = sum(entry[1] for entry in entries)
+    fn = sum(entry[2] for entry in entries)
+    reference_iou = tp / (tp + fp + fn)
+    assert float(metrics["foreground_miou"]) == pytest.approx(reference_iou, abs=1e-9)
+    assert int(metrics["eligible_pixels"]) == int(
+        sum(int((truth_labels[key] >= 0).sum()) for key in ("a.png", "b.png"))
+    )
     assert Path(tmp_path / "evaluation" / "confusion.pdf").is_file()
 
 
@@ -184,7 +205,16 @@ def test_discovery_online_and_offline_evaluation_parity(tmp_path):
         ],
     )
     assert offline.exit_code == 0, offline.output
-    for name in ("metrics.csv", "per_class.csv", "per_image.csv"):
+    online_metrics = {
+        row["metric"]: row["value"]
+        for row in csv.DictReader((tmp_path / "run" / "evaluation" / "metrics.csv").open())
+    }
+    offline_metrics = {
+        row["metric"]: row["value"]
+        for row in csv.DictReader((tmp_path / "offline" / "metrics.csv").open())
+    }
+    assert offline_metrics == online_metrics, (offline_metrics, online_metrics)
+    for name in ("per_class.csv", "per_image.csv"):
         assert (tmp_path / "offline" / name).is_file(), name
 
 
@@ -215,7 +245,8 @@ def test_partial_prediction_keeps_retry_and_evaluation_gate(tmp_path):
         ],
     )
     assert trained.exit_code == 0, trained.output
-    # A selection naming a missing image still produces usable evidence.
+    # A selection naming a missing image is refused at preflight, before any
+    # output mutation, and the successful retry list still publishes evidence.
     selection = write_csv(
         tmp_path / "predict.csv", ["image"], [["a.png"], ["missing.png"]]
     )

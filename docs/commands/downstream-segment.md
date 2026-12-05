@@ -4,9 +4,13 @@
 
 ## Purpose
 
-Discover class-agnostic foreground with MaskCut-style bounded proposals, or train one frozen-backbone linear head that predicts mutually exclusive pixel classes. Both consumers publish lossless original-coordinate masks, an explicit support pair, scored region RLE and reproducible provenance, and can be evaluated offline without a model.
+Discover class-agnostic foreground with MaskCut-style bounded proposals, or fit one frozen-backbone linear head for mutually exclusive pixel classes. Both workflows publish lossless masks in original-image coordinates, explicit prediction support, scored region RLE and enough identity information for offline evaluation.
+
+Discovery candidates, semantic connected regions and physical specimens are different quantities. The discovery descriptors, orientation and stopping defaults remain provisional until the named real-data development gates are completed. Software checks do not establish model quality, six-object recall or throughput.
 
 ## Usage
+
+Choose one leaf. Model-producing/consuming leaves take exactly one checkpoint or completed spatial product; offline evaluation takes a saved prediction product and no model.
 
 ```sh
 otuformer downstream segment discover --checkpoint ssl.pth --input-images-dir images --out-dir discovery
@@ -16,306 +20,462 @@ otuformer downstream segment semantic predict --head fit/head.pth --spatial-inpu
 otuformer downstream segment semantic evaluate --predictions predictions --truth-data test.csv --coco-instances parts.json --annotations-complete --out-dir evaluation
 ```
 
+The standalone discovery product is `discovery/`. Adding `--truth-data` switches to joint publication under `<out-dir>/predictions` and `<out-dir>/evaluation`; subsequent offline evaluation must point at that predictions child.
+
 ## Parameters
+
+Common options appear once with their applicable leaves; leaf-specific options follow. `discover --predictions` is offline evaluation and does not run the encoder, image workers, discovery algorithm or RGB exports.
+
+### General options
 
 ### `--out-dir`
 
-Run/product directory.
+**Applies to:** all. **Default:** required.
 
+Output directory for masks, records and run.log. Joint discovery writes predictions/ and evaluation/ children; offline evaluation requires a separate directory.
+
+Choose a new run directory. Training writes heads and recovery state; prediction writes the product; offline evaluation writes reports only.
 
 ### `--overwrite`
 
-Replace a non-empty output directory.
+**Applies to:** all. **Default:** false.
 
+Clear an existing non-empty output directory after preflight. Inputs are protected; execution failures leave partial output.
+
+Does not bypass input protection or permit evaluation inside its input product. Cannot accompany in-place resume.
+
+### Feature source (discover, train, predict)
 
 ### `--checkpoint`
 
-SSL checkpoint.
+**Applies to:** discover, train, predict. **Default:** unset.
 
+OTU-Former SSL checkpoint. Requires --input-images-dir and excludes --spatial-input; offline evaluation takes no model.
+
+Use the SSL teacher/student branch requested below. Pure offline evaluation neither loads nor needs a checkpoint.
 
 ### `--spatial-input`
 
-Completed spatial product.
+**Applies to:** discover, train, predict. **Default:** unset.
 
+Completed verified spatial block-grid product; excludes --checkpoint. Fixed views support whole-image inference and augmentation none only.
+
+The verified numerical contract must match layer, norm, branch, geometry and positional policy. Storage provenance alone is not a numerical mismatch.
 
 ### `--feature-branch`
 
-SSL branch: teacher (default) or student.
+**Applies to:** discover, train, predict. **Default:** teacher. **Allowed values:** `teacher | student`.
 
-**Default:** `teacher`
+Checkpoint branch: teacher (EMA teacher) | student. A cache must match; predict inherits the fitted head setting when omitted.
 
+For prediction an omitted parser default is resolved from the fitted head; explicitly supplying a conflicting branch is rejected.
 
 ### `--feature-layers`
 
-One complete block, e.g. blocks.11. Default: the last.
+**Applies to:** discover, train, predict. **Default:** unset: last complete block; predict inherits head. **Allowed values:** `one complete blocks.N`.
 
+Exactly one complete transformer block, e.g. blocks.0 or blocks.11; multiple layers and CLS/head outputs are unsupported. Omitted: last block, or fitted head setting for predict.
+
+Layer numbering follows the selected architecture. A same-width descriptor from a different block is not interchangeable.
 
 ### `--feature-norm`
 
-backbone (default) or none.
+**Applies to:** discover, train, predict. **Default:** backbone. **Allowed values:** `backbone | none`.
 
-**Default:** `backbone`
+Feature normalization: backbone | none. backbone applies the checkpoint final norm to block descriptors, never to attention K. Predict inherits the fitted head setting when omitted.
 
+The norm is part of the fitted numerical feature contract, not a display preference.
 
 ### `--extract-size`
 
-auto (checkpoint size) or a positive network size.
+**Applies to:** discover, train, predict. **Default:** auto; predict inherits head. **Allowed values:** `auto | positive patch-compatible integer`.
 
-**Default:** `auto`
+Network side length: auto (checkpoint training size) or a positive patch-compatible integer. A cache must match; predict inherits the fitted head size when omitted and explicit values must match.
 
+For example, fitting at 448 with native-224 weights records position resampling; prediction must reproduce that contract. This is separate from source-space tile size.
 
 ### `--input-images-dir`
 
-Root of original images.
+**Applies to:** discover, train, predict. **Default:** unset.
 
+Root image directory. Required with --checkpoint. CSV image paths are root-relative without basename fallback; with a cache, originals are used only for requested RGB exports.
 
-### `--input-data`
+Do not place output inside this root, even if the selected CSV uses only some images. Offline evaluation uses product identities without RGB decoding.
 
-CSV selecting images to predict.
-
-
-### `--predictions`
-
-Existing discovery product for offline evaluation only.
-
-
-### `--truth-data`
-
-CSV of explicit truth rows; enables evaluation.
-
-
-### `--coco-instances`
-
-COCO truth masks.
-
-
-### `--categories`
-
-Reference category for discovery evaluation (exactly one when the source is multi-category).
-
-
-### `--annotations-complete`
-
-Attest every participating truth list complete for the selected categories.
-
-
-### `--input-bbox-format`
-
-Declared COCO box convention: xywh (default), xyxy or auto.
-
-**Default:** `xywh`
-
-
-### `--boundary-tolerance-px`
-
-Boundary matching tolerance in original pixels.
-
-
-### `--feature-source`
-
-block-grid (default) or attention-k.
-
-**Default:** `block-grid`
-
-
-### `--max-candidates`
-
-Upper bound on retained candidates.
-
+### Runtime and reproducibility
 
 ### `--seed`
 
-Run seed.
+**Applies to:** discover, train. **Default:** 42.
 
-**Default:** `42`
+Random seed (nonnegative integer) for ordering and seeded views. Discovery uses deterministic dense-solver orientation and ties.
 
+Training initializes the linear head from the run seed and restores saved RNG state on resume.
 
 ### `--device`
 
-auto, cpu, cuda or mps.
+**Applies to:** discover, train, predict. **Default:** auto. **Allowed values:** `auto | cpu | cuda | mps`.
 
-**Default:** `auto`
+Device: auto | cpu | cuda | mps. Used for the frozen encoder; the linear head and source-space scoring run on CPU. Inactive on pure offline paths.
 
+auto follows the project device-selection policy. Choosing an accelerator does not constitute evidence that its numerical/replay behavior has been accepted.
 
 ### `--batch-size`
 
-Encoding batch size.
+**Applies to:** discover, train, predict. **Default:** 32.
 
-**Default:** `32`
+Positive checkpoint encoding batch size. Training uses rows per optimizer update and retains the last incomplete batch; predict batches prepared windows.
 
+It is not an object count or a sliding-window limit. Changing training batch size changes the update schedule and cannot silently reuse an incompatible recovery trajectory.
 
 ### `--num-workers`
 
-Loader workers (0 = caller loads).
+**Applies to:** discover, train, predict. **Default:** 4.
 
-**Default:** `4`
+Image/view loader workers (nonnegative); 0 loads synchronously on the caller. Results retain request order; inactive for cached numeric reads and pure offline evaluation.
 
+Workers prepare image views; model encoding stays on the caller. Separate from the numerical thread budget below.
 
 ### `--cpus`
 
-Per-stage numerical/postprocessing CPU budget.
+**Applies to:** all. **Default:** 8.
 
-**Default:** `8`
+Per-stage CPU threads for PyTorch/BLAS and numerical postprocessing. Default 8; <=0 keeps library defaults. Separate from image-loading --num-workers.
 
+A numerical stage budget does not cap the entire process tree or convert model work into image-worker processes.
 
-### `--save-object-crops`
+### Shared truth and evaluation options
 
-Write one tight RGBA crop per candidate.
+### `--coco-instances`
 
+**Applies to:** discover, train, evaluate. **Default:** required for train/evaluate and discover truth evaluation.
 
-### `--save-masked-image`
+COCO JSON with original-image instance masks and category names. Required for training and truth evaluation; boxes alone are not pixel supervision.
 
-Write a transparent foreground cutout.
+Selected-category overlap/crowd affects pixel eligibility; formal instance AP retains the original instance protocol.
 
+### `--categories`
 
-### `--save-overlay`
+**Applies to:** discover, train, evaluate. **Default:** unset: mode-dependent.
 
-Write class/ID overlays for inspection.
+Repeatable exact COCO category name. Training defaults to all named categories; evaluate defaults to saved class order and explicit names must match. Discovery accepts exactly one reference class, required for a multi-category source.
 
+Training class IDs are background 0 followed by selected names. Prediction retains the saved schema; it does not infer classes from observed PNG IDs.
 
-### `--output-bbox-format`
+### `--annotations-complete`
 
-Object CSV box columns: xywh (default) or xyxy.
+**Applies to:** discover, train, evaluate. **Default:** false.
 
-**Default:** `xywh`
+Attest all supervised rows exhaustively annotated for selected categories. Otherwise every row needs annotation_status=complete; empty rows also need confirmed_empty.
 
+This is a truth declaration, not a switch that fills missing labels. Training requires it or row declarations for both train and validation.
 
-### `--train-data`
+### `--input-bbox-format`
 
-CSV of supervised training rows.
+**Applies to:** discover, train, evaluate. **Default:** xywh. **Allowed values:** `xywh | xyxy | auto`.
 
+Input COCO box convention: xywh | xyxy | auto. auto requires one uniquely valid interpretation across selected boxes; ambiguous boxes are rejected.
 
-### `--val-data`
+For xywh, values are x, y, width, height; for xyxy they are x0, y0, x1, y1. Converted boxes remain tied to original-image geometry.
 
-CSV of explicit validation rows (disjoint).
+### `--predictions`
 
+**Applies to:** discover, evaluate. **Default:** required for evaluate and offline discover.
+
+Finalized prediction product directory, including partial products, for offline evaluation. No model is loaded; output must be separate from this product.
+
+For joint discovery use <run>/predictions; for standalone discovery use the run root itself. Edited artifacts with stale or contradictory contents are rejected.
+
+### `--truth-data`
+
+**Applies to:** discover, evaluate. **Default:** required for evaluate/offline discover; otherwise unset.
+
+Explicit truth CSV with an image column and complete selected-category annotations. For discovery this enables joint evaluation or selects offline evaluation rows.
+
+A truth row without a successful prediction produces incomplete coverage and exit 1, not a reduced-subset aggregate.
 
 ### `--group-column`
 
-CSV column checked for group-disjoint splits.
+**Applies to:** train, evaluate. **Default:** unset.
 
+Specimen/group CSV column. Every row needs a non-empty value; train checks group-disjoint splits, while evaluate records group identity only.
 
-### `--learning-rate`
+Image/content disjointness checks remain mandatory even without this optional group declaration.
 
-AdamW base learning rate.
+### `--boundary-tolerance-px`
 
-**Default:** `0.001`
+**Applies to:** discover, evaluate. **Default:** unset: max(1, floor(0.0025 * hypot(W,H) + 0.5)).
 
+Positive boundary distance in original pixels. Omitted: max(1, round-half-up(0.0025 * image diagonal)); local diagnostic independent of COCO mask IoU.
 
-### `--weight-decay`
-
-AdamW weight decay.
-
-**Default:** `0.0001`
-
-
-### `--max-epochs`
-
-Cumulative epoch target.
-
-**Default:** `50`
-
-
-### `--early-stopping-patience`
-
-Epochs without improvement before stopping.
-
-
-### `--lr-schedule`
-
-constant (default) or warmup-cosine.
-
-**Default:** `constant`
-
-
-### `--warmup-epochs`
-
-Warmup length in epochs (warmup-cosine only).
-
-**Default:** `0.0`
-
-
-### `--long-tail`
-
-none (default) or ce inverse-sqrt pixel weights.
-
-**Default:** `none`
-
-
-### `--augmentation`
-
-none (default) or conservative.
-
-**Default:** `none`
-
-
-### `--save-every-epochs`
-
-Interval for resumable epoch snapshots.
-
-**Default:** `10`
-
-
-### `--resume`
-
-Verified latest/epoch snapshot to continue.
-
-
-### `--head`
-
-Fitted head.pth.
-
-
-### `--inference-mode`
-
-whole (default) or sliding.
-
-**Default:** `whole`
-
-
-### `--tile-size`
-
-Square tile side in original pixels (sliding only).
-
-
-### `--tile-overlap`
-
-Sliding overlap in [0,1).
-
-**Default:** `0.25`
-
+The automatic tolerance varies by image diagonal. A supplied value fixes the same pixel distance for every evaluated image.
 
 ### `--connectivity`
 
-Region connectivity: 8 (default) or 4.
+**Applies to:** predict, evaluate. **Default:** predict: 8; evaluate: inherit saved value (fallback 8). **Allowed values:** `4 | 8`.
 
-**Default:** `8`
+Same-class region connectivity: 4 | 8. Predict uses it when extracting counts and scored regions from the final class PNG. Evaluate inherits the saved setting unless overridden; an override recomputes counts only, while AP still uses the saved scored regions. Neither mode changes class PNGs or pixel metrics.
 
+Offline count recomputation cannot invent probability scores. Pixel metrics and discovery proposal connectivity are independent of this option.
+
+### Shared selection and RGB exports (discover, predict)
+
+### `--input-data`
+
+**Applies to:** discover, predict. **Default:** unset.
+
+Selection CSV with an image column. Discovery defaults to the truth list when supplied, otherwise all source images; predict defaults to all source images.
+
+An explicit prediction selection may be larger than the truth list. Evaluation still uses exactly the explicit truth rows, never a silently reduced subset.
+
+### `--save-object-crops`
+
+**Applies to:** discover, predict. **Default:** false.
+
+Also save one tight RGBA crop per discovery candidate or semantic region. Requires original RGB; cached sources need --input-images-dir.
+
+Candidate overlaps are preserved. Semantic parts are cropped as regions, without treating their sum as a specimen count.
+
+### `--save-masked-image`
+
+**Applies to:** discover, predict. **Default:** false.
+
+Also save an original-size RGBA foreground union with transparent background. Requires original RGB; cached sources need --input-images-dir.
+
+This is a visualization/export; it does not replace the lossless class PNG plus support artifact required for evaluation.
+
+### `--save-overlay`
+
+**Applies to:** discover, predict. **Default:** false.
+
+Also save RGB class and candidate/region ID overlays for inspection. Requires original RGB; cached sources need --input-images-dir.
+
+Use the class PNG and support for arithmetic. Overlay appearance is not a probability or calibration output.
+
+### `--output-bbox-format`
+
+**Applies to:** discover, predict. **Default:** xywh. **Allowed values:** `xywh | xyxy`.
+
+Object CSV box columns: xywh | xyxy. Only the CSV representation changes; stored region RLE and COCO boxes keep the product convention.
+
+xywh writes origin and extent; xyxy writes half-open source-coordinate corners.
+
+### discover
+
+### `--feature-source`
+
+**Applies to:** discover. **Default:** block-grid. **Allowed values:** `block-grid | attention-k`.
+
+Discovery descriptors: block-grid (selected block output) | attention-k (real attention keys before final norm). attention-k requires a checkpoint and excludes cached grids.
+
+Both modes feed the same bounded source-space proposal acceptance path. Defaults remain provisional pending real-data development evidence.
+
+### `--max-candidates`
+
+**Applies to:** discover. **Default:** unset: uncapped.
+
+Positive retained-candidate cap per image; omitted means uncapped. A cap never forces a detection: zero candidates is valid.
+
+A retained candidate is not necessarily one insect. Resource refusal and solver failure are failures, not valid zero detections.
+
+### train
+
+### `--train-data`
+
+**Applies to:** train. **Default:** required.
+
+Training CSV with an image column and complete selected-category supervision. Optional void_mask paths are relative to this CSV.
+
+Each selected foreground class must retain an eligible training pixel; otherwise fitting is rejected before replacing output.
+
+### `--val-data`
+
+**Applies to:** train. **Default:** required.
+
+Validation CSV with an image column and complete supervision; image identity/content and optional groups must be disjoint from training.
+
+Model selection uses foreground mIoU, with deterministic tie handling. No configurable monitor or automatic split is introduced.
+
+### `--learning-rate`
+
+**Applies to:** train. **Default:** 0.001.
+
+Positive finite AdamW base learning rate. constant uses it directly; warmup-cosine warms from 0.1x and decays to 0.01x over the recorded update horizon.
+
+The schedule is indexed by actual optimizer updates, not by the number of raw CSV rows.
+
+### `--weight-decay`
+
+**Applies to:** train. **Default:** 0.0001.
+
+Nonnegative finite AdamW weight decay for the linear head; backbone weights stay frozen.
+
+No encoder fine-tuning or additional regularizer is implied.
+
+### `--max-epochs`
+
+**Applies to:** train. **Default:** 50.
+
+Positive cumulative epoch target including completed epochs on resume. Increasing it extends the recorded LR trajectory; shortening a saved target is rejected.
+
+Eligibility filtering and batch size determine updates per epoch. A later interruption during an extension must preserve the next absolute update.
+
+### `--early-stopping-patience`
+
+**Applies to:** train. **Default:** unset: disabled.
+
+Positive epochs without improved foreground validation mIoU before stopping. Omitted: disabled; model selection always uses foreground mIoU.
+
+Stopping state is saved and restored; resuming does not reset the accumulated non-improvement count.
+
+### `--lr-schedule`
+
+**Applies to:** train. **Default:** constant. **Allowed values:** `constant | warmup-cosine`.
+
+Learning-rate schedule: constant | warmup-cosine. Updates are optimizer steps including the final incomplete batch; resume preserves the recorded trajectory.
+
+Recovery stores the absolute update ledger rather than reconstructing a shorter cosine suffix.
+
+### `--warmup-epochs`
+
+**Applies to:** train. **Default:** 0.0.
+
+Nonnegative fractional warmup epochs; warmup-cosine only. Uses floor(updates-per-epoch * warmup-epochs), clipped to the original horizon.
+
+U is the retained-row update count per epoch, not a pixel count or worker count.
+
+### `--long-tail`
+
+**Applies to:** train. **Default:** none. **Allowed values:** `none | ce`.
+
+Class weighting: none | ce. ce uses inverse-square-root eligible pixel-area weights normalized to mean one; only cross-entropy is weighted, never Dice.
+
+Counts include eligible background where present. A selected foreground class with zero eligible pixels is a preflight error.
+
+### `--augmentation`
+
+**Applies to:** train. **Default:** none. **Allowed values:** `none | conservative`.
+
+Training views: none | conservative. conservative uses seeded flips and mild RGB photometric changes with shared target geometry; requires fresh RGB and a checkpoint, not a cache.
+
+If an augmented view loses all eligible supervision, training falls back to its deterministic base view; this is part of the recorded update contract.
+
+### `--save-every-epochs`
+
+**Applies to:** train. **Default:** 10.
+
+Positive interval for head_epoch_NNNN.pth recovery snapshots. Latest is saved every completed epoch; final and early-stop epochs also get a numbered snapshot.
+
+Managed files and temporary paths are checked before in-place append/overwrite; numbered recovery state retains optimizer, LR and RNG information.
+
+### `--resume`
+
+**Applies to:** train. **Default:** unset.
+
+Verified training snapshot, not inference head.pth. Matching head_latest.pth may resume in place without --overwrite; an older numbered snapshot requires a new output directory.
+
+Run marker run_id, latest epoch and snapshot hash bind in-place recovery. Missing identity fields, changed data and a renamed old snapshot are rejected.
+
+### predict
+
+### `--head`
+
+**Applies to:** predict. **Default:** required.
+
+Inference head.pth from semantic train. Feature identity, class schema and network size must match the source; not a resumable snapshot.
+
+Transport may differ (online versus cache) only when the numerical feature contract remains equivalent.
+
+### `--inference-mode`
+
+**Applies to:** predict. **Default:** whole. **Allowed values:** `whole | sliding`.
+
+Prediction geometry: whole (one padded whole-image view) | sliding (source-space windows with averaged logits). sliding needs a checkpoint, original RGB and --tile-size.
+
+Neither mode changes the network size stored in the head. Sliding requires checkpoint plus original RGB and a tile size.
+
+### `--tile-size`
+
+**Applies to:** predict. **Default:** unset; required for sliding.
+
+Positive square window side in original pixels; required only for sliding. Independent of fitted network size; at most 4096 planned windows per image.
+
+Edge windows are anchored to cover the image boundary; support-aware accumulation averages logits, not already discretized labels.
+
+### `--tile-overlap`
+
+**Applies to:** predict. **Default:** 0.25. **Allowed values:** `0 <= value < 1`.
+
+Sliding window overlap in [0,1); explicitly passing it in whole mode is rejected. Logits are averaged before deriving labels and regions.
+
+The default is inactive in whole mode. An explicit sliding setting is not a region-connectivity control.
+
+### evaluate
+
+Uses the shared truth and evaluation options above, plus --out-dir, --overwrite and --cpus; no model is loaded.
 
 ## Inputs
 
-- `discover` takes a checkpoint plus original images, or a completed block-grid spatial product; truth evaluation additionally needs a CSV and COCO masks.
-- `semantic train` takes a feature source, `--train-data`, `--val-data` and `--coco-instances`; `--categories` is repeatable and omitted means every named class.
-- `semantic predict` takes `--head` and a matching feature source; no COCO file is needed.
-- `semantic evaluate` takes the saved product, the explicit truth CSV and the COCO masks; it never opens RGB or builds a model.
-- A supervised CSV row may name `void_mask`, a single-channel 8-bit PNG relative to that CSV; only 0 and 255 are legal.
+- **Online features:** SSL checkpoint plus `--input-images-dir`. Selected images are verified by key, size and content identity. No basename fallback is applied. A supported image suffix with unreadable/corrupt bytes is retained as a keyed prediction failure; unsafe/escaping paths and duplicate identities reject the whole request.
+- **Cached features:** a completed spatial product with verified dependency digests, one base view per selected image, explicit geometry, patch support, layer/norm and positional policy. Cache-only numeric consumption needs no RGB. See [extract](extract.md) for spatial production and non-native position resampling.
+- **Supervised CSVs:** `image` is required in `train-data`, `val-data`, and `truth-data`. `input-data` is only a prediction selection; it needs no COCO supervision. Image spelling must match the root-relative path or exact cache/product key. Arbitrary metadata columns are retained for identity; `--group-column` names one such non-empty column.
+- **Completeness:** supply `--annotations-complete` or `annotation_status=complete` per participating row. `partial` and `unlabeled` declarations cannot supervise this workflow. A row with no annotations requires `confirmed_empty=true` plus completeness; missing annotation is not implicit background.
+- **Optional void:** `void_mask` names a single-channel 8-bit PNG relative to its CSV, with original image dimensions and only values 0 (known) and 255 (ignored). Annotation overlap/crowd rules and this custom void determine eligible pixels. Void files are inputs protected from output cleanup.
+- **Truth masks:** COCO original dimensions and instance segmentation must match selected images. Category names are exact and unique in the selected schema. Training and validation must be disjoint by keys, file identity and content; declared groups must also be disjoint.
+- **Saved predictions:** pass the entire finalized product directory with its manifest, class map, masks, support, RLE and digests. A finalized partial product can be reopened; an interrupted/unfinalized product cannot be presented as complete. Automatic evaluation rejects edited or internally contradictory products rather than accepting a PNG alone.
+
+Minimal supervised CSV with row declarations:
+
+```csv
+image,annotation_status,confirmed_empty,void_mask,specimen
+nested/a.png,complete,false,void/a.png,specimen-a
+nested/empty.png,complete,true,,specimen-b
+```
 
 ## Outputs
 
-- Discovery publishes a binary foreground PNG, candidate RLE with rank-derived scores, counts and diagnostics; with truth it additionally writes `evaluation/`.
-- Semantic prediction publishes an integer class PNG, `class_map.json`, scored same-class regions, `per_image.csv`, `objects.csv` and provenance.
-- The optional RGB exports are `--save-object-crops`, `--save-masked-image` and `--save-overlay`, all off by default.
-- Training writes `head.pth` (portable inference head), `head_latest.pth` (resumable), periodic `head_epoch_NNNN.pth`, `history.csv` and a run marker.
+**Prediction products** (discover or semantic predict):
+
+- `prediction_manifest.json`: task, finalization status, selected keys and bound artifact identities.
+- `class_map.json`: full saved class schema and PNG encoding; 0 is background only where support is true. Foreground IDs use lossless uint8 or uint16 storage, not a colored overlay.
+- `masks/<key-id>.png` and `masks/<key-id>.support.json`: original-size labels plus the support pair. Unsupported storage zeros are not observed background.
+- `regions/<key-id>.json`: candidate/region IDs, class, RLE, tight xywh box, area, score and score basis. Discovery uses deterministic rank scores; semantic regions use final class probabilities, not calibrated instance confidence.
+- `per_image.csv` and `objects.csv`: image status/counts and candidate/region rows; requested bbox representation affects only object CSV columns.
+- `run_provenance.json` and `run.log`: numerical/source identity and run lifecycle evidence.
+- `retry.csv` on partial prediction: only an `image` column, with the same source-relative spelling, reusable as `--input-data`.
+- Optional `exports/crops/`, `exports/masked/`, `exports/overlay/`: original-RGB inspection products enabled by the three export flags.
+
+**Training:** `head.pth` is the selected inference head. `head_latest.pth` and `head_epoch_NNNN.pth` contain optimizer, LR ledger, stopping and RNG recovery state. `history.csv` records completed epochs; `run_marker.json` binds verified latest state; `run.log` records run identity, restart point and epoch summaries. Do not exchange an inference head and a recovery snapshot.
+
+**Evaluation:** complete reports include `metrics.csv`, `per_class.csv`, `per_image.csv`, `per_object_coverage.csv`, raw/normalized `confusion_matrix*.csv`, bounded `confusion.pdf`, `coco_metrics.csv`, `coco_id_map.json` when applicable, `summary.json`, provenance and log. Missing truth predictions or unsupported truth pixels produce an incomplete summary rather than formal aggregates over a reduced subset. Joint discovery keeps this report under `evaluation/` without rewriting prediction status.
+
+## Examples
+
+These commands demonstrate the output roots, augmentation/recovery requirements, and separation between source tile size and fitted network size. Replace category names and paths with those present in your own complete truth data.
+
+```sh
+# Joint discovery with a single reference class and RGB inspection exports
+otuformer downstream segment discover --checkpoint ssl.pth --input-images-dir images --input-data all.csv --truth-data test.csv --coco-instances insects.json --categories Insect --annotations-complete --save-overlay --out-dir joint
+# Re-evaluate the exact saved joint predictions, without a checkpoint
+otuformer downstream segment discover --predictions joint/predictions --truth-data test.csv --coco-instances insects.json --categories Insect --annotations-complete --out-dir joint-offline
+# Fit one mutually exclusive parts head using fresh augmented views
+otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --categories Head --categories Pronotum --annotations-complete --augmentation conservative --lr-schedule warmup-cosine --warmup-epochs 2 --long-tail ce --out-dir parts-fit
+# Resume verified latest state in place; do not pass --overwrite
+otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --categories Head --categories Pronotum --annotations-complete --augmentation conservative --lr-schedule warmup-cosine --warmup-epochs 2 --long-tail ce --resume parts-fit/head_latest.pth --max-epochs 80 --out-dir parts-fit
+# Source-space tiles keep the fitted network size and average overlapping logits
+otuformer downstream segment semantic predict --head parts-fit/head.pth --checkpoint ssl.pth --input-images-dir images --input-data test.csv --inference-mode sliding --tile-size 1024 --tile-overlap 0.25 --save-object-crops --out-dir tiled
+# Offline connectivity changes counts only; AP uses the original scored regions
+otuformer downstream segment semantic evaluate --predictions tiled --truth-data test.csv --coco-instances parts.json --annotations-complete --connectivity 4 --out-dir tiled-eval
+```
 
 ## Notes
 
-- CPU concurrency here is a per-stage numerical/postprocessing budget (`--cpus` defaults to 8); it is not the image-worker process model of `downstream measure`.
-- Exit codes are intentional: 0 complete, 1 partial/runtime failure with retry evidence, 2 invalid preflight. `downstream classify` currently maps runtime errors differently.
-- A prediction PNG must travel with its support: an unsupported pixel stores fill 0, which is background only where support is true.
-- Discovery candidates, semantic regions and physical individuals are different quantities; parts never sum to an insect count.
-- A fitted head predicts only at its trained network size; a native-224 checkpoint resampled to 448 records the positional policy in its feature contract.
-- Local boundary tolerance is a strict diagnostic, not an empirical quality gate or a calibrated token-span estimate.
-
-## Version Notes
-
-- 2026-12-04: initial `discover` and `semantic train|predict|evaluate` release; discovery defaults and thresholds remain provisional until development evidence is recorded.
+- **Help organization:** Input data describes selections and supervision; Feature source describes checkpoints, caches and RGB roots; Runtime and reproducibility describes device, loader workers, numerical threads and seeds. Optimization, Augmentation, Discovery, Inference, Evaluation and reporting, Recovery and safety, and Output and safety group the remaining task-specific controls. Identical panel names have the same purpose as in pretrain/downstream classify.
+- **Frozen model and loss:** training fits one 1x1 multiclass linear head with CE plus Dice, pooling eligible pixels across a minibatch. Selected-category overlap and crowd/void pixels do not become background. Every selected foreground class needs eligible training pixels. Best selection requires supported validation truth and uses foreground mIoU.
+- **Geometry:** view/patch geometry and coverage govern source reconstruction. Neither padding nor unobserved pixels vote as background. Sliding averages supported logits before argmax and extracts same-class connected regions from the final original-size labels; it does not merge already discrete tile counts.
+- **Counts:** discovery candidates, semantic regions, pasted objects and physical individuals have different meanings. Named parts do not sum to an insect count. Offline connectivity can recompute region counts but cannot invent probability-derived scores; AP uses saved scored regions.
+- **Metrics:** pixel IoU/Dice and local boundary diagnostics use eligible supported pixels. COCO segmentation AP/AR uses original instances, ranked masks, official crowd/area handling and maxDets=1,10,100. Area bins derive from detection RLE, not a large bounding rectangle. Evaluator-only positive GT IDs are mapped back to original annotation IDs. Empty/unavailable bins are N/A; custom void that makes instance truth unknown makes formal AP N/A rather than a modified protocol.
+- **Resource boundaries:** dense metric allocation is limited independently of PNG encoding capacity (1024 classes and 128 MiB; the stricter bound applies). Prediction does not allocate the evaluator confusion matrix. Discovery estimates 6*N*N*8 bytes against a provisional 512 MiB internal graph budget; measured solver peak memory at that boundary remains an acceptance prerequisite.
+- **Recovery and safety:** validation and identity checks precede destructive output preparation. In-place resume checks the latest marker and every managed write path, including temporaries, history and log. History contains only completed epochs; interruptions resume from the last verified complete snapshot, not arbitrary partial optimizer work. Older snapshots require a fresh output directory.
+- **Failures and exit codes:** 0 complete; 1 partial prediction, incomplete evaluation or post-preflight runtime failure; 2 invalid preflight; 130 interruption. Good predictions survive keyed image failures, which produce a retry list. A joint run stays partial if prediction had errors even when evaluation fully covers a smaller explicit truth list. Interrupted/unfinalized outputs do not claim completion. This mapping differs from downstream classify's current runtime mapping.
+- **Reproducibility:** ordered workers preserve selection order and seeded view geometry/RGB. Run logs record arguments, environment, numerical/source/data identities, epoch summaries and completion status without progress-bar control sequences. Backend differences can affect eigenvectors; the software makes no bitwise cross-backend promise.

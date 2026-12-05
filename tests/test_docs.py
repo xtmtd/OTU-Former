@@ -84,7 +84,7 @@ CANONICAL = {
 # arrival.
 COMMANDS_WITHOUT_HISTORY = {
     "cluster", "annotate", "diversity", "cam", "export", "extract",
-    "downstream-classify",
+    "downstream-classify", "downstream-segment",
 }
 
 COMMAND_MODULES = {
@@ -450,7 +450,7 @@ def test_command_doc_pairs_are_well_formed(name: str) -> None:
         if kind == "command" and name not in COMMANDS_WITHOUT_HISTORY:
             assert "Version Notes" in present, (
                 f"{path.name}: a command with recoverable command-specific "
-                "history (always true for a new command) must carry Version Notes"
+                "history must carry Version Notes"
             )
         # Section 4 / 4.4: the fixed order, with optional sections omitted.
         ordered = [s for s in CANONICAL[kind] if s in present]

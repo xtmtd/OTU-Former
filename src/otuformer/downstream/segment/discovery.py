@@ -102,7 +102,12 @@ def _normalized_cut(affinity: np.ndarray) -> np.ndarray:
     order = np.argsort(-values, kind="stable")
     if len(order) < 2:
         raise ValueError("the graph cannot be partitioned")
-    return vectors[:, order[1]] * inverse
+    selected = int(order[1])
+    vector = vectors[:, selected]
+    residual = np.linalg.norm(normalized @ vector - values[selected] * vector)
+    if residual > 1e-8 * max(1.0, abs(float(values[selected]))):
+        raise ValueError(f"normalized-cut eigenvector residual {residual} exceeds 1e-8")
+    return vector * inverse
 
 
 def _orient_foreground(vector: np.ndarray, degrees: np.ndarray) -> np.ndarray:
