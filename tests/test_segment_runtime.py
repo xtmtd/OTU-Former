@@ -584,7 +584,9 @@ def test_load_head_ignores_source_provenance_but_not_the_contract(tmp_path):
     }
     head = torch.nn.Conv2d(8, SCHEMA.class_count, 1)
     payload = {
-        "format": "segment-head-v1",
+        "format": "segment-head-v2",
+        "arch": "linear",
+        "upsample": 1,
         "head": head.state_dict(),
         "schema": SCHEMA.to_json(),
         "feature": contract,

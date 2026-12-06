@@ -208,9 +208,9 @@ xywh 为 x,y,width,height；xyxy 为 x0,y0,x1,y1，仍使用原图坐标。
 
 **适用：** discover, evaluate。**默认值：** unset: max(1, floor(0.0025 * hypot(W,H) + 0.5))。
 
-原图像素单位的正整数边界匹配容差；省略时每张图取 max(1, floor(0.0025 × 对角线 + 0.5))。这是严格局部诊断，与 COCO 实例匹配 IoU 阈值无关。
+原图像素单位的正整数边界匹配容差，用于 `boundary_precision`/`recall`/`f1` 与 `per_image_boundaries.csv`；省略时每张图取 max(1, floor(0.0025 × 对角线 + 0.5))。这是严格局部诊断，与 COCO 实例匹配 IoU 阈值无关。
 
-自动值随每图对角线变化；显式值为所有图固定相同像素距离。
+自动值随每图对角线变化；显式值为所有图固定相同像素距离。该容差与 Boundary IoU 无关，后者固定使用自身 2% 对角线的带宽（见指标说明）。
 
 ### `--connectivity`
 
@@ -330,6 +330,38 @@ schedule 按实际 optimizer updates 索引，不按原始 CSV 行数。
 
 该设置不启用 encoder 微调或其它正则项。
 
+### `--head-arch`
+
+**适用：** train。**默认值：** linear。 **可选值：** `linear | decoder`。
+
+像素 head：`linear` 是沿用至今的 1×1 探针，`decoder` 增加一个小的卷积解码器，在比 token 网格更细的单元上预测 logits。head 产物记录该架构，v1 产物一律拒收——这个格式破坏无条件生效，与"新增质量选项默认关闭"无关。
+
+解码器为 `1×1 -> 64`、双线性上采样、两层 `3×3` 加 GELU、`1×1` 分类；发布掩膜仍是原图分辨率，因为重建使用 `patch / upsample` 单元。子格覆盖率由 realized trace 逐格重算，跨内容与 padding 的 token 得到逐格比例而非均分值。
+
+### `--head-upsample`
+
+**适用：** train。**默认值：** decoder 为 4，linear 强制 1。 **可选值：** `1 | 2 | 4`。
+
+子格倍数：每个 token 拆成多少格。patch 尺寸必须能被它整除。4× decoder 在 patch 8 下给出 2 px 单元，这正是该选项的目的；linear head 保持 1。
+
+更细的单元是**网络输入**单元：原图空间的单元为 `patch / upsample` 乘以图像到网络的 trace 缩放系数，因此实际收益取决于 tile 尺寸。
+
+### `--trainable-blocks`
+
+**适用：** train。**默认值：** 0。
+
+解冻所选 backbone 的最后 N 个 transformer block。要求 `--head-arch decoder` 且读取层必须是最后一层：如果读取中间层，被解冻的后续 block 永远拿不到梯度。patch embedding、位置编码、prefix/register token 与 final norm 保持冻结，且必须在线编码，因为 cache 存的是未微调 checkpoint 的特征。
+
+微调权重保存在 `head.pth` 中，预测时注入并由张量摘要校验；续训同时恢复 decoder、微调 block 与两组优化器状态。
+
+### `--backbone-learning-rate`
+
+**适用：** train。**默认值：** 微调时取 0.1 × `--learning-rate`。 **可选值：** 有限正数。
+
+被解冻 block 的第二个 AdamW 学习率，低于 head 的学习率，因为 148 张图的训练很快过拟合。在 `--trainable-blocks` 为 0 时传入会被拒绝，而不是静默忽略。
+
+两个学习率与微调 block 名称一起写入产物和 run 日志，因此续训无法偷偷改变 head 与 backbone 的速率分配。
+
 ### `--max-epochs`
 
 **适用：** train。**默认值：** 50。
@@ -345,6 +377,14 @@ schedule 按实际 optimizer updates 索引，不按原始 CSV 行数。
 正整数，在 foreground validation mIoU 不再改善这么多个完整 epoch 后停止。省略则禁用；best 选择指标固定，不另设 monitor。停止的最后 epoch 仍保存恢复快照。
 
 不改善计数保存和恢复，resume 不清零。
+
+### `--select-by`
+
+**适用：** train。**默认值：** miou。 **可选值：** `miou | boundary-iou`。
+
+最佳轮次指标：默认用前景验证 mIoU，可改为汇总验证 Boundary IoU。两者都会计算，因此 `logs/epoch_metrics.segment.csv` 与曲线 PDF 始终含 `foreground_boundary_iou`。
+
+该选择属于续训身份，续训沿用它。边界是交付目标时选 Boundary IoU；要与历史 run 可比则保持 mIoU 默认。
 
 ### `--lr-schedule`
 
@@ -370,13 +410,23 @@ U 为有效训练行决定的每 epoch 更新数，不是像素或 worker 数。
 
 有有效背景时也计数；所选前景类有效像素为零即预检错误。
 
+### `--boundary-weight`
+
+**适用：** train。**默认值：** 0（关闭）。
+
+在增广视图真值的单格内边界上给交叉熵加权：逐像素权重 `1 + value * band`。Dice、长尾加权与选模指标不变，因为损失仍是逐像素的；带宽为一个输出格，因此 4× decoder 的带宽只有 linear head 的四分之一。
+
+加权交叉熵按权重和归一化，类别权重与边界权重是组合关系而非叠加。该值属于续训身份，加权 run 必须用同一权重续训。
+
 ### `--augmentation`
 
-**适用：** train。**默认值：** none。 **可选值：** `none | conservative`。
+**适用：** train。**默认值：** none。 **可选值：** `none | conservative | native`。
 
-可选 none 或 conservative。conservative 是 seeded 水平/垂直翻转和轻度 RGB photometric 增广，target 共用 geometry trace，photometric 仅影响 RGB；只能用 checkpoint 加原图，不能用固定 cache。
+可选 none、conservative 或 native。conservative 是 seeded 翻转与轻度 RGB photometric 增广，target 共用 geometry trace；native 额外随机裁剪边长为网络输入 0.6–1.0 倍的方形区域，缩放到网络尺寸后再做相同翻转，使训练尺度覆盖滑动与 TTA 用到的 tile 尺度。两种增广都只能用 checkpoint 加原图，不能用固定 cache。
 
-增广丢失全部监督时回退确定性 base view；fallback 是记录的更新契约。
+native 的裁剪边长超过图像短轴时截断到画布，不引入 padding，因此被 padding 的像素不会被当成背景。
+
+视图丢失全部监督时回退确定性 base view；每个 epoch 记录增广后前景比例、每类可用像素、回退率与实际裁剪边长，因为纯背景 crop 是合法监督，但在 148 张图、每轮 5 次更新的预算下仍可能挤占前景更新。
 
 ### `--save-every-epochs`
 
@@ -427,6 +477,22 @@ online/cache 来源可不同，数值特征契约须等价。
 sliding 窗口重叠比例，有限值且在 [0,1)；whole 中显式传入它会拒绝。stride=max(1,floor(tile-size × (1-overlap)))，过密窗口仍受 4096 上限约束。
 
 whole 的默认值不生效；sliding overlap 不控制 region connectivity。
+
+### `--refine-boundaries`
+
+**适用：** predict。**默认值：** none。 **可选值：** `none | guided`。
+
+argmax 前的可选边界精化：`guided` 用原图亮度（归一化到 `[0,1]`）引导滤波每个类别概率通道，半径 `max(1, round(0.01 × 对角线))`、`eps = 1e-3`，随后 clip 到 `[0,1]`、跨类归一化并在预测 support 内取 argmax。滤波只在支持且画内的样本上归一化，因此孔洞与画框不会渗入邻近有效像素。
+
+因为发布标签改变，区域、计数、分数、裁图与测量输入都跟随精化后的掩膜，provenance 记录 `refinement = {mode, radius_rule, eps}`。预测从不读取真值：`void_mask` 属监督输入，不影响结果。guided 需要原图像素，纯 cache 源会被拒绝。它是后验边缘先验而非新证据：在最强已记录配置上 Boundary IoU 从 `0.664` 升到 `0.710`，弱 224 run 几乎不变。
+
+### `--tta-scales`
+
+**适用：** predict。**默认值：** 未设置。
+
+多尺度 TTA 的额外网络尺寸；始终包含 head 的拟合尺寸，重复值拒绝。顺序固定：逐尺度 logits → 逐尺度 softmax → 在支持该像素的尺度上平均概率 → 可选精化 → argmax → 区域过滤。跨尺度不平均 logits，因为量级不同。
+
+每个额外尺度必须复现拟合契约（尺寸派生的 `input_hw`、`grid_hw`、目标位置字段除外）：相同 checkpoint 摘要、模型、分支、读取层、norm、patch 尺寸与插值策略。cache 只存一个尺寸，因此 TTA 必须在线编码。滑窗 TTA 每尺度 4096 窗口、单图跨尺度合计 8192，均在清理输出前校验，拒绝时给出满足预算的最小 tile。
 
 ### `--min-region-score`
 
@@ -495,7 +561,7 @@ nested/empty.png,complete,true,,specimen-b
 
 预测诊断记录实际窗口矩形、名义 stride 和每个窗口的 padding／几何 trace。评估新增 `per_image_boundaries.csv`，记录每图每类边界样本和命中数，并输出空图标志及显式确认空图的前景响应率。
 
-**评价：** 完整报告包括 metrics.csv、per_class.csv、per_image.csv、per_object_coverage.csv、原始/归一化 confusion_matrix*.csv、有界 confusion.pdf、coco_metrics.csv、适用时的 coco_id_map.json、summary.json、provenance 与 log。缺失 truth 预测或真值像素无支持时输出 incomplete 摘要，不对缩小子集发布正式聚合。联合 discovery 的报告位于 evaluation/，不改写预测状态。
+**评价：** 完整报告包括 metrics.csv、per_class.csv、per_image.csv、per_object_coverage.csv、per_image_boundaries.csv、原始/归一化 confusion_matrix*.csv、有界 confusion.pdf、coco_metrics.csv、适用时的 coco_id_map.json、summary.json、provenance 与 log。`metrics.csv` 含 `foreground_boundary_iou`（汇总）、其逐图中位数、`foreground_hd95_median_px`，以及前景 FN/FP 分解与 `foreground_fn_share`；`per_class.csv` 增加每类 Boundary IoU、HD95 与 FN/FP；`per_image.csv` 同时给出逐图值，便于排序最差图像。缺失 truth 预测或真值像素无支持时输出 incomplete 摘要，不对缩小子集发布正式聚合。联合 discovery 的报告位于 evaluation/，不改写预测状态。
 
 ## 示例
 
@@ -522,8 +588,20 @@ otuformer downstream segment semantic evaluate --predictions tiled --truth-data 
 - **冻结模型与 loss：** 一个 1x1 多类 linear head，使用 CE+Dice，minibatch 内合并有效像素。所选类别 overlap、crowd/void 不变成背景。每个前景类别须有训练像素。best 用 foreground mIoU，验证真值必须有预测支持。
 - **几何：** view/patch geometry 与 coverage 控制源空间重建，padding 和未观察像素不投票为背景。sliding 先平均有支持的 logits，再 argmax，并从最终原图 labels 提取同类 region；不直接相加 tile 离散计数。
 - **计数：** discovery candidates、semantic regions、粘贴对象和真实个体不同，解剖部位不能相加当虫数。离线 connectivity 可重算 counts，不能创造概率分数；AP 使用已保存 scored regions。
-- **指标：** pixel IoU/Dice 与局部 boundary 诊断使用有效且有支持像素。COCO segmentation AP/AR 使用原始实例、排名 mask、官方 crowd/area 规则及 maxDets=1,10,100。检测面积分组来自 RLE 而非大 bbox。评价内部正 GT ID 有持久原 annotation ID 映射。空/不可用分组为 N/A；custom void 使实例真值未知时正式 AP 为 N/A，不篡改协议。
+- **指标：** pixel IoU/Dice 与局部 boundary 诊断使用有效且有支持像素。Boundary IoU 按 Cheng et al.：内边界带 = mask 减去其被 2% 对角线（至少 1 像素）腐蚀的结果；汇总值对所有类别与图像累积交集/并集，`boundary_iou_band_px` 给出带宽中位数。HD95 是两侧边界带之间对称的第 95 百分位表面距离，取已定义图像的中位数（`foreground_hd95_images`）；单侧为空时为 N/A，比较时需同图数。这些值不用于推导计数。COCO segmentation AP/AR 使用原始实例、排名 mask、官方 crowd/area 规则及 maxDets=1,10,100。检测面积分组来自 RLE 而非大 bbox。评价内部正 GT ID 有持久原 annotation ID 映射。空/不可用分组为 N/A；custom void 使实例真值未知时正式 AP 为 N/A，不篡改协议。
 - **资源边界：** dense metrics 与 PNG 编码上限独立（1024 类及 128 MiB，取更严格者）；predict 不分配评价 confusion matrix。discovery 用 6*N*N*8 字节估算与临时的 512 MiB graph budget 比较；边界处实际 solver peak memory 仍待验收。
 - **验证与安全：** 输入/身份校验先于破坏性输出准备。原地恢复检查 marker 和所有受管写路径，含临时文件、逐轮指标、曲线和 log。逐轮指标只含完整 epoch；中断从最后完整且可验证 snapshot 继续，不恢复任意半步 optimizer 状态。旧 snapshot 必须使用新输出目录。`--early-stopping-patience`、`--save-every-epochs` 与 `--resume` 同属 `Validation and checkpoints` 面板，不再有独立的 recovery 面板。
 - **失败与退出码：** 0 完成；1 部分预测、评价 incomplete 或预检后的运行失败；2 无效预检；130 中断。逐图失败保留成功产品和 retry。即使较小 truth 清单评价覆盖完整，只要联合预测有错误，整个 run 仍为 partial。中断/未 finalized 不宣称完成；此映射与 classify 当前运行异常映射不同。
 - **复现：** 有序 workers 保持选择顺序与 seeded RGB/geometry；log 记录参数、环境、数值/来源/数据身份、epoch 和状态，无进度条控制序列。数值后端可能改变特征向量，不承诺跨后端逐位一致。
+
+### 指标怎么用
+
+- **mIoU / mDice（像素）**：默认工作指标，也是 `--select-by` 的默认选模依据；跨 run 可比，但对细结构不敏感，因为少数细腿只占很少像素。
+- **Boundary IoU**：轮廓质量的主指标（2% 对角线内边界带，见 §12）。当两个 run 的 mIoU 接近但边界不同时以它为准；带宽随对角线变化，跨分辨率比较要看 `boundary_iou_band_px`。
+- **HD95**：以像素为单位的对称 95 百分位带间距离，等于"最差的 5% 边界差多少像素"。它与 token 尺寸同量级，适合回答"离像素级还差多远"；单侧为空时为 N/A，比较时必须对齐 `foreground_hd95_images`。
+- **FN / FP / `fn_share`**：错误构成。`fn_share` 会随 FP 增长而下降，永远不要单独读它；先看绝对 FN/FP 与前景 precision/recall，再判断是漏还是多。
+- **AP / AP50**：实例口径（`coco_metrics.csv`），回答"检测与排序是否成立"；像素指标回答"掩膜有多准"。AP50 在本数据上已饱和，区分力来自 AP(0.5:0.95)。
+- **per_image.csv**：逐图值，用来找最差的图与判断改善是否集中；汇总值可能被少数图主导，报告时应给逐图差值。
+- **口径提醒**：`per_object_coverage.csv` 是"真值目标被覆盖多少"（召回视角），不是逐候选精度；discover 的 Boundary IoU/HD95 是**候选并集**轮廓，不是单候选质量。
+
+

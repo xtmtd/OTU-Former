@@ -208,9 +208,9 @@ Image/content disjointness checks remain mandatory even without this optional gr
 
 **Applies to:** discover, evaluate. **Default:** unset: max(1, floor(0.0025 * hypot(W,H) + 0.5)).
 
-Positive boundary distance in original pixels. Omitted: max(1, round-half-up(0.0025 * image diagonal)); local diagnostic independent of COCO mask IoU.
+Positive boundary distance in original pixels for the matched-boundary diagnostics (`boundary_precision`/`recall`/`f1` and `per_image_boundaries.csv`). Omitted: max(1, round-half-up(0.0025 * image diagonal)); local diagnostic independent of COCO mask IoU.
 
-The automatic tolerance varies by image diagonal. A supplied value fixes the same pixel distance for every evaluated image.
+The automatic tolerance varies by image diagonal. A supplied value fixes the same pixel distance for every evaluated image. This tolerance is separate from Boundary IoU, which always uses its own 2%-of-diagonal band (see the metrics note).
 
 ### `--connectivity`
 
@@ -330,6 +330,38 @@ Nonnegative finite AdamW weight decay for the linear head; backbone weights stay
 
 No encoder fine-tuning or additional regularizer is implied.
 
+### `--head-arch`
+
+**Applies to:** train. **Default:** linear. **Allowed values:** `linear | decoder`.
+
+Pixel head: `linear` is the 1x1 probe used so far, `decoder` adds a small convolutional decoder that predicts logits at a finer cell than the token grid. The head artifact records the architecture, and a v1 artifact is refused outright — that format break is unconditional and independent of the rule that new quality options default to off.
+
+The decoder is `1x1 -> 64` then bilinear upsampling, two `3x3` layers with GELU and a `1x1` classifier; published masks stay at full source resolution because reconstruction uses `patch / upsample` cells. Cell coverage is recomputed per cell from the realized trace, so a token straddling content and padding gets per-cell fractions rather than a uniform share.
+
+### `--head-upsample`
+
+**Applies to:** train. **Default:** 4 for a decoder, forced 1 for a linear head. **Allowed values:** `1 | 2 | 4`.
+
+Sub-patch factor: how many cells each token is split into. The patch size must be divisible by the factor. A 4x decoder gives a 2 px cell for patch 8, which is the point of the option; a linear head keeps 1.
+
+A finer cell is a network-input cell: the source-space cell is `patch / upsample` scaled by the image-to-network trace factor, so the effective gain depends on tile size.
+
+### `--trainable-blocks`
+
+**Applies to:** train. **Default:** 0.
+
+Unfreeze the last N transformer blocks of the selected backbone. Requires `--head-arch decoder` and the last block as the read layer: unfreezing blocks after an intermediate read layer would never reach the loss. Patch embedding, positional embedding, prefix/register tokens and the final norm stay frozen, and online encoding is required because a cache stores features of the unfrozen checkpoint.
+
+Tuned weights are stored in `head.pth` and injected at prediction time, guarded by a tensor digest; resume restores the decoder, the tuned blocks and both optimizer groups.
+
+### `--backbone-learning-rate`
+
+**Applies to:** train. **Default:** 0.1 x `--learning-rate` when blocks are tuned. **Allowed values:** finite, positive.
+
+Second AdamW learning rate for the unfrozen blocks, kept lower than the head's rate because a 148-image run overfits quickly. Passing it while `--trainable-blocks` is 0 is rejected rather than silently ignored.
+
+Both rates are recorded in the artifact and the run log alongside the tuned block names, so a resume cannot silently change the split between head and backbone learning.
+
 ### `--max-epochs`
 
 **Applies to:** train. **Default:** 50.
@@ -345,6 +377,14 @@ Eligibility filtering and batch size determine updates per epoch. A later interr
 Positive epochs without improved foreground validation mIoU before stopping. Omitted: disabled; model selection always uses foreground mIoU.
 
 Stopping state is saved and restored; resuming does not reset the accumulated non-improvement count.
+
+### `--select-by`
+
+**Applies to:** train. **Default:** miou. **Allowed values:** `miou | boundary-iou`.
+
+Best-epoch metric: foreground validation mIoU, or pooled validation Boundary IoU. Validation always computes both, so `logs/epoch_metrics.segment.csv` and the curves PDF carry `foreground_boundary_iou` either way.
+
+The choice is part of the resume identity, so a resumed run keeps the metric it started with. Boundary-IoU selection is the right choice when the boundary is the deliverable; mIoU remains the default for comparability with earlier runs.
 
 ### `--lr-schedule`
 
@@ -370,11 +410,21 @@ Class weighting: none | ce. ce uses inverse-square-root eligible pixel-area weig
 
 Counts include eligible background where present. A selected foreground class with zero eligible pixels is a preflight error.
 
+### `--boundary-weight`
+
+**Applies to:** train. **Default:** 0 (disabled).
+
+Extra cross-entropy weight on the one-cell inner boundary of the augmented truth view: per-pixel weight `1 + value * band`. Dice, long-tail weighting and the selection metric are unchanged because the loss stays per pixel; the band is one output cell wide, so a 4x decoder gets a four-times narrower band than a linear head.
+
+Weighted cross-entropy is normalized by the summed weights, so class weights and the boundary weight compose instead of double-scaling. The value joins the resume identity; a boundary-weighted run must be resumed with the same weight.
+
 ### `--augmentation`
 
-**Applies to:** train. **Default:** none. **Allowed values:** `none | conservative`.
+**Applies to:** train. **Default:** none. **Allowed values:** `none | conservative | native`.
 
-Training views: none | conservative. conservative uses seeded flips and mild RGB photometric changes with shared target geometry; requires fresh RGB and a checkpoint, not a cache.
+Training views: none | conservative | native. conservative uses seeded flips and mild RGB photometric changes with shared target geometry; native additionally samples a square crop with side between 0.6x and 1.0x the network input, resizes it to the network size and then applies the same flips, which puts the training scale range around the tile scales used by sliding and TTA. Both augmented modes require fresh RGB and a checkpoint, not a cache.
+
+native clamps the crop to the image's short axis (it never pads), and a view that keeps no eligible supervision falls back to the deterministic base view. Each epoch logs the augmented-foreground rate and the fallback rate, because background-only crops are legal supervision that can still starve foreground updates.
 
 If an augmented view loses all eligible supervision, training falls back to its deterministic base view; this is part of the recorded update contract.
 
@@ -427,6 +477,22 @@ Edge windows are anchored to cover the image boundary; support-aware accumulatio
 Sliding window overlap in [0,1); explicitly passing it in whole mode is rejected. Logits are averaged before deriving labels and regions.
 
 The default is inactive in whole mode. An explicit sliding setting is not a region-connectivity control.
+
+### `--refine-boundaries`
+
+**Applies to:** predict. **Default:** none. **Allowed values:** `none | guided`.
+
+Optional boundary refinement before the argmax: `guided` filters every class probability channel with a guided filter whose guide is the original RGB luma in `[0, 1]`, radius `max(1, round(0.01 * diagonal))` and `eps = 1e-3`, then clips to `[0, 1]`, renormalizes and takes the argmax inside the prediction support. The filter normalizes over supported, in-frame samples only, so unsupported holes and the canvas frame never leak into valid neighbours.
+
+Because the published labels change, regions, counts, scores, crops and measurement inputs follow the refined mask, and provenance records `refinement = {mode, radius_rule, eps}`. Truth never enters prediction: `void_mask` is supervision input and does not affect the result. Guided refinement needs original pixels, so a cache-only source is refused. It is a post-hoc edge prior, not new evidence: on the strongest recorded configuration it moved Boundary IoU from `0.664` to `0.710` and left a weak 224 run almost unchanged.
+
+### `--tta-scales`
+
+**Applies to:** predict. **Default:** unset.
+
+Extra network sizes for multi-scale test-time augmentation; the fitted head size is always included and duplicates are refused. Order is fixed: per-scale logits, per-scale softmax, then a probability average over the scales that support each pixel, then refinement, argmax and region filtering. Logits are never averaged across scales because their magnitudes differ.
+
+Every extra scale must reproduce the fitted contract except size-derived geometry (`input_hw`, `grid_hw`, target positional fields): same checkpoint digest, model, branch, read layer, norm, patch size and interpolation policy. A cache stores one size, so TTA needs online encoding. Sliding TTA budgets 4096 windows per scale and 8192 across all scales per image, checked before any output cleanup, and the refusal names the smallest tile that fits.
 
 ### `--min-region-score`
 
@@ -495,7 +561,7 @@ The required grayscale files in `labels/` retain numeric class IDs (discovery 0/
 
 Prediction diagnostics include actual window rectangles, nominal stride and each realized padding/geometry trace. Evaluation adds `per_image_boundaries.csv` with per-class eligible/matched boundary counts, per-image empty flags and the foreground-response rate on explicitly confirmed-empty images.
 
-**Evaluation:** complete reports include `metrics.csv`, `per_class.csv`, `per_image.csv`, `per_object_coverage.csv`, raw/normalized `confusion_matrix*.csv`, bounded `confusion.pdf`, `coco_metrics.csv`, `coco_id_map.json` when applicable, `summary.json`, provenance and log. Missing truth predictions or unsupported truth pixels produce an incomplete summary rather than formal aggregates over a reduced subset. Joint discovery keeps this report under `evaluation/` without rewriting prediction status.
+**Evaluation:** complete reports include `metrics.csv`, `per_class.csv`, `per_image.csv`, `per_object_coverage.csv`, `per_image_boundaries.csv`, raw/normalized `confusion_matrix*.csv`, bounded `confusion.pdf`, `coco_metrics.csv`, `coco_id_map.json` when applicable, `summary.json`, provenance and log. `metrics.csv` carries `foreground_boundary_iou` (pooled), its per-image median, `foreground_hd95_median_px`, and the foreground false-negative/false-positive decomposition with `foreground_fn_share`; `per_class.csv` adds per-class boundary IoU, HD95 and FN/FP; `per_image.csv` adds those per image so the worst images can be ranked. Missing truth predictions or unsupported truth pixels produce an incomplete summary rather than formal aggregates over a reduced subset. Joint discovery keeps this report under `evaluation/` without rewriting prediction status.
 
 ## Examples
 
@@ -524,8 +590,20 @@ otuformer downstream segment semantic evaluate --predictions tiled --truth-data 
 - **Frozen model and loss:** training fits one 1x1 multiclass linear head with CE plus Dice, pooling eligible pixels across a minibatch. Selected-category overlap and crowd/void pixels do not become background. Every selected foreground class needs eligible training pixels. Best selection requires supported validation truth and uses foreground mIoU.
 - **Geometry:** view/patch geometry and coverage govern source reconstruction. Neither padding nor unobserved pixels vote as background. Sliding averages supported logits before argmax and extracts same-class connected regions from the final original-size labels; it does not merge already discrete tile counts.
 - **Counts:** discovery candidates, semantic regions, pasted objects and physical individuals have different meanings. Named parts do not sum to an insect count. Offline connectivity can recompute region counts but cannot invent probability-derived scores; AP uses saved scored regions.
-- **Metrics:** pixel IoU/Dice and local boundary diagnostics use eligible supported pixels. COCO segmentation AP/AR uses original instances, ranked masks, official crowd/area handling and maxDets=1,10,100. Area bins derive from detection RLE, not a large bounding rectangle. Evaluator-only positive GT IDs are mapped back to original annotation IDs. Empty/unavailable bins are N/A; custom void that makes instance truth unknown makes formal AP N/A rather than a modified protocol.
+- **Metrics:** pixel IoU/Dice and local boundary diagnostics use eligible supported pixels. Boundary IoU follows Cheng et al.: the inner band is the mask minus its erosion by 2% of the image diagonal (at least one pixel), and the pooled value sums intersections and unions across classes and images; `boundary_iou_band_px` reports the median band. HD95 is the symmetric 95th-percentile surface distance between those bands, reported as the median over images where it is defined (`foreground_hd95_images`); it is `N/A` when a mask is empty, so compare runs on the same image count. Counts cannot be derived from these values. COCO segmentation AP/AR uses original instances, ranked masks, official crowd/area handling and maxDets=1,10,100. Area bins derive from detection RLE, not a large bounding rectangle. Evaluator-only positive GT IDs are mapped back to original annotation IDs. Empty/unavailable bins are N/A; custom void that makes instance truth unknown makes formal AP N/A rather than a modified protocol.
 - **Resource boundaries:** dense metric allocation is limited independently of PNG encoding capacity (1024 classes and 128 MiB; the stricter bound applies). Prediction does not allocate the evaluator confusion matrix. Discovery estimates 6*N*N*8 bytes against a provisional 512 MiB internal graph budget; measured solver peak memory at that boundary remains an acceptance prerequisite.
 - **Validation and safety:** validation and identity checks precede destructive output preparation. In-place resume checks the latest marker and every managed write path, including temporaries, epoch metrics, curves and log. Epoch metrics contain only completed epochs; interruptions resume from the last verified complete snapshot, not arbitrary partial optimizer work. Older snapshots require a fresh output directory. `--early-stopping-patience`, `--save-every-epochs` and `--resume` share the `Validation and checkpoints` panel; there is no separate recovery panel.
 - **Failures and exit codes:** 0 complete; 1 partial prediction, incomplete evaluation or post-preflight runtime failure; 2 invalid preflight; 130 interruption. Good predictions survive keyed image failures, which produce a retry list. A joint run stays partial if prediction had errors even when evaluation fully covers a smaller explicit truth list. Interrupted/unfinalized outputs do not claim completion. This mapping differs from downstream classify's current runtime mapping.
 - **Reproducibility:** ordered workers preserve selection order and seeded view geometry/RGB. Run logs record arguments, environment, numerical/source/data identities, epoch summaries and completion status without progress-bar control sequences. Backend differences can affect eigenvectors; the software makes no bitwise cross-backend promise.
+
+### How to read the metrics
+
+- **mIoU / mDice (pixels)**: the default working metric and the default `--select-by` basis. Comparable across runs but insensitive to thin structures, because a few legs occupy few pixels.
+- **Boundary IoU**: the headline contour metric (2%-of-diagonal inner band, section 12). Prefer it when two runs have close mIoU but different boundaries; the band varies with the diagonal, so cross-resolution comparisons must quote `boundary_iou_band_px`.
+- **HD95**: symmetric 95th-percentile band-to-band distance in pixels, i.e. how far the worst 5% of the boundary is. It is the same order of magnitude as the token size, so it answers "how far from pixel accuracy"; it is N/A when one side is empty, so comparisons must match `foreground_hd95_images`.
+- **FN / FP / `fn_share`**: error composition. `fn_share` falls as false positives grow, so never read it alone; check absolute FN/FP and foreground precision/recall first to decide whether the model misses or over-covers.
+- **AP / AP50**: instance semantics (`coco_metrics.csv`), answering whether detection and ranking hold; the pixel metrics answer how accurate the mask is. AP50 is saturated on this data, so the discrimination comes from AP(0.5:0.95).
+- **per_image.csv**: per-image values, for finding the worst images and checking whether an improvement is concentrated; pooled values can be dominated by a few images, so report per-image deltas too.
+- **Scope reminders**: `per_object_coverage.csv` is "how much of a truth object is covered" (a recall view), not per-candidate precision; discovery Boundary IoU/HD95 describe the **candidate union**, not individual candidates.
+
+

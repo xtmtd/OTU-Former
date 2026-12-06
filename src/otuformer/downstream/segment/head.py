@@ -24,8 +24,15 @@ import torch.nn.functional as F
 
 from ...data.provenance import canonical_digest, sha256_bytes
 from ...training.step_schedule import cosine_schedule
-from .metrics import pixel_confusion, preflight_dense_metrics, summarize_confusion
-from .reconstruction import reconstruct, reconstruct_source
+from .features import tuned_digest
+from .metrics import (
+    band_width,
+    boundary_surface,
+    pixel_confusion,
+    preflight_dense_metrics,
+    summarize_confusion,
+)
+from .reconstruction import reconstruct, reconstruct_source, scaled_coverage
 from .records import (
     ClassSchema,
     SegmentGrid,
@@ -54,7 +61,11 @@ __all__ = [
     "semantic_loss",
 ]
 
-HEAD_FORMAT = "segment-head-v1"
+HEAD_FORMAT = "segment-head-v2"
+#: Supported head architectures; v1 artifacts are refused outright.
+HEAD_ARCHS = ("linear", "decoder")
+#: Allowed sub-patch factors; linear heads are always 1.
+HEAD_UPSAMPLE = (1, 2, 4)
 
 
 class ValidationCoverageError(RuntimeError):
@@ -67,6 +78,8 @@ def semantic_loss(
     eligible: torch.Tensor,
     *,
     ce_weights: torch.Tensor | None = None,
+    boundary: torch.Tensor | None = None,
+    boundary_weight: float = 0.0,
 ) -> tuple[torch.Tensor, Mapping[str, torch.Tensor]]:
     """CE + equal-foreground-class mean soft Dice over ``eligible`` pixels."""
     if logits.ndim != 2:
@@ -83,12 +96,17 @@ def semantic_loss(
     class_count = int(logits.shape[0])
     if int(targets.max()) >= class_count or int(targets.min()) < 0:
         raise ValueError("supervision ids exceed the head's class channels")
-    cross_entropy = F.cross_entropy(
+    per_pixel = F.cross_entropy(
         logits.transpose(0, 1),
         targets,
         weight=ce_weights,
-        reduction="mean",
+        reduction="none",
     )
+    if boundary is not None and float(boundary_weight) > 0.0:
+        weights = 1.0 + float(boundary_weight) * boundary.reshape(-1)[selected].to(per_pixel.dtype)
+        cross_entropy = (per_pixel * weights).sum() / weights.sum()
+    else:
+        cross_entropy = per_pixel.mean()
     probabilities = torch.softmax(logits, dim=0)
     dice_terms: list[torch.Tensor] = []
     for class_id in range(1, class_count):
@@ -140,6 +158,22 @@ def _augmentation_seed(seed: int, epoch: int, image_key: str) -> int:
     return int.from_bytes(hashlib.sha256(payload.encode("utf-8")).digest()[:8], "big")
 
 
+def boundary_pixels(labels: torch.Tensor) -> torch.Tensor:
+    """1-cell inner boundary of a 2-D label grid: pixels with a differing neighbour.
+
+    Used only to weight the cross-entropy term; the loss itself stays per pixel.
+    """
+    grid = labels.reshape(labels.shape[-2], labels.shape[-1])
+    edge = torch.zeros_like(grid, dtype=torch.bool)
+    differ = grid[:, 1:] != grid[:, :-1]
+    edge[:, 1:] |= differ
+    edge[:, :-1] |= differ
+    differ_y = grid[1:, :] != grid[:-1, :]
+    edge[1:, :] |= differ_y
+    edge[:-1, :] |= differ_y
+    return edge.reshape(-1)
+
+
 def _eligibility_mask(
     truth: SemanticTruth, grid: SegmentGrid
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -174,6 +208,12 @@ def _checkpoint_identity(source: Any, settings: Mapping[str, Any]) -> dict[str, 
                 "save_every_epochs",
                 "augmentation",
                 "long_tail",
+                "select_by",
+                "boundary_weight",
+                "arch",
+                "upsample",
+                "trainable_blocks",
+                "backbone_learning_rate",
                 "lr_schedule",
                 "warmup_epochs",
                 "batch_size",
@@ -252,11 +292,39 @@ def _validate_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
     if patience is not None and int(patience) <= 0:
         raise ValueError("early_stopping_patience must be positive when supplied")
     augmentation = str(settings.get("augmentation", "none"))
-    if augmentation not in ("none", "conservative"):
+    if augmentation not in ("none", "conservative", "native"):
         raise ValueError(f"unknown augmentation {augmentation!r}")
     long_tail = str(settings.get("long_tail", "none"))
     if long_tail not in ("none", "ce"):
         raise ValueError(f"unknown long_tail mode {long_tail!r}")
+    select_by = str(settings.get("select_by", "miou"))
+    if select_by not in ("miou", "boundary-iou"):
+        raise ValueError(f"unknown select_by {select_by!r}; expected miou or boundary-iou")
+    boundary_weight = float(settings.get("boundary_weight", 0.0))
+    if not math.isfinite(boundary_weight) or boundary_weight < 0:
+        raise ValueError("boundary_weight must be finite and non-negative")
+    arch = str(settings.get("arch", "linear"))
+    if arch not in HEAD_ARCHS:
+        raise ValueError(f"unknown head arch {arch!r}; expected {HEAD_ARCHS}")
+    upsample = int(settings.get("upsample", 1 if arch == "linear" else 4))
+    if upsample not in HEAD_UPSAMPLE:
+        raise ValueError(f"upsample must be one of {HEAD_UPSAMPLE}")
+    if arch == "linear" and upsample != 1:
+        raise ValueError("a linear head cannot upsample; use arch=decoder")
+    trainable_blocks = int(settings.get("trainable_blocks", 0))
+    if trainable_blocks < 0:
+        raise ValueError("trainable_blocks must be non-negative")
+    if trainable_blocks and arch != "decoder":
+        raise ValueError("trainable_blocks requires arch=decoder")
+    backbone_learning_rate = float(
+        settings.get("backbone_learning_rate", 0.1 * learning_rate)
+    )
+    if not math.isfinite(backbone_learning_rate) or backbone_learning_rate <= 0:
+        raise ValueError("backbone_learning_rate must be finite and positive")
+    if trainable_blocks and "backbone_learning_rate" not in settings:
+        backbone_learning_rate = 0.1 * learning_rate
+    if not trainable_blocks and "backbone_learning_rate" in settings:
+        raise ValueError("backbone_learning_rate applies only with trainable_blocks>0")
     schedule = str(settings.get("lr_schedule", "constant"))
     if schedule not in ("constant", "warmup-cosine"):
         raise ValueError(f"unknown lr_schedule {schedule!r}")
@@ -277,6 +345,12 @@ def _validate_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
         "save_every_epochs": save_every,
         "augmentation": augmentation,
         "long_tail": long_tail,
+        "select_by": select_by,
+        "boundary_weight": boundary_weight,
+        "arch": arch,
+        "upsample": upsample,
+        "trainable_blocks": trainable_blocks,
+        "backbone_learning_rate": backbone_learning_rate,
         "lr_schedule": schedule,
         "warmup_epochs": warmup,
         "batch_size": batch_size,
@@ -310,9 +384,10 @@ def _batch_grids(
     seed: int,
     epoch: int,
     num_workers: int = 0,
+    requires_grad: bool = False,
 ) -> tuple[SegmentGrid, ...]:
     """Grids for one batch: augmented online views or plain deterministic ones."""
-    if augmentation == "none" or not source.online:
+    if (augmentation == "none" and not requires_grad) or not source.online:
         return tuple(
             source.iter_grids(
                 rows,
@@ -329,14 +404,79 @@ def _batch_grids(
         )
         for row in rows
     ]
-    return source.encode_views(list(source.prepare_views(requests, num_workers=num_workers)), feature_source="block-grid")
+    return source.encode_views(
+        list(source.prepare_views(requests, num_workers=num_workers)),
+        feature_source="block-grid",
+        requires_grad=requires_grad,
+        keep_device=requires_grad,
+    )
 
 
-def _make_head(channels: int, class_count: int, device: torch.device) -> torch.nn.Conv2d:
+def _make_head(
+    channels: int,
+    class_count: int,
+    device: torch.device,
+    *,
+    arch: str = "linear",
+    upsample: int = 1,
+    width: int = 64,
+) -> torch.nn.Module:
+    """Build the pixel head: a 1x1 probe or the sub-patch decoder."""
+    if arch == "decoder":
+        from .decoder import SegmentDecoder
+
+        return SegmentDecoder(channels, class_count, upsample=upsample, width=width).to(device)
+    if arch != "linear":
+        raise ValueError(f"unknown head arch {arch!r}")
     head = torch.nn.Conv2d(channels, class_count, 1)
     torch.nn.init.zeros_(head.bias)
     torch.nn.init.xavier_uniform_(head.weight)
     return head.to(device)
+
+
+def head_patch_hw(patch_hw: tuple[int, int], upsample: int) -> tuple[int, int]:
+    """Patch size of one predicted cell: `patch / upsample`."""
+    from .decoder import decoder_patch_hw
+
+    if int(upsample) == 1:
+        return (int(patch_hw[0]), int(patch_hw[1]))
+    return decoder_patch_hw(patch_hw, int(upsample))
+
+
+
+
+def _tuned_state(source: Any, tuned_names: "list[str]") -> dict[str, dict]:
+    """Current tuned-block weights, detached to CPU for the artifact."""
+    if not tuned_names:
+        return {}
+    from .features import tuned_blocks_state
+
+    return tuned_blocks_state(source, len(tuned_names))
+
+
+def _make_optimizer(head, source, tuned_names, resolved):
+    """Two AdamW groups when blocks are tuned: head at lr, blocks at backbone lr."""
+    import torch
+
+    groups = [
+        {"params": list(head.parameters()), "lr": resolved["learning_rate"]},
+    ]
+    if tuned_names:
+        from ...vision.features import get_module_by_name
+
+        modules = [
+            get_module_by_name(source._prepared.encoder.backbone, name)
+            for name in tuned_names
+        ]
+        for module in modules:
+            module.requires_grad_(True)
+        groups.append(
+            {
+                "params": [p for module in modules for p in module.parameters()],
+                "lr": resolved["backbone_learning_rate"],
+            }
+        )
+    return torch.optim.AdamW(groups, weight_decay=resolved["weight_decay"])
 
 
 def fit_head(
@@ -404,6 +544,24 @@ def fit_head(
         "settings": _checkpoint_identity(source, resolved)["settings"],
     }
     device = torch.device("cpu")
+    tuned_names: list[str] = []
+    if resolved["trainable_blocks"]:
+        from .features import block_names
+
+        encoder_device = getattr(source, "torch_device", None)
+        if encoder_device is None:
+            raise ValueError("trainable_blocks needs online encoding, not a feature cache")
+        names = block_names(source)
+        if not names:
+            raise ValueError("the backbone exposes no transformer blocks")
+        if str(source.layer) != names[-1]:
+            raise ValueError(
+                "trainable_blocks requires the last block as the read layer: "
+                f"reading {source.layer!r} while unfreezing up to {names[-1]!r} would "
+                "leave those blocks out of the loss path"
+            )
+        tuned_names = names[-int(resolved["trainable_blocks"]):]
+        device = encoder_device
     start_epoch = 0
     global_update = 0
     best_scores: dict[str, Any] | None = None
@@ -415,13 +573,19 @@ def fit_head(
         state = load_training_snapshot(
             Path(resume), expected=expected, out_dir=out_dir
         )
-        head = _make_head(int(source.contract.layers[0].channels), class_count, device)
-        head.load_state_dict(state["head"])
-        optimizer = torch.optim.AdamW(
-            head.parameters(),
-            lr=resolved["learning_rate"],
-            weight_decay=resolved["weight_decay"],
+        head = _make_head(
+            int(source.contract.layers[0].channels),
+            class_count,
+            device,
+            arch=resolved["arch"],
+            upsample=resolved["upsample"],
         )
+        head.load_state_dict(state["head"])
+        if tuned_names:
+            from .features import set_tuned_blocks
+
+            set_tuned_blocks(source, state.get("tuned") or {})
+        optimizer = _make_optimizer(head, source, tuned_names, resolved)
         optimizer.load_state_dict(state["optimizer"])
         ledger = _resume_ledger(state["lr_ledger"], resolved, counts, expected)
         stopping = state.get("stopping") or {}
@@ -437,13 +601,15 @@ def fit_head(
         # The run seed initializes the head: an ambient torch RNG must not change
         # the weights a given --seed produces.
         torch.manual_seed(resolved["seed"])
-        head = _make_head(int(source.contract.layers[0].channels), class_count, device)
-        torch_state = torch.get_rng_state()
-        optimizer = torch.optim.AdamW(
-            head.parameters(),
-            lr=resolved["learning_rate"],
-            weight_decay=resolved["weight_decay"],
+        head = _make_head(
+            int(source.contract.layers[0].channels),
+            class_count,
+            device,
+            arch=resolved["arch"],
+            upsample=resolved["upsample"],
         )
+        torch_state = torch.get_rng_state()
+        optimizer = _make_optimizer(head, source, tuned_names, resolved)
         since_best = 0
     random.setstate(python_state)
     numpy_rng = np.random.default_rng()
@@ -493,6 +659,9 @@ def fit_head(
         order = numpy_rng.permutation(len(retained)).tolist()
         epoch_losses = {"ce": 0.0, "dice": 0.0, "total": 0.0}
         batches = 0
+        aug_rows = 0
+        aug_foreground_rows = 0
+        aug_fallback_rows = 0
         for start in progress(range(0, len(order), resolved["batch_size"]),
                               desc=f"Segment epoch {epoch + 1}", unit="batch", leave=False):
             chunk = order[start : start + resolved["batch_size"]]
@@ -504,46 +673,68 @@ def fit_head(
                 seed=resolved["seed"],
                 epoch=epoch,
                 num_workers=resolved["num_workers"],
+                requires_grad=bool(tuned_names),
             )
             batch_logits: list[torch.Tensor] = []
             batch_labels: list[torch.Tensor] = []
             batch_eligible: list[torch.Tensor] = []
+            batch_boundary: list[torch.Tensor] = []
             for grid, row in zip(grids, batch_rows):
                 truth = build_truth(row, train.schema)
                 labels, valid = _eligibility_mask(truth, grid)
                 if not bool(valid.any()):
                     grid = _base_grid(source, row)
                     labels, valid = _eligibility_mask(truth, grid)
+                    aug_fallback_rows += 1
                     if not bool(valid.any()):
                         raise ValueError(
                             f"{row.image_key!r} lost all supervision before an update; "
                             "the run is aborted instead of stepping AdamW without loss"
                         )
                 height, width = int(grid.trace.view_wh[1]), int(grid.trace.view_wh[0])
-                xy = _view_pixel_centers(height, width)
-                logits = head(grid.descriptors.unsqueeze(0))[0]
+                xy = _view_pixel_centers(height, width).to(device)
+                logits = head(grid.descriptors)
+                fine_coverage, patch_hw = scaled_coverage(
+                    grid.trace,
+                    token_patch_hw=(
+                        int(grid.identity["patch_hw"][0]),
+                        int(grid.identity["patch_hw"][1]),
+                    ),
+                    upsample=resolved["upsample"],
+                )
+                coverage = grid.coverage if fine_coverage is None else fine_coverage
                 reconstruction = reconstruct(
                     logits,
-                    grid.coverage,
+                    coverage.to(device),
                     xy,
                     view_hw=(height, width),
-                    patch_hw=(int(grid.identity["patch_hw"][0]), int(grid.identity["patch_hw"][1])),
+                    patch_hw=patch_hw,
                 )
+                labels = labels.to(device)
+                valid = valid.to(device)
                 eligible = valid.reshape(-1) & reconstruction.support
                 if not bool(eligible.any()):
                     continue
                 batch_logits.append(reconstruction.values)
                 batch_labels.append(labels.reshape(-1))
                 batch_eligible.append(eligible)
+                batch_boundary.append(boundary_pixels(labels))
+                if resolved["augmentation"] != "none":
+                    aug_rows += 1
+                    if bool(((labels > 0) & valid).any()):
+                        aug_foreground_rows += 1
             if not batch_logits:  # pragma: no cover - base view is guaranteed above
                 raise ValueError("a training batch kept no supervision")
             # One loss over the whole minibatch: Dice pools eligible pixels within
             # each foreground class across images, then averages classes equally.
+            weights = None if ce_weights is None else ce_weights.to(device)
             loss, parts = semantic_loss(
                 torch.cat(batch_logits, dim=1),
                 torch.cat(batch_labels),
                 torch.cat(batch_eligible),
-                ce_weights=ce_weights,
+                ce_weights=weights,
+                boundary=torch.cat(batch_boundary),
+                boundary_weight=resolved["boundary_weight"],
             )
             batch_loss = loss.to(torch.float64)
             epoch_losses["ce"] += float(parts["ce"].detach())
@@ -559,9 +750,20 @@ def fit_head(
             epoch_losses["total"] += float(batch_loss.detach())
 
         metrics = _validate(
-            source, head, val.rows, val.schema, class_count
+            source,
+            head,
+            val.rows,
+            val.schema,
+            class_count,
+            upsample=resolved["upsample"],
+            device=device if tuned_names else None,
         )
-        score = metrics["foreground_miou"]
+        score_name = (
+            "foreground_boundary_iou"
+            if resolved["select_by"] == "boundary-iou"
+            else "foreground_miou"
+        )
+        score = metrics[score_name]
         history.append(
             {
                 "epoch": epoch + 1,
@@ -570,8 +772,15 @@ def fit_head(
                 "ce": epoch_losses["ce"] / max(1, batches),
                 "dice": epoch_losses["dice"] / max(1, batches),
                 "total": epoch_losses["total"] / max(1, batches),
-                "foreground_miou": score,
+                "foreground_miou": metrics["foreground_miou"],
                 "foreground_mdice": metrics["foreground_mdice"],
+                "foreground_boundary_iou": metrics["foreground_boundary_iou"],
+                "aug_foreground_rate": (
+                    aug_foreground_rows / aug_rows if aug_rows else None
+                ),
+                "aug_fallback_rate": (
+                    aug_fallback_rows / aug_rows if aug_rows else None
+                ),
             }
         )
         improved = score is not None and (best_score is None or score > best_score)
@@ -594,11 +803,13 @@ def fit_head(
             "best": {
                 "head": best_head,
                 "score": best_score,
+                "score_name": score_name,
                 "epoch": best_epoch,
             },
             "history": history,
             "stopping": {"since_best": int(since_best)},
             "lr_ledger": ledger,
+            "tuned": _tuned_state(source, tuned_names),
             "identity": expected,
             "python_rng": random.getstate(),
             "numpy_rng": numpy_rng.bit_generator.state,
@@ -628,15 +839,28 @@ def fit_head(
     if best_head is None or best_score is None:
         raise ValueError("no epoch produced a selectable foreground mIoU")
     head.load_state_dict(best_head)
+    tuned_state = _tuned_state(source, tuned_names)
     metadata = {
         "format": HEAD_FORMAT,
+        "arch": resolved["arch"],
+        "upsample": int(resolved["upsample"]),
+        "decoder": {"width": 64} if resolved["arch"] == "decoder" else None,
+        "tuned_blocks": len(tuned_names),
+        "tuned_names": list(tuned_names),
+        "tuned": tuned_state,
+        "tuned_digest": tuned_digest(tuned_state) if tuned_state else None,
+        "selection": {
+            "metric": resolved["select_by"],
+            "score_name": score_name,
+            "score": best_score,
+        },
         "head": {key: value.detach().clone() for key, value in head.state_dict().items()},
         "schema": train.schema.to_json(),
         "feature": dict(source.identity),
         "network_size": int(source.network_size),
         "selected_epoch": best_epoch,
         "score": best_score,
-        "score_name": "foreground_miou",
+        "score_name": score_name,
         "history": history,
         "lr_ledger": ledger,
         "excluded_rows": excluded,
@@ -714,6 +938,9 @@ def _write_history(path: Path, history: list[dict[str, Any]], out_dir: Path) -> 
             "total",
             "foreground_miou",
             "foreground_mdice",
+            "foreground_boundary_iou",
+            "aug_foreground_rate",
+            "aug_fallback_rate",
         ],
     )
     writer.writeheader()
@@ -753,6 +980,11 @@ def _render_training_curves(
     metric_axis.plot(
         epochs, [row.get("foreground_mdice") for row in history], label="validation mDice"
     )
+    metric_axis.plot(
+        epochs,
+        [row.get("foreground_boundary_iou") for row in history],
+        label="validation Boundary IoU",
+    )
     metric_axis.set_ylabel("foreground validation metric")
     metric_axis.set_xlabel("epoch")
     if selected_epoch is not None:
@@ -777,30 +1009,42 @@ def _render_training_curves(
 
 def _validate(
     source: Any,
-    head: torch.nn.Conv2d,
+    head: torch.nn.Module,
     rows: tuple[SegmentRow, ...],
     schema: Any,
     class_count: int,
+    *,
+    upsample: int = 1,
+    device: Any = None,
 ) -> Mapping[str, Any]:
     head.eval()
     counts = np.zeros((class_count, class_count), dtype=np.int64)
+    surface_intersection = 0
+    surface_union = 0
     from ...utils.progress import progress
 
     with torch.no_grad():
         for row in progress(rows, desc="Segment validation", unit="image", leave=False):
             grid = _base_grid(source, row)
-            logits = head(grid.descriptors.unsqueeze(0))[0]
+            descriptors = grid.descriptors.to(device) if device is not None else grid.descriptors
+            logits = head(descriptors)
             from .targets import build_truth
 
             truth = build_truth(row, schema)
-            reconstruction = reconstruct_source(
-                logits,
-                grid.coverage,
+            fine_coverage, patch_hw = scaled_coverage(
                 grid.trace,
-                patch_hw=(
+                token_patch_hw=(
                     int(grid.identity["patch_hw"][0]),
                     int(grid.identity["patch_hw"][1]),
                 ),
+                upsample=upsample,
+            )
+            coverage = grid.coverage if fine_coverage is None else fine_coverage
+            reconstruction = reconstruct_source(
+                logits,
+                coverage.to(device) if device is not None else coverage,
+                grid.trace,
+                patch_hw=patch_hw,
             )
             eligible = np.asarray(truth.eligible)
             support = reconstruction.support.numpy()
@@ -819,7 +1063,20 @@ def _validate(
                 eligible,
                 class_count=class_count,
             )
-    return summarize_confusion(counts)
+            surfaces = boundary_surface(
+                truth.labels,
+                predicted,
+                eligible,
+                class_count=class_count,
+                band_px=band_width(row.width, row.height),
+            )
+            surface_intersection += sum(int(entry["intersection"]) for entry in surfaces.values())
+            surface_union += sum(int(entry["union"]) for entry in surfaces.values())
+    summary = dict(summarize_confusion(counts))
+    summary["foreground_boundary_iou"] = (
+        surface_intersection / surface_union if surface_union else None
+    )
+    return summary
 
 
 def load_head(
@@ -828,7 +1085,10 @@ def load_head(
     """Load an inference head and verify it matches the expected features."""
     payload = torch.load(Path(path), map_location="cpu", weights_only=True)
     if payload.get("format") != HEAD_FORMAT:
-        raise ValueError(f"{path} is not a segment inference head")
+        raise ValueError(
+            f"{path} is not a {HEAD_FORMAT} inference head "
+            f"(found {payload.get('format')!r}); v1 heads are refused"
+        )
     stored = feature_contract(payload.get("feature") or {})
     expected = feature_contract(expected_feature)
     for key, value in expected.items():
@@ -837,11 +1097,29 @@ def load_head(
                 f"head feature {key!r} is {stored.get(key)!r}, expected {value!r}"
             )
     schema = ClassSchema.from_json(payload["schema"])
+    arch = str(payload.get("arch") or "linear")
+    upsample = int(payload.get("upsample") or 1)
+    tuned = dict(payload.get("tuned") or {})
+    if tuned and payload.get("tuned_digest") != tuned_digest(tuned):
+        raise ValueError(f"{path} carries tuned block weights with a mismatched digest")
     head_state = payload["head"]
-    in_channels = int(head_state["weight"].shape[1])
-    head = torch.nn.Conv2d(in_channels, schema.class_count, 1)
+    if arch == "decoder":
+        from .decoder import SegmentDecoder
+
+        width = int((payload.get("decoder") or {}).get("width") or 64)
+        in_channels = int(head_state["proj.weight"].shape[1])
+        head = SegmentDecoder(
+            in_channels, schema.class_count, upsample=upsample, width=width
+        )
+    else:
+        in_channels = int(head_state["weight"].shape[1])
+        head = torch.nn.Conv2d(in_channels, schema.class_count, 1)
     head.load_state_dict(head_state)
     head.eval()
+    metadata = dict(payload)
+    metadata["tuned"] = tuned
+    metadata["arch"] = arch
+    metadata["upsample"] = upsample
     for parameter in head.parameters():
         parameter.requires_grad_(False)
-    return head, schema, payload
+    return head, schema, metadata

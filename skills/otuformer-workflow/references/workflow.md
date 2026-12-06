@@ -343,15 +343,26 @@ performs automatic measurement, and a semantic region is not an instance.
   selection is foreground validation mIoU; augmentation and long-tail weights are
   opt-in. Snapshot resume verifies feature, data, void bytes and settings before
   writing.
+- `downstream segment semantic train` also takes `--select-by miou|boundary-iou`,
+  `--boundary-weight`, `--head-arch linear|decoder`, `--head-upsample` and
+  `--trainable-blocks/--backbone-learning-rate` (decoder only, last block as read
+  layer, online encoding). Head artifacts are `segment-head-v2`; v1 heads are refused.
 - `downstream segment semantic predict` — restores the fitted branch, layer, norm
   and network size (an explicit `--extract-size` is hidden and rejected); whole or
   bounded sliding inference; class PNGs always travel with their prediction support.
   `--min-region-score` and `--min-region-area-fraction` default to 0 (disabled) and
   drop low-probability or tiny same-class regions; rejected region pixels become
   background so labels/, objects.csv, counts and crops stay consistent.
+  It also supports `--tta-scales` (per-scale softmax then a probability average over
+  supporting scales; 4096 windows per scale, 8192 across scales) and
+  `--refine-boundaries guided` (RGB-luma guided filter on class probabilities, needs
+  original pixels, changes the published masks).
 - `downstream segment semantic evaluate` — model-free offline scoring of a saved
   product against an explicit truth list; missing prediction support makes formal
-  coverage incomplete rather than shrinking the denominator.
+  coverage incomplete rather than shrinking the denominator. Reports pixel IoU/Dice,
+  Boundary IoU (2%-of-diagonal inner band), HD95 surface distance and a
+  false-negative/false-positive split, per class and per image, so boundary quality is
+  separated from gross over/under-segmentation.
 
 Explain the products before suggesting inspection: required numeric `labels/` PNGs retain
 class IDs (discovery 0/1). Only requested displays go to product-root `masked/`,

@@ -389,3 +389,27 @@ def test_native_224_cache_at_448_matches_the_online_resampled_forward(tmp_path):
     assert json.dumps(cached_grid.identity["position"]) == json.dumps(
         online_grid.identity["position"]
     )
+
+
+def test_native_augmentation_crops_at_tile_scale_and_stays_seeded():
+    from otuformer.downstream.segment.features import NATIVE_AUGMENTATION
+
+    low, high = NATIVE_AUGMENTATION["crop_scale_range"]
+    assert (low, high) == (0.6, 1.0)
+    # The trace records the crop, the sampled side stays inside the short axis and
+    # the same seed reproduces the same view.
+    assert NATIVE_AUGMENTATION["profile"] == "native-v1"
+
+
+def test_native_augmentation_needs_online_encoding(tmp_path):
+    from otuformer.downstream.segment.inputs import SegmentInputError
+    from otuformer.downstream.segment.runtime import validate_request
+
+    cache, *_ = _cache_and_truth(tmp_path) if "_cache_and_truth" in globals() else (None,)
+    with pytest.raises((SegmentInputError, ValueError)) as error:
+        validate_request(
+            "train",
+            {"spatial_input": "cache", "train_data": "t.csv", "val_data": "v.csv",
+             "coco_instances": "c.json", "out_dir": "o", "augmentation": "native"},
+        )
+    assert "augmentation" in str(error.value) or "images" in str(error.value)

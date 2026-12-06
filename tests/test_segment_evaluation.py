@@ -287,3 +287,82 @@ def test_count_reference_is_only_used_with_matching_semantics(tmp_path):
     assert result["counts"]["count_samples"] == 1
     assert result["counts"]["count_mae"] == 0.0
     assert result["counts"]["count_exact_rate"] == 1.0
+
+
+def test_surface_metrics_reference_and_shift():
+    from otuformer.downstream.segment.evaluation import surface_statistics
+
+    truth = np.zeros((16, 16), dtype=np.int32)
+    truth[4:12, 4:12] = 1
+    eligible = np.ones((16, 16), dtype=bool)
+    perfect = surface_statistics(truth, truth.copy(), eligible, class_count=2, band_px=2)
+    assert perfect[1]["intersection"] == perfect[1]["union"] > 0
+    assert perfect[1]["hd95_px"] == 0.0
+
+    shifted = np.zeros_like(truth)
+    shifted[4:12, 6:14] = 1  # two pixels to the right
+    moved = surface_statistics(truth, shifted, eligible, class_count=2, band_px=1)
+    assert moved[1]["intersection"] < moved[1]["union"]
+    assert moved[1]["hd95_px"] == pytest.approx(2.0)
+
+    empty = surface_statistics(truth, np.zeros_like(truth), eligible, class_count=2, band_px=2)
+    assert empty[1]["hd95_px"] is None
+    assert empty[1]["intersection"] == 0
+
+
+def test_boundary_iou_hd95_and_error_decomposition_are_published(tmp_path):
+    pytest.importorskip("pycocotools")
+    truth = _fixture(tmp_path)
+    labels = np.zeros((8, 8), dtype=np.int32)
+    labels[:, 1:5] = 1  # the annotated half shifted by one pixel: FN == FP
+    product = _product(tmp_path, labels)
+    result = evaluate_product(product, truth, out_dir=tmp_path / "evaluation")
+    assert result["status"] == "complete"
+
+    def rows(name):
+        return _read_coverage(tmp_path / "evaluation" / name)
+
+    metrics = {row["metric"]: row["value"] for row in rows("metrics.csv")}
+    assert float(metrics["foreground_false_negative"]) == 8.0
+    assert float(metrics["foreground_false_positive"]) == 8.0
+    assert float(metrics["foreground_fn_share"]) == 0.5
+    assert 0.0 < float(metrics["foreground_boundary_iou"]) < 1.0
+    assert float(metrics["foreground_hd95_median_px"]) > 0.0
+    assert int(metrics["boundary_iou_band_px"]) >= 1
+
+    per_class = next(
+        row for row in rows("per_class.csv") if row["class_id"] == "1"
+    )
+    assert float(per_class["false_negative"]) == 8.0
+    assert 0.0 < float(per_class["boundary_iou"]) < 1.0
+    assert float(per_class["hd95_px"]) > 0.0
+    background = next(
+        row for row in rows("per_class.csv") if row["class_id"] == "0"
+    )
+    assert background["false_negative"] == "" and background["boundary_iou"] == ""
+
+    per_image = rows("per_image.csv")[0]
+    assert float(per_image["fn_share"]) == 0.5
+    assert float(per_image["boundary_iou"]) < 1.0
+
+    summary = json.loads((tmp_path / "evaluation" / "summary.json").read_text())
+    assert summary["metrics"]["foreground_fn_share"] == 0.5
+    assert 0.0 < summary["metrics"]["foreground_boundary_iou"] < 1.0
+
+
+def test_perfect_prediction_reports_unit_boundary_iou_and_zero_hd95(tmp_path):
+    pytest.importorskip("pycocotools")
+    truth = _fixture(tmp_path)
+    labels = np.zeros((8, 8), dtype=np.int32)
+    labels[:, :4] = 1
+    product = _product(tmp_path, labels)
+    evaluate_product(product, truth, out_dir=tmp_path / "evaluation")
+    metrics = {
+        row["metric"]: row["value"]
+        for row in _read_coverage(tmp_path / "evaluation" / "metrics.csv")
+    }
+    assert float(metrics["foreground_boundary_iou"]) == pytest.approx(1.0)
+    assert float(metrics["foreground_hd95_median_px"]) == pytest.approx(0.0)
+    assert float(metrics["foreground_false_negative"]) == 0.0
+    assert float(metrics["foreground_false_positive"]) == 0.0
+    assert metrics["foreground_fn_share"] == ""

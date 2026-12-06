@@ -15,6 +15,10 @@ import numpy as np
 __all__ = [
     "DENSE_CLASS_LIMIT",
     "DENSE_BYTES_BUDGET",
+    "band_width",
+    "boundary_band",
+    "boundary_surface",
+    "hd95",
     "pixel_confusion",
     "preflight_dense_metrics",
     "summarize_confusion",
@@ -100,6 +104,64 @@ def _ratio(numerator: float, denominator: float) -> float | None:
     if denominator == 0:
         return None
     return float(numerator) / float(denominator)
+
+
+def band_width(width: int, height: int) -> int:
+    """Boundary IoU band: 2% of the image diagonal, at least one pixel."""
+    import math
+
+    return max(1, int(round(0.02 * math.hypot(float(width), float(height)))))
+
+
+def boundary_band(mask: np.ndarray, width: int) -> np.ndarray:
+    """Inner boundary band: the mask minus its erosion (Cheng et al. Boundary IoU)."""
+    from scipy.ndimage import binary_erosion
+
+    mask = np.asarray(mask)
+    if not bool(mask.any()):
+        return np.zeros_like(mask, dtype=bool)
+    return mask & ~binary_erosion(mask, iterations=int(width), border_value=0)
+
+
+def _surface_distance(mask: np.ndarray) -> np.ndarray:
+    from scipy.ndimage import distance_transform_edt
+
+    return distance_transform_edt(~mask)
+
+
+def hd95(truth_band: np.ndarray, predicted_band: np.ndarray) -> float | None:
+    """Symmetric 95th-percentile surface distance in pixels; None if undefined."""
+    if not bool(truth_band.any()) or not bool(predicted_band.any()):
+        return None
+    directed = []
+    for source, target in ((truth_band, predicted_band), (predicted_band, truth_band)):
+        directed.append(float(np.percentile(_surface_distance(target)[source], 95)))
+    return float(max(directed))
+
+
+def boundary_surface(
+    truth: np.ndarray,
+    predicted: np.ndarray,
+    eligible: np.ndarray,
+    *,
+    class_count: int,
+    band_px: int,
+) -> dict[int, dict[str, Any]]:
+    """Per-class Boundary IoU counts and HD95 for one image, on eligible pixels."""
+    truth = np.asarray(truth)
+    predicted = np.asarray(predicted)
+    eligible = np.asarray(eligible)
+    stats: dict[int, dict[str, Any]] = {}
+    for class_id in range(1, class_count):
+        truth_band = boundary_band(eligible & (truth == class_id), band_px)
+        predicted_band = boundary_band(eligible & (predicted == class_id), band_px)
+        stats[class_id] = {
+            "band_px": int(band_px),
+            "intersection": int((truth_band & predicted_band).sum()),
+            "union": int((truth_band | predicted_band).sum()),
+            "hd95_px": hd95(truth_band, predicted_band),
+        }
+    return stats
 
 
 def summarize_confusion(counts: np.ndarray) -> Mapping[str, Any]:

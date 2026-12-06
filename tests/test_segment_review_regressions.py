@@ -238,7 +238,8 @@ def test_predict_restores_fitted_layer_size_and_norm(tmp_path):
 
 def test_early_stop_always_saves_final_epoch_snapshot(tmp_path, monkeypatch):
     cache, coco, train, val = _cache_and_truth(tmp_path)
-    monkeypatch.setattr(head, "_validate", lambda *a: {"foreground_miou": .5, "foreground_mdice": .6})
+    monkeypatch.setattr(head, "_validate", lambda *a, **k: {"foreground_miou": .5, "foreground_mdice": .6,
+                                                         "foreground_boundary_iou": .3})
     result = _train_once(tmp_path, cache, coco, train, val, max_epochs=8,
                          early_stopping_patience=1, save_every_epochs=10)
     assert result.record["updates"] == 2

@@ -18,7 +18,7 @@ import torch
 
 from .records import Reconstruction
 
-__all__ = ["reconstruct", "reconstruct_source"]
+__all__ = ["reconstruct", "reconstruct_source", "scaled_coverage"]
 
 
 def _require_pair(value: Any, what: str) -> tuple[int, int]:
@@ -60,6 +60,42 @@ def _grid_geometry(
     if view_xy.ndim < 2 or int(view_xy.shape[-1]) != 2:
         raise ValueError(f"view_xy must be [...,2], got {tuple(view_xy.shape)}")
     return grid_h, grid_w, view_h, view_w, int(values.shape[0])
+
+
+
+def scaled_coverage(
+    trace: Any, *, token_patch_hw: tuple[int, int], upsample: int
+) -> tuple[Any, tuple[int, int]]:
+    """Coverage of the finer prediction cells, derived from the realized trace.
+
+    A token that straddles content and padding gives per-cell fractions such as
+    `[1, 0, 0, 0]`, not a uniform share: the cells are recomputed at the finer
+    lattice instead of inheriting the token's scalar. Returns `(None, patch)` when
+    no upsampling is requested so callers can keep the token grid untouched.
+    """
+    upsample = int(upsample)
+    if upsample == 1:
+        return None, (int(token_patch_hw[0]), int(token_patch_hw[1]))
+    from ...vision.geometry import patch_support, pixel_support
+
+    patch_h = int(token_patch_hw[0]) // upsample
+    patch_w = int(token_patch_hw[1]) // upsample
+    if patch_h < 1 or patch_w < 1:
+        raise ValueError(
+            f"patch {tuple(token_patch_hw)} cannot be split into {upsample} cells"
+        )
+    view_w, view_h = (int(trace.view_wh[0]), int(trace.view_wh[1]))
+    grid_hw = (view_h // patch_h, view_w // patch_w)
+    _pixel_coverage, pixel_valid = pixel_support(trace)
+    coverage, _valid = patch_support(
+        trace,
+        pixel_sampling_valid=pixel_valid,
+        grid_hw=grid_hw,
+        patch_hw=(patch_h, patch_w),
+    )
+    import torch
+
+    return torch.from_numpy(np.asarray(coverage, dtype=np.float32)), (patch_h, patch_w)
 
 
 def reconstruct(

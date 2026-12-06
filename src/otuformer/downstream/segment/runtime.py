@@ -124,6 +124,12 @@ TRAIN_FIELDS = {
     "resume",
     "augmentation",
     "long_tail",
+    "select_by",
+    "boundary_weight",
+    "arch",
+    "upsample",
+    "trainable_blocks",
+    "backbone_learning_rate",
     "lr_schedule",
     "warmup_epochs",
 }
@@ -141,6 +147,8 @@ PREDICT_FIELDS = {
     "connectivity",
     "min_region_score",
     "min_region_area_fraction",
+    "refine_boundaries",
+    "tta_scales",
 }
 EVALUATE_FIELDS = {
     *_COMMON_FIELDS,
@@ -262,11 +270,41 @@ def validate_request(
                 "missing_images",
                 "checkpoint training needs --input-images-dir",
             )
+        arch = str(values.get("arch") or "linear")
+        if arch not in ("linear", "decoder"):
+            raise SegmentInputError("invalid_parameter", "arch must be linear or decoder")
+        requested_upsample = values.get("upsample")
+        upsample = (1 if arch == "linear" else 4) if requested_upsample in (None, 0) else int(requested_upsample)
+        if upsample not in (1, 2, 4):
+            raise SegmentInputError("invalid_parameter", "upsample must be 1, 2 or 4")
+        if arch == "linear" and upsample != 1:
+            raise SegmentInputError(
+                "invalid_parameter", "a linear head cannot upsample; use --head-arch decoder"
+            )
+        if int(values.get("trainable_blocks") or 0) < 0:
+            raise SegmentInputError("invalid_parameter", "trainable_blocks must be non-negative")
+        if int(values.get("trainable_blocks") or 0) and _given(values, "spatial_input"):
+            raise SegmentInputError(
+                "tuned_blocks_need_checkpoint",
+                "--trainable-blocks needs online encoding: a cache holds untuned features",
+            )
+        if str(values.get("select_by") or "miou") not in ("miou", "boundary-iou"):
+            raise SegmentInputError(
+                "invalid_parameter", "select_by must be miou or boundary-iou"
+            )
+        boundary_weight = float(values.get("boundary_weight") or 0.0)
+        if not math.isfinite(boundary_weight) or boundary_weight < 0:
+            raise SegmentInputError(
+                "invalid_parameter", "boundary_weight must be finite and non-negative"
+            )
         if str(values.get("lr_schedule") or "constant") != "warmup-cosine" and float(values.get("warmup_epochs") or 0.0):
             raise SegmentInputError(
                 "inactive_warmup", "--warmup-epochs applies only to --lr-schedule warmup-cosine"
             )
-        if _given(values, "augmentation") and str(values.get("augmentation")) == "conservative" and _given(values, "spatial_input"):
+        if (
+            str(values.get("augmentation") or "none") in ("conservative", "native")
+            and _given(values, "spatial_input")
+        ):
             raise SegmentInputError(
                 "augmentation_needs_images",
                 "conservative augmentation needs fresh RGB; a spatial cache fixes its views",
@@ -306,6 +344,21 @@ def validate_request(
                 "--extract-size is inactive for semantic prediction: the fitted head "
                 "fixes the network size, so the option must be omitted",
             )
+        scales = tuple(values.get("tta_scales") or ())
+        for size in scales:
+            if isinstance(size, bool) or int(size) <= 0:
+                raise SegmentInputError(
+                    "invalid_parameter", "--tta-scales values must be positive integers"
+                )
+        if scales and _given(values, "spatial_input"):
+            raise SegmentInputError(
+                "tta_needs_checkpoint",
+                "--tta-scales needs online encoding: a spatial cache stores one size",
+            )
+        if str(values.get("refine_boundaries") or "none") not in ("none", "guided"):
+            raise SegmentInputError(
+                "invalid_parameter", "refine_boundaries must be none or guided"
+            )
         for name in ("min_region_score", "min_region_area_fraction"):
             value = values.get(name, 0.0)
             try:
@@ -329,6 +382,51 @@ def validate_request(
                 "missing_images",
                 "online discovery needs --input-images-dir or a completed spatial product",
             )
+
+
+
+#: Identity fields that must match across TTA scales; the rest is derived from size.
+_TTA_INVARIANT_KEYS = (
+    "checkpoint_sha256",
+    "model_name",
+    "branch",
+    "layer",
+    "norm",
+    "patch_hw",
+    "product_id",
+)
+#: Positional fields that legitimately change with the requested size.
+_TTA_SCALE_POSITION_KEYS = ("native_input_hw", "target_input_hw", "target_grid_hw")
+
+
+def _tta_identity_problems(reference: Mapping[str, Any], other: Mapping[str, Any]) -> list[str]:
+    """Compare a second scale's feature identity against the fitted scale."""
+    problems = []
+    for key in _TTA_INVARIANT_KEYS:
+        if reference.get(key) != other.get(key):
+            problems.append(f"{key}: {other.get(key)!r} != {reference.get(key)!r}")
+    reference_position = dict(reference.get("position") or {})
+    other_position = dict(other.get("position") or {})
+    for key in _TTA_SCALE_POSITION_KEYS:
+        reference_position.pop(key, None)
+        other_position.pop(key, None)
+    if reference_position != other_position:
+        problems.append(
+            f"position: {other_position!r} != {reference_position!r} "
+            "(native grid and interpolation policy must match)"
+        )
+    return problems
+
+
+def _tta_sources(request: Mapping[str, Any], base: Mapping[str, Any], sizes: "tuple[int, ...]"):
+    """Open one extra feature source per requested scale."""
+    from .features import prepare_source
+
+    sources = []
+    for size in sizes:
+        kwargs = _source_kwargs({**request, "extract_size": size})
+        sources.append(prepare_source(**kwargs))
+    return sources
 
 
 def _source_kwargs(values: Mapping[str, Any]) -> dict[str, Any]:
@@ -511,7 +609,10 @@ def _report_outputs(out_dir: Path, operation: str, outcome: RunOutcome, elapsed:
             summary = json.loads(summary_path.read_text())
             metrics = summary.get("metrics") or {}
             message = f"[Info] Evaluation: {summary.get('status')}; " + ", ".join(
-                f"{name}={metrics.get(name)}" for name in ("foreground_miou", "foreground_mdice", "pixel_accuracy"))
+                f"{name}={metrics.get(name)}" for name in (
+                    "foreground_miou", "foreground_mdice", "pixel_accuracy",
+                    "foreground_boundary_iou", "foreground_hd95_median_px",
+                    "foreground_fn_share"))
             print(message)
     if operation == "train" and outcome.record.get("best_epoch") is not None:
         message = (f"[Info] Head: best_epoch={outcome.record['best_epoch']}, "
@@ -525,8 +626,12 @@ def _report_outputs(out_dir: Path, operation: str, outcome: RunOutcome, elapsed:
 
 
 def _needs_rgb(request: Mapping[str, Any]) -> bool:
-    return bool(request.get("save_object_crops") or request.get("save_overlay", "none") != "none"
-                or request.get("save_masked_image", "none") == "black")
+    return bool(
+        request.get("save_object_crops")
+        or request.get("save_overlay", "none") != "none"
+        or request.get("save_masked_image", "none") == "black"
+        or request.get("refine_boundaries", "none") != "none"
+    )
 
 
 def _export_rgb(request: Mapping[str, Any], row: Any, source: Any):
@@ -562,6 +667,39 @@ def _export_rgb(request: Mapping[str, Any], row: Any, source: Any):
             )
     with Image.open(io.BytesIO(data)) as image:
         return np.asarray(image.convert("RGB"))
+
+
+
+def _preflight_tta_windows(
+    request: Mapping[str, Any], inventory: Any, scale_count: int
+) -> None:
+    """Refuse an over-budget multi-scale request before any output cleanup."""
+    if str(request.get("inference_mode") or "whole") != "sliding":
+        return
+    from .prediction import smallest_tile_within_budget, total_windows
+
+    tile = int(request.get("tile_size") or 0)
+    overlap = float(request.get("tile_overlap", 0.25))
+    for row in inventory.rows:
+        planned = total_windows(
+            row.width, row.height, tile_size=tile, overlap=overlap, scale_count=scale_count
+        )
+        if planned <= 8192:
+            continue
+        suggestion = smallest_tile_within_budget(
+            row.width, row.height, overlap=overlap, scale_count=scale_count, start=tile
+        )
+        hint = (
+            f"use --tile-size {suggestion} or larger"
+            if suggestion is not None
+            else "reduce --tta-scales or disable sliding"
+        )
+        raise SegmentInputError(
+            "tta_window_budget",
+            f"{row.image_key!r} would need {planned} windows across {scale_count} scales "
+            f"(tile {tile}, overlap {overlap}); the cross-scale limit is 8192 per image; "
+            f"{hint}",
+        )
 
 
 def _preflight_prediction(request: Mapping[str, Any], inventory: Any, source: Any) -> None:
@@ -883,6 +1021,12 @@ def run_train(
                 "save_every_epochs",
                 "augmentation",
                 "long_tail",
+                "select_by",
+                "boundary_weight",
+                "arch",
+                "upsample",
+                "trainable_blocks",
+                "backbone_learning_rate",
                 "lr_schedule",
                 "warmup_epochs",
                 "batch_size",
@@ -890,6 +1034,8 @@ def run_train(
             )
             if key in request and request[key] is not None
         }
+        if "upsample" not in settings or settings["upsample"] in (None, 0):
+            settings["upsample"] = 1 if settings.get("arch", "linear") == "linear" else 4
         result = fit_head(
             sources,
             train,
@@ -922,6 +1068,9 @@ def run_predict(
         raise SegmentInputError("invalid_head", "expected a segment inference head")
     fitted = saved["feature"]
     resolved_request = dict(request)
+    tta_sizes = tuple(int(size) for size in (request.get("tta_scales") or ()))
+    if len(set(tta_sizes)) != len(tta_sizes):
+        raise SegmentInputError("invalid_parameter", "--tta-scales must not repeat a size")
     defaults = {"feature_branch": "teacher", "feature_layers": None,
                 "feature_norm": "backbone", "extract_size": "auto"}
     settings_map = {"feature_branch": "branch", "feature_layers": "layer",
@@ -932,10 +1081,37 @@ def run_predict(
             if option != "feature_branch" or value in ("teacher", "student"):
                 resolved_request[option] = value
     source = prepare_source(**_source_kwargs(resolved_request))
+    extra = _tta_sources(resolved_request, source.identity, tta_sizes) if tta_sizes else []
     with source:
         head, schema, metadata = load_head(
             Path(request["head"]), expected_feature=dict(source.identity)
         )
+        upsample = int(metadata.get("upsample") or 1)
+        tuned = dict(metadata.get("tuned") or {})
+        if tuned:
+            if not source.online:
+                for item in extra:
+                    item.close()
+                raise SegmentInputError(
+                    "tuned_head_needs_checkpoint",
+                    "this head carries tuned backbone blocks: a spatial cache stores "
+                    "features of the untuned checkpoint, so pass --checkpoint",
+                )
+            from .features import set_tuned_blocks
+
+            set_tuned_blocks(source, tuned)
+            for other in extra:
+                set_tuned_blocks(other, tuned)
+        for other in extra:
+            problems = _tta_identity_problems(dict(source.identity), dict(other.identity))
+            if problems:
+                for item in extra:
+                    item.close()
+                raise SegmentInputError(
+                    "incompatible_tta_scale",
+                    "a --tta-scales source is not the same feature contract: "
+                    + "; ".join(problems),
+                )
         inventory = load_prediction_inventory(
             image_root=Path(request["input_images_dir"]) if source.online else None,
             selection=Path(request["input_data"]) if _given(request, "input_data") else None,
@@ -952,6 +1128,10 @@ def run_predict(
                 "feature": dict(source.identity),
                 "head": str(Path(request["head"])),
                 "network_size": metadata.get("network_size"),
+                "head_arch": metadata.get("arch"),
+                "upsample": upsample,
+                "tuned_blocks": metadata.get("tuned_blocks"),
+                "tuned_digest": metadata.get("tuned_digest"),
                 "inference_mode": str(request.get("inference_mode") or "whole"),
                 "connectivity": int(request.get("connectivity") or 8),
                 "region_filter": {
@@ -959,6 +1139,15 @@ def run_predict(
                     "min_region_area_fraction": float(
                         request.get("min_region_area_fraction") or 0.0
                     ),
+                },
+                "tta": {
+                    "scales": [int(source.network_size), *tta_sizes],
+                    "extra_scales": list(tta_sizes),
+                },
+                "refinement": {
+                    "mode": str(request.get("refine_boundaries") or "none"),
+                    "radius_rule": "max(1, round(0.01 * image diagonal))",
+                    "eps": 1e-3,
                 },
             },
             output_bbox_format=str(request.get("output_bbox_format") or "xywh"),
@@ -975,10 +1164,15 @@ def run_predict(
         failures: dict[str, tuple[str, ...]] = dict(inventory.failures)
         for row in progress(inventory.rows, desc="Segment predict", unit="image"):
             try:
+                rgb = _export_rgb(request, row, source)
                 prediction = predict_semantic(
                     head,
                     source,
                     row,
+                    refine=str(request.get("refine_boundaries") or "none"),
+                    guide=rgb,
+                    extra_sources=tuple(extra),
+                    upsample=upsample,
                     inference_mode=str(request.get("inference_mode") or "whole"),
                     tile_size=request.get("tile_size"),
                     tile_overlap=float(request.get("tile_overlap", 0.25)),
@@ -992,13 +1186,15 @@ def run_predict(
                 )
                 writer.add(
                     prediction,
-                    rgb=_export_rgb(request, row, source),
+                    rgb=rgb,
                     **_export_kwargs(request),
                 )
             except Exception as exc:  # noqa: BLE001 - keep successful rows
                 failures[row.image_key] = (type(exc).__name__, str(exc))
         status = "complete" if not failures else "partial"
         writer.finalize(status=status, failures=failures)
+    for other in extra:
+        other.close()
     _log_run(
         out,
         "predict",

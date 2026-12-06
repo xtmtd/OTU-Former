@@ -207,7 +207,7 @@ def test_one_multiclass_head_and_frozen_encoder(tmp_path):
     assert schema == train.schema
     assert head.in_channels == 8 and head.out_channels == 3
     assert not any(parameter.requires_grad for parameter in head.parameters())
-    assert metadata["format"] == "segment-head-v1"
+    assert metadata["format"] == "segment-head-v2"
     latest = torch.load(tmp_path / "fit" / "head_latest.pth", weights_only=True)
     assert latest["format"] == SNAPSHOT_FORMAT
     assert latest["epoch"] == 2
@@ -374,3 +374,100 @@ def test_head_rejects_a_mismatched_or_wrongly_shaped_checkpoint(tmp_path):
     torch.save(metadata, tmp_path / "fit" / "not_a_head.pth")
     with pytest.raises(ValueError, match="inference head"):
         load_head(tmp_path / "fit" / "not_a_head.pth", expected_feature={})
+
+
+def test_boundary_weight_only_weights_cross_entropy():
+    torch = pytest.importorskip("torch")
+    from otuformer.downstream.segment.head import boundary_pixels, semantic_loss
+
+    labels = torch.tensor([[1, 1, 0], [1, 1, 0], [0, 0, 0]], dtype=torch.long)
+    band = boundary_pixels(labels)
+    # boundary pixels are the ones with a differing neighbour: the 1/0 border cells
+    assert band.reshape(3, 3)[1, 1].item() is True
+    assert band.reshape(3, 3)[0, 0].item() is False
+
+    logits = torch.zeros((2, 9), dtype=torch.float64)
+    logits[1] = 0.5  # confidently and wrongly foreground on every pixel
+    eligible = torch.ones(9, dtype=torch.bool)
+    flat = labels.reshape(-1)
+    base, base_parts = semantic_loss(logits, flat, eligible)
+    weighted, _ = semantic_loss(
+        logits, flat, eligible, boundary=band, boundary_weight=4.0
+    )
+    assert float(weighted) > float(base)
+    assert float(base_parts["dice"]) == pytest.approx(float(semantic_loss(logits, flat, eligible)[1]["dice"]))
+    same, _ = semantic_loss(logits, flat, eligible, boundary=band, boundary_weight=0.0)
+    assert float(same) == pytest.approx(float(base))
+
+
+def test_thin_structure_keeps_eligible_ce_under_boundary_weight():
+    torch = pytest.importorskip("torch")
+    from otuformer.downstream.segment.head import boundary_pixels, semantic_loss
+
+    labels = torch.zeros((5, 5), dtype=torch.long)
+    labels[:, 2] = 1  # one-cell-wide foreground line
+    logits = torch.zeros((2, 25), dtype=torch.float64)
+    logits[0] = 1.0  # predicts background everywhere: the thin line is wrong
+    eligible = torch.ones(25, dtype=torch.bool)
+    loss, parts = semantic_loss(
+        logits, labels.reshape(-1), eligible,
+        boundary=boundary_pixels(labels), boundary_weight=2.0,
+    )
+    assert float(loss) > 0
+    assert float(parts["ce"]) > 0
+    selected = labels.reshape(-1).bool()
+    assert int(selected.sum()) == 5
+
+
+def test_select_by_boundary_iou_records_the_metric_and_best_epoch(tmp_path):
+    torch = pytest.importorskip("torch")
+    root, coco, training, validation = _training_fixture(tmp_path)
+    train = load_supervision(training, coco_instances=coco, image_root=root)
+    val = load_supervision(validation, coco_instances=coco, image_root=root)
+    result = fit_head(
+        _FakeSource(), train, val, out_dir=tmp_path / "fit",
+        settings={"learning_rate": 0.01, "max_epochs": 2, "batch_size": 1,
+                  "select_by": "boundary-iou", "boundary_weight": 2.0},
+    )
+    payload = torch.load(tmp_path / "fit" / "head.pth", map_location="cpu", weights_only=True)
+    assert payload["score_name"] == "foreground_boundary_iou"
+    assert result["best_score"] == payload["score"]
+    history = [row["foreground_boundary_iou"] for row in result["history"]]
+    # Strict improvement keeps the first epoch that reaches the best value.
+    assert result["best_epoch"] == history.index(max(history)) + 1
+    assert all(0.0 <= value <= 1.0 for value in history)
+
+
+def test_validation_boundary_iou_uses_the_shared_surface_math(tmp_path):
+    torch = pytest.importorskip("torch")
+    from otuformer.downstream.segment.head import _validate
+    from otuformer.downstream.segment.metrics import band_width, boundary_surface
+    from otuformer.downstream.segment.targets import build_truth
+
+    root, coco, training, validation = _training_fixture(tmp_path)
+    train = load_supervision(training, coco_instances=coco, image_root=root)
+    val = load_supervision(validation, coco_instances=coco, image_root=root)
+    source = _FakeSource()
+    torch.manual_seed(0)
+    from otuformer.downstream.segment.head import _make_head
+    head = _make_head(8, train.schema.class_count, torch.device("cpu"))
+    metrics = _validate(source, head, val.rows, val.schema, train.schema.class_count)
+
+    intersection = union = 0
+    with torch.no_grad():
+        for row in val.rows:
+            grid = next(iter(source.iter_grids([row], feature_source="block-grid", batch_size=1, num_workers=0)))
+            logits = head(grid.descriptors.unsqueeze(0))[0]
+            from otuformer.downstream.segment.reconstruction import reconstruct_source
+            reconstruction = reconstruct_source(
+                logits, grid.coverage, grid.trace,
+                patch_hw=(int(grid.identity["patch_hw"][0]), int(grid.identity["patch_hw"][1])),
+            )
+            truth = build_truth(row, val.schema)
+            surfaces = boundary_surface(
+                truth.labels, reconstruction.values.argmax(dim=0).numpy(), truth.eligible,
+                class_count=train.schema.class_count, band_px=band_width(row.width, row.height),
+            )
+            intersection += sum(int(entry["intersection"]) for entry in surfaces.values())
+            union += sum(int(entry["union"]) for entry in surfaces.values())
+    assert metrics["foreground_boundary_iou"] == pytest.approx(intersection / union)

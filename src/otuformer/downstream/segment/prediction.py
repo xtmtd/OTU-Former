@@ -15,7 +15,7 @@ import numpy as np
 import torch
 
 from .records import ImagePrediction, SegmentRow, ViewRequest
-from .reconstruction import reconstruct_source
+from .reconstruction import reconstruct_source, scaled_coverage
 
 __all__ = [
     "WINDOW_LIMIT",
@@ -23,8 +23,54 @@ __all__ = [
     "plan_windows",
 ]
 
-#: v1 per-image safety limit on the number of sliding windows.
+#: v1 per-image safety limit on the number of sliding windows at one scale.
 WINDOW_LIMIT = 4096
+#: Cross-scale limit: the sum of every scale's windows for one image.
+TOTAL_WINDOW_LIMIT = 8192
+
+
+def total_windows(width: int, height: int, *, tile_size: int, overlap: float, scale_count: int) -> int:
+    """Planned windows for one image across all scales."""
+    if int(scale_count) < 1:
+        raise ValueError("scale_count must be positive")
+    return len(plan_windows(width, height, tile_size=tile_size, overlap=overlap)) * int(scale_count)
+
+
+def smallest_tile_within_budget(
+    width: int, height: int, *, overlap: float, scale_count: int, start: int
+) -> int | None:
+    """Smallest source tile whose total window count fits the cross-scale budget."""
+    limit = max(int(width), int(height), int(start))
+    tile = max(1, int(start))
+    while tile <= limit:
+        if total_windows(width, height, tile_size=tile, overlap=overlap, scale_count=scale_count) <= TOTAL_WINDOW_LIMIT:
+            return tile
+        tile += 32
+    return None
+
+
+def fuse_scale_probabilities(
+    per_scale: "list[tuple[np.ndarray, np.ndarray]]",
+) -> tuple[np.ndarray, np.ndarray]:
+    """Average per-scale probabilities over the scales that support each pixel.
+
+    Logits are never averaged across scales: their magnitudes differ, and the
+    documented order is per-scale logits -> per-scale softmax -> probability mean
+    over supporting scales.
+    """
+    if not per_scale:
+        raise ValueError("at least one scale is required")
+    total = np.zeros_like(per_scale[0][0], dtype=np.float64)
+    counts = np.zeros(per_scale[0][0].shape[1:], dtype=np.int32)
+    for probabilities, supported in per_scale:
+        supported = np.asarray(supported, dtype=bool)
+        total[:, supported] += np.asarray(probabilities, dtype=np.float64)[:, supported]
+        counts[supported] += 1
+    support = counts > 0
+    out = np.zeros_like(total)
+    if support.any():
+        out[:, support] = total[:, support] / counts[support]
+    return out, support
 
 
 def _line_starts(length: int, tile: int, stride: int) -> tuple[int, ...]:
@@ -80,12 +126,13 @@ def plan_windows(
 
 def _accumulate(
     source: Any,
-    head: torch.nn.Conv2d,
+    head: torch.nn.Module,
     row: SegmentRow,
     windows: tuple[tuple[int, int, int, int], ...],
     *,
     batch_size: int,
     num_workers: int = 0,
+    upsample: int = 1,
     geometry: list[dict[str, Any]] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, int]:
     """Mean window logits and one vote per supported window, in source order."""
@@ -104,13 +151,16 @@ def _accumulate(
         if geometry is not None:
             geometry.append({"source_rect": [0, 0, width, height], "trace": grid.trace.to_json()})
         with torch.no_grad():
-            logits = head(grid.descriptors.unsqueeze(0))[0].to(torch.float64)
-        patch = grid.identity.get("patch_hw")
+            logits = head(grid.descriptors).to(torch.float64)
+        fine_coverage, patch_hw = scaled_coverage(
+            grid.trace, token_patch_hw=tuple(int(v) for v in grid.identity.get("patch_hw")),
+            upsample=upsample,
+        )
         reconstruction = reconstruct_source(
             logits,
-            grid.coverage,
+            grid.coverage if fine_coverage is None else fine_coverage,
             grid.trace,
-            patch_hw=(int(patch[0]), int(patch[1])),
+            patch_hw=patch_hw,
             source_rect=(0, 0, int(row.width), int(row.height)),
         )
         values = reconstruction.values.numpy()
@@ -130,13 +180,17 @@ def _accumulate(
             if geometry is not None:
                 geometry.append({"source_rect": list(view.source_rect), "trace": grid.trace.to_json()})
             with torch.no_grad():
-                logits = head(grid.descriptors.unsqueeze(0))[0].to(torch.float64)
-            patch = grid.identity.get("patch_hw")
+                logits = head(grid.descriptors).to(torch.float64)
+            fine_coverage, patch_hw = scaled_coverage(
+                grid.trace,
+                token_patch_hw=tuple(int(v) for v in grid.identity.get("patch_hw")),
+                upsample=upsample,
+            )
             reconstruction = reconstruct_source(
                 logits,
-                grid.coverage,
+                grid.coverage if fine_coverage is None else fine_coverage,
                 grid.trace,
-                patch_hw=(int(patch[0]), int(patch[1])),
+                patch_hw=patch_hw,
                 source_rect=view.source_rect,
             )
             x0, y0, x1, y1 = view.source_rect
@@ -159,6 +213,10 @@ def predict_semantic(
     connectivity: int = 8,
     min_region_score: float = 0.0,
     min_region_area_fraction: float = 0.0,
+    refine: str = "none",
+    guide: np.ndarray | None = None,
+    extra_sources: "tuple[Any, ...]" = (),
+    upsample: int = 1,
     batch_size: int = 32,
     num_workers: int = 0,
 ) -> ImagePrediction:
@@ -189,7 +247,7 @@ def predict_semantic(
     geometry: list[dict[str, Any]] = []
     accumulated, votes, window_count = _accumulate(
         source, head, row, windows, batch_size=int(batch_size), num_workers=num_workers,
-        geometry=geometry,
+        upsample=int(upsample), geometry=geometry,
     )
     supported = votes > 0
     mean_logits = np.zeros_like(accumulated)
@@ -198,7 +256,38 @@ def predict_semantic(
         mean_logits - mean_logits.max(axis=0, keepdims=True)
     )
     probabilities /= probabilities.sum(axis=0, keepdims=True)
-    labels = np.where(supported, mean_logits.argmax(axis=0), 0).astype(np.int32)
+    per_scale: list[tuple[np.ndarray, np.ndarray]] = [(probabilities, supported)]
+    extra_windows: list[int] = []
+    for extra in extra_sources:
+        extra_accumulated, extra_votes, extra_count = _accumulate(
+            extra, head, row, windows, batch_size=int(batch_size), num_workers=num_workers,
+            upsample=int(upsample),
+        )
+        extra_supported = extra_votes > 0
+        extra_logits = np.zeros_like(extra_accumulated)
+        extra_logits[:, extra_supported] = (
+            extra_accumulated[:, extra_supported] / extra_votes[extra_supported]
+        )
+        extra_probabilities = np.exp(
+            extra_logits - extra_logits.max(axis=0, keepdims=True)
+        )
+        extra_probabilities /= extra_probabilities.sum(axis=0, keepdims=True)
+        per_scale.append((extra_probabilities, extra_supported))
+        extra_windows.append(int(extra_count))
+    if extra_sources:
+        probabilities, supported = fuse_scale_probabilities(per_scale)
+    if refine not in ("none", "guided"):
+        raise ValueError(f"unknown refinement {refine!r}")
+    if refine == "guided":
+        if guide is None:
+            raise ValueError("guided refinement needs the original RGB")
+        from .refinement import luma, refine_probabilities, refinement_radius
+
+        probabilities = refine_probabilities(
+            probabilities, luma(guide), supported,
+            radius=refinement_radius(int(row.width), int(row.height)),
+        )
+    labels = np.where(supported, probabilities.argmax(axis=0), 0).astype(np.int32)
     objects = extract_regions(
         labels, supported, probabilities=probabilities, connectivity=connectivity
     )
@@ -224,6 +313,10 @@ def predict_semantic(
             "votes_min": int(votes[supported].min()) if supported.any() else 0,
             "votes_max": int(votes.max()) if supported.any() else 0,
             "connectivity": int(connectivity),
+            "upsample": int(upsample),
+            "refinement": refine,
+            "tta_scales": len(per_scale),
+            "tta_windows": extra_windows,
             "region_filter": {
                 "min_region_score": float(min_region_score),
                 "min_region_area_fraction": float(min_region_area_fraction),

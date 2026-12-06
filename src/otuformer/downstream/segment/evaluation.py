@@ -18,7 +18,15 @@ from typing import Any, Mapping
 import numpy as np
 
 from .artifacts import PredictionProduct, PRODUCT_FORMAT, open_predictions
-from .metrics import pixel_confusion, preflight_dense_metrics, summarize_confusion
+from .metrics import (
+    band_width,
+    boundary_band,
+    boundary_surface,
+    hd95,
+    pixel_confusion,
+    preflight_dense_metrics,
+    summarize_confusion,
+)
 from .records import ClassSchema, SegmentSelection
 from .regions import extract_regions
 
@@ -154,6 +162,35 @@ def _boundary_summary(
             "boundary_f1": f1,
         }
     return summary
+
+
+def _boundary_band(mask: np.ndarray, width: int) -> np.ndarray:
+    """Shared Boundary IoU band helper (see segment.metrics)."""
+    return boundary_band(mask, width)
+
+
+def _band_width(width: int, height: int) -> int:
+    """Shared Boundary IoU band width (see segment.metrics)."""
+    return band_width(width, height)
+
+
+def _hd95(truth_band: np.ndarray, predicted_band: np.ndarray) -> float | None:
+    """Shared HD95 helper (see segment.metrics)."""
+    return hd95(truth_band, predicted_band)
+
+
+def surface_statistics(
+    truth: np.ndarray,
+    predicted: np.ndarray,
+    eligible: np.ndarray,
+    *,
+    class_count: int,
+    band_px: int,
+) -> dict[int, dict[str, Any]]:
+    """Shared per-class Boundary IoU/HD95 helper (see segment.metrics)."""
+    return boundary_surface(
+        truth, predicted, eligible, class_count=class_count, band_px=band_px
+    )
 
 
 def _mask_for(annotation: Mapping[str, Any], width: int, height: int) -> np.ndarray:
@@ -304,6 +341,10 @@ def evaluate_product(
     class_count = product.schema.class_count
     everything = np.zeros((class_count, class_count), dtype=np.int64)
     boundary_totals: dict[int, dict[str, int]] = {}
+    surface_totals: dict[int, dict[str, int]] = {}
+    surface_medians: dict[int, list[float]] = {}
+    foreground_boundary_ious: list[float] = []
+    hd95_values: list[float] = []
     per_image: list[dict[str, Any]] = []
     coverage_rows: list[dict[str, Any]] = []
     count_pairs: list[tuple[float, float]] = []
@@ -368,6 +409,30 @@ def evaluate_product(
                 bucket[key] += int(entry[key])
         foreground_boundaries = {name: sum(int(entry[name]) for entry in stats.values())
                                  for name in ("truth", "predicted", "truth_hits", "predicted_hits")}
+        band_px = _band_width(row.width, row.height)
+        surfaces = surface_statistics(
+            semantic_truth.labels, predicted, eligible, class_count=class_count, band_px=band_px
+        )
+        for class_id, entry in surfaces.items():
+            bucket = surface_totals.setdefault(class_id, {"intersection": 0, "union": 0})
+            bucket["intersection"] += int(entry["intersection"])
+            bucket["union"] += int(entry["union"])
+            if entry["hd95_px"] is not None:
+                surface_medians.setdefault(class_id, []).append(float(entry["hd95_px"]))
+        image_intersection = sum(int(entry["intersection"]) for entry in surfaces.values())
+        image_union = sum(int(entry["union"]) for entry in surfaces.values())
+        image_boundary_iou = (
+            image_intersection / image_union if image_union else None
+        )
+        if image_boundary_iou is not None:
+            foreground_boundary_ious.append(image_boundary_iou)
+        defined = [float(entry["hd95_px"]) for entry in surfaces.values() if entry["hd95_px"] is not None]
+        image_hd95 = max(defined) if defined else None
+        if image_hd95 is not None:
+            hd95_values.append(image_hd95)
+        false_negative = int(np.asarray(counts)[1:, 0].sum())
+        false_positive = int(np.asarray(counts)[0, 1:].sum())
+        error_pixels = false_negative + false_positive
         for class_id, entry in stats.items():
             per_image_boundaries.append({"image_key": row.image_key, "class_id": class_id,
                                          "boundary_tolerance_px": tolerance, **entry})
@@ -415,6 +480,12 @@ def evaluate_product(
                 "count_kind": "candidate_count" if product.task == "discovery" else "region_count",
                 "boundary_tolerance_px": tolerance,
                 **{f"boundary_{name}": value for name, value in foreground_boundaries.items()},
+                "boundary_iou": image_boundary_iou,
+                "boundary_iou_band_px": band_px,
+                "hd95_px": image_hd95,
+                "false_negative": false_negative,
+                "false_positive": false_positive,
+                "fn_share": false_negative / error_pixels if error_pixels else None,
                 "truth_empty": not bool(((semantic_truth.labels > 0) & eligible).any()),
                 "prediction_empty": not bool(((predicted > 0) & support).any()),
                 "confirmed_empty": str(row.metadata.get("confirmed_empty", "")).strip().lower() in ("1", "true", "yes", "y", "t"),
@@ -433,6 +504,9 @@ def evaluate_product(
     for entry in summary["per_class"]:
         class_id = entry["class_id"]
         boundary = boundaries.get(class_id, {})
+        surface = surface_totals.get(class_id, {})
+        surface_union = int(surface.get("union", 0))
+        hd95 = surface_medians.get(class_id, [])
         per_class_rows.append(
             {
                 "class_id": class_id,
@@ -443,9 +517,18 @@ def evaluate_product(
                 "dice": entry["dice"],
                 "precision": entry["precision"],
                 "recall": entry["recall"],
+                "false_negative": int(everything[class_id, 0]) if class_id else None,
+                "false_positive": int(everything[0, class_id]) if class_id else None,
                 "boundary_precision": boundary.get("boundary_precision"),
                 "boundary_recall": boundary.get("boundary_recall"),
                 "boundary_f1": boundary.get("boundary_f1"),
+                "boundary_iou": (
+                    int(surface.get("intersection", 0)) / surface_union
+                    if surface_union
+                    else None
+                ),
+                "hd95_px": float(np.median(hd95)) if hd95 else None,
+                "hd95_images": len(hd95),
             }
         )
     counts_metrics: dict[str, Any] = {"count_reference": counts_reference or "N/A"}
@@ -481,17 +564,54 @@ def evaluate_product(
         ["image_key", "annotation_id", "class_id", "visible_area", "coverage", "reason"],
         coverage_rows,
     )
+    pooled_boundary_intersection = sum(
+        int(entry.get("intersection", 0)) for entry in surface_totals.values()
+    )
+    pooled_boundary_union = sum(
+        int(entry.get("union", 0)) for entry in surface_totals.values()
+    )
+    foreground_false_negative = int(everything[1:, 0].sum())
+    foreground_false_positive = int(everything[0, 1:].sum())
+    foreground_errors = foreground_false_negative + foreground_false_positive
+    boundary_metrics = {
+        "foreground_boundary_iou": (
+            pooled_boundary_intersection / pooled_boundary_union
+            if pooled_boundary_union
+            else None
+        ),
+        "foreground_boundary_iou_median": (
+            float(np.median(foreground_boundary_ious)) if foreground_boundary_ious else None
+        ),
+        "foreground_boundary_images": len(foreground_boundary_ious),
+        "foreground_hd95_median_px": float(np.median(hd95_values)) if hd95_values else None,
+        "foreground_hd95_images": len(hd95_values),
+        "foreground_false_negative": foreground_false_negative,
+        "foreground_false_positive": foreground_false_positive,
+        "foreground_fn_share": (
+            foreground_false_negative / foreground_errors if foreground_errors else None
+        ),
+    }
+    band_median = int(np.median([int(row["boundary_iou_band_px"]) for row in per_image])) if per_image else None
     _write_csv(
         out_dir / "metrics.csv",
         ["metric", "value"],
         [
             {"metric": "foreground_miou", "value": summary["foreground_miou"]},
             {"metric": "foreground_mdice", "value": summary["foreground_mdice"]},
+            {"metric": "foreground_boundary_iou", "value": boundary_metrics["foreground_boundary_iou"]},
+            {"metric": "foreground_boundary_iou_median", "value": boundary_metrics["foreground_boundary_iou_median"]},
+            {"metric": "foreground_boundary_images", "value": boundary_metrics["foreground_boundary_images"]},
+            {"metric": "foreground_hd95_median_px", "value": boundary_metrics["foreground_hd95_median_px"]},
+            {"metric": "foreground_hd95_images", "value": boundary_metrics["foreground_hd95_images"]},
+            {"metric": "foreground_false_negative", "value": boundary_metrics["foreground_false_negative"]},
+            {"metric": "foreground_false_positive", "value": boundary_metrics["foreground_false_positive"]},
+            {"metric": "foreground_fn_share", "value": boundary_metrics["foreground_fn_share"]},
             {"metric": "pixel_accuracy", "value": summary["pixel_accuracy"]},
             {"metric": "eligible_pixels", "value": summary["eligible_pixels"]},
             {"metric": "class_count", "value": summary["class_count"]},
             {"metric": "connectivity", "value": resolved_connectivity},
             {"metric": "boundary_tolerance_px", "value": boundary_tolerance_px},
+            {"metric": "boundary_iou_band_px", "value": band_median},
             {"metric": "truth_images", "value": len(truth_keys)},
             {"metric": "prediction_images", "value": len(product.keys)},
             {"metric": "confirmed_empty_images", "value": sum(row["confirmed_empty"] for row in per_image)},
@@ -568,6 +688,7 @@ def evaluate_product(
                 "foreground_miou": summary["foreground_miou"],
                 "foreground_mdice": summary["foreground_mdice"],
                 "pixel_accuracy": summary["pixel_accuracy"],
+                **boundary_metrics,
                 **{key: value for key, value in counts_metrics.items() if key.startswith("count_")},
             },
             "counts": counts_metrics,

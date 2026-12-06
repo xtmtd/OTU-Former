@@ -63,7 +63,15 @@ __all__ = [
 
 FEATURE_SOURCES = ("block-grid", "attention-k")
 FEATURE_BRANCHES = ("teacher", "student")
-AUGMENTATIONS = ("none", "conservative")
+AUGMENTATIONS = ("none", "conservative", "native")
+
+#: plan-proposal native-scale augmentation: crop at the inference tile scale.
+NATIVE_AUGMENTATION = {
+    "profile": "native-v1",
+    "crop_scale_range": [0.6, 1.0],
+    "hflip_probability": 0.5,
+    "vflip_probability": 0.5,
+}
 
 #: plan-proposal conservative augmentation: whole-specimen preserving, seeded.
 CONSERVATIVE_AUGMENTATION = {
@@ -118,6 +126,66 @@ class _Prepared:
     device: torch.device
 
 
+
+def block_names(source: "SegmentFeatureSource") -> list[str]:
+    """Ordered transformer block names of the loaded backbone, e.g. blocks.11."""
+    encoder = source._prepared.encoder if source._prepared is not None else None
+    if encoder is None:
+        raise SegmentFeatureError("tuned blocks require an online encoder")
+    from ...vision.features import _backbone
+
+    backbone = _backbone(encoder)
+    blocks = getattr(backbone, "blocks", None)
+    if blocks is None:
+        raise SegmentFeatureError("the backbone exposes no transformer blocks")
+    return [f"blocks.{index}" for index in range(len(blocks))]
+
+
+def tuned_blocks_state(source: "SegmentFeatureSource", count: int) -> dict[str, dict]:
+    """Current weights of the last `count` blocks, detached to CPU."""
+    names = block_names(source)[-int(count):] if int(count) else []
+    encoder = source._prepared.encoder
+    state: dict[str, dict] = {}
+    for name in names:
+        module = encoder.backbone.get_submodule(name) if hasattr(encoder, "backbone") else None
+        if module is None:
+            from ...vision.features import get_module_by_name
+
+            module = get_module_by_name(encoder.backbone, name)
+        state[name] = {
+            key: value.detach().cpu().clone() for key, value in module.state_dict().items()
+        }
+    return state
+
+
+def set_tuned_blocks(source: "SegmentFeatureSource", tuned: Mapping[str, Mapping]) -> None:
+    """Load saved tuned block weights into the online encoder."""
+    if source._prepared is None:
+        raise SegmentFeatureError("tuned blocks require an online encoder")
+    if not tuned:
+        return
+    from ...vision.features import get_module_by_name
+
+    for name, state in tuned.items():
+        module = get_module_by_name(source._prepared.encoder.backbone, name)
+        module.load_state_dict(dict(state))
+
+
+def tuned_digest(tuned: Mapping[str, Mapping]) -> str:
+    """Stable digest of the tuned-block tensors for artifact identity."""
+    import hashlib
+
+    hasher = hashlib.sha256()
+    for name in sorted(tuned):
+        hasher.update(name.encode("utf-8"))
+        for key in sorted(tuned[name]):
+            hasher.update(key.encode("utf-8"))
+            tensor = tuned[name][key]
+            hasher.update(bytes(str(tuple(tensor.shape)), "utf-8"))
+            hasher.update(tensor.detach().cpu().numpy().tobytes())
+    return hasher.hexdigest()
+
+
 class SegmentFeatureSource:
     """One frozen feature source, used as a context manager."""
 
@@ -160,6 +228,11 @@ class SegmentFeatureSource:
     @property
     def online(self) -> bool:
         return self._prepared is not None
+
+    @property
+    def torch_device(self):
+        """The encoder's torch device, or None for a cache."""
+        return None if self._prepared is None else self._prepared.device
 
     @property
     def device(self) -> str:
@@ -236,6 +309,23 @@ class SegmentFeatureSource:
                 ops.append(GeometryOp("hflip", {"from_wh": list(cropped.size)}))
             if aug_rng.random() < CONSERVATIVE_AUGMENTATION["vflip_probability"]:
                 ops.append(GeometryOp("vflip", {"from_wh": list(cropped.size)}))
+        if request.augmentation == "native":
+            low, high = NATIVE_AUGMENTATION["crop_scale_range"]
+            side = int(round(self.network_size * aug_rng.uniform(low, high)))
+            width, height = cropped.size
+            side = max(1, min(side, int(width), int(height)))
+            left = aug_rng.randrange(0, int(width) - side + 1)
+            top = aug_rng.randrange(0, int(height) - side + 1)
+            crop = GeometryOp(
+                "crop",
+                {"left": left, "top": top, "width": side, "height": side},
+            )
+            ops.append(crop)
+            cropped, _ = apply_geometry(cropped, [crop])
+            if aug_rng.random() < NATIVE_AUGMENTATION["hflip_probability"]:
+                ops.append(GeometryOp("hflip", {"from_wh": list(cropped.size)}))
+            if aug_rng.random() < NATIVE_AUGMENTATION["vflip_probability"]:
+                ops.append(GeometryOp("vflip", {"from_wh": list(cropped.size)}))
         ops.extend(
             evaluation_view_ops(cropped, name="whole-specimen-pad", size=self.network_size)
         )
@@ -266,7 +356,12 @@ class SegmentFeatureSource:
 
     # -- encoding --------------------------------------------------------
     def encode_views(
-        self, views: Sequence[PreparedSegmentView], *, feature_source: str
+        self,
+        views: Sequence[PreparedSegmentView],
+        *,
+        feature_source: str,
+        requires_grad: bool = False,
+        keep_device: bool = False,
     ) -> tuple[SegmentGrid, ...]:
         """Encode the exact prepared tensors once, in one batch."""
         if self._prepared is None:
@@ -288,7 +383,7 @@ class SegmentFeatureSource:
                     f"the contract fixes 3x{size}x{size}"
                 )
         batch = torch.stack([view.rgb for view in views]).to(prepared.device)
-        with torch.no_grad():
+        with torch.set_grad_enabled(bool(requires_grad)):
             if feature_source == "block-grid":
                 outputs = prepared.forward(batch)
                 index = prepared.contract.layer_paths.index(self.layer)
@@ -304,7 +399,12 @@ class SegmentFeatureSource:
             int(self.contract.input_hw[0]) // int(self.contract.patch_hw[0]),
             int(self.contract.input_hw[1]) // int(self.contract.patch_hw[1]),
         )
-        descriptors = grid_batch.detach().cpu()
+        if requires_grad:
+            descriptors = grid_batch
+        elif keep_device:
+            descriptors = grid_batch.detach()
+        else:
+            descriptors = grid_batch.detach().cpu()
         if tuple(descriptors.shape[1:3]) != grid_hw:
             raise SegmentFeatureError(
                 f"encoder produced grid {tuple(descriptors.shape[1:3])} but the "
