@@ -1126,8 +1126,10 @@ def run_predict(
                 )
             from .features import set_tuned_blocks
 
+            source.force_cpu()
             set_tuned_blocks(source, tuned)
             for other in extra:
+                other.force_cpu()
                 set_tuned_blocks(other, tuned)
         for other in extra:
             problems = _tta_identity_problems(dict(source.identity), dict(other.identity))

@@ -561,6 +561,10 @@ def fit_head(
                 "leave those blocks out of the loss path"
             )
         tuned_names = names[-int(resolved["trainable_blocks"]):]
+        if encoder_device.type == "mps":
+            # float64 reconstruction/loss is unsupported on MPS; stay on CPU.
+            source.force_cpu()
+            encoder_device = source.torch_device
         device = encoder_device
     start_epoch = 0
     global_update = 0

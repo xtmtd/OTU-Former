@@ -229,6 +229,19 @@ class SegmentFeatureSource:
     def online(self) -> bool:
         return self._prepared is not None
 
+    def force_cpu(self) -> None:
+        """Move the encoder to CPU.
+
+        The reconstruction and loss are float64 by contract and MPS has no float64,
+        so tuned-block runs stay on CPU instead of silently changing dtypes.
+        """
+        if self._prepared is None or self._prepared.device.type != "mps":
+            return
+        self._prepared.encoder.to(torch.device("cpu"))
+        object.__setattr__(
+            self._prepared, "device", torch.device("cpu")
+        )
+
     @property
     def torch_device(self):
         """The encoder's torch device, or None for a cache."""
