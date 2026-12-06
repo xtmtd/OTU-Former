@@ -59,7 +59,7 @@ def test_navigation_and_help_are_available_without_running_anything():
     help_text = _invoke(["downstream", "segment", "--help"]).output
     assert "discover" in help_text and "semantic" in help_text
     discover_help = _invoke(["downstream", "segment", "discover", "--help"]).output
-    assert "--annotations-complete" in discover_help
+    assert "--assume-annotations-complete" in discover_help
     assert "--tile-size" not in discover_help
 
 
@@ -165,7 +165,7 @@ def test_cache_train_predict_evaluate_chain(tmp_path):
             "--train-data", str(train),
             "--val-data", str(val),
             "--coco-instances", str(coco),
-            "--annotations-complete",
+            "--assume-annotations-complete",
             "--categories", "Head",
             "--max-epochs", "1",
             "--batch-size", "1",
@@ -195,7 +195,7 @@ def test_cache_train_predict_evaluate_chain(tmp_path):
             "--predictions", str(tmp_path / "predictions"),
             "--truth-data", str(val),
             "--coco-instances", str(coco),
-            "--annotations-complete",
+            "--assume-annotations-complete",
             "--out-dir", str(tmp_path / "evaluation"),
         ]
     )

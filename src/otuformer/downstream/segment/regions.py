@@ -15,7 +15,7 @@ import numpy as np
 
 from .records import MaskObject
 
-__all__ = ["extract_regions", "counts_by_class"]
+__all__ = ["extract_regions", "filter_regions", "counts_by_class"]
 
 
 def _structure(connectivity: int) -> np.ndarray:
@@ -88,6 +88,52 @@ def extract_regions(
                 )
             )
     return tuple(objects)
+
+
+def filter_regions(
+    labels: np.ndarray,
+    objects: tuple[MaskObject, ...],
+    *,
+    canvas_pixels: int,
+    min_score: float = 0.0,
+    min_area_fraction: float = 0.0,
+) -> tuple[np.ndarray, tuple[MaskObject, ...], int]:
+    """Drop regions below a score or area floor and clear their pixels to background.
+
+    Thresholds are strict: a region equal to the floor is kept. Area is measured
+    against every source-canvas pixel, matching the discovery area control. Kept
+    regions keep their pixels, scores and order; identities are renumbered so a
+    filtered product has no gaps.
+    """
+    from dataclasses import replace
+
+    from ...data.masks import require_pycocotools
+
+    if min_score < 0 or min_area_fraction < 0:
+        raise ValueError("region filters must be non-negative")
+    if min_score == 0 and min_area_fraction == 0:
+        return np.asarray(labels), tuple(objects), 0
+    mask_utils = require_pycocotools()
+    floor = float(min_area_fraction) * int(canvas_pixels)
+    cleared = np.array(labels, copy=True)
+    kept: list[MaskObject] = []
+    rejected = 0
+    for obj in objects:
+        if obj.score < float(min_score) or obj.area < floor:
+            decoded = np.asarray(mask_utils.decode(dict(obj.mask_rle)), dtype=bool)
+            if decoded.shape != cleared.shape:  # pragma: no cover - RLE size is validated
+                raise ValueError(
+                    f"region {obj.object_id} decodes to {decoded.shape}, not {cleared.shape}"
+                )
+            cleared[decoded] = 0
+            rejected += 1
+            continue
+        kept.append(obj)
+    renumbered = tuple(
+        replace(obj, object_id=f"class{obj.class_id}-{index:04d}")
+        for index, obj in enumerate(kept, start=1)
+    )
+    return cleared, renumbered, rejected
 
 
 def counts_by_class(objects: tuple[MaskObject, ...]) -> dict[int, int]:

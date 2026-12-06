@@ -30,6 +30,14 @@ def test_shared_panel_meanings_and_reference_pointer(operation):
     assert docs_url("downstream-segment") in command.help
 
 
+def test_train_checkpoint_controls_share_one_panel():
+    options = {p.name: p for p in _leaf("train").params}
+    for name in ("early_stopping_patience", "resume", "save_every_epochs"):
+        assert options[name].rich_help_panel == "Validation and checkpoints"
+    panels = {p.rich_help_panel for p in _leaf("train").params if p.rich_help_panel}
+    assert "Recovery and safety" not in panels
+
+
 def test_help_explains_invocation_choices_and_mode_specific_defaults():
     def help_for(operation, name):
         return next(p.help.lower() for p in _leaf(operation).params if p.name == name)
@@ -83,7 +91,7 @@ def test_command_reference_explains_modes_and_contracts_beyond_help(suffix):
                  "--inference-mode sliding", "--resume parts-fit/head_latest.pth"):
         assert term in text
     blocks = text.split("### `--")[1:]
-    assert len(blocks) == 46
+    assert len(blocks) == 51
     for block in blocks:
         parameter = block.split("`", 1)[0]
         paragraphs = [part for part in block.split("\n\n") if part.strip()]
@@ -95,7 +103,7 @@ def test_command_reference_explains_modes_and_contracts_beyond_help(suffix):
     for operation in ("discover", "train", "predict", "evaluate"):
         assert f"### {operation}\n" in params
     names = re.findall(r"^### `--([^`]+)`", params, flags=re.MULTILINE)
-    assert len(set(names)) == len(names) == 46
+    assert len(set(names)) == len(names) == 51
 
 
 def test_documentation_landing_plan_was_moved_without_losing_steps():

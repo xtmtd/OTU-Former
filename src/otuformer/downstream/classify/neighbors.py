@@ -196,7 +196,9 @@ def rank_gallery(
     labels = gallery_labels if gallery_labels is not None else gallery.labels
 
     ranked_queries: list[QueryRanking] = []
-    for row, query_id in enumerate(query.ids):
+    from otuformer.utils.progress import progress
+
+    for row, query_id in enumerate(progress(query.ids, desc="Retrieve", unit="query")):
         scores = similarities[row]
         # Descending similarity; an exact tie falls back to the gallery id, so
         # the order never depends on the input row order.

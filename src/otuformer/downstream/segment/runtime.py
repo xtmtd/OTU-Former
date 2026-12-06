@@ -16,7 +16,8 @@ import time
 from typing import Any, Mapping
 
 from ...utils.io import check_output_dir, prepare_output_dir
-from .artifacts import PredictionWriter, open_predictions
+from ...utils.progress import progress
+from .artifacts import PredictionWriter, open_predictions, validate_artifact_names
 from .inputs import (
     SegmentInputError,
     load_prediction_inventory,
@@ -43,24 +44,34 @@ def _run_lifecycle(operation: str):
     """Separate preflight rejection from failures after output preparation."""
     def decorate(runner):
         @wraps(runner)
-        def wrapped(request, **kwargs):
-            state = {"operation": operation, "request": dict(request), "started": time.monotonic(), "output": None}
+        def wrapped(request, *, command_line: str | None = None, **kwargs):
+            import sys
+
+            state = {"operation": operation, "request": dict(request), "started": time.monotonic(),
+                     "output": None, "logger": None, "terminal": sys.stdout,
+                     "command_line": command_line, "explicit": kwargs.get("explicit_options", frozenset())}
             token = _ACTIVE_RUN.set(state)
             try:
-                outcome = runner(request, **kwargs)
-            except (Exception, KeyboardInterrupt) as exc:
-                if state["output"] is None:
-                    raise
-                interrupted = isinstance(exc, KeyboardInterrupt)
-                outcome = RunOutcome(status="interrupted" if interrupted else "failed",
-                                     exit_code=130 if interrupted else EXIT_PARTIAL,
-                                     record={"error": f"{type(exc).__name__}: {exc}"})
+                try:
+                    outcome = runner(request, **kwargs)
+                except (Exception, KeyboardInterrupt) as exc:
+                    if state["output"] is None:
+                        raise
+                    interrupted = isinstance(exc, KeyboardInterrupt)
+                    outcome = RunOutcome(status="interrupted" if interrupted else "failed",
+                                         exit_code=130 if interrupted else EXIT_PARTIAL,
+                                         record={"error": f"{type(exc).__name__}: {exc}"})
+                if state["output"] is not None:
+                    elapsed = time.monotonic() - state["started"]
+                    if outcome.record.get("error"):
+                        print(f"[Error] {outcome.record['error']}")
+                    _report_outputs(state["output"], operation, outcome, elapsed)
+                return outcome
             finally:
+                sys.stdout = state["terminal"]
+                if state["logger"] is not None:
+                    state["logger"].close()
                 _ACTIVE_RUN.reset(token)
-            if state["output"] is not None:
-                _log_run(state["output"], operation, {"status": outcome.status, "exit_code": outcome.exit_code,
-                         "elapsed_seconds": time.monotonic() - state["started"], "result": dict(outcome.record)})
-            return outcome
         return wrapped
     return decorate
 
@@ -79,6 +90,8 @@ DISCOVER_FIELDS = {
     "spatial_input",
     "feature_source",
     "max_candidates",
+    "graph_threshold",
+    "min_candidate_area_fraction",
     "seed",
     "truth_data",
     "coco_instances",
@@ -88,6 +101,7 @@ DISCOVER_FIELDS = {
     "predictions",
     "group_column",
     "boundary_tolerance_px",
+    "counts_reference",
 }
 TRAIN_FIELDS = {
     *_COMMON_FIELDS,
@@ -125,6 +139,8 @@ PREDICT_FIELDS = {
     "tile_size",
     "tile_overlap",
     "connectivity",
+    "min_region_score",
+    "min_region_area_fraction",
 }
 EVALUATE_FIELDS = {
     *_COMMON_FIELDS,
@@ -137,6 +153,7 @@ EVALUATE_FIELDS = {
     "group_column",
     "connectivity",
     "boundary_tolerance_px",
+    "counts_reference",
     "cpus",
 }
 
@@ -167,6 +184,15 @@ def validate_request(
         raise SegmentInputError(
             "unknown_option", f"unknown option(s) for segment {operation}: {sorted(unknown)}"
         )
+    for option, choices in (("save_masked_image", ("none", "black", "binary")),
+                            ("save_overlay", ("none", "color", "monochrome"))):
+        if option in values and values[option] not in choices:
+            raise SegmentInputError("invalid_display_mode", f"{option} must be one of {choices}")
+    if operation in ("discover", "predict") and _given(values, "spatial_input") and not _given(values, "predictions"):
+        if _needs_rgb(values) and not _given(values, "input_images_dir"):
+            raise SegmentInputError("export_needs_images", "RGB exports need --input-images-dir with a cache")
+    if operation == "discover" and _given(values, "spatial_input") and values.get("feature_source") == "attention-k":
+        raise SegmentInputError("cached_feature_source", "a cache stores block grids only; attention-k needs a checkpoint")
     if not _given(values, "out_dir"):
         raise SegmentInputError("missing_out_dir", "--out-dir is required")
     import math
@@ -178,12 +204,17 @@ def validate_request(
     if operation == "predict" and str(values.get("inference_mode") or "whole") == "whole" and "tile_overlap" in explicit_options:
         raise SegmentInputError("inactive_tile", "--tile-overlap applies only to sliding prediction")
     if operation == "discover" and not _given(values, "truth_data"):
-        if any(_given(values, name) for name in ("coco_instances", "categories", "annotations_complete", "group_column", "boundary_tolerance_px")):
+        if any(_given(values, name) for name in ("coco_instances", "categories", "annotations_complete", "group_column", "boundary_tolerance_px", "counts_reference")):
             raise SegmentInputError("inactive_truth", "evaluation options require --truth-data")
     for name, choices in {"inference_mode": ("whole", "sliding"), "connectivity": (4, 8),
                           "feature_source": ("block-grid", "attention-k"), "output_bbox_format": ("xywh", "xyxy")}.items():
         if values.get(name) is not None and values[name] not in choices:
             raise SegmentInputError("invalid_parameter", f"{name} must be one of {choices}")
+    if operation == "discover":
+        from .discovery import DiscoveryPolicy
+
+        DiscoveryPolicy(graph_threshold=values.get("graph_threshold", 0.2),
+                        min_candidate_area_fraction=values.get("min_candidate_area_fraction", 0.0)).validate()
     source = _given(values, "checkpoint") + _given(values, "spatial_input")
     offline_discovery = operation == "discover" and _given(values, "predictions")
     if operation == "discover" and offline_discovery:
@@ -191,7 +222,7 @@ def validate_request(
             raise SegmentInputError(
                 "inactive_model", "offline discovery evaluation takes no model/source"
             )
-        for name in ("device", "batch_size", "num_workers", "input_data", "input_images_dir"):
+        for name in ("device", "batch_size", "num_workers", "input_data", "input_images_dir", "graph_threshold", "min_candidate_area_fraction"):
             if name in explicit_options:
                 raise SegmentInputError(
                     "inactive_option",
@@ -256,10 +287,7 @@ def validate_request(
             raise SegmentInputError(
                 "missing_tile", "sliding prediction requires --tile-size"
             )
-        wants_exports = any(
-            values.get(name)
-            for name in ("save_object_crops", "save_masked_image", "save_overlay")
-        )
+        wants_exports = _needs_rgb(values)
         if (
             wants_exports
             and _given(values, "spatial_input")
@@ -272,6 +300,24 @@ def validate_request(
         overlap = float(values.get("tile_overlap", 0.25))
         if not math.isfinite(overlap) or not 0 <= overlap < 1:
             raise SegmentInputError("invalid_overlap", "--tile-overlap must be in [0,1)")
+        if "extract_size" in explicit_options:
+            raise SegmentInputError(
+                "inactive_option",
+                "--extract-size is inactive for semantic prediction: the fitted head "
+                "fixes the network size, so the option must be omitted",
+            )
+        for name in ("min_region_score", "min_region_area_fraction"):
+            value = values.get(name, 0.0)
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                raise SegmentInputError(
+                    "invalid_parameter", f"{name} must be a finite number in [0,1]"
+                ) from None
+            if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+                raise SegmentInputError(
+                    "invalid_parameter", f"{name} must be a finite number in [0,1]"
+                )
         return
     if operation == "discover":
         if _given(values, "truth_data") and not _given(values, "coco_instances"):
@@ -326,6 +372,11 @@ def _precheck_out_dir(
 ) -> None:
     """Refuse a destructive --overwrite before any source is loaded."""
     try:
+        if _given(request, "predictions"):
+            product = Path(request["predictions"]).expanduser().resolve()
+            output = Path(request["out_dir"]).expanduser().resolve()
+            if output == product or product in output.parents:
+                raise ValueError("evaluation output must be outside the input prediction product, including with --overwrite")
         check_output_dir(
             Path(request["out_dir"]),
             overwrite=bool(request.get("overwrite")),
@@ -351,13 +402,28 @@ def _prepare_out_dir(
     )
     state = _ACTIVE_RUN.get()
     if state is not None:
-        state["output"] = out_dir
         from importlib.metadata import version
-        from ...utils.logging import run_provenance
+        from ...utils.logging import TeeLogger
+        from .snapshots import require_managed_path
+        import sys
         import torch
 
-        _log_run(out_dir, state["operation"], {"status": "started", "arguments": state["request"],
-                 "code": run_provenance(), "python": platform.python_version(), "platform": platform.platform(),
+        path = require_managed_path(_log_path(out_dir, str(state["operation"])), out_dir)
+        logger = TeeLogger(path, append=allow_existing)
+        state["logger"] = logger
+        sys.stdout = logger
+        state["output"] = out_dir
+        import json
+
+        if state["command_line"]:
+            print(f"Command: {state['command_line']}")
+        requested = {key: value for key, value in state["request"].items() if key in state["explicit"]}
+        print("Requested settings:\n" + json.dumps(requested, sort_keys=True, default=str, ensure_ascii=False, indent=2))
+        print("Effective settings:\n" + json.dumps(state["request"], sort_keys=True, default=str, ensure_ascii=False, indent=2))
+        if request.get("resume"):
+            print(f"[Resume] from {request['resume']}")
+        _log_run(out_dir, state["operation"], {"status": "started",
+                 "python": platform.python_version(), "platform": platform.platform(),
                  "dependencies": {name: version(name) for name in ("torch", "numpy", "timm", "pycocotools")},
                  "torch_threads": torch.get_num_threads()})
     return out_dir
@@ -382,30 +448,90 @@ def _apply_cpu_budget(cpus: Any) -> int | None:
     return value
 
 
-def _log_run(out_dir: Path, operation: str, payload: Mapping[str, Any]) -> None:
-    """Append one plain-text summary line; no ANSI or carriage returns."""
-    import json
+def _log_path(out_dir: Path, operation: str) -> Path:
+    """The leaf run log lives beside sibling command logs, not in the product root."""
+    return Path(out_dir) / "logs" / f"downstream-segment-{operation}.log"
 
+
+def _log_run(out_dir: Path, operation: str, payload: Mapping[str, Any]) -> None:
+    """Print readable stage records through the shared console/file logger."""
+    from contextlib import redirect_stdout
+    import json
+    from ...utils.logging import TeeLogger
     from .snapshots import require_managed_path
 
-    path = require_managed_path(Path(out_dir) / "run.log", out_dir)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(
-            json.dumps(
-                {"operation": operation, "timestamp": time.time(), **dict(payload)},
-                sort_keys=True,
-                default=str,
-            )
-            + "\n"
-        )
+    def report() -> None:
+        if "status" in payload:
+            print(f"[Info] Segment {operation}: {payload['status']}")
+        for key, value in payload.items():
+            if key != "status":
+                rendered = json.dumps(value, sort_keys=True, default=str, ensure_ascii=False) if isinstance(value, (Mapping, list, tuple)) else str(value)
+                print(f"[Info] {key}: {rendered}")
+
+    state = _ACTIVE_RUN.get()
+    if state is not None and state.get("logger") is not None:
+        report()
+    else:
+        # Direct head calls have no runtime lifecycle to own the stream.
+        logger = TeeLogger(require_managed_path(_log_path(Path(out_dir), operation), out_dir), append=True)
+        try:
+            with redirect_stdout(logger):
+                report()
+        finally:
+            logger.close()
+
+
+def _report_outputs(out_dir: Path, operation: str, outcome: RunOutcome, elapsed: float) -> list[str]:
+    """Report closed outputs without listing every image/crop on the console."""
+    import json
+
+    artifacts: list[str] = []
+    roots = [out_dir, *(out_dir / name for name in ("predictions", "evaluation") if (out_dir / name).is_dir())]
+    for root in roots:
+        for path in sorted(root.iterdir()):
+            if path.is_symlink() or path.name.startswith("."):
+                continue
+            if path.is_file() and path.suffix in (".csv", ".json", ".pth", ".pdf"):
+                artifacts.append(path.relative_to(out_dir).as_posix())
+        for relative in ("logs", "labels", "regions", "crops", "masked", "overlay"):
+            path = root / relative
+            if path.is_dir() and not path.is_symlink():
+                artifacts.append(path.relative_to(out_dir).as_posix())
+        manifest = root / "prediction_manifest.json"
+        if manifest.is_file() and not manifest.is_symlink():
+            payload = json.loads(manifest.read_text())
+            rows = payload["images"]
+            successful = [row for row in rows if row["status"] == "success"]
+            count_name = "candidates" if payload["task"] == "discovery" else "regions"
+            message = (f"[Info] Predictions: {len(successful)}/{len(rows)} images successful, "
+                       f"{sum(int(row.get('region_count', 0)) for row in successful)} {count_name}.")
+            print(message)
+        summary_path = root / "summary.json"
+        if summary_path.is_file() and not summary_path.is_symlink():
+            summary = json.loads(summary_path.read_text())
+            metrics = summary.get("metrics") or {}
+            message = f"[Info] Evaluation: {summary.get('status')}; " + ", ".join(
+                f"{name}={metrics.get(name)}" for name in ("foreground_miou", "foreground_mdice", "pixel_accuracy"))
+            print(message)
+    if operation == "train" and outcome.record.get("best_epoch") is not None:
+        message = (f"[Info] Head: best_epoch={outcome.record['best_epoch']}, "
+                   f"best_score={outcome.record.get('best_score')}, updates={outcome.record.get('updates')}.")
+        print(message)
+    print(f"[Info] Segment {operation}: {outcome.status} in {elapsed:.2f} s (exit {outcome.exit_code}).")
+    for relative in artifacts:
+        message = f"[Saved] {out_dir / relative}"
+        print(message)
+    return artifacts
+
+
+def _needs_rgb(request: Mapping[str, Any]) -> bool:
+    return bool(request.get("save_object_crops") or request.get("save_overlay", "none") != "none"
+                or request.get("save_masked_image", "none") == "black")
 
 
 def _export_rgb(request: Mapping[str, Any], row: Any, source: Any):
     """Verified original pixels for RGB exports, or None when none were asked."""
-    wants = any(
-        bool(request.get(name))
-        for name in ("save_object_crops", "save_masked_image", "save_overlay")
-    )
+    wants = _needs_rgb(request)
     if not wants:
         return None
     import io
@@ -438,12 +564,25 @@ def _export_rgb(request: Mapping[str, Any], row: Any, source: Any):
         return np.asarray(image.convert("RGB"))
 
 
+def _preflight_prediction(request: Mapping[str, Any], inventory: Any, source: Any) -> None:
+    """Reject deterministic per-source failures before replacing prior results."""
+    from .prediction import plan_windows
+
+    validate_artifact_names(inventory.requested_keys)
+    for row in inventory.rows:
+        if request.get("inference_mode") == "sliding":
+            plan_windows(row.width, row.height, tile_size=int(request["tile_size"]),
+                         overlap=float(request.get("tile_overlap", 0.25)))
+        if _needs_rgb(request):
+            _export_rgb(request, row, source)
+
+
 def _export_kwargs(request: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "output_bbox_format": str(request.get("output_bbox_format") or "xywh"),
         "save_object_crops": bool(request.get("save_object_crops")),
-        "save_masked_image": bool(request.get("save_masked_image")),
-        "save_overlay": bool(request.get("save_overlay")),
+        "save_masked_image": request.get("save_masked_image", "none"),
+        "save_overlay": request.get("save_overlay", "none"),
     }
 
 
@@ -514,10 +653,12 @@ def run_discover(
             published_images=_published_identities(product),
             allow_missing_published=True,
         )
-        preflight_evaluation(product, truth, boundary_tolerance_px=request.get("boundary_tolerance_px"))
+        preflight_evaluation(product, truth, boundary_tolerance_px=request.get("boundary_tolerance_px"),
+                             counts_reference=request.get("counts_reference"))
         out = _prepare_out_dir(request, _input_paths(request, *truth.protected_paths))
         result = evaluate_product(product, truth, out_dir=out,
-                                  boundary_tolerance_px=request.get("boundary_tolerance_px"))
+                                  boundary_tolerance_px=request.get("boundary_tolerance_px"),
+                                  counts_reference=request.get("counts_reference"))
         _log_run(out, "discover", {"status": result["status"], "cpus": cpus})
         return RunOutcome(
             status="complete" if result["status"] == "complete" else "partial",
@@ -555,6 +696,7 @@ def run_discover(
                 },
                 allow_missing_published=True,
             )
+        _preflight_prediction(request, inventory, source)
         protected = _input_paths(request, *inventory.protected_paths)
         if truth is not None:
             protected = tuple(dict.fromkeys((*protected, *truth.protected_paths)))
@@ -580,12 +722,13 @@ def run_discover(
                 for row in inventory.rows
             },
         )
-        policy = DiscoveryPolicy()
+        policy = DiscoveryPolicy(graph_threshold=request.get("graph_threshold", 0.2),
+                                 min_candidate_area_fraction=request.get("min_candidate_area_fraction", 0.0))
         failures: dict[str, tuple[str, ...]] = dict(inventory.failures)
         feature_source = str(request.get("feature_source") or "block-grid")
         batch_size = max(1, int(request.get("batch_size") or 32))
         rows = list(inventory.rows)
-        for start in range(0, len(rows), batch_size):
+        for start in progress(range(0, len(rows), batch_size), desc="Discover", unit="batch"):
             chunk = rows[start : start + batch_size]
             try:
                 grids = list(
@@ -636,6 +779,7 @@ def run_discover(
             truth,
             out_dir=out / "evaluation",
             boundary_tolerance_px=request.get("boundary_tolerance_px"),
+            counts_reference=request.get("counts_reference"),
         )
         record["evaluation"] = evaluation["status"]
         if evaluation["status"] != "complete":
@@ -797,6 +941,7 @@ def run_predict(
             selection=Path(request["input_data"]) if _given(request, "input_data") else None,
             spatial_reader=None if source.online else source._reader,
         )
+        _preflight_prediction(request, inventory, source)
         protected = _input_paths(request, *inventory.protected_paths)
         out = _prepare_out_dir(request, protected)
         writer = PredictionWriter(
@@ -809,6 +954,12 @@ def run_predict(
                 "network_size": metadata.get("network_size"),
                 "inference_mode": str(request.get("inference_mode") or "whole"),
                 "connectivity": int(request.get("connectivity") or 8),
+                "region_filter": {
+                    "min_region_score": float(request.get("min_region_score") or 0.0),
+                    "min_region_area_fraction": float(
+                        request.get("min_region_area_fraction") or 0.0
+                    ),
+                },
             },
             output_bbox_format=str(request.get("output_bbox_format") or "xywh"),
             requested_keys=inventory.requested_keys,
@@ -822,7 +973,7 @@ def run_predict(
             },
         )
         failures: dict[str, tuple[str, ...]] = dict(inventory.failures)
-        for row in inventory.rows:
+        for row in progress(inventory.rows, desc="Segment predict", unit="image"):
             try:
                 prediction = predict_semantic(
                     head,
@@ -832,6 +983,10 @@ def run_predict(
                     tile_size=request.get("tile_size"),
                     tile_overlap=float(request.get("tile_overlap", 0.25)),
                     connectivity=int(request.get("connectivity") or 8),
+                    min_region_score=float(request.get("min_region_score") or 0.0),
+                    min_region_area_fraction=float(
+                        request.get("min_region_area_fraction") or 0.0
+                    ),
                     batch_size=int(request.get("batch_size") or 32),
                     num_workers=int(request.get("num_workers") or 0),
                 )

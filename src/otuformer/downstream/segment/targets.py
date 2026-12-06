@@ -56,7 +56,7 @@ def build_truth(row: SegmentRow, schema: ClassSchema) -> SemanticTruth:
             labels[union] = target
     void = row.void_snapshot
     if void is not None:
-        eligible &= ~_read_void(void.path, width, height)
+        eligible &= ~_read_void(void, width, height)
     if labels.dtype != np.int32:
         labels = labels.astype(np.int32)
     identity = canonical_digest(
@@ -80,11 +80,14 @@ def build_truth(row: SegmentRow, schema: ClassSchema) -> SemanticTruth:
     )
 
 
-def _read_void(path: Any, width: int, height: int) -> np.ndarray:
+def _read_void(snapshot: Any, width: int, height: int) -> np.ndarray:
     """Read a validated single-channel 8-bit void PNG as a Boolean mask."""
+    from io import BytesIO
     from PIL import Image
+    from ...data.provenance import read_verified_bytes
 
-    with Image.open(path) as image:
+    path = snapshot.path
+    with Image.open(BytesIO(read_verified_bytes(snapshot))) as image:
         if image.mode != "L":
             raise ValueError(
                 f"void mask {path} must be a single-channel 8-bit grayscale PNG "

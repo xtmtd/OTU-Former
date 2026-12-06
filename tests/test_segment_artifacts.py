@@ -182,8 +182,9 @@ def test_rgb_exports_agree_with_the_final_masks(tmp_path):
     assert crop.shape[:2] == (2, 3)
     assert np.array_equal(crop[..., 3], np.full((2, 3), 255, dtype=np.uint8))
     masked = np.asarray(Image.open(tmp_path / "masked.png"))
-    assert masked.shape == (6, 8, 4)
-    assert int((masked[..., 3] > 0).sum()) == int((labels > 0).sum())
+    assert masked.shape == (6, 8, 3)
+    np.testing.assert_array_equal(masked[labels == 0], rgb[labels == 0])
+    assert np.all(masked[labels > 0] == 0)
     overlay = Image.open(tmp_path / "overlay.png")
     assert overlay.size == (8, 6)
 
@@ -201,5 +202,5 @@ def test_rgb_exports_agree_with_the_final_masks(tmp_path):
             prediction,
             schema=SCHEMA,
             rgb=None,
-            save_overlay=True,
+            save_overlay="color",
         )

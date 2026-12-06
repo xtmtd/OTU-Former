@@ -152,9 +152,11 @@ def _void_mask(
         raise SegmentInputError(exc.code, str(exc)) from exc
     from PIL import Image
 
-    _, snapshot = snapshot_bytes(path)
+    from io import BytesIO
+
+    data, snapshot = snapshot_bytes(path)
     try:
-        with Image.open(path) as image:
+        with Image.open(BytesIO(data)) as image:
             if image.format != "PNG":
                 raise SegmentInputError(
                     "invalid_void_format",
@@ -368,7 +370,7 @@ def load_supervision(
                 raise SegmentInputError(
                     "missing_annotation_status",
                     f"image {key!r} has no annotation_status and "
-                    "--annotations-complete was not given",
+                    "--assume-annotations-complete was not given",
                 )
             status = "complete"
         if status not in ANNOTATION_STATUSES:

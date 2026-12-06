@@ -448,7 +448,7 @@ def _convert_annotations(annotations: list) -> list:
 def _resolve_auto_convention(
     payload: dict, annotations: list
 ) -> tuple[str, dict[str, object]]:
-    """Decide the source-wide convention from bounds and polygon support."""
+    """Decide the source-wide convention from bounds and polygon/RLE support."""
     extents = _source_image_extents(payload)
     counts = {"xywh_only": 0, "xyxy_only": 0, "both": 0, "neither": 0, "skipped": 0}
     if not annotations:
@@ -471,8 +471,16 @@ def _resolve_auto_convention(
         if extent is None:
             counts["skipped"] += 1
             continue
-        xywh_ok = _fits_xywh(bbox, extent, annotation.get("segmentation"))
-        xyxy_ok = _fits_xyxy(bbox, extent, annotation.get("segmentation"))
+        segmentation = annotation.get("segmentation")
+        if isinstance(segmentation, dict):
+            from .masks import decode_instance_mask
+
+            mask = decode_instance_mask(annotation, *extent)
+            ys, xs = mask.nonzero()
+            segmentation = None if not len(xs) else [[float(xs.min()), float(ys.min()),
+                float(xs.max() + 1), float(ys.min()), float(xs.max() + 1), float(ys.max() + 1)]]
+        xywh_ok = _fits_xywh(bbox, extent, segmentation)
+        xyxy_ok = _fits_xyxy(bbox, extent, segmentation)
         if xywh_ok and xyxy_ok:
             counts["both"] += 1
         elif xywh_ok:
@@ -482,12 +490,12 @@ def _resolve_auto_convention(
         else:
             counts["neither"] += 1
 
-    evidence = {"mode": "image-bounds+polygon", **counts}
+    evidence = {"mode": "image-bounds+polygon+rle", **counts}
     if counts["neither"]:
         raise ValueError(
             "auto bbox detection stopped: "
             f"{counts['neither']} annotation box(es) fit neither the xywh nor the "
-            "xyxy convention against the image bounds and polygon support; pass "
+            "xyxy convention against the image bounds and mask support; pass "
             "--input-bbox-format xywh or xyxy explicitly after checking the source"
         )
     if counts["xywh_only"] and counts["xyxy_only"]:
@@ -523,11 +531,7 @@ def _source_image_extents(payload: dict) -> dict[int, tuple[int, int]]:
 
 
 def _polygon_bounds(segmentation: Any) -> tuple[float, float, float, float] | None:
-    """Axis-aligned extent of a polygon list, or ``None`` for RLE/absent.
-
-    shortcut: only polygon support contributes mask evidence; verifying an RLE
-    would need a decoder at index time, so those sources rely on bounds.
-    """
+    """Axis-aligned extent of a polygon list, or ``None`` for absent support."""
     if not isinstance(segmentation, list) or not segmentation:
         return None
     xs: list[float] = []

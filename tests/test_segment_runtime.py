@@ -157,8 +157,8 @@ def test_joint_discovery_refuses_an_overwrite_that_would_delete_truth(tmp_path):
                 "input_bbox_format": "xywh",
                 "boundary_tolerance_px": None,
                 "save_object_crops": False,
-                "save_masked_image": False,
-                "save_overlay": False,
+                "save_masked_image": "none",
+                "save_overlay": "none",
                 "output_bbox_format": "xywh",
             }
         )
@@ -205,8 +205,8 @@ def test_solver_failure_is_a_partial_failure_not_a_successful_zero(tmp_path, mon
             "input_bbox_format": "xywh",
             "boundary_tolerance_px": None,
             "save_object_crops": False,
-            "save_masked_image": False,
-            "save_overlay": False,
+            "save_masked_image": "none",
+            "save_overlay": "none",
             "output_bbox_format": "xywh",
         }
     )
@@ -244,7 +244,7 @@ def test_in_place_resume_and_periodic_branch_both_run(tmp_path):
     )
     assert second.status == "complete"
     assert second.record["best_epoch"] is not None
-    assert (tmp_path / "fit" / "run.log").is_file()
+    assert (tmp_path / "fit" / "logs" / "downstream-segment-train.log").is_file()
     with pytest.raises(SegmentInputError, match="overwrite"):
         run_train(
             _train_request(
@@ -322,15 +322,18 @@ def test_exports_are_wired_and_need_original_pixels(tmp_path):
         "num_workers": 0,
         "cpus": 1,
         "save_object_crops": True,
-        "save_masked_image": True,
-        "save_overlay": True,
+        "save_masked_image": "black",
+        "save_overlay": "color",
         "output_bbox_format": "xyxy",
     }
     outcome = run_predict(dict(base))
     assert outcome.status == "complete"
-    assert (tmp_path / "predictions" / "run.log").is_file()
-    assert (tmp_path / "predictions" / "exports" / "overlay").is_dir()
-    assert (tmp_path / "predictions" / "exports" / "masked").is_dir()
+    assert (tmp_path / "predictions" / "logs" / "downstream-segment-predict.log").is_file()
+    log = (tmp_path / "predictions" / "logs" / "downstream-segment-predict.log").read_text()
+    assert log.count("[Saved]") > 0
+    assert log.count("[Saved]") == len(set(line.split("[Saved]", 1)[1] for line in log.splitlines() if "[Saved]" in line))
+    assert (tmp_path / "predictions" / "overlay").is_dir()
+    assert (tmp_path / "predictions" / "masked").is_dir()
     objects = (tmp_path / "predictions" / "objects.csv").read_text()
     assert "bbox_x0" in objects.splitlines()[0]
 

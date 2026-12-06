@@ -86,6 +86,7 @@ def _accumulate(
     *,
     batch_size: int,
     num_workers: int = 0,
+    geometry: list[dict[str, Any]] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, int]:
     """Mean window logits and one vote per supported window, in source order."""
     class_count = int(head.out_channels)
@@ -100,6 +101,8 @@ def _accumulate(
                 )
             )
         )
+        if geometry is not None:
+            geometry.append({"source_rect": [0, 0, width, height], "trace": grid.trace.to_json()})
         with torch.no_grad():
             logits = head(grid.descriptors.unsqueeze(0))[0].to(torch.float64)
         patch = grid.identity.get("patch_hw")
@@ -124,6 +127,8 @@ def _accumulate(
         views = list(source.prepare_views(chunk, num_workers=num_workers))
         grids = source.encode_views(views, feature_source="block-grid")
         for grid, view in zip(grids, views):
+            if geometry is not None:
+                geometry.append({"source_rect": list(view.source_rect), "trace": grid.trace.to_json()})
             with torch.no_grad():
                 logits = head(grid.descriptors.unsqueeze(0))[0].to(torch.float64)
             patch = grid.identity.get("patch_hw")
@@ -152,11 +157,13 @@ def predict_semantic(
     tile_size: int | None = None,
     tile_overlap: float = 0.25,
     connectivity: int = 8,
+    min_region_score: float = 0.0,
+    min_region_area_fraction: float = 0.0,
     batch_size: int = 32,
     num_workers: int = 0,
 ) -> ImagePrediction:
     """Predict one image and return final source-space labels, support and regions."""
-    from .regions import extract_regions
+    from .regions import extract_regions, filter_regions
 
     if inference_mode not in ("whole", "sliding"):
         raise ValueError(f"unknown inference_mode {inference_mode!r}")
@@ -179,8 +186,10 @@ def predict_semantic(
         windows = plan_windows(
             row.width, row.height, tile_size=tile_size, overlap=tile_overlap
         )
+    geometry: list[dict[str, Any]] = []
     accumulated, votes, window_count = _accumulate(
-        source, head, row, windows, batch_size=int(batch_size), num_workers=num_workers
+        source, head, row, windows, batch_size=int(batch_size), num_workers=num_workers,
+        geometry=geometry,
     )
     supported = votes > 0
     mean_logits = np.zeros_like(accumulated)
@@ -193,6 +202,13 @@ def predict_semantic(
     objects = extract_regions(
         labels, supported, probabilities=probabilities, connectivity=connectivity
     )
+    labels, objects, rejected = filter_regions(
+        labels,
+        objects,
+        canvas_pixels=int(row.width) * int(row.height),
+        min_score=float(min_region_score),
+        min_area_fraction=float(min_region_area_fraction),
+    )
     return ImagePrediction(
         image_key=row.image_key,
         labels=labels,
@@ -203,8 +219,15 @@ def predict_semantic(
             "tile_size": None if tile_size is None else int(tile_size),
             "tile_overlap": None if inference_mode == "whole" else float(tile_overlap),
             "windows": window_count,
+            "stride": None if inference_mode == "whole" else max(1, math.floor(tile_size * (1 - tile_overlap))),
+            "window_geometry": geometry,
             "votes_min": int(votes[supported].min()) if supported.any() else 0,
             "votes_max": int(votes.max()) if supported.any() else 0,
             "connectivity": int(connectivity),
+            "region_filter": {
+                "min_region_score": float(min_region_score),
+                "min_region_area_fraction": float(min_region_area_fraction),
+                "rejected_regions": int(rejected),
+            },
         },
     )

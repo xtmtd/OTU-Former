@@ -357,13 +357,12 @@ def fit_head(
     from .targets import build_truth
 
     _require_disjoint(train, val)
-    truths = {row.image_key: build_truth(row, train.schema) for row in train.rows}
-    val_truths = {row.image_key: build_truth(row, val.schema) for row in val.rows}
+    from ...utils.progress import progress
 
     retained: list[SegmentRow] = []
     excluded: list[dict[str, str]] = []
-    for row in train.rows:
-        _valid, usable = _base_target(truths[row.image_key], source, row)
+    for row in progress(train.rows, desc="Segment train preflight", unit="image"):
+        _valid, usable = _base_target(build_truth(row, train.schema), source, row)
         if usable:
             retained.append(row)
         else:
@@ -383,11 +382,17 @@ def fit_head(
     counts = torch.zeros(class_count, dtype=torch.int64)
     for row in retained:
         grid = _base_grid(source, row)
-        counts += _class_pixel_counts(truths[row.image_key], grid, class_count)
+        counts += _class_pixel_counts(build_truth(row, train.schema), grid, class_count)
     if bool((counts[1:] == 0).any()):
         raise ValueError(
             "each selected class needs an eligible training pixel before fitting"
         )
+    val_counts = np.zeros(class_count, dtype=np.int64)
+    for row in val.rows:
+        truth = build_truth(row, val.schema)
+        val_counts += np.bincount(truth.labels[truth.eligible], minlength=class_count)
+    if bool((val_counts[1:] == 0).any()):
+        raise ValueError("each selected class needs an eligible validation pixel before fitting")
     ce_weights = (
         pixel_class_weights(counts) if resolved["long_tail"] == "ce" else None
     )
@@ -453,10 +458,18 @@ def fit_head(
     run_id = _run_id(out_dir)
     head_path = out_dir / "head.pth"
     latest_path = out_dir / "head_latest.pth"
-    history_path = out_dir / "history.csv"
+    history_path = out_dir / "logs" / "epoch_metrics.segment.csv"
+    curves_path = out_dir / "logs" / "training_curves_segment.pdf"
 
     # Validate every possible write before cleanup or the first training update.
-    names = ["head.pth", "head_latest.pth", "history.csv", "run_marker.json", "run.log"]
+    names = [
+        "head.pth",
+        "head_latest.pth",
+        "logs/epoch_metrics.segment.csv",
+        "logs/training_curves_segment.pdf",
+        "logs/downstream-segment-train.log",
+        "run_marker.json",
+    ]
     names.extend(
         f"head_epoch_{epoch:04d}.pth"
         for epoch in range(1, resolved["max_epochs"] + 1)
@@ -471,15 +484,17 @@ def fit_head(
 
     _log_run(out_dir, "train", {"status": "ready", "start_epoch": start_epoch,
              "feature": dict(source.identity), "data": expected, "settings": resolved,
-             "train_rows": len(retained), "val_rows": len(val.rows), "device": str(device),
+             "train_rows": len(retained), "val_rows": len(val.rows),
+             "encoder_device": source.device, "head_device": str(device),
              "group_disjointness": "verified" if train.identity.get("group_column") else "unverified"})
 
-    for epoch in range(start_epoch, resolved["max_epochs"]):
+    for epoch in progress(range(start_epoch, resolved["max_epochs"]), desc="Segment train", unit="epoch"):
         head.train()
         order = numpy_rng.permutation(len(retained)).tolist()
         epoch_losses = {"ce": 0.0, "dice": 0.0, "total": 0.0}
         batches = 0
-        for start in range(0, len(order), resolved["batch_size"]):
+        for start in progress(range(0, len(order), resolved["batch_size"]),
+                              desc=f"Segment epoch {epoch + 1}", unit="batch", leave=False):
             chunk = order[start : start + resolved["batch_size"]]
             batch_rows = [retained[position] for position in chunk]
             grids = _batch_grids(
@@ -494,7 +509,7 @@ def fit_head(
             batch_labels: list[torch.Tensor] = []
             batch_eligible: list[torch.Tensor] = []
             for grid, row in zip(grids, batch_rows):
-                truth = truths[row.image_key]
+                truth = build_truth(row, train.schema)
                 labels, valid = _eligibility_mask(truth, grid)
                 if not bool(valid.any()):
                     grid = _base_grid(source, row)
@@ -544,7 +559,7 @@ def fit_head(
             epoch_losses["total"] += float(batch_loss.detach())
 
         metrics = _validate(
-            source, head, val.rows, val_truths, val.schema, class_count
+            source, head, val.rows, val.schema, class_count
         )
         score = metrics["foreground_miou"]
         history.append(
@@ -599,7 +614,7 @@ def fit_head(
                 "latest_sha256": sha256_bytes(latest_path.read_bytes()),
             },
         )
-        _write_history(history_path, history)
+        _write_history(history_path, history, out_dir)
         _log_run(out_dir, "train", {"status": "epoch_complete", **history[-1]})
         patience = resolved["early_stopping_patience"]
         stopped = patience is not None and since_best >= patience
@@ -632,10 +647,13 @@ def fit_head(
     require_managed_path(temporary, out_dir)
     torch.save(metadata, temporary)
     temporary.replace(head_path)
+    curves = _render_training_curves(curves_path, history, best_epoch)
     return {
         "status": "completed",
         "head": str(head_path),
         "latest": str(latest_path),
+        "history_csv": str(history_path),
+        "training_curves": str(curves_path) if curves else None,
         "best_epoch": best_epoch,
         "best_score": best_score,
         "updates": global_update,
@@ -680,7 +698,7 @@ def _run_id(out_dir: Path) -> str:
     return canonical_digest({"out_dir": str(out_dir), "pid": os.getpid()})
 
 
-def _write_history(path: Path, history: list[dict[str, Any]]) -> None:
+def _write_history(path: Path, history: list[dict[str, Any]], out_dir: Path) -> None:
     import csv
     import io
 
@@ -701,28 +719,80 @@ def _write_history(path: Path, history: list[dict[str, Any]]) -> None:
     writer.writeheader()
     for row in history:
         writer.writerow({key: row.get(key) for key in writer.fieldnames})
-    require_managed_path(path, path.parent)
+    require_managed_path(path, out_dir)
     temporary = path.with_name(f".{path.name}.tmp")
-    require_managed_path(temporary, path.parent)
+    require_managed_path(temporary, out_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
     temporary.write_text(buffer.getvalue(), encoding="utf-8")
     temporary.replace(path)
+
+
+def _render_training_curves(
+    path: Path, history: list[dict[str, Any]], selected_epoch: int | None
+) -> bool:
+    """Render the fit history to one headless PDF page; skip if matplotlib is absent."""
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from matplotlib.backends.backend_pdf import PdfPages
+    except ImportError:
+        print("[Warning] matplotlib is missing -> skip segment training curves.")
+        return False
+    epochs = [int(row["epoch"]) for row in history]
+    figure, (loss_axis, metric_axis) = plt.subplots(
+        2, 1, figsize=(8, 7), sharex=True
+    )
+    for field in ("ce", "dice"):
+        loss_axis.plot(epochs, [row.get(field) for row in history], label=field)
+    loss_axis.set_ylabel("training loss")
+    metric_axis.plot(
+        epochs, [row.get("foreground_miou") for row in history], label="validation mIoU"
+    )
+    metric_axis.plot(
+        epochs, [row.get("foreground_mdice") for row in history], label="validation mDice"
+    )
+    metric_axis.set_ylabel("foreground validation metric")
+    metric_axis.set_xlabel("epoch")
+    if selected_epoch is not None:
+        for axis in (loss_axis, metric_axis):
+            axis.axvline(
+                selected_epoch,
+                color="black",
+                linestyle="--",
+                label=f"selected epoch {selected_epoch}",
+            )
+    for axis in (loss_axis, metric_axis):
+        axis.grid(True, alpha=0.3)
+        axis.legend(fontsize=7)
+    loss_axis.set_title("Downstream segment semantic head")
+    figure.tight_layout()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with PdfPages(path) as pdf:
+        pdf.savefig(figure, dpi=300, bbox_inches="tight")
+    plt.close(figure)
+    return True
 
 
 def _validate(
     source: Any,
     head: torch.nn.Conv2d,
     rows: tuple[SegmentRow, ...],
-    truths: Mapping[str, SemanticTruth],
     schema: Any,
     class_count: int,
 ) -> Mapping[str, Any]:
     head.eval()
     counts = np.zeros((class_count, class_count), dtype=np.int64)
+    from ...utils.progress import progress
+
     with torch.no_grad():
-        for row in rows:
+        for row in progress(rows, desc="Segment validation", unit="image", leave=False):
             grid = _base_grid(source, row)
             logits = head(grid.descriptors.unsqueeze(0))[0]
-            truth = truths[row.image_key]
+            from .targets import build_truth
+
+            truth = build_truth(row, schema)
             reconstruction = reconstruct_source(
                 logits,
                 grid.coverage,

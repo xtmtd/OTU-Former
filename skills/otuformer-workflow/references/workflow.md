@@ -344,11 +344,50 @@ performs automatic measurement, and a semantic region is not an instance.
   opt-in. Snapshot resume verifies feature, data, void bytes and settings before
   writing.
 - `downstream segment semantic predict` — restores the fitted branch, layer, norm
-  and network size; whole or bounded sliding inference; class PNGs always travel
-  with their prediction support.
+  and network size (an explicit `--extract-size` is hidden and rejected); whole or
+  bounded sliding inference; class PNGs always travel with their prediction support.
+  `--min-region-score` and `--min-region-area-fraction` default to 0 (disabled) and
+  drop low-probability or tiny same-class regions; rejected region pixels become
+  background so labels/, objects.csv, counts and crops stay consistent.
 - `downstream segment semantic evaluate` — model-free offline scoring of a saved
   product against an explicit truth list; missing prediction support makes formal
   coverage incomplete rather than shrinking the denominator.
+
+Explain the products before suggesting inspection: required numeric `labels/` PNGs retain
+class IDs (discovery 0/1). Only requested displays go to product-root `masked/`,
+`overlay/`, `crops/`; no automatic previews or extra exports directory.
+`--save-masked-image none|black|binary`
+defaults to none: black paints foreground black on original RGB, binary needs no RGB.
+`--save-overlay none|color|monochrome` defaults to none: color draws class contours,
+monochrome draws black/white double contours and IDs on RGB. Unsupported display
+pixels use a gray checkerboard. Object crops remain RGBA.
+JSON `segmentation.counts` is compressed COCO RLE, not an object count.
+New artifact paths retain source-relative directories and replace source extensions
+(`group/a.jpg` → `labels/group/a.png`, `masked/group/a.png`, `regions/group/a.json`,
+`crops/group/a-candidate-0001.png`). Same-stem and generated-path collisions fail
+before output cleanup. image_key/truth inputs do not change; all output references
+are synchronized. Old masks/ products remain readable without migration.
+labels/ is required for numerical evaluation; --save-masked-image controls only masked/.
+Use `per_image.csv`/the manifest to associate artifacts with source images. Never rescale label values or combine edited masks with old RLE scores.
+The console and timestamped plain-text TeeLogger log report `[Info]` results
+and `[Saved]` actual artifacts, including the version/commit header, shell-copyable
+Command with explicit CLI options and Requested/Effective settings. Each leaf writes
+`logs/downstream-segment-<operation>.log` like sibling commands; training also writes
+`logs/epoch_metrics.segment.csv` and `logs/training_curves_segment.pdf`, so older runs
+with root `history.csv`/`run.log` cannot resume in place. Training logs report
+`encoder_device` and `head_device` separately: the linear head always trains on CPU,
+and a spatial cache runs no encoder. Render paths as
+strings, not Python objects; resolved head settings and epoch records stay visible. In-place
+resume appends; progress stays on stderr, outside the log. `--max-candidates 1` is an explicit single-object cap, not a calibrated
+object-presence test; rank-derived scores cannot serve as confidence thresholds.
+`--graph-threshold` defaults to 0.2 (finite [0,1)); it changes cosine graph edges,
+not object confidence. `--min-candidate-area-fraction` defaults to 0 (finite [0,1]);
+reject strictly smaller supported candidate pixels / full source-canvas pixels.
+It can remove small insects, not large background. Neither control applies to
+offline evaluation. CSV annotation_status=complete is read automatically;
+`--assume-annotations-complete` confirms no selected labels are missing for rows
+without a status. Annotation presence cannot prove completeness; empty rows still
+need confirmed_empty=true. Pure prediction needs no completeness declaration.
 
 CPU cost here is a per-stage numerical/postprocessing budget (`--cpus`), not
 measure-style image processes. Partial prediction runs keep successful rows and a

@@ -17,7 +17,12 @@ def _discover_request(tmp_path, **changes):
     return values
 
 
-@pytest.mark.parametrize("name", ["history.csv", ".run_marker.json.tmp", "run.log"])
+@pytest.mark.parametrize("name", [
+    "logs/epoch_metrics.segment.csv",
+    "logs/training_curves_segment.pdf",
+    "logs/downstream-segment-train.log",
+    ".run_marker.json.tmp",
+])
 def test_resume_refuses_all_external_managed_paths_before_any_write(tmp_path, name):
     cache, coco, train, val = _cache_and_truth(tmp_path)
     result = _train_once(tmp_path, cache, coco, train, val)
@@ -149,7 +154,7 @@ def test_photometric_changes_reach_prepared_rgb(tmp_path, monkeypatch):
     assert red.trace.to_json() == green.trace.to_json()
 
 
-@pytest.mark.parametrize("directory", ["masks", "regions"])
+@pytest.mark.parametrize("directory", ["labels", "masks", "regions"])
 def test_product_refuses_symlinked_artifact_directory(tmp_path, directory):
     from otuformer.downstream.segment.artifacts import _require_product_path
     root = tmp_path / "product"
@@ -362,11 +367,14 @@ def test_evaluate_rejects_edited_product_before_overwrite(tmp_path):
 @pytest.mark.parametrize("failure,code,status", [(ValueError("runtime failed"), 1, "failed"), (KeyboardInterrupt(), 130, "interrupted")])
 def test_runtime_records_failures_after_output_setup(tmp_path, monkeypatch, failure, code, status):
     from test_segment_evaluation import _fixture, _product
-    import numpy as np, json
+    import numpy as np
+    import sys
     _fixture(tmp_path)
     product = _product(tmp_path, np.zeros((8, 8), dtype=np.int32))
     from otuformer.downstream.segment import evaluation
+    terminal = sys.stdout
     def fail(*args, **kwargs):
+        print("[Info] evaluation entered")
         raise failure
     monkeypatch.setattr(evaluation, "evaluate_product", fail)
     out = tmp_path / "evaluation"
@@ -374,11 +382,15 @@ def test_runtime_records_failures_after_output_setup(tmp_path, monkeypatch, fail
                "annotations_complete": True, "out_dir": out}
     outcome = runtime.run_evaluate(request)
     assert (outcome.exit_code, outcome.status) == (code, status)
-    entries = [json.loads(line) for line in (out / "run.log").read_text().splitlines()]
-    assert entries[0]["status"] == "started"
-    assert entries[0]["arguments"]["out_dir"] == str(out)
-    assert entries[-1]["status"] == status
-    assert entries[-1]["elapsed_seconds"] >= 0
+    content = (out / "logs" / "downstream-segment-evaluate.log").read_text()
+    assert "otuformer " in content and "(commit " in content
+    assert "[Info] Segment evaluate: started" in content
+    assert str(out) in content
+    assert "[Info] evaluation entered" in content
+    assert f"[Info] Segment evaluate: {status}" in content
+    assert f"exit {code}" in content
+    assert "[Error]" in content and type(failure).__name__ in content
+    assert sys.stdout is terminal
 
 
 def test_normalized_cut_rejects_finite_but_invalid_eigenvectors(monkeypatch):

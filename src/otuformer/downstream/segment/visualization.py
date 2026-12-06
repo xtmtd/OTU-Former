@@ -1,4 +1,4 @@
-"""Optional RGB exports for segment predictions (all off by default).
+"""Optional inspection exports for segment predictions.
 
 Every export is derived from the same final masks the product publishes, so a
 crop, cutout or overlay can never disagree with the label PNG or the RLEs.
@@ -75,28 +75,39 @@ def render_crops(
     return crops
 
 
-def render_masked_image(path: Path, prediction: ImagePrediction, rgb: np.ndarray) -> None:
-    """Original-size transparent cutout of all selected foreground."""
-    source = _rgb(rgb)
-    foreground = np.asarray(prediction.labels) > 0
-    foreground &= np.asarray(prediction.support)
-    alpha = (foreground.astype(np.uint8) * 255)
-    _save(Path(path), np.dstack([source, alpha]))
+def render_masked_image(path: Path, prediction: ImagePrediction, rgb: np.ndarray | None, *, mode: str = "black") -> None:
+    """Display foreground as black on RGB, or white on a black canvas."""
+    foreground = (np.asarray(prediction.labels) > 0) & np.asarray(prediction.support)
+    if mode == "binary":
+        shown = np.repeat((foreground.astype(np.uint8) * 255)[..., None], 3, axis=2)
+    elif mode == "black":
+        if rgb is None:
+            raise ValueError("black masked display needs original RGB pixels")
+        shown = _rgb(rgb).copy()
+        shown[foreground] = 0
+    else:
+        raise ValueError("masked image mode must be black or binary")
+    _mark_unsupported(shown, prediction.support)
+    _save(Path(path), shown)
+
+
+def _mark_unsupported(shown: np.ndarray, support: np.ndarray) -> None:
+    y, x = np.indices(support.shape)
+    checker = np.where((x // 8 + y // 8) % 2, 160, 96).astype(np.uint8)
+    shown[~np.asarray(support)] = checker[~np.asarray(support), None]
 
 
 def _class_color(class_id: int) -> tuple[int, int, int]:
-    palette = [
-        (230, 60, 60),
-        (60, 160, 230),
-        (60, 190, 90),
-        (240, 190, 60),
-        (170, 90, 220),
-    ]
-    return palette[(int(class_id) - 1) % len(palette)]
+    import colorsys
+
+    hue = ((int(class_id) - 1) * 0.618033988749895) % 1.0
+    return tuple(round(channel * 255) for channel in colorsys.hsv_to_rgb(hue, 0.75, 0.95))
 
 
-def render_overlay(path: Path, prediction: ImagePrediction, rgb: np.ndarray) -> None:
-    """Class-coloured outlines and object ids over the original image."""
+def render_overlay(path: Path, prediction: ImagePrediction, rgb: np.ndarray, *, mode: str = "color") -> None:
+    """Class-colored or black/white double contours over the original RGB."""
+    if mode not in ("color", "monochrome"):
+        raise ValueError("overlay mode must be color or monochrome")
     from PIL import Image, ImageDraw
 
     source = _rgb(rgb).copy()
@@ -104,15 +115,23 @@ def render_overlay(path: Path, prediction: ImagePrediction, rgb: np.ndarray) -> 
     draw = ImageDraw.Draw(image)
     for obj in prediction.objects:
         mask = _rle_mask(obj)
-        outline = np.zeros_like(mask)
-        outline[1:, :] |= mask[1:, :] & ~mask[:-1, :]
-        outline[:-1, :] |= mask[:-1, :] & ~mask[1:, :]
-        outline[:, 1:] |= mask[:, 1:] & ~mask[:, :-1]
-        outline[:, :-1] |= mask[:, :-1] & ~mask[:, 1:]
+        from scipy.ndimage import binary_erosion
+
+        outline = mask & ~binary_erosion(mask, border_value=0)
         rows, columns = np.nonzero(outline)
-        color = _class_color(obj.class_id)
+        color = _class_color(obj.class_id) if mode == "color" else (0, 0, 0)
+        if mode == "monochrome":
+            from scipy.ndimage import binary_dilation
+
+            outer = binary_dilation(outline) & ~outline
+            ys, xs = np.nonzero(outer)
+            for row, column in zip(ys.tolist(), xs.tolist()):
+                draw.point((column, row), fill=(255, 255, 255))
         for row, column in zip(rows.tolist(), columns.tolist()):
             draw.point((column, row), fill=color)
         x, y, _width, _height = obj.bbox_xywh
-        draw.text((int(x) + 2, int(y) + 1), obj.object_id, fill=color)
-    _save(Path(path), np.asarray(image.convert("RGB")))
+        draw.text((int(x) + 2, int(y) + 1), obj.object_id, fill=color,
+                  stroke_width=1 if mode == "monochrome" else 0, stroke_fill=(255, 255, 255))
+    shown = np.asarray(image.convert("RGB")).copy()
+    _mark_unsupported(shown, prediction.support)
+    _save(Path(path), shown)

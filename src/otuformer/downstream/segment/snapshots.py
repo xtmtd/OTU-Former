@@ -288,7 +288,7 @@ def save_training_snapshot(
     """Atomically write a resumable snapshot of basic types and tensors.
 
     Every managed target and its temporary sibling is checked before the write:
-    a pre-existing ``history.csv``/snapshot symlink or an escaping temporary path
+    a pre-existing history/curves/snapshot symlink or an escaping temporary path
     must not let a run overwrite something outside its own directory.
     """
     import torch

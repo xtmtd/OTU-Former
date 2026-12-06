@@ -127,10 +127,12 @@ def format_user_command(
     POSIX-shell quoted, so a path containing spaces survives the copy.
     """
     parts = ["otuformer", command]
+    options = {param.name: param.opts[0] for param in getattr(getattr(ctx, "command", None), "params", ())
+               if getattr(param, "opts", None) and param.opts[0].startswith("--")}
     for key, value in params.items():
         if not source_is_commandline(ctx.get_parameter_source(key)):
             continue
-        option = f"--{key.replace('_', '-')}"
+        option = options.get(key, f"--{key.replace('_', '-')}")
         if isinstance(value, bool):
             if value:
                 parts.append(option)

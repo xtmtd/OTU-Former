@@ -105,6 +105,10 @@ class _FakeSource:
         self.prepared = 0
         self.encoded = 0
 
+    @property
+    def device(self) -> str:
+        return "cpu"
+
     def prepare_views(self, requests, *, num_workers=0):  # noqa: ARG002
         from PIL import Image
         from otuformer.vision.geometry import build_eval_view
@@ -209,7 +213,9 @@ def test_one_multiclass_head_and_frozen_encoder(tmp_path):
     assert latest["epoch"] == 2
     assert "optimizer" in latest and "head" in latest
     assert len(latest["history"]) == 2
-    assert (tmp_path / "fit" / "history.csv").is_file()
+    assert (tmp_path / "fit" / "logs" / "epoch_metrics.segment.csv").is_file()
+    assert (tmp_path / "fit" / "logs" / "training_curves_segment.pdf").is_file()
+    assert not (tmp_path / "fit" / "history.csv").exists()
 
 
 def test_ce_and_dice_reference_and_ignored_pixels_have_no_gradient():

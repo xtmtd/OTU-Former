@@ -478,10 +478,29 @@ _CONSTRAINTS[MEASURE_COMMAND] = {
 
 _CONSTRAINTS.update(_DOWNSTREAM_LEAVES)
 
+_SEGMENT_LEAVES = {
+    "downstream segment discover": "discover",
+    "downstream segment semantic train": "train",
+    "downstream segment semantic predict": "predict",
+    "downstream segment semantic evaluate": "evaluate",
+}
+for leaf in _SEGMENT_LEAVES:
+    _CONSTRAINTS[leaf] = {
+        "out_dir": {"path_role": "output_dir"},
+        "coco_instances": {"path_role": "annotation_source"},
+        "predictions": {"path_role": "prediction_artifact"},
+        "input_images_dir": {"path_role": "images_dir"},
+        "checkpoint": {"path_role": "checkpoint"},
+        "head": {"path_role": "head_checkpoint"},
+        "resume": {"path_role": "resume_checkpoint"},
+        **{name: {"path_role": "label_csv"} for name in ("train_data", "val_data", "truth_data", "input_data")},
+    }
+
 #: Leaves whose output is a directory that must exist or be created.
 _OUTPUT_DIR_COMMANDS = (
     *_OUTPUT_DIR_COMMANDS,
     *_DOWNSTREAM_LEAVES,
+    *_SEGMENT_LEAVES,
     MEASURE_COMMAND,
 )
 
@@ -1275,6 +1294,12 @@ def validate_constraints(
         raise ValueError(f"unknown parameters for {command}: {', '.join(unknown)}")
 
     unresolved: list[str] = []
+
+    if command in _SEGMENT_LEAVES:
+        from otuformer.downstream.segment.runtime import validate_request
+
+        validate_request(_SEGMENT_LEAVES[command], values, explicit_options=explicit_options)
+        unresolved.append("segment source identity, supervision and output safety require file preflight")
 
     if command == "pretrain":
         unresolved.extend(

@@ -34,13 +34,42 @@ MANIFEST = "prediction_manifest.json"
 CLASS_MAP = "class_map.json"
 PER_IMAGE = "per_image.csv"
 OBJECTS = "objects.csv"
-MASKS_DIR = "masks"
+LABELS_DIR = "labels"
 REGIONS_DIR = "regions"
 PROVENANCE = "run_provenance.json"
 _OBJECT_COLUMNS = {
     "xywh": ["bbox_x", "bbox_y", "bbox_w", "bbox_h"],
     "xyxy": ["bbox_x0", "bbox_y0", "bbox_x1", "bbox_y1"],
 }
+
+
+def _artifact_stem(image_key: str) -> str:
+    relative = Path(image_key)
+    if (relative.is_absolute() or ".." in relative.parts or "\\" in image_key
+            or not image_key or any(not part for part in image_key.split("/"))):
+        raise ValueError("source path must be a safe relative image path")
+    return relative.with_suffix("").as_posix()
+
+
+def validate_artifact_names(image_keys: Iterable[str]) -> None:
+    """Refuse duplicate or file/directory output paths before any publication."""
+    files: dict[str, str] = {}
+    directories: set[str] = set()
+    stems: dict[str, str] = {}
+    for key in image_keys:
+        stem = _artifact_stem(key)
+        if stem in stems:
+            raise ValueError(f"artifact name collision: {stems[stem]!r} and {key!r} share {stem!r}")
+        stems[stem] = key
+        for relative in (f"labels/{stem}.png", f"labels/{stem}.support.json",
+                         f"regions/{stem}.json", f"masked/{stem}.png", f"overlay/{stem}.png"):
+            path = Path(relative)
+            parents = {parent.as_posix() for parent in path.parents if parent != Path(".")}
+            conflict = relative in files or relative in directories or any(parent in files for parent in parents)
+            if conflict:
+                raise ValueError(f"artifact name collision for {key!r}: {relative}")
+            files[relative] = key
+            directories.update(parents)
 
 
 def _key_id(image_key: str) -> str:
@@ -129,15 +158,21 @@ def write_prediction(
     rgb: np.ndarray | None = None,
     output_bbox_format: str = "xywh",
     save_object_crops: bool = False,
-    save_masked_image: bool = False,
-    save_overlay: bool = False,
+    save_masked_image: str = "none",
+    save_overlay: str = "none",
 ) -> Mapping[str, Any]:
     """Write one image's mask/support/regions and optional RGB exports."""
     root = Path(root)
     key_id = _key_id(prediction.image_key)
-    mask_path = root / MASKS_DIR / f"{key_id}.png"
-    support_path = root / MASKS_DIR / f"{key_id}.support.json"
-    regions_path = root / REGIONS_DIR / f"{key_id}.json"
+    source_name = _artifact_stem(prediction.image_key)
+    mask_path = root / LABELS_DIR / f"{source_name}.png"
+    support_path = root / LABELS_DIR / f"{source_name}.support.json"
+    regions_path = root / REGIONS_DIR / f"{source_name}.json"
+    for directory, path in ((LABELS_DIR, mask_path), (LABELS_DIR, support_path),
+                            (REGIONS_DIR, regions_path)):
+        _require_product_path(root, path.relative_to(root).as_posix(), directory, source_name)
+    if save_masked_image not in ("none", "black", "binary") or save_overlay not in ("none", "color", "monochrome"):
+        raise ValueError("invalid masked image or overlay value")
     if output_bbox_format not in _OBJECT_COLUMNS:
         raise ValueError("output_bbox_format must be xywh or xyxy")
     labels = np.asarray(prediction.labels)
@@ -148,6 +183,17 @@ def write_prediction(
         raise ValueError("unsupported prediction pixels must carry storage fill 0")
     if labels.max(initial=0) >= schema.class_count:
         raise ValueError("prediction ids exceed the committed class schema")
+    if save_object_crops or save_masked_image != "none" or save_overlay != "none":
+        if rgb is None and (save_object_crops or save_overlay != "none" or save_masked_image == "black"):
+            raise ValueError("RGB exports need the original image pixels; none were supplied")
+        for enabled, directory in ((save_object_crops, "crops"), (save_masked_image != "none", "masked"), (save_overlay != "none", "overlay")):
+            if enabled:
+                _require_product_path(root, f"{directory}/{source_name}.png", directory, source_name)
+        if save_object_crops:
+            for obj in prediction.objects:
+                if not obj.object_id or Path(obj.object_id).name != obj.object_id or "\\" in obj.object_id:
+                    raise ValueError("object ID must be a safe filename component")
+                _require_product_path(root, f"crops/{source_name}-{obj.object_id}.png", "crops", source_name)
     _atomic_write(mask_path, _encode_png(labels, schema.encoding))
     support_payload = encode_support(support)
     _atomic_write(support_path, _json(support_payload))
@@ -173,7 +219,7 @@ def write_prediction(
     exports = _exports(
         root,
         prediction,
-        key_id=key_id,
+        key_id=source_name,
         rgb=rgb,
         save_object_crops=save_object_crops,
         save_masked_image=save_masked_image,
@@ -201,29 +247,27 @@ def _exports(
     key_id: str,
     rgb: np.ndarray | None,
     save_object_crops: bool,
-    save_masked_image: bool,
-    save_overlay: bool,
+    save_masked_image: str,
+    save_overlay: str,
 ) -> dict[str, Any]:
     from .visualization import render_crops, render_masked_image, render_overlay
 
     exports: dict[str, Any] = {"crops": [], "masked_image": None, "overlay": None}
-    if not (save_object_crops or save_masked_image or save_overlay):
+    if not (save_object_crops or save_masked_image != "none" or save_overlay != "none"):
         return exports
-    if rgb is None:
-        raise ValueError(
-            "RGB exports need the original image pixels; none were supplied"
-        )
+    if rgb is None and (save_object_crops or save_overlay != "none" or save_masked_image == "black"):
+        raise ValueError("RGB exports need the original image pixels; none were supplied")
     if save_object_crops:
         exports["crops"] = render_crops(
-            root / "exports" / "crops", prediction, rgb, key_id=key_id
+            root / "crops", prediction, rgb, key_id=key_id
         )
-    if save_masked_image:
-        path = root / "exports" / "masked" / f"{key_id}.png"
-        render_masked_image(path, prediction, rgb)
+    if save_masked_image != "none":
+        path = root / "masked" / f"{key_id}.png"
+        render_masked_image(path, prediction, rgb, mode=save_masked_image)
         exports["masked_image"] = path.relative_to(root).as_posix()
-    if save_overlay:
-        path = root / "exports" / "overlay" / f"{key_id}.png"
-        render_overlay(path, prediction, rgb)
+    if save_overlay != "none":
+        path = root / "overlay" / f"{key_id}.png"
+        render_overlay(path, prediction, rgb, mode=save_overlay)
         exports["overlay"] = path.relative_to(root).as_posix()
     return exports
 
@@ -246,6 +290,8 @@ class PredictionWriter:
             raise ValueError(f"unknown prediction task {task!r}")
         if output_bbox_format not in _OBJECT_COLUMNS:
             raise ValueError("output_bbox_format must be xywh or xyxy")
+        requested_keys = tuple(requested_keys)
+        validate_artifact_names(requested_keys)
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.task = task
@@ -265,11 +311,12 @@ class PredictionWriter:
         rgb: np.ndarray | None = None,
         output_bbox_format: str | None = None,
         save_object_crops: bool = False,
-        save_masked_image: bool = False,
-        save_overlay: bool = False,
+        save_masked_image: str = "none",
+        save_overlay: str = "none",
     ) -> dict[str, Any]:
         if prediction.image_key in self.rows:
             raise ValueError(f"{prediction.image_key!r} is already published")
+        validate_artifact_names(dict.fromkeys((*self.requested_keys, *self.rows, prediction.image_key)))
         written = write_prediction(
             self.root,
             prediction,
@@ -668,11 +715,13 @@ def open_predictions(root: Path, *, expected_task: str | None = None) -> Predict
             raise ValueError(f"prediction product repeats {key!r}")
         if row.get("status") == "success":
             for name, directory in (
-                ("mask_path", MASKS_DIR),
-                ("support_path", MASKS_DIR),
-                ("regions_path", REGIONS_DIR),
+                ("mask_path", ("labels", "masks")),
+                ("support_path", ("labels", "masks")),
+                ("regions_path", (REGIONS_DIR,)),
             ):
-                _require_product_path(root, row.get(name), directory, key)
+                value = str(row.get(name) or "")
+                base = next((part for part in directory if value.startswith(part + "/")), directory[0])
+                _require_product_path(root, value, base, key)
         index[key] = row
     return PredictionProduct(
         root=root.resolve(), manifest=manifest, schema=schema, index=index

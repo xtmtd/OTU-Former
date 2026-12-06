@@ -82,6 +82,27 @@ def test_degenerate_constant_lattice_is_a_valid_zero_with_diagnostics():
     assert result.diagnostics["rejections"][0]["code"] == "degenerate_graph"
 
 
+def test_background_with_only_above_threshold_affinities_is_not_split():
+    # Smooth descriptor variation is not evidence of another object once all
+    # remaining patches belong to one threshold-connected complete graph.
+    descriptors = np.ones((3, 4, 4), dtype=np.float64)
+    descriptors[1] = np.linspace(0.7, 1.3, 16).reshape(4, 4)
+    descriptors[2] = np.linspace(1.2, 0.8, 16).reshape(4, 4)
+    result = discover(_grid(descriptors), policy=POLICY)
+    assert result.objects == ()
+    assert result.diagnostics["rejections"][0]["code"] == "unpartitioned_graph"
+
+
+def test_object_then_smooth_background_stops_without_a_forced_second_object():
+    descriptors = np.zeros((3, 4, 4), dtype=np.float64)
+    descriptors[0] = 1.0
+    descriptors[1] = np.linspace(0.1, 0.5, 16).reshape(4, 4)
+    descriptors[:, :2, :2] = np.array([0.0, 0.0, 1.0])[:, None, None]
+    result = discover(_grid(descriptors), policy=POLICY)
+    assert len(result.objects) == 1, result.diagnostics
+    assert result.diagnostics["rejections"][-1]["code"] == "unpartitioned_graph"
+
+
 def test_cap_one_never_forces_a_positive():
     descriptors = np.zeros((2, 4, 4), dtype=np.float64)
     result = discover(_grid(descriptors), policy=POLICY, max_candidates=1)

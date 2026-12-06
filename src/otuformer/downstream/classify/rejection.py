@@ -377,6 +377,8 @@ def calibrate_threshold(
 
 def _select_boundary(method, cap, known_sm, known_cs, unknown_sm, unknown_cs, nk, nu, has_unknown):
     """Scan exact boundary rows with O(samples + coordinate values) live memory."""
+    from otuformer.utils.progress import progress
+
     selected = None
     feasible_count = 0
     candidate_count = 0
@@ -395,7 +397,7 @@ def _select_boundary(method, cap, known_sm, known_cs, unknown_sm, unknown_cs, nk
     if method == "both":
         sm = _observed(known_sm, unknown_sm)
         cs = _observed(known_cs, unknown_cs)
-        for i, a in enumerate(sm):
+        for i, a in enumerate(progress(sm, desc="Calibrate", unit="boundary")):
             known_sorted = np.sort(known_cs[known_sm >= a])
             unknown_sorted = np.sort(unknown_cs[unknown_sm >= a]) if has_unknown else np.array([])
             kr = nk - (len(known_sorted) - np.searchsorted(known_sorted, cs, side="left"))
@@ -420,7 +422,7 @@ def _select_boundary(method, cap, known_sm, known_cs, unknown_sm, unknown_cs, nk
         values = _observed(known, unknown)
         kr = np.searchsorted(np.sort(known), values, side="left")
         ua = nu - np.searchsorted(np.sort(unknown), values, side="left") if has_unknown else np.zeros(len(values), dtype=int)
-        for rank, value in enumerate(values):
+        for rank, value in enumerate(progress(values, desc="Calibrate", unit="boundary")):
             consider(ThresholdPolicy(method=method, threshold=float(value), rank=rank), kr[rank], ua[rank])
     consider(ThresholdPolicy(method=method, reject_all=True, rank=candidate_count), nk, 0)
     if selected is None:

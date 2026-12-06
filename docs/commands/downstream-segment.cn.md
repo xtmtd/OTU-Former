@@ -14,10 +14,10 @@ Discovery candidate、semantic connected region 与真实个体数是不同概�
 
 ```sh
 otuformer downstream segment discover --checkpoint ssl.pth --input-images-dir images --out-dir discovery
-otuformer downstream segment discover --predictions discovery --truth-data test.csv --coco-instances insects.json --annotations-complete --out-dir discovery-eval
-otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --annotations-complete --categories Head --out-dir fit
+otuformer downstream segment discover --predictions discovery --truth-data test.csv --coco-instances insects.json --assume-annotations-complete --out-dir discovery-eval
+otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --assume-annotations-complete --categories Head --out-dir fit
 otuformer downstream segment semantic predict --head fit/head.pth --spatial-input cache --out-dir predictions
-otuformer downstream segment semantic evaluate --predictions predictions --truth-data test.csv --coco-instances parts.json --annotations-complete --out-dir evaluation
+otuformer downstream segment semantic evaluate --predictions predictions --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --out-dir evaluation
 ```
 
 独立 discovery 直接把产品发布到 `discovery/`。加入 `--truth-data` 后，联合运行分别写入 `<out-dir>/predictions` 与 `<out-dir>/evaluation`；后续离线评价应指向 predictions 子目录。
@@ -88,11 +88,13 @@ norm 属于拟合数值契约，不是显示选项。
 
 ### `--extract-size`
 
-**适用：** discover, train, predict。**默认值：** auto; predict inherits head。 **可选值：** `auto | positive patch-compatible integer`。
+**适用：** discover, train。**默认值：** auto。 **可选值：** `auto | positive patch-compatible integer`。
 
-auto 使用 checkpoint 的训练尺寸，或指定兼容 patch 的正整数网络边长；不改变输出原图坐标。缓存显式尺寸必须匹配，predict 省略时继承 head 尺寸，显式冲突拒绝。
+auto 使用 checkpoint 的训练尺寸，或指定兼容 patch 的正整数网络边长；不改变输出原图坐标。缓存显式尺寸必须匹配。
 
-native-224 权重在 448 拟合记录 position resampling，预测须复现；这与 tile-size 独立。
+predict 始终使用 head 记录的尺寸，因此该选项在 predict 中隐藏；显式传入会被拒绝，而不是静默按 head 尺寸对齐。这与 tile-size 独立。
+
+native-224 权重在 448 拟合记录 position resampling，预测须复现。
 
 ### `--input-images-dir`
 
@@ -118,7 +120,7 @@ head 用运行 seed 初始化；resume 恢复保存 RNG 状态。
 
 可选 auto、cpu、cuda、mps；用于冻结 encoder。linear head 和原空间数值评价使用 CPU。纯离线评价不接收 device；缓存数值读取不运行 encoder。
 
-auto 遵循项目 device 策略；选 accelerator 不意味其数值或 replay 已验收。
+auto 遵循项目 device 策略；选 accelerator 不意味其数值或 replay 已验收。日志分行记录 `encoder_device` 与 `head_device`：linear head 始终在 CPU 训练，使用空间缓存时 encoder 记为 `none (spatial cache)`。
 
 ### `--batch-size`
 
@@ -162,13 +164,13 @@ PyTorch/BLAS 和数值后处理的每阶段 CPU 线程预算，<=0 保持库默�
 
 训练 ID 为背景 0 加所选类别顺序；预测沿用完整 schema，不从 PNG 已出现 ID 反推类别。
 
-### `--annotations-complete`
+### `--assume-annotations-complete`
 
 **适用：** discover, train, evaluate。**默认值：** false。
 
-声明所有参与监督的行对所选类别均已穷尽标注；否则每行需要 annotation_status=complete。完全无 annotation 的行仍需 confirmed_empty=true，不能把未标注图片自动当背景。
+确认未显式填写状态的监督行，对所选类别没有漏标。自动读取 CSV `annotation_status=complete`；显式 partial/unknown 状态不会被开关覆盖。完全无 annotation 的行仍需 `confirmed_empty=true`。
 
-此声明不会填补缺失标签；train 和 val 两份清单都需满足。
+程序自动核验图像/标注是否存在、尺寸与类别是否匹配，但无法判断可见对象是否漏标。此开关是完整性声明，不会补标签；train 和 val 均需满足，纯预测不需要。
 
 ### `--input-bbox-format`
 
@@ -238,19 +240,19 @@ xywh 为 x,y,width,height；xyxy 为 x0,y0,x1,y1，仍使用原图坐标。
 
 ### `--save-masked-image`
 
-**适用：** discover, predict。**默认值：** false。
+**适用：** discover, predict。**默认值：** none。**允许值：** `none | black | binary`。
 
-额外保存原图尺寸的 RGBA 前景并集 cutout，背景透明。需要原始 RGB；缓存数值结果本身不能还原原图颜色。
+`none` 不保存该导出；`black` 保留原 RGB 背景，将有 support 的预测前景涂成纯黑；`binary` 显示白前景、黑背景，无需原 RGB。无 support 区域以灰色棋盘标记。
 
-检查导出不能替代评价必需的 class PNG 与 support。
+直接指定取值，如 `--save-masked-image black`。检查图不能替代评价必需的 class PNG 与 support；只有 black 需要原 RGB，并在缓存模式下核验图像身份。
 
 ### `--save-overlay`
 
-**适用：** discover, predict。**默认值：** false。
+**适用：** discover, predict。**默认值：** none。**允许值：** `none | color | monochrome`。
 
-额外保存带类别和候选/region ID 的 RGB overlay 用于检查；需要原图。可视化颜色不是 class ID 编码，不能拿 overlay 代替数值预测。
+`none` 不保存 overlay；`color` 在原 RGB 上绘制类别彩色边界与对象 ID；`monochrome` 保留原 RGB 背景，绘制黑色边界、白色外线和黑白对象标记。
 
-数值计算用 class PNG/support；overlay 外观不是概率或校准输出。
+直接指定取值，如 `--save-overlay color`。两种绘制方式都需要原 RGB；缓存来源必须提供 `--input-images-dir` 且图像字节身份一致。数值计算用 class PNG/support，overlay 不是校准概率。
 
 ### `--output-bbox-format`
 
@@ -277,6 +279,22 @@ xywh 写起点与宽高；xyxy 写半开源坐标边界。
 每图保留候选数的正整数上限；省略则不设用户上限，由停止规则终止。cap=1 也不强制正例，零候选是有效预测；被拒提案不占名额。
 
 候选不保证对应一只虫；资源拒绝与 solver failure 不能伪装成有效零检出。
+
+### `--graph-threshold`
+
+**适用：** discover（仅预测）。**默认值：** 0.2。**允许值：** 有限数值 `[0,1)`。
+
+节点余弦相似度必须超过此值才建立图连接。调整可能使分组合并或碎裂，不是对象置信度阈值。剩余节点两两相似度均超过阈值时停止，避免对同质组强行切分。
+
+使用 `--predictions` 离线评价时禁止显式指定。实际取值写入逐图策略诊断；复杂纹理背景仍可能产生误检。
+
+### `--min-candidate-area-fraction`
+
+**适用：** discover（仅预测）。**默认值：** 0。**允许值：** 有限数值 `[0,1]`。
+
+候选有 support 的前景像素数除以完整原图像素数，严格小于此值时拒绝。等于阈值时保留；0 关闭面积过滤。
+
+拒绝项不占候选 ID/名额、不抑制 patch，仍可尝试其它分量。可能误删小昆虫，不能排除大块背景。离线评价禁止显式指定；保存实际策略值及拒绝记录。
 
 ### train
 
@@ -410,6 +428,30 @@ sliding 窗口重叠比例，有限值且在 [0,1)；whole 中显式传入它会
 
 whole 的默认值不生效；sliding overlap 不控制 region connectivity。
 
+### `--min-region-score`
+
+**适用：** predict。**默认值：** 0（关闭）。 **可选值：** 有限 `0 <= value <= 1`。
+
+丢弃平均类别概率严格低于该值的同类别区域。分数是该区域像素上其所属类别的平均概率，与 `objects.csv` 的 `score` 一致。
+
+0 表示不过滤。被丢弃区域的像素归为背景，因此 `labels/`、`objects.csv`、计数与 crops 保持一致；保留区域不变，仅重编号且不留空号。这是 argmax 之后的区域过滤，不是标定过的实例置信度；设置值写入 `run_provenance.json` 与逐图 region 诊断。被丢弃像素仍属于预测 support。
+
+### `--min-region-area-fraction`
+
+**适用：** predict。**默认值：** 0（关闭）。 **可选值：** 有限 `0 <= value <= 1`。
+
+丢弃面积严格小于“该比例 × 原图画布全部像素”的区域；相等保留。
+
+0 表示不过滤。用比例而不是绝对像素面积，因为同一取值在不同图像尺寸下含义相近。被丢弃像素与 `--min-region-score` 同样归为背景，两个阈值一同记录。
+
+### `--counts-reference`
+
+**适用：** 带真值的 discover、semantic evaluate。**默认值：** 未设置。
+
+指定真值 CSV 中具有匹配语义的有限非负计数列，例如合成整虫对照的 `placed_count`。
+
+发现评估比较**保留候选数**，即使接触候选在并集里连成一个区域。语义评估比较所选连通性下的同类区域数；不能把任意部件区域数解释为虫体数。缺失参考值的行不进入计数指标，报告会记录实际样本数。
+
 ### evaluate
 
 使用上述共享真值与评价参数，以及 --out-dir、--overwrite 和 --cpus；不加载模型。
@@ -419,7 +461,7 @@ whole 的默认值不生效；sliding overlap 不控制 region connectivity。
 - **在线特征：** SSL checkpoint 加 `--input-images-dir`。按 image key、尺寸及内容身份核验，不做 basename 回退。预测中不可读或字节损坏的受支持后缀图像保留为逐图失败；不安全/越界路径、重复身份则拒绝整个请求。
 - **缓存特征：** 已完成的 spatial 产品，依赖 digest、每图一个 base view、geometry、patch support、layer/norm 和 positional policy 均需验证。纯数值消费不需要 RGB。缓存生产及非原生尺寸 positional resampling 见 [extract](extract.cn.md)。
 - **监督 CSV：** train-data、val-data、truth-data 必须有 `image`；input-data 只是预测选择，不要求 COCO。路径须匹配根目录相对路径或精确 cache/product key。任意元数据列可纳入身份；group-column 指定其中一列并要求所有行非空。
-- **完整性：** 提供 annotations-complete，或每行写 annotation_status=complete。partial、unlabeled 不可用于本流程监督。完全无 annotation 的行还需 confirmed_empty=true，未标注不能自动视作背景。
+- **完整性：** 自动读取逐行 `annotation_status=complete`；否则通过 `--assume-annotations-complete` 确认所选类别无漏标。检测到 annotation 并不代表标注完整。partial、unlabeled 不可用于本流程监督。完全无 annotation 的行还需 confirmed_empty=true，未标注不能自动视作背景。
 - **可选 void：** void_mask 指向相对当前 CSV 的单通道 8-bit PNG，尺寸与原图一致，只允许 0（已知）和 255（忽略）。实例重叠、crowd 及 custom void 决定有效像素。void 文件属于受清理保护的输入。
 - **真值 mask：** COCO 原图尺寸与实例 segmentation 必须匹配选择图像，所选类别名精确且唯一。训练和验证的 key、文件身份和内容必须不相交；声明 group 时也须 group 不相交。
 - **保存产品：** 必须携带整个 finalized 目录及 manifest、class map、mask、support、RLE 和 digest。finalized partial 可重开；中断/未 finalized 不能宣称完成。自动评价拒绝被编辑或内部矛盾的产品，不能只提供 PNG。
@@ -438,14 +480,20 @@ nested/empty.png,complete,true,,specimen-b
 
 - `prediction_manifest.json`：task、finalization status、选择 keys 与绑定的 artifact 身份。
 - `class_map.json`：完整类别表与 PNG 编码；只有 support=true 时 0 才是背景。前景 ID 以无损 uint8 或 uint16 存储，不是可视化颜色。
-- `masks/<key-id>.png` 与 `masks/<key-id>.support.json`：原图 labels 和 support 配对。无支持像素的存储 0 不代表已观察背景。
+- `labels/<来源去扩展名路径>.png` 与 `labels/<来源去扩展名路径>.support.json`：原图 labels 和 support 配对。无支持像素的存储 0 不代表已观察背景。
 - `regions/<key-id>.json`：candidate/region ID、类别、RLE、tight xywh bbox、面积、score 与 score basis。discovery 是确定性排名分数，semantic 是最终类概率均值，都不是已校准的实例置信度。
 - `per_image.csv` 与 `objects.csv`：逐图状态/计数与候选/区域行；请求的 bbox 表达只改变 object CSV 列。
-- `run_provenance.json`、`run.log`：数值/来源身份与生命周期证据。
+- `run_provenance.json`、`logs/downstream-segment-<operation>.log`：数值/来源身份与生命周期证据。
 - 部分预测的 `retry.csv`：只有 image 列，保留原来源相对路径，可直接复用为 input-data。
-- 可选 `exports/crops/`、`exports/masked/`、`exports/overlay/`：三项导出开关产生的原 RGB 检查材料。
+- 可选 `crops/`、`masked/`、`overlay/`：按导出选项生成的 RGBA 对象裁剪、纯黑/二值显示图和彩色/黑白轮廓；不自动生成 preview，也不再套 `exports/` 目录。
 
-**训练：** head.pth 是 best 推理 head；head_latest.pth、head_epoch_NNNN.pth 包含 optimizer、LR ledger、stopping 和 RNG 恢复状态。history.csv 记录完整 epoch；run_marker.json 绑定可验证 latest；run.log 记录身份、恢复起点及逐 epoch 摘要。推理 head 和恢复 snapshot 不可互换。
+**训练：** head.pth 是 best 推理 head；head_latest.pth、head_epoch_NNNN.pth 包含 optimizer、LR ledger、stopping 和 RNG 恢复状态。`logs/epoch_metrics.segment.csv` 记录完整 epoch，`logs/training_curves_segment.pdf` 绘制同一历史并标出所选轮次，run_marker.json 绑定可验证 latest，`logs/downstream-segment-train.log` 记录身份、恢复起点及逐 epoch 摘要。推理 head 和恢复 snapshot 不可互换。segment 的日志与逐轮指标和 pretrain／downstream classify 一样位于 `logs/`；旧的根目录 `history.csv` 与 `run.log` 名称已弃用且不提供别名，旧 run 不能原地续训。
+
+**进度与结果：** 交互终端显示发现批次、预测／评估图像和训练轮次／批次／验证进度。进度条写到 stderr，重定向时关闭，不进入 run 日志。各叶命令通过 `[Info]` 输出结果摘要，通过 `[Saved]` 列出实际产物路径；`logs/downstream-segment-<operation>.log` 使用共享 TeeLogger 的带时间戳纯文本格式，包含版本/提交头、可复制执行的 `Command:`（显式 CLI 选项）、Requested/Effective settings 及 stdout 消息，不再逐行保存 JSON。路径显示为字符串，不含 Python 对象表示；训练记录保留实际解析的设置、逐轮摘要以及分开的 `encoder_device`／`head_device`；原地续训追加日志。训练报告最佳轮次／分数，预测报告图像与候选／区域数量，评估报告主要像素指标。
+
+`labels/` 始终保存数值类别 ID（discovery 为 0/1），用于离线评价和数值测量；--save-masked-image 仅控制 masked/ 显示图；需要看图时选择 masked 或 overlay 导出，不要缩放评价标签。`--save-masked-image black` 保留原 RGB 背景、将前景涂黑；`--save-masked-image binary` 选择白前景黑背景。`--save-overlay monochrome` 选择黑白双线轮廓。两项均默认 `none`，即不导出。区域 JSON 的 `segmentation.counts` 是压缩 COCO RLE，不是对象数。新文件保留来源相对目录并替换原扩展名：`group/a.jpg` 对应 `labels/group/a.png`、`regions/group/a.json`、`masked/group/a.png`、`overlay/group/a.png` 或 `crops/group/a-candidate-0001.png`，来源 image_key 不变。同相对路径下 a.jpg/a.png 及生成文件/目录冲突在清理输出前拒绝。CSV、manifest、导出引用同步保存实际路径。哈希仍用于完整性校验，旧 masks/ 产物无需迁移仍可读取。
+
+预测诊断记录实际窗口矩形、名义 stride 和每个窗口的 padding／几何 trace。评估新增 `per_image_boundaries.csv`，记录每图每类边界样本和命中数，并输出空图标志及显式确认空图的前景响应率。
 
 **评价：** 完整报告包括 metrics.csv、per_class.csv、per_image.csv、per_object_coverage.csv、原始/归一化 confusion_matrix*.csv、有界 confusion.pdf、coco_metrics.csv、适用时的 coco_id_map.json、summary.json、provenance 与 log。缺失 truth 预测或真值像素无支持时输出 incomplete 摘要，不对缩小子集发布正式聚合。联合 discovery 的报告位于 evaluation/，不改写预测状态。
 
@@ -455,27 +503,27 @@ nested/empty.png,complete,true,,specimen-b
 
 ```sh
 # Joint discovery with a single reference class and RGB inspection exports
-otuformer downstream segment discover --checkpoint ssl.pth --input-images-dir images --input-data all.csv --truth-data test.csv --coco-instances insects.json --categories Insect --annotations-complete --save-overlay --out-dir joint
+otuformer downstream segment discover --checkpoint ssl.pth --input-images-dir images --input-data all.csv --truth-data test.csv --coco-instances insects.json --categories Insect --assume-annotations-complete --save-overlay color --out-dir joint
 # Re-evaluate the exact saved joint predictions, without a checkpoint
-otuformer downstream segment discover --predictions joint/predictions --truth-data test.csv --coco-instances insects.json --categories Insect --annotations-complete --out-dir joint-offline
+otuformer downstream segment discover --predictions joint/predictions --truth-data test.csv --coco-instances insects.json --categories Insect --assume-annotations-complete --out-dir joint-offline
 # Fit one mutually exclusive parts head using fresh augmented views
-otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --categories Head --categories Pronotum --annotations-complete --augmentation conservative --lr-schedule warmup-cosine --warmup-epochs 2 --long-tail ce --out-dir parts-fit
+otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --categories Head --categories Pronotum --assume-annotations-complete --augmentation conservative --lr-schedule warmup-cosine --warmup-epochs 2 --long-tail ce --out-dir parts-fit
 # Resume verified latest state in place; do not pass --overwrite
-otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --categories Head --categories Pronotum --annotations-complete --augmentation conservative --lr-schedule warmup-cosine --warmup-epochs 2 --long-tail ce --resume parts-fit/head_latest.pth --max-epochs 80 --out-dir parts-fit
+otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --categories Head --categories Pronotum --assume-annotations-complete --augmentation conservative --lr-schedule warmup-cosine --warmup-epochs 2 --long-tail ce --resume parts-fit/head_latest.pth --max-epochs 80 --out-dir parts-fit
 # Source-space tiles keep the fitted network size and average overlapping logits
 otuformer downstream segment semantic predict --head parts-fit/head.pth --checkpoint ssl.pth --input-images-dir images --input-data test.csv --inference-mode sliding --tile-size 1024 --tile-overlap 0.25 --save-object-crops --out-dir tiled
 # Offline connectivity changes counts only; AP uses the original scored regions
-otuformer downstream segment semantic evaluate --predictions tiled --truth-data test.csv --coco-instances parts.json --annotations-complete --connectivity 4 --out-dir tiled-eval
+otuformer downstream segment semantic evaluate --predictions tiled --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --connectivity 4 --out-dir tiled-eval
 ```
 
 ## 说明
 
-- **Help 分组：** Input data 放选择和监督；Feature source 放 checkpoint、cache、RGB 根目录；Runtime and reproducibility 放 device、加载 workers、数值线程与 seed。其它控制按 Optimization、Augmentation、Discovery、Inference、Evaluation and reporting、Recovery and safety、Output and safety 分类；相同组名与 pretrain/downstream classify 的职责一致。
+- **Help 分组：** Input data 放选择和监督；Feature source 放 checkpoint、cache、RGB 根目录；Runtime and reproducibility 放 device、加载 workers、数值线程与 seed。其它控制按 Optimization、Augmentation、Discovery、Inference、Validation and checkpoints、Evaluation and reporting、Output and safety 分类；相同组名与 pretrain/downstream classify 的职责一致。
 - **冻结模型与 loss：** 一个 1x1 多类 linear head，使用 CE+Dice，minibatch 内合并有效像素。所选类别 overlap、crowd/void 不变成背景。每个前景类别须有训练像素。best 用 foreground mIoU，验证真值必须有预测支持。
 - **几何：** view/patch geometry 与 coverage 控制源空间重建，padding 和未观察像素不投票为背景。sliding 先平均有支持的 logits，再 argmax，并从最终原图 labels 提取同类 region；不直接相加 tile 离散计数。
 - **计数：** discovery candidates、semantic regions、粘贴对象和真实个体不同，解剖部位不能相加当虫数。离线 connectivity 可重算 counts，不能创造概率分数；AP 使用已保存 scored regions。
 - **指标：** pixel IoU/Dice 与局部 boundary 诊断使用有效且有支持像素。COCO segmentation AP/AR 使用原始实例、排名 mask、官方 crowd/area 规则及 maxDets=1,10,100。检测面积分组来自 RLE 而非大 bbox。评价内部正 GT ID 有持久原 annotation ID 映射。空/不可用分组为 N/A；custom void 使实例真值未知时正式 AP 为 N/A，不篡改协议。
 - **资源边界：** dense metrics 与 PNG 编码上限独立（1024 类及 128 MiB，取更严格者）；predict 不分配评价 confusion matrix。discovery 用 6*N*N*8 字节估算与临时的 512 MiB graph budget 比较；边界处实际 solver peak memory 仍待验收。
-- **恢复与安全：** 输入/身份校验先于破坏性输出准备。原地恢复检查 marker 和所有受管写路径，含临时文件、history 和 log。history 只含完整 epoch；中断从最后完整且可验证 snapshot 继续，不恢复任意半步 optimizer 状态。旧 snapshot 必须使用新输出目录。
+- **验证与安全：** 输入/身份校验先于破坏性输出准备。原地恢复检查 marker 和所有受管写路径，含临时文件、逐轮指标、曲线和 log。逐轮指标只含完整 epoch；中断从最后完整且可验证 snapshot 继续，不恢复任意半步 optimizer 状态。旧 snapshot 必须使用新输出目录。`--early-stopping-patience`、`--save-every-epochs` 与 `--resume` 同属 `Validation and checkpoints` 面板，不再有独立的 recovery 面板。
 - **失败与退出码：** 0 完成；1 部分预测、评价 incomplete 或预检后的运行失败；2 无效预检；130 中断。逐图失败保留成功产品和 retry。即使较小 truth 清单评价覆盖完整，只要联合预测有错误，整个 run 仍为 partial。中断/未 finalized 不宣称完成；此映射与 classify 当前运行异常映射不同。
 - **复现：** 有序 workers 保持选择顺序与 seeded RGB/geometry；log 记录参数、环境、数值/来源/数据身份、epoch 和状态，无进度条控制序列。数值后端可能改变特征向量，不承诺跨后端逐位一致。

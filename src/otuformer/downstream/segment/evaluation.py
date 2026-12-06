@@ -307,7 +307,10 @@ def evaluate_product(
     per_image: list[dict[str, Any]] = []
     coverage_rows: list[dict[str, Any]] = []
     count_pairs: list[tuple[float, float]] = []
-    for row in truth.rows:
+    per_image_boundaries: list[dict[str, Any]] = []
+    from ...utils.progress import progress
+
+    for row in progress(truth.rows, desc="Segment evaluate", unit="image"):
         prediction = product.read(row.image_key)
         labels = np.asarray(prediction.labels)
         support = np.asarray(prediction.support)
@@ -363,6 +366,11 @@ def evaluate_product(
             )
             for key in bucket:
                 bucket[key] += int(entry[key])
+        foreground_boundaries = {name: sum(int(entry[name]) for entry in stats.values())
+                                 for name in ("truth", "predicted", "truth_hits", "predicted_hits")}
+        for class_id, entry in stats.items():
+            per_image_boundaries.append({"image_key": row.image_key, "class_id": class_id,
+                                         "boundary_tolerance_px": tolerance, **entry})
         summary = summarize_confusion(counts)
         # Annotation -> channel mapping uses the verified truth schema; the
         # product schema supplies only the output channel order (same names).
@@ -384,8 +392,10 @@ def evaluate_product(
             text = (row.metadata.get(counts_reference) or "").strip()
             if text:
                 reference = float(text)
+        candidate_count = len(prediction.objects) if product.task == "discovery" else None
+        predicted_count = candidate_count if product.task == "discovery" else len(regions)
         if reference is not None:
-            count_pairs.append((float(len(regions)), reference))
+            count_pairs.append((float(predicted_count), reference))
         per_image.append(
             {
                 "image_key": row.image_key,
@@ -401,7 +411,13 @@ def evaluate_product(
                     ((semantic_truth.labels > 0) & eligible).sum()
                 ),
                 "region_count": len(regions),
+                "candidate_count": candidate_count,
+                "count_kind": "candidate_count" if product.task == "discovery" else "region_count",
                 "boundary_tolerance_px": tolerance,
+                **{f"boundary_{name}": value for name, value in foreground_boundaries.items()},
+                "truth_empty": not bool(((semantic_truth.labels > 0) & eligible).any()),
+                "prediction_empty": not bool(((predicted > 0) & support).any()),
+                "confirmed_empty": str(row.metadata.get("confirmed_empty", "")).strip().lower() in ("1", "true", "yes", "y", "t"),
                 "count_reference": reference,
             }
         )
@@ -457,6 +473,9 @@ def evaluate_product(
         list(per_image[0].keys()),
         per_image,
     )
+    _write_csv(out_dir / "per_image_boundaries.csv",
+               ["image_key", "class_id", "boundary_tolerance_px", "truth", "predicted", "truth_hits", "predicted_hits"],
+               per_image_boundaries)
     _write_csv(
         out_dir / "per_object_coverage.csv",
         ["image_key", "annotation_id", "class_id", "visible_area", "coverage", "reason"],
@@ -475,6 +494,14 @@ def evaluate_product(
             {"metric": "boundary_tolerance_px", "value": boundary_tolerance_px},
             {"metric": "truth_images", "value": len(truth_keys)},
             {"metric": "prediction_images", "value": len(product.keys)},
+            {"metric": "confirmed_empty_images", "value": sum(row["confirmed_empty"] for row in per_image)},
+            {"metric": "confirmed_empty_foreground_rate", "value": (
+                sum(row["confirmed_empty"] and not row["prediction_empty"] for row in per_image)
+                / sum(row["confirmed_empty"] for row in per_image)
+                if any(row["confirmed_empty"] for row in per_image) else None)},
+            {"metric": "count_kind", "value": "candidate_count" if product.task == "discovery" else "region_count"},
+            {"metric": "count_reference", "value": counts_reference},
+            {"metric": "count_samples", "value": len(count_pairs)},
             {"metric": "count_mae", "value": counts_metrics.get("count_mae")},
             {
                 "metric": "count_mean_signed_error",

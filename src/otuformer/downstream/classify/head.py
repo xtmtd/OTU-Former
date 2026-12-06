@@ -373,7 +373,9 @@ def fit_linear_head(
         completed_steps = resume_state["completed_steps"]
         total_steps = resume_state["total_steps"]
         stale_epochs = 0 if resume_state["stop_reason"] == "patience" else resume_state["stale_epochs"]
-    for epoch in range(len(history) + 1, max_epochs + 1):
+    from otuformer.utils.progress import progress
+
+    for epoch in progress(range(len(history) + 1, max_epochs + 1), desc="Classify train", unit="epoch"):
         if epoch_features is not None:
             matrix = np.asarray(epoch_features(epoch), dtype=np.float64)
             if matrix.shape != train_shape or not np.isfinite(matrix).all():

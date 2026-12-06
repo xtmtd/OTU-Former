@@ -162,6 +162,11 @@ class SegmentFeatureSource:
         return self._prepared is not None
 
     @property
+    def device(self) -> str:
+        """The encoder device actually used, or the reason none is needed."""
+        return "none (spatial cache)" if self._prepared is None else str(self._prepared.device)
+
+    @property
     def contract(self) -> Any:
         if self._reader is not None:
             return self._reader.contract

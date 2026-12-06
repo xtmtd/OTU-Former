@@ -38,6 +38,7 @@ class DiscoveryPolicy:
 
     version: str = "maskcut-segment-v1"
     graph_threshold: float = 0.2
+    min_candidate_area_fraction: float = 0.0
     affinity_floor: float = 1e-5
     duplicate_iou: float = 0.90
     budget_bytes: int = GRAPH_BUDGET_BYTES
@@ -49,6 +50,8 @@ class DiscoveryPolicy:
     def validate(self) -> None:
         if not 0.0 <= self.graph_threshold < 1.0:
             raise ValueError("graph_threshold must be in [0,1)")
+        if not 0.0 <= self.min_candidate_area_fraction <= 1.0:
+            raise ValueError("min_candidate_area_fraction must be in [0,1]")
         if not 0.0 < self.affinity_floor <= 1.0:
             raise ValueError("affinity_floor must be in (0,1]")
         if not 0.0 < self.duplicate_iou <= 1.0:
@@ -231,6 +234,11 @@ def discover(
             rejections.append({"code": "degenerate_graph", "nodes": nodes})
             stop_reason = "no_supported_foreground"
             break
+        if bool((off_diagonal > policy.graph_threshold).all()):
+            # A complete threshold graph has no separate object evidence.
+            rejections.append({"code": "unpartitioned_graph", "nodes": nodes})
+            stop_reason = "no_supported_foreground"
+            break
         affinity = np.where(
             similarity > policy.graph_threshold, similarity, policy.affinity_floor
         )
@@ -255,7 +263,7 @@ def discover(
             if not candidates.any():
                 break
             seed = int(np.argmax(np.where(candidates, degrees, -np.inf)))
-            component = _components(affinity, foreground, seed) & ~tried
+            component = _components(similarity > policy.graph_threshold, foreground, seed) & ~tried
             if not component.any():
                 tried[seed] = True
                 continue
@@ -267,8 +275,11 @@ def discover(
             mask = support & (reconstructed >= MEMBERSHIP_THRESHOLD)
             attempts += 1
             outcome = "accepted"
+            area_fraction = float(mask.sum() / mask.size)
             if not mask.any():
                 outcome = "empty_after_projection"
+            elif area_fraction < policy.min_candidate_area_fraction:
+                outcome = "candidate_too_small"
             else:
                 duplicate = any(
                     _iou(mask, previous, support) >= policy.duplicate_iou
@@ -279,7 +290,8 @@ def discover(
                 elif not bool((mask & ~union).any()):
                     outcome = "no_new_source_foreground"
             if outcome != "accepted":
-                rejections.append({"code": outcome, "nodes": int(component.sum())})
+                rejections.append({"code": outcome, "nodes": int(component.sum()),
+                                   "area_fraction": area_fraction})
                 tried |= component
                 continue
             accepted = True
