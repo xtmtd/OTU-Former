@@ -646,3 +646,19 @@ Ran on the exposed 46-image split with probabilities dumped from the `p8@448` he
 - **Threshold sweep is a null result:** moving the foreground threshold from `0.50` to `0.40` changes Boundary IoU by `+0.001` and costs precision (`0.9587 -> 0.9500`, FP `124k -> 154k`); `0.35` and below degrade Boundary IoU. `44.5%` of missed foreground pixels have a foreground probability below `0.10` and `20.0%` fall in `[0.35, 0.50)`; three quantiles and two bin shares do not establish a bimodal distribution, and a low score cannot distinguish encoder information loss from a linear head that does not use that information. Verifiable statement: the current linear head gives `p < 0.10` on `44.5%` of missed foreground pixels, and the best pooled Boundary IoU gain among the scanned thresholds is `0.0012`. The frozen-encoder `linear -> decoder N=0` comparison is what tests whether changing the head helps.
 - **Consequence for the scope:** no scope change to Task 13; the threshold sweep is recorded as a documented null result instead of an experiment step, and the RGB-detail branch keeps its gate (build only if the guided arm shows a real edge gain) with the added argument that it is the candidate able to supply the missing observation.
 - Still required: a **four-arm** comparison on the 36-image validation split before any product claim, because this pre-study used the exposed set and had no constant-luma control: raw, hard-mask guided, real-luma probability guided, constant-luma probability guided. Arm four reuses arm three's probabilities, radius and support and replaces only the guide. Report both paired differences in pooled Boundary IoU on the same keys: real-luma probability guided minus constant-luma probability guided, and real-luma probability guided minus raw. The RGB-branch decision requires both differences to be positive and uses the pre-declared thin-leg, shadow and gap tallies from design §13. With a constant guide the filter's `a` term vanishes, so the control is exactly a double box filter.
+
+### Task 13 experiment record (2026-12-06, validation split)
+
+Recipe: `p8` checkpoint (`runs/pretrainV2-small224_patch8/SSL_latest.pth`), whole-image prediction at 224, the 36-image `val.csv` split, seed 42, 50 epochs, batch 32, `--save-every-epochs 1`, identical for both heads; the only change between arms is the flag under test. Script and products live under `runs/downstream/segment/_analysis/ladder/` (gitignored).
+
+| arm | mIoU | Boundary IoU | HD95 (median) | fn_share |
+|---|---|---|---|---|
+| v2 `linear` reference | 0.8088 | 0.4334 | 23.22 px | 0.57 |
+| `decoder` (`upsample 4`, `trainable_blocks 0`) | 0.8986 | 0.6715 | 6.89 px | 0.49 |
+| decoder + `--refine-boundaries guided` | 0.9140 | 0.7177 | 9.92 px | 0.51 |
+| decoder + `--tta-scales 384` | 0.9246 | 0.7496 | 5.00 px | 0.56 |
+| decoder + both | **0.9273** | **0.7664** | **2.83 px** | 0.56 |
+
+Reading: the sub-patch decoder is the largest single step (+0.090 mIoU, +0.238 Boundary IoU, HD95 23.2 -> 6.9 px) at equal encoder, seed and budget; guided refinement and multi-scale TTA add on top. Training-time `foreground_boundary_iou` for the decoder arm equalled the offline evaluator value exactly on the same saved prediction, which is the epoch/offline consistency check from design section 13.
+
+Not yet run: the paired 46-image disclosure report (that set is exposed and must not drive selection), `--trainable-blocks 2`, `--augmentation native`, `--boundary-weight`, `--select-by` comparison, and an arm at 448 to compare with the earlier `predict_slide448_p8448` baseline. The quoted earlier `.877/.664` figure is therefore not directly comparable to this table (different split and network size).

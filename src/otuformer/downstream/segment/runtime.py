@@ -395,12 +395,17 @@ _TTA_INVARIANT_KEYS = (
     "patch_hw",
     "product_id",
 )
-#: Positional fields that legitimately change with the requested size.
-_TTA_SCALE_POSITION_KEYS = ("native_input_hw", "target_input_hw", "target_grid_hw")
+#: Positional fields that legitimately change with the requested size. The native
+#: grid is *not* here: every scale must resample from the same native lattice.
+_TTA_SCALE_POSITION_KEYS = ("target_input_hw", "target_grid_hw")
 
 
 def _tta_identity_problems(reference: Mapping[str, Any], other: Mapping[str, Any]) -> list[str]:
-    """Compare a second scale's feature identity against the fitted scale."""
+    """Compare a second scale's feature identity against the fitted scale.
+
+    Size-derived geometry is allowed to change; the native grid, the interpolation
+    policy, the checkpoint and the read-layer contract may not.
+    """
     problems = []
     for key in _TTA_INVARIANT_KEYS:
         if reference.get(key) != other.get(key):
@@ -410,11 +415,33 @@ def _tta_identity_problems(reference: Mapping[str, Any], other: Mapping[str, Any
     for key in _TTA_SCALE_POSITION_KEYS:
         reference_position.pop(key, None)
         other_position.pop(key, None)
-    if reference_position != other_position:
-        problems.append(
-            f"position: {other_position!r} != {reference_position!r} "
-            "(native grid and interpolation policy must match)"
-        )
+    if reference_position and other_position:
+        if reference_position != other_position:
+            problems.append(
+                f"position: {other_position!r} != {reference_position!r} "
+                "(native grid and interpolation policy must match)"
+            )
+    elif other_position and not reference_position:
+        # The fitted scale is the native one, so the resampled side must name it.
+        if list(other_position.get("native_input_hw") or []) != list(reference.get("input_hw") or []):
+            problems.append(
+                f"position.native_input_hw {other_position.get('native_input_hw')!r} "
+                f"does not name the fitted size {reference.get('input_hw')!r}"
+            )
+        if list(other_position.get("native_grid_hw") or []) != list(reference.get("grid_hw") or []):
+            problems.append(
+                f"position.native_grid_hw {other_position.get('native_grid_hw')!r} "
+                f"does not name the fitted grid {reference.get('grid_hw')!r}"
+            )
+        if not other_position.get("policy"):
+            problems.append("position.policy is missing on a resampled scale")
+    elif reference_position and not other_position:
+        if list(reference_position.get("native_input_hw") or []) != list(other.get("input_hw") or []):
+            problems.append(
+                f"the extra scale {other.get('input_hw')!r} is neither the fitted size nor "
+                f"a resampling of the fitted native size "
+                f"{reference_position.get('native_input_hw')!r}"
+            )
     return problems
 
 
