@@ -182,6 +182,7 @@ def test_cache_train_predict_evaluate_chain(tmp_path):
             "downstream", "segment", "semantic", "predict",
             "--head", str(head),
             "--spatial-input", str(cache),
+            "--refine-boundaries", "none",
             "--out-dir", str(tmp_path / "predictions"),
         ]
     )

@@ -78,7 +78,7 @@ def _run_lifecycle(operation: str):
 _SOURCE_FIELDS = {"checkpoint", "spatial_input", "feature_branch", "feature_layers", "feature_norm", "extract_size"}
 _COMPUTE_FIELDS = {"device", "batch_size", "num_workers", "cpus"}
 _COMMON_FIELDS = {"out_dir", "overwrite"}
-_EXPORT_FIELDS = {"save_object_crops", "save_masked_image", "save_overlay", "output_bbox_format"}
+_EXPORT_FIELDS = {"save_object_crops", "megaregion_distance_px", "save_masked_image", "save_overlay", "output_bbox_format"}
 
 DISCOVER_FIELDS = {
     *_COMMON_FIELDS,
@@ -149,6 +149,7 @@ PREDICT_FIELDS = {
     "min_region_area_fraction",
     "refine_boundaries",
     "tta_scales",
+    "categories",
 }
 EVALUATE_FIELDS = {
     *_COMMON_FIELDS,
@@ -185,6 +186,8 @@ def validate_request(
     explicit_options: frozenset[str] = frozenset(),
 ) -> None:
     """Reject unknown keys and combinations this leaf can never satisfy."""
+    if operation == "predict":
+        values = {"refine_boundaries": "guided", "min_region_score": 0.5, **values}
     if operation not in _FIELDS:
         raise SegmentInputError("unknown_operation", f"unknown segment operation {operation!r}")
     unknown = set(values) - _FIELDS[operation]
@@ -192,13 +195,20 @@ def validate_request(
         raise SegmentInputError(
             "unknown_option", f"unknown option(s) for segment {operation}: {sorted(unknown)}"
         )
-    for option, choices in (("save_masked_image", ("none", "black", "binary")),
+    for option, choices in (("save_object_crops", ("none", "separate", "sheet", "megacrops")),
+                            ("save_masked_image", ("none", "black", "binary")),
                             ("save_overlay", ("none", "color", "monochrome"))):
         if option in values and values[option] not in choices:
             raise SegmentInputError("invalid_display_mode", f"{option} must be one of {choices}")
+    if "megaregion_distance_px" in values:
+        import math
+
+        distance = values["megaregion_distance_px"]
+        if isinstance(distance, bool) or not isinstance(distance, (int, float)) or not math.isfinite(distance) or distance < 0:
+            raise SegmentInputError("invalid_parameter", "megaregion_distance_px must be finite and nonnegative")
     if operation in ("discover", "predict") and _given(values, "spatial_input") and not _given(values, "predictions"):
         if _needs_rgb(values) and not _given(values, "input_images_dir"):
-            raise SegmentInputError("export_needs_images", "RGB exports need --input-images-dir with a cache")
+            raise SegmentInputError("export_needs_images", "RGB exports or guided refinement need --input-images-dir with a cache; use --refine-boundaries none for cache-only prediction without RGB exports")
     if operation == "discover" and _given(values, "spatial_input") and values.get("feature_source") == "attention-k":
         raise SegmentInputError("cached_feature_source", "a cache stores block grids only; attention-k needs a checkpoint")
     if not _given(values, "out_dir"):
@@ -270,7 +280,7 @@ def validate_request(
                 "missing_images",
                 "checkpoint training needs --input-images-dir",
             )
-        arch = str(values.get("arch") or "linear")
+        arch = str(values.get("arch") or "decoder")
         if arch not in ("linear", "decoder"):
             raise SegmentInputError("invalid_parameter", "arch must be linear or decoder")
         requested_upsample = values.get("upsample")
@@ -586,6 +596,12 @@ def _log_run(out_dir: Path, operation: str, payload: Mapping[str, Any]) -> None:
     from .snapshots import require_managed_path
 
     def report() -> None:
+        if operation == "train" and payload.get("status") == "epoch_complete":
+            keys = ("epoch", "updates", "lr", "ce", "dice", "total", "foreground_miou", "foreground_mdice", "foreground_boundary_iou")
+            details = " ".join(f"{key}={value:.6g}" if isinstance(value, float) else f"{key}={value}"
+                               for key in keys if (value := payload.get(key)) is not None)
+            print(f"[Info] Segment train: epoch_complete {details}")
+            return
         if "status" in payload:
             print(f"[Info] Segment {operation}: {payload['status']}")
         for key, value in payload.items():
@@ -594,16 +610,21 @@ def _log_run(out_dir: Path, operation: str, payload: Mapping[str, Any]) -> None:
                 print(f"[Info] {key}: {rendered}")
 
     state = _ACTIVE_RUN.get()
-    if state is not None and state.get("logger") is not None:
-        report()
-    else:
-        # Direct head calls have no runtime lifecycle to own the stream.
-        logger = TeeLogger(require_managed_path(_log_path(Path(out_dir), operation), out_dir), append=True)
-        try:
-            with redirect_stdout(logger):
-                report()
-        finally:
-            logger.close()
+    from tqdm import tqdm
+    import sys
+
+    # Clear stderr progress before stdout logs, then redraw the active bars.
+    with tqdm.external_write_mode(file=sys.stderr):
+        if state is not None and state.get("logger") is not None:
+            report()
+        else:
+            # Direct head calls have no runtime lifecycle to own the stream.
+            logger = TeeLogger(require_managed_path(_log_path(Path(out_dir), operation), out_dir), append=True)
+            try:
+                with redirect_stdout(logger):
+                    report()
+            finally:
+                logger.close()
 
 
 def _report_outputs(out_dir: Path, operation: str, outcome: RunOutcome, elapsed: float) -> list[str]:
@@ -654,7 +675,7 @@ def _report_outputs(out_dir: Path, operation: str, outcome: RunOutcome, elapsed:
 
 def _needs_rgb(request: Mapping[str, Any]) -> bool:
     return bool(
-        request.get("save_object_crops")
+        request.get("save_object_crops", "none") != "none"
         or request.get("save_overlay", "none") != "none"
         or request.get("save_masked_image", "none") == "black"
         or request.get("refine_boundaries", "none") != "none"
@@ -679,7 +700,7 @@ def _export_rgb(request: Mapping[str, Any], row: Any, source: Any):
         if not _given(request, "input_images_dir"):
             raise SegmentInputError(
                 "export_needs_images",
-                "RGB exports need --input-images-dir: a cache stores no pixels",
+                "RGB exports or guided refinement need --input-images-dir: a cache stores no pixels; use --refine-boundaries none for cache-only prediction without RGB exports",
             )
         from ...data.paths import resolve_reference
 
@@ -693,7 +714,9 @@ def _export_rgb(request: Mapping[str, Any], row: Any, source: Any):
                 f"image {row.image_key!r} bytes do not match the cached identity",
             )
     with Image.open(io.BytesIO(data)) as image:
-        return np.asarray(image.convert("RGB"))
+        # Preserve source alpha for displays; inference still uses the RGB channels.
+        has_alpha = "A" in image.getbands() or "transparency" in image.info
+        return np.asarray(image.convert("RGBA" if has_alpha else "RGB"))
 
 
 
@@ -733,7 +756,7 @@ def _preflight_prediction(request: Mapping[str, Any], inventory: Any, source: An
     """Reject deterministic per-source failures before replacing prior results."""
     from .prediction import plan_windows
 
-    validate_artifact_names(inventory.requested_keys)
+    validate_artifact_names(inventory.requested_keys, save_object_crops=str(request.get("save_object_crops", "none")))
     for row in inventory.rows:
         if request.get("inference_mode") == "sliding":
             plan_windows(row.width, row.height, tile_size=int(request["tile_size"]),
@@ -745,7 +768,8 @@ def _preflight_prediction(request: Mapping[str, Any], inventory: Any, source: An
 def _export_kwargs(request: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "output_bbox_format": str(request.get("output_bbox_format") or "xywh"),
-        "save_object_crops": bool(request.get("save_object_crops")),
+        "save_object_crops": request.get("save_object_crops", "none"),
+        "megaregion_distance_px": float(request.get("megaregion_distance_px", 5.0)),
         "save_masked_image": request.get("save_masked_image", "none"),
         "save_overlay": request.get("save_overlay", "none"),
     }
@@ -872,6 +896,8 @@ def run_discover(
             task="discovery",
             schema=schema,
             provenance={
+                "megaregion_distance_px": float(request.get("megaregion_distance_px", 5.0)),
+                "save_object_crops": request.get("save_object_crops", "none"),
                 "feature": dict(source.identity),
                 "seed": int(request.get("seed") or 42),
                 "connectivity": int(request.get("connectivity") or 8),
@@ -1062,7 +1088,7 @@ def run_train(
             if key in request and request[key] is not None
         }
         if "upsample" not in settings or settings["upsample"] in (None, 0):
-            settings["upsample"] = 1 if settings.get("arch", "linear") == "linear" else 4
+            settings["upsample"] = 1 if settings.get("arch", "decoder") == "linear" else 4
         result = fit_head(
             sources,
             train,
@@ -1082,8 +1108,10 @@ def run_predict(
 ) -> RunOutcome:
     from .features import prepare_source
     from .head import load_head
-    from .prediction import predict_semantic
+    from .prediction import predict_semantic, select_prediction_categories
+    from .records import category_ids
 
+    request = {"refine_boundaries": "guided", "min_region_score": 0.5, **request}
     validate_request("predict", request, explicit_options=explicit_options)
     _precheck_out_dir(request)
     cpus = _apply_cpu_budget(request.get("cpus"))
@@ -1096,8 +1124,11 @@ def run_predict(
     fitted = saved["feature"]
     resolved_request = dict(request)
     tta_sizes = tuple(int(size) for size in (request.get("tta_scales") or ()))
-    if len(set(tta_sizes)) != len(tta_sizes):
-        raise SegmentInputError("invalid_parameter", "--tta-scales must not repeat a size")
+    all_sizes = (int(fitted["input_hw"][0]), *tta_sizes)
+    if len(set(all_sizes)) != len(all_sizes):
+        raise SegmentInputError(
+            "invalid_parameter", "--tta-scales must not repeat a size, including the fitted size"
+        )
     defaults = {"feature_branch": "teacher", "feature_layers": None,
                 "feature_norm": "backbone", "extract_size": "auto"}
     settings_map = {"feature_branch": "branch", "feature_layers": "layer",
@@ -1113,6 +1144,7 @@ def run_predict(
         head, schema, metadata = load_head(
             Path(request["head"]), expected_feature=dict(source.identity)
         )
+        retained_ids = category_ids(schema, tuple(request.get("categories") or ()))
         upsample = int(metadata.get("upsample") or 1)
         tuned = dict(metadata.get("tuned") or {})
         if tuned:
@@ -1146,7 +1178,13 @@ def run_predict(
             selection=Path(request["input_data"]) if _given(request, "input_data") else None,
             spatial_reader=None if source.online else source._reader,
         )
-        _preflight_prediction(request, inventory, source)
+        try:
+            _preflight_tta_windows(request, inventory, 1 + len(extra))
+            _preflight_prediction(request, inventory, source)
+        except Exception:
+            for other in extra:
+                other.close()
+            raise
         protected = _input_paths(request, *inventory.protected_paths)
         out = _prepare_out_dir(request, protected)
         writer = PredictionWriter(
@@ -1154,6 +1192,9 @@ def run_predict(
             task="semantic",
             schema=schema,
             provenance={
+                "retained_categories": [schema.name_for(i) for i in retained_ids],
+                "megaregion_distance_px": float(request.get("megaregion_distance_px", 5.0)),
+                "save_object_crops": request.get("save_object_crops", "none"),
                 "feature": dict(source.identity),
                 "head": str(Path(request["head"])),
                 "network_size": metadata.get("network_size"),
@@ -1164,7 +1205,7 @@ def run_predict(
                 "inference_mode": str(request.get("inference_mode") or "whole"),
                 "connectivity": int(request.get("connectivity") or 8),
                 "region_filter": {
-                    "min_region_score": float(request.get("min_region_score") or 0.0),
+                    "min_region_score": float(request.get("min_region_score", 0.5)),
                     "min_region_area_fraction": float(
                         request.get("min_region_area_fraction") or 0.0
                     ),
@@ -1174,7 +1215,7 @@ def run_predict(
                     "extra_scales": list(tta_sizes),
                 },
                 "refinement": {
-                    "mode": str(request.get("refine_boundaries") or "none"),
+                    "mode": str(request.get("refine_boundaries", "guided")),
                     "radius_rule": "max(1, round(0.01 * image diagonal))",
                     "eps": 1e-3,
                 },
@@ -1198,21 +1239,22 @@ def run_predict(
                     head,
                     source,
                     row,
-                    refine=str(request.get("refine_boundaries") or "none"),
-                    guide=rgb,
+                    refine=str(request.get("refine_boundaries", "guided")),
+                    guide=None if rgb is None else rgb[..., :3],
                     extra_sources=tuple(extra),
                     upsample=upsample,
                     inference_mode=str(request.get("inference_mode") or "whole"),
                     tile_size=request.get("tile_size"),
                     tile_overlap=float(request.get("tile_overlap", 0.25)),
                     connectivity=int(request.get("connectivity") or 8),
-                    min_region_score=float(request.get("min_region_score") or 0.0),
+                    min_region_score=float(request.get("min_region_score", 0.5)),
                     min_region_area_fraction=float(
                         request.get("min_region_area_fraction") or 0.0
                     ),
                     batch_size=int(request.get("batch_size") or 32),
                     num_workers=int(request.get("num_workers") or 0),
                 )
+                prediction = select_prediction_categories(prediction, schema, tuple(request.get("categories") or ()))
                 writer.add(
                     prediction,
                     rgb=rgb,
@@ -1255,7 +1297,7 @@ def run_evaluate(
         Path(request["truth_data"]),
         coco_instances=Path(request["coco_instances"]),
         image_root=Path(request["input_images_dir"]) if _given(request, "input_images_dir") else None,
-        categories=tuple(request.get("categories") or ()),
+        categories=(),  # Always decode the complete truth schema, even for subset reports.
         annotations_complete=bool(request.get("annotations_complete")),
         group_column=request.get("group_column"),
         input_bbox_format=str(request.get("input_bbox_format") or "xywh"),
@@ -1266,7 +1308,8 @@ def run_evaluate(
     from .evaluation import preflight_evaluation
     preflight_evaluation(product, truth, connectivity=request.get("connectivity"),
                          boundary_tolerance_px=request.get("boundary_tolerance_px"),
-                         counts_reference=request.get("counts_reference"))
+                         counts_reference=request.get("counts_reference"),
+                         categories=tuple(request.get("categories") or ()))
     out = _prepare_out_dir(request, _input_paths(request, *truth.protected_paths))
     result = evaluate_product(
         product,
@@ -1275,6 +1318,7 @@ def run_evaluate(
         boundary_tolerance_px=request.get("boundary_tolerance_px"),
         out_dir=out,
         counts_reference=request.get("counts_reference"),
+        categories=tuple(request.get("categories") or ()),
     )
     _log_run(out, "evaluate", {"status": result["status"], "cpus": cpus})
     return RunOutcome(

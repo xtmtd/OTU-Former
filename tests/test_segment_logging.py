@@ -7,6 +7,29 @@ import shlex
 from test_segment_cli import _cache_and_truth, _invoke
 
 
+def test_epoch_console_is_compact_and_clears_active_progress(tmp_path, monkeypatch, capsys):
+    from contextlib import contextmanager
+    from tqdm import tqdm
+    from otuformer.downstream.segment.runtime import _log_run
+
+    calls = []
+
+    @contextmanager
+    def cleared(**kwargs):
+        calls.append(kwargs)
+        yield
+
+    monkeypatch.setattr(tqdm, "external_write_mode", cleared)
+    _log_run(tmp_path, "train", {"status": "epoch_complete", "epoch": 2, "lr": 0.001,
+                               "ce": 0.2, "dice": 0.3, "total": 0.5,
+                               "foreground_miou": 0.6, "aug_fallback_rate": 0.1,
+                               "aug_crop_sides": [100, 200], "eligible_class_pixels": [10, 20]})
+    output = capsys.readouterr().out
+    assert "epoch_complete" in output and "epoch=2" in output and "foreground_miou=0.6" in output
+    assert "aug_" not in output and "eligible_class_pixels" not in output
+    assert calls  # Uses tqdm's clear/write/redraw boundary, not a raw print over its bar.
+
+
 def test_all_segment_cli_logs_have_replayable_commands_and_plain_settings(tmp_path):
     cache, coco, train, val = _cache_and_truth(tmp_path)
     root = tmp_path / "output with spaces"
@@ -16,7 +39,7 @@ def test_all_segment_cli_logs_have_replayable_commands_and_plain_settings(tmp_pa
         ("fit", ["semantic", "train", "--spatial-input", str(cache), "--train-data", str(train),
                  "--val-data", str(val), "--coco-instances", str(coco), "--categories", "Head",
                  "--assume-annotations-complete", "--max-epochs", "1", "--batch-size", "1"]),
-        ("prediction", ["semantic", "predict", "--head", str(root / "fit/head.pth"), "--spatial-input", str(cache)]),
+        ("prediction", ["semantic", "predict", "--head", str(root / "fit/head.pth"), "--spatial-input", str(cache), "--refine-boundaries", "none"]),
         ("evaluation", ["semantic", "evaluate", "--predictions", str(root / "prediction"),
                         "--truth-data", str(val), "--coco-instances", str(coco), "--assume-annotations-complete"]),
     ]

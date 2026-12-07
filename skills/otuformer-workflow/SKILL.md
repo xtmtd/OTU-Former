@@ -162,6 +162,12 @@ step at a time. Never run an analysis because this Skill was loaded.
 Read-only inspection (schema, `--help`, logs, existing results) needs no
 approval. Analysis, installation, and version changes always do.
 
+Segmentation defaults: train uses `--head-arch decoder` (upsample 4); predict uses `--refine-boundaries guided` and `--min-region-score 0.5`. Cache prediction needs verified `--input-images-dir` for guided, or explicit `--refine-boundaries none` for cache-only use. Explicit `--head-arch linear` and `--min-region-score 0` retain probe/unfiltered choices; saved heads keep their stored architecture.
+
+For semantic segmentation categories: train selects model channels; predict `--categories Head` filters final full-model predictions without changing IDs/schema; evaluate `--categories Head` selects reported foreground metrics using full truth (cross-class false positives/negatives count). Omission means all saved classes; duplicates resolve in saved order and unknown names fail before cleanup. Pixel accuracy/background row/confusion axes stay global; selected count-reference values must match the subset. Warn when evaluation requests classes removed by prediction. Prefer predicting all classes once and selecting at evaluation if only inspecting metrics. Epoch logs are one-line core summaries; augmentation/class-coverage diagnostics stay in CSV and progress is cleared/redrawn for stage logs.
+
+For segmentation crop exports, use `--save-object-crops separate` for individual RGBA crops, `--save-object-crops sheet` for a tight union at original relative positions, or `--save-object-crops megacrops --megaregion-distance-px 5` for one source-position union per spatial group. Put the distance option immediately after the crop option; default 5 original-image pixels, finite and nonnegative, inclusive Euclidean foreground pixel-centre distance with transitive grouping across classes. Omission/none disables crops but still computes megaregion_count. Never generate the former bare flag or describe sheet as a grid. Enabled modes need verified RGB. Grouping does not fill gaps/change masks and is not verified specimen counting; existing count-reference metrics remain region/candidate-based. Evaluation CSVs group coverage, pixel overlap, errors, boundaries and counts. See `references/workflow.md` for paths and export references.
+
 ## After each step
 
 Report briefly, in this order:

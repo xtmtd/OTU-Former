@@ -16,7 +16,7 @@ Choose one leaf. Model-producing/consuming leaves take exactly one checkpoint or
 otuformer downstream segment discover --checkpoint ssl.pth --input-images-dir images --out-dir discovery
 otuformer downstream segment discover --predictions discovery --truth-data test.csv --coco-instances insects.json --assume-annotations-complete --out-dir discovery-eval
 otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --assume-annotations-complete --categories Head --out-dir fit
-otuformer downstream segment semantic predict --head fit/head.pth --spatial-input cache --out-dir predictions
+otuformer downstream segment semantic predict --head fit/head.pth --spatial-input cache --refine-boundaries none --out-dir predictions
 otuformer downstream segment semantic evaluate --predictions predictions --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --out-dir evaluation
 ```
 
@@ -158,11 +158,20 @@ Selected-category overlap/crowd affects pixel eligibility; formal instance AP re
 
 ### `--categories`
 
-**Applies to:** discover, train, evaluate. **Default:** unset: mode-dependent.
+**Applies to:** discover, train, predict, evaluate. **Default:** unset: mode-dependent.
 
-Repeatable exact COCO category name. Training defaults to all named categories; evaluate defaults to saved class order and explicit names must match. Discovery accepts exactly one reference class, required for a multi-category source.
+Repeatable exact category name. Training defaults to all named COCO categories; selecting names defines the model's foreground channels. Discovery accepts exactly one reference class, required for a multi-category source.
 
-Training class IDs are background 0 followed by selected names. Prediction retains the saved schema; it does not infer classes from observed PNG IDs.
+Predict defaults to all trained classes. `--categories Head` filters final predictions after full-model competition, sets other class pixels to background and removes their objects; it does not rerun argmax on fewer channels or reduce encoder work. Multiple names are deduplicated in saved schema order. Original class IDs, full class map and support are retained; selected names are recorded in provenance and diagnostics. All exports, region counts and distance groups follow the filtered result. Unknown names fail before output cleanup.
+
+Evaluate defaults to all saved classes; `--categories Head` selects report classes and foreground averages, with original IDs/order. It still loads complete truth and counts Head predictions on another class as false positives and Head truth predicted as another class as false negatives. Per-class overlap, boundary/distance, coverage, COCO AP and region/group counts concern selected classes. `pixel_accuracy` and confusion matrices remain full-schema and use all eligible pixels; the background per-class row also remains global. Foreground error decomposition is selected-versus-rest, so confusion within a multi-class selected set appears in per-class overlap metrics, not this binary foreground decomposition. Explicit `--counts-reference` values must refer to the selected subset, not all classes. Provenance records the report scope; requesting classes removed by predict emits a warning because results then measure the filtered artifact, not the model's original performance for those classes.
+
+Training class IDs are background 0 followed by selected names. Prediction retains the saved schema; it does not infer classes from observed PNG IDs. To inspect Head without losing the other predictions, predict all classes once and pass `--categories Head` only to evaluate.
+
+```bash
+otuformer downstream segment semantic predict --head parts-fit/head.pth --checkpoint ssl.pth --input-images-dir images --categories Head --out-dir head-only
+otuformer downstream segment semantic evaluate --predictions head-only --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --categories Head --out-dir head-eval
+```
 
 ### `--assume-annotations-complete`
 
@@ -232,11 +241,21 @@ An explicit prediction selection may be larger than the truth list. Evaluation s
 
 ### `--save-object-crops`
 
-**Applies to:** discover, predict. **Default:** false.
+**Applies to:** discover, predict. **Default:** none. **Allowed values:** `none | separate | sheet | megacrops`.
 
-Also save one tight RGBA crop per discovery candidate or semantic region. Requires original RGB; cached sources need --input-images-dir.
+Pass an explicit value: `--save-object-crops separate` saves one tight RGBA PNG per discovery candidate or semantic region; `--save-object-crops sheet` restores all regions to their original relative positions and crops the collective tight bounding box; `--save-object-crops megacrops --megaregion-distance-px 5` does this separately for each spatial distance group. Omission or `none` disables exports. The former bare flag is rejected. All enabled modes require original RGB; cached sources need --input-images-dir and matching image hashes.
 
-Candidate overlaps are preserved. Semantic parts are cropped as regions, without treating their sum as a specimen count.
+Sheet and megacrops preserve source positions, native RGB and union alpha; they do not rearrange parts, rescale, fill gaps or add labels. A single crop is unchanged; zero regions write no crop. For `group/a.jpg`, sheet writes `crops/group/a.png`, megacrops writes `crops/group/a-megaregion-0001.png` etc., and separate retains `crops/group/a-<object_id>.png`. Each merged export entry retains source offsets and adds `sheet_bbox_xywh` relative to its merged crop; megacrops also records `megaregion_id`. objects.csv retains source offsets and the shared crop path.
+
+### `--megaregion-distance-px`
+
+**Applies to:** discover, predict. **Default:** 5.0. **Allowed values:** finite nonnegative float in original-image pixels. This option follows `--save-object-crops` in help/examples but also controls counting when crop export is none.
+
+Merge regions across classes if their nearest foreground pixel centres are within the threshold (inclusive), transitively: A near B and B near C forms one group even if A is far from C. A distance of 2 can bridge a one-background-pixel straight gap; 0 only joins overlapping masks. Numerical masks, RLEs, alpha, scores and original counts remain unchanged. Groups may join nearby specimens through intermediate fragments and are not guaranteed insect counts.
+
+Prediction/evaluation `per_image.csv` adds `megaregion_count` and `megaregion_distance_px` next to region/candidate counts. regions JSON records the distance and each group's ID, object IDs and source bbox. Evaluation uses the saved distance (legacy products default to 5.0) and its resolved connectivity; count-reference metrics retain region/candidate counts. Metric CSVs group attributes as identity/coverage, pixel overlap, foreground errors, boundary/distance, counts/empty cases. Names and existing values stay unchanged; confusion axes retain class order.
+
+Candidate overlaps are preserved. Semantic parts are cropped as regions, without treating their sum as a specimen count. Crop mode is recorded in provenance and does not change numerical masks, RLEs, scores or counts. Sheets are inspection exports, not source-coordinate masks or measurement inputs.
 
 ### `--save-masked-image`
 
@@ -332,9 +351,9 @@ No encoder fine-tuning or additional regularizer is implied.
 
 ### `--head-arch`
 
-**Applies to:** train. **Default:** linear. **Allowed values:** `linear | decoder`.
+**Applies to:** train. **Default:** decoder. **Allowed values:** `linear | decoder`.
 
-Pixel head: `linear` is the 1x1 probe used so far, `decoder` adds a small convolutional decoder that predicts logits at a finer cell than the token grid. The head artifact records the architecture, and a v1 artifact is refused outright — that format break is unconditional and independent of the rule that new quality options default to off.
+Pixel head: `linear` is the 1x1 probe used so far, `decoder` adds a small convolutional decoder that predicts logits at a finer cell than the token grid. The head artifact records the architecture, and a v1 artifact is refused outright — that format break is unconditional. Decoder defaults to upsample 4; select `--head-arch linear` explicitly for a 1x1 probe. Saved head architecture remains authoritative at prediction time.
 
 The decoder is `1x1 -> 64` then bilinear upsampling, two `3x3` layers with GELU and a `1x1` classifier; published masks stay at full source resolution because reconstruction uses `patch / upsample` cells. Cell coverage is recomputed per cell from the realized trace, so a token straddling content and padding gets per-cell fractions rather than a uniform share.
 
@@ -480,11 +499,11 @@ The default is inactive in whole mode. An explicit sliding setting is not a regi
 
 ### `--refine-boundaries`
 
-**Applies to:** predict. **Default:** none. **Allowed values:** `none | guided`.
+**Applies to:** predict. **Default:** guided. **Allowed values:** `none | guided`.
 
-Optional boundary refinement before the argmax: `guided` filters every class probability channel with a guided filter whose guide is the original RGB luma in `[0, 1]`, radius `max(1, round(0.01 * diagonal))` and `eps = 1e-3`, then clips to `[0, 1]`, renormalizes and takes the argmax inside the prediction support. The filter normalizes over supported, in-frame samples only, so unsupported holes and the canvas frame never leak into valid neighbours.
+Boundary refinement is enabled by default before the argmax; use `--refine-boundaries none` to disable it: `guided` filters every class probability channel with a guided filter whose guide is the original RGB luma in `[0, 1]`, radius `max(1, round(0.01 * diagonal))` and `eps = 1e-3`, then clips to `[0, 1]`, renormalizes and takes the argmax inside the prediction support. The filter normalizes over supported, in-frame samples only, so unsupported holes and the canvas frame never leak into valid neighbours.
 
-Because the published labels change, regions, counts, scores, crops and measurement inputs follow the refined mask, and provenance records `refinement = {mode, radius_rule, eps}`. Truth never enters prediction: `void_mask` is supervision input and does not affect the result. Guided refinement needs original pixels, so a cache-only source is refused. It is a post-hoc edge prior, not new evidence: on the strongest recorded configuration it moved Boundary IoU from `0.664` to `0.710` and left a weak 224 run almost unchanged.
+Because the published labels change, regions, counts, scores, crops and measurement inputs follow the refined mask, and provenance records `refinement = {mode, radius_rule, eps}`. Truth never enters prediction: `void_mask` is supervision input and does not affect the result. Guided refinement needs original pixels: cache prediction must provide `--input-images-dir` with verified originals, or explicitly use `--refine-boundaries none` for cache-only prediction. It is a post-hoc edge prior, not new evidence: on the strongest recorded configuration it moved Boundary IoU from `0.664` to `0.710` and left a weak 224 run almost unchanged.
 
 ### `--tta-scales`
 
@@ -496,7 +515,7 @@ Every extra scale must reproduce the fitted contract except size-derived geometr
 
 ### `--min-region-score`
 
-**Applies to:** predict. **Default:** 0 (disabled). **Allowed values:** finite `0 <= value <= 1`.
+**Applies to:** predict. **Default:** 0.5. **Allowed values:** finite `0 <= value <= 1`.
 
 Drop predicted same-class regions whose mean class probability is strictly below this value. The score is the mean probability of the region's own class over its pixels, the same value written to `objects.csv`.
 
@@ -553,15 +572,15 @@ nested/empty.png,complete,true,,specimen-b
 - `retry.csv` on partial prediction: only an `image` column, with the same source-relative spelling, reusable as `--input-data`.
 - Optional `crops/`, `masked/`, `overlay/`: RGBA object crops, black/binary displays and color/monochrome outlines enabled by the export options. No automatic previews or extra `exports/` directory are created.
 
-**Training:** `head.pth` is the selected inference head. `head_latest.pth` and `head_epoch_NNNN.pth` contain optimizer, LR ledger, stopping and RNG recovery state. `logs/epoch_metrics.segment.csv` records completed epochs, `logs/training_curves_segment.pdf` plots the same history with the selected epoch marked, `run_marker.json` binds verified latest state and `logs/downstream-segment-train.log` records run identity, restart point and epoch summaries. Do not exchange an inference head and a recovery snapshot. Segment logs and epoch metrics live under `logs/` like the sibling pretrain and downstream classify commands; the previous root `history.csv` and `run.log` names are retired without an alias, so older runs cannot resume in place.
+**Training:** `head.pth` is the selected inference head. `head_latest.pth` and `head_epoch_NNNN.pth` contain optimizer, LR ledger, stopping and RNG recovery state. `logs/epoch_metrics.segment.csv` records completed epochs, `logs/training_curves_segment.pdf` plots the same history with the selected epoch marked, `run_marker.json` binds verified latest state and `logs/downstream-segment-train.log` records run identity, restart point and one-line epoch summaries (epoch/updates/LR, CE/Dice/total loss and validation mIoU/mDice/Boundary IoU). `aug_foreground_rate`, `aug_fallback_rate`, `aug_crop_sides` and `eligible_class_pixels` remain in CSV for sampling/foreground/class-coverage diagnosis, not in console epoch summaries. Stage logs clear/redraw active progress bars so messages start on separate lines. Resuming a valid snapshot already at the requested total epochs republishes the selected head without additional updates. A new-directory branch also writes latest/history/marker and can continue from its returned latest snapshot. Do not exchange an inference head and a recovery snapshot. Segment logs and epoch metrics live under `logs/` like the sibling pretrain and downstream classify commands; the previous root `history.csv` and `run.log` names are retired without an alias, so older runs cannot resume in place.
 
 **Progress and results:** interactive terminals show discovery batches, prediction/evaluation images and training epochs/batches/validation. Bars use stderr, are disabled for redirected output and never enter the run log. Each leaf prints `[Info]` result summaries and `[Saved]` actual artifact paths; `logs/downstream-segment-<operation>.log` uses the shared timestamped plain-text TeeLogger, including the version/commit header, a shell-copyable `Command:` with explicit CLI options, Requested/Effective settings, and stdout messages rather than JSON lines. Paths render as strings without Python object representations; runtime training records retain resolved settings, epoch summaries and separate `encoder_device`/`head_device` values. In-place resume appends to the existing log. Training reports best epoch/score, prediction reports image/candidate/region totals, and evaluation reports headline pixel metrics.
 
-The required grayscale files in `labels/` retain numeric class IDs (discovery 0/1) for offline evaluation and numerical measurement; --save-masked-image controls only the optional display in masked/. Request a visible masked image or overlay without rescaling evaluation labels. `--save-masked-image black` saves black foreground on the original RGB background; `--save-masked-image binary` selects white foreground on black. `--save-overlay monochrome` selects black/white double contours. Both options default to `none` (no export). `segmentation.counts` is compressed COCO RLE, not the object count. New files retain source-relative directories and replace the source extension: `group/a.jpg` becomes `labels/group/a.png`, `regions/group/a.json`, `masked/group/a.png`, `overlay/group/a.png`, or `crops/group/a-candidate-0001.png`. Source image_key remains unchanged. Same-relative-stem collisions such as a.jpg/a.png are rejected before cleanup, including generated file/directory conflicts. All CSV/manifest/export references use the written paths. Hashes remain integrity metadata; old masks/ products remain readable without migration.
+The required grayscale files in `labels/` retain numeric class IDs (discovery 0/1) for offline evaluation and numerical measurement; --save-masked-image controls only the optional display in masked/. Request a visible masked image or overlay without rescaling evaluation labels. `--save-masked-image black` saves black foreground on the original RGB background; source transparency is composited on white for masked/overlay inspection only (including palette transparency), while opaque pixels, inference RGB/guided inputs and crop source pixels remain unchanged; `--save-masked-image binary` selects white foreground on black. `--save-overlay monochrome` selects black/white double contours. Both options default to `none` (no export). `segmentation.counts` is compressed COCO RLE, not the object count. New files retain source-relative directories and replace the source extension: `group/a.jpg` becomes `labels/group/a.png`, `regions/group/a.json`, `masked/group/a.png`, `overlay/group/a.png`, or `crops/group/a-candidate-0001.png`. Source image_key remains unchanged. Same-relative-stem collisions such as a.jpg/a.png are rejected before cleanup, including case/Unicode aliases and enabled-mode generated file/directory conflicts. Dynamically added keys are included in the final manifest and must be readable from a complete product. All CSV/manifest/export references use the written paths. Hashes remain integrity metadata; old masks/ products remain readable without migration.
 
 Prediction diagnostics include actual window rectangles, nominal stride and each realized padding/geometry trace. Evaluation adds `per_image_boundaries.csv` with per-class eligible/matched boundary counts, per-image empty flags and the foreground-response rate on explicitly confirmed-empty images.
 
-**Evaluation:** complete reports include `metrics.csv`, `per_class.csv`, `per_image.csv`, `per_object_coverage.csv`, `per_image_boundaries.csv`, raw/normalized `confusion_matrix*.csv`, bounded `confusion.pdf`, `coco_metrics.csv`, `coco_id_map.json` when applicable, `summary.json`, provenance and log. `metrics.csv` carries `foreground_boundary_iou` (pooled), its per-image median, `foreground_hd95_median_px`, and the foreground false-negative/false-positive decomposition with `foreground_fn_share`; `per_class.csv` adds per-class boundary IoU, HD95 and FN/FP; `per_image.csv` adds those per image so the worst images can be ranked. Missing truth predictions or unsupported truth pixels produce an incomplete summary rather than formal aggregates over a reduced subset. Joint discovery keeps this report under `evaluation/` without rewriting prediction status.
+**Evaluation:** complete reports include `metrics.csv`, `per_class.csv`, `per_image.csv`, `per_object_coverage.csv`, `per_image_boundaries.csv`, raw/normalized `confusion_matrix*.csv`, bounded `confusion.pdf`, `coco_metrics.csv`, `coco_id_map.json` when applicable, `summary.json`, provenance and log. `metrics.csv` carries `foreground_boundary_iou` (pooled), its per-image median, `foreground_hd95_median_px`, and the foreground false-negative/false-positive decomposition with `foreground_fn_share`; `per_class.csv` adds per-class boundary IoU, HD95 and FN/FP; `per_image.csv` adds those per image so the worst images can be ranked. Object coverage counts only supported predictions matching each truth object's class; another foreground class is not correct coverage. Missing truth predictions or unsupported truth pixels produce an incomplete summary rather than formal aggregates over a reduced subset. Incomplete per_image.csv enumerates every missing/coverage_incomplete/available image and pixel gaps; summary.json records missing outputs, coverage_incomplete_images and covered_images. Eligible/supported/missing pixel fields cover every requested image: missing predictions contribute their full eligible truth area; complete images report zero missing. Returned and summary totals use the whole request. Joint discovery keeps this report under `evaluation/` without rewriting prediction status.
 
 ## Examples
 
@@ -577,9 +596,9 @@ otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-
 # Resume verified latest state in place; do not pass --overwrite
 otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --categories Head --categories Pronotum --assume-annotations-complete --augmentation conservative --lr-schedule warmup-cosine --warmup-epochs 2 --long-tail ce --resume parts-fit/head_latest.pth --max-epochs 80 --out-dir parts-fit
 # Source-space tiles keep the fitted network size and average overlapping logits
-otuformer downstream segment semantic predict --head parts-fit/head.pth --checkpoint ssl.pth --input-images-dir images --input-data test.csv --inference-mode sliding --tile-size 1024 --tile-overlap 0.25 --save-object-crops --out-dir tiled
+otuformer downstream segment semantic predict --head parts-fit/head.pth --checkpoint ssl.pth --input-images-dir images --input-data test.csv --inference-mode sliding --tile-size 1024 --tile-overlap 0.25 --save-object-crops separate --out-dir tiled
 # Drop low-confidence and tiny regions; rejected pixels become background
-otuformer downstream segment semantic predict --head parts-fit/head.pth --spatial-input cache --min-region-score 0.8 --min-region-area-fraction 0.001 --out-dir filtered
+otuformer downstream segment semantic predict --head parts-fit/head.pth --spatial-input cache --refine-boundaries none --min-region-score 0.8 --min-region-area-fraction 0.001 --out-dir filtered
 # Offline connectivity changes counts only; AP uses the original scored regions
 otuformer downstream segment semantic evaluate --predictions tiled --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --connectivity 4 --out-dir tiled-eval
 ```

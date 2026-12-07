@@ -56,7 +56,8 @@ def test_help_explains_invocation_choices_and_mode_specific_defaults():
         ("predict", "extract_size"): ("head", "match"),
         ("predict", "feature_layers"): ("head",),
         ("predict", "inference_mode"): ("sliding", "cache", "rgb"),
-        ("evaluate", "categories"): ("saved", "match"),
+        ("predict", "categories"): ("trained", "filters", "ids"),
+        ("evaluate", "categories"): ("saved", "report", "full truth"),
         ("evaluate", "connectivity"): ("saved", "counts"),
     }
     for (operation, name), terms in required.items():
@@ -91,7 +92,7 @@ def test_command_reference_explains_modes_and_contracts_beyond_help(suffix):
                  "--inference-mode sliding", "--resume parts-fit/head_latest.pth"):
         assert term in text
     blocks = text.split("### `--")[1:]
-    assert len(blocks) == 59
+    assert len(blocks) == 60
     for block in blocks:
         parameter = block.split("`", 1)[0]
         paragraphs = [part for part in block.split("\n\n") if part.strip()]
@@ -103,7 +104,17 @@ def test_command_reference_explains_modes_and_contracts_beyond_help(suffix):
     for operation in ("discover", "train", "predict", "evaluate"):
         assert f"### {operation}\n" in params
     names = re.findall(r"^### `--([^`]+)`", params, flags=re.MULTILINE)
-    assert len(set(names)) == len(names) == 59
+    assert len(set(names)) == len(names) == 60
+    assert names.index("megaregion-distance-px") == names.index("save-object-crops") + 1
+
+
+@pytest.mark.parametrize("operation", ["discover", "predict"])
+def test_crop_distance_option_immediately_follows_mode(operation):
+    options = _leaf(operation).params
+    names = [option.name for option in options]
+    index = names.index("save_object_crops")
+    assert names[index + 1] == "megaregion_distance_px"
+    assert options[index + 1].default == 5.0
 
 
 def test_documentation_landing_plan_was_moved_without_losing_steps():

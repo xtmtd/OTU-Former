@@ -180,6 +180,8 @@ def test_sliding_averages_unit_weight_logits_with_one_argmax(tmp_path):
         source,
         row,
         inference_mode="sliding",
+        refine="none",
+        min_region_score=0.0,
         tile_size=4,
         tile_overlap=0.0,
         connectivity=4,
@@ -194,9 +196,29 @@ def test_sliding_averages_unit_weight_logits_with_one_argmax(tmp_path):
     assert (prediction.labels[:, 4:] == 0).all()
 
 
+@pytest.mark.parametrize("size,expected_radius", [((32, 24), 1), ((160, 120), 2)])
+def test_guided_prediction_reports_applied_radius(tmp_path, monkeypatch, size, expected_radius):
+    from otuformer.downstream.segment import refinement
+
+    row = _row(tmp_path, size=size)
+    applied = []
+    original = refinement.refine_probabilities
+
+    def record(*args, radius, **kwargs):
+        applied.append(radius)
+        return original(*args, radius=radius, **kwargs)
+
+    monkeypatch.setattr(refinement, "refine_probabilities", record)
+    with Image.open(row.image_snapshot.path) as guide:
+        prediction = predict_semantic(_head(), _WindowSource(), row, inference_mode="whole",
+                                      refine="guided", guide=guide)
+    assert applied == [expected_radius]
+    assert prediction.diagnostics["radius_px"] == expected_radius
+
+
 def test_whole_mode_ignores_tile_options_and_uses_one_window(tmp_path):
     row = _row(tmp_path)
-    prediction = predict_semantic(_head(), _WindowSource(), row, inference_mode="whole")
+    prediction = predict_semantic(_head(), _WindowSource(), row, inference_mode="whole", refine="none")
     assert prediction.diagnostics["windows"] == 1
     assert prediction.diagnostics["tile_size"] is None
     with pytest.raises(ValueError, match="tile-size"):

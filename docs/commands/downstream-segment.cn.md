@@ -16,7 +16,7 @@ Discovery candidate、semantic connected region 与真实个体数是不同概�
 otuformer downstream segment discover --checkpoint ssl.pth --input-images-dir images --out-dir discovery
 otuformer downstream segment discover --predictions discovery --truth-data test.csv --coco-instances insects.json --assume-annotations-complete --out-dir discovery-eval
 otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --assume-annotations-complete --categories Head --out-dir fit
-otuformer downstream segment semantic predict --head fit/head.pth --spatial-input cache --out-dir predictions
+otuformer downstream segment semantic predict --head fit/head.pth --spatial-input cache --refine-boundaries none --out-dir predictions
 otuformer downstream segment semantic evaluate --predictions predictions --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --out-dir evaluation
 ```
 
@@ -158,11 +158,20 @@ PyTorch/BLAS 和数值后处理的每阶段 CPU 线程预算，<=0 保持库默�
 
 ### `--categories`
 
-**适用：** discover, train, evaluate。**默认值：** unset: mode-dependent。
+**适用：** discover, train, predict, evaluate。**默认值：** unset: mode-dependent。
 
-可重复的精确 COCO 类别名。train 默认所有有名字的类别；evaluate 默认产品类顺序，显式列表必须完全匹配。discover 只接受一个参考类别，多类别 COCO 必须指定一个。
+可重复的精确类别名。train 默认所有有名字的 COCO 类别，指定类别决定模型前景输出通道。discover 只接受一个参考类别，多类别 COCO 必须指定一个。
 
-训练 ID 为背景 0 加所选类别顺序；预测沿用完整 schema，不从 PNG 已出现 ID 反推类别。
+predict 默认全部训练类别。`--categories Head` 在完整模型分类后筛选输出：其他类别像素置背景并删除其对象，不是删除通道后重新 argmax，也不会减少编码器计算。重复名称去重并按保存的 schema 顺序处理；保留原类别 ID、完整类别表和 support，provenance/diagnostics 记录所保留类别。显示、裁剪、region 计数及距离分组均基于筛选结果。未知类别在清理旧输出前拒绝。
+
+evaluate 默认全部保存类别；`--categories Head` 选择报告类别及前景均值，保留原 ID/顺序。仍读取完整真值：把其他类别预测成 Head 计 Head 误检，把 Head 预测成其他类别计 Head 漏检。逐类重叠、边界/距离、覆盖、COCO AP、region/group 计数仅涵盖所选类别。`pixel_accuracy` 与混淆矩阵仍基于完整 schema 和全部有效像素，逐类表的背景行也保持全局定义。前景错误分解为“所选集合 vs 其余类别”，所选集合内部互相混淆会影响逐类重叠指标，不计入这一二元前景分解。显式 `--counts-reference` 必须是所选子集计数，而非全部类别计数。provenance 记录报告范围；若请求评估已被 predict 删除的类别，会警告这些结果衡量的是筛选后的产物，并非模型原始能力。
+
+训练 ID 为背景 0 加所选类别顺序；预测沿用完整 schema，不从 PNG 已出现 ID 反推类别。若只想查看 Head 指标且保留其他类别结果，先预测全部类别，再仅给 evaluate 传 `--categories Head`。
+
+```bash
+otuformer downstream segment semantic predict --head parts-fit/head.pth --checkpoint ssl.pth --input-images-dir images --categories Head --out-dir head-only
+otuformer downstream segment semantic evaluate --predictions head-only --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --categories Head --out-dir head-eval
+```
 
 ### `--assume-annotations-complete`
 
@@ -232,11 +241,21 @@ xywh 为 x,y,width,height；xyxy 为 x0,y0,x1,y1，仍使用原图坐标。
 
 ### `--save-object-crops`
 
-**适用：** discover, predict。**默认值：** false。
+**适用：** discover, predict。**默认值：** none。**允许值：** `none | separate | sheet | megacrops`。
 
-额外保存每个 discovery candidate 或 semantic region 的 tight RGBA 裁剪。透明度来自各自 mask，原始 RGB 必需；缓存模式必须配 input-images-dir 并通过 hash 校验。
+必须显式传值：`--save-object-crops separate` 为每个 discovery candidate 或 semantic region 独立保存 tight RGBA PNG；`--save-object-crops sheet` 按原图相对位置合并全部 region 并取联合紧边界；`--save-object-crops megacrops --megaregion-distance-px 5` 对每个距离分组分别这样导出。省略或 none 不导出，旧的裸参数写法会报错。所有启用模式均需要原始 RGB；缓存模式必须配 --input-images-dir 并通过图像 hash 校验。
 
-保留候选重叠；semantic 部位按 region 裁剪，不以总数解释 specimen 数。
+sheet 与 megacrops 保留原图相对位置、RGB 原始像素和 mask 并集透明度，不重新排列、不缩放、不填缝、不加文字。一个 region 保持原裁剪，没有 region 时不生成图片。`group/a.jpg` 的 sheet 为 `crops/group/a.png`，megacrops 为 `crops/group/a-megaregion-0001.png` 等，separate 仍为 `crops/group/a-<object_id>.png`。合并导出条目保留原图偏移，`sheet_bbox_xywh` 表示对象在合并裁剪中的位置；megacrops 还记录 `megaregion_id`。objects.csv 保留原图偏移和共享裁剪路径。
+
+### `--megaregion-distance-px`
+
+**适用：** discover, predict。**默认值：** 5.0。**允许值：** 有限非负浮点数，单位为原图像素。帮助与示例中紧跟 `--save-object-crops`；即使 crop 为 none，也控制分组计数。
+
+按最近前景像素中心的欧氏距离跨类别融合，包含阈值边界，并允许传递合并：A 接近 B、B 接近 C 时三者归为一组。距离 2 可跨过直线上的一个背景像素；0 仅合并重叠 mask。不改数值 mask、RLE、透明度、分数或原始计数。碎片链可能将相邻虫子合并，因此不保证等于真实虫子数。
+
+预测/评估 `per_image.csv` 在 region/candidate 计数旁新增 `megaregion_count` 和 `megaregion_distance_px`。regions JSON 记录阈值及每组 ID、成员对象 ID、原图 bbox。评估使用产物保存的距离（旧产物默认 5.0）及评估所用 connectivity，现有 count-reference 指标继续使用 region/candidate 数。指标 CSV 按身份/覆盖、像素重叠、前景错误、边界/距离、计数/空图归类；已有指标名与数值不变，混淆矩阵仍按类别顺序。
+
+保留候选重叠；semantic 部位按 region 裁剪，不以总数解释 specimen 数。模式记录在 provenance 中，不改变数值 mask、RLE、分数或计数。拼图仅用于查看，不能当作原图坐标掩膜或测量输入。
 
 ### `--save-masked-image`
 
@@ -332,9 +351,9 @@ schedule 按实际 optimizer updates 索引，不按原始 CSV 行数。
 
 ### `--head-arch`
 
-**适用：** train。**默认值：** linear。 **可选值：** `linear | decoder`。
+**适用：** train。**默认值：** decoder。 **可选值：** `linear | decoder`。
 
-像素 head：`linear` 是沿用至今的 1×1 探针，`decoder` 增加一个小的卷积解码器，在比 token 网格更细的单元上预测 logits。head 产物记录该架构，v1 产物一律拒收——这个格式破坏无条件生效，与"新增质量选项默认关闭"无关。
+像素 head：`linear` 是沿用至今的 1×1 探针，`decoder` 增加一个小的卷积解码器，在比 token 网格更细的单元上预测 logits。head 产物记录该架构，v1 产物一律拒收——这个格式破坏无条件生效。decoder 默认 upsample 为 4；需要 1×1 探针时显式指定 `--head-arch linear`。预测仍以保存的 head 架构为准。
 
 解码器为 `1×1 -> 64`、双线性上采样、两层 `3×3` 加 GELU、`1×1` 分类；发布掩膜仍是原图分辨率，因为重建使用 `patch / upsample` 单元。子格覆盖率由 realized trace 逐格重算，跨内容与 padding 的 token 得到逐格比例而非均分值。
 
@@ -480,11 +499,11 @@ whole 的默认值不生效；sliding overlap 不控制 region connectivity。
 
 ### `--refine-boundaries`
 
-**适用：** predict。**默认值：** none。 **可选值：** `none | guided`。
+**适用：** predict。**默认值：** guided。 **可选值：** `none | guided`。
 
-argmax 前的可选边界精化：`guided` 用原图亮度（归一化到 `[0,1]`）引导滤波每个类别概率通道，半径 `max(1, round(0.01 × 对角线))`、`eps = 1e-3`，随后 clip 到 `[0,1]`、跨类归一化并在预测 support 内取 argmax。滤波只在支持且画内的样本上归一化，因此孔洞与画框不会渗入邻近有效像素。
+默认在 argmax 前启用边界精化，可用 `--refine-boundaries none` 关闭：`guided` 用原图亮度（归一化到 `[0,1]`）引导滤波每个类别概率通道，半径 `max(1, round(0.01 × 对角线))`、`eps = 1e-3`，随后 clip 到 `[0,1]`、跨类归一化并在预测 support 内取 argmax。滤波只在支持且画内的样本上归一化，因此孔洞与画框不会渗入邻近有效像素。
 
-因为发布标签改变，区域、计数、分数、裁图与测量输入都跟随精化后的掩膜，provenance 记录 `refinement = {mode, radius_rule, eps}`。预测从不读取真值：`void_mask` 属监督输入，不影响结果。guided 需要原图像素，纯 cache 源会被拒绝。它是后验边缘先验而非新证据：在最强已记录配置上 Boundary IoU 从 `0.664` 升到 `0.710`，弱 224 run 几乎不变。
+因为发布标签改变，区域、计数、分数、裁图与测量输入都跟随精化后的掩膜，provenance 记录 `refinement = {mode, radius_rule, eps}`。预测从不读取真值：`void_mask` 属监督输入，不影响结果。guided 需要原图像素：cache 预测必须提供 `--input-images-dir` 并校验原图，或显式使用 `--refine-boundaries none` 进行纯缓存预测。它是后验边缘先验而非新证据：在最强已记录配置上 Boundary IoU 从 `0.664` 升到 `0.710`，弱 224 run 几乎不变。
 
 ### `--tta-scales`
 
@@ -496,7 +515,7 @@ argmax 前的可选边界精化：`guided` 用原图亮度（归一化到 `[0,1]
 
 ### `--min-region-score`
 
-**适用：** predict。**默认值：** 0（关闭）。 **可选值：** 有限 `0 <= value <= 1`。
+**适用：** predict。**默认值：** 0.5。 **可选值：** 有限 `0 <= value <= 1`。
 
 丢弃平均类别概率严格低于该值的同类别区域。分数是该区域像素上其所属类别的平均概率，与 `objects.csv` 的 `score` 一致。
 
@@ -553,15 +572,15 @@ nested/empty.png,complete,true,,specimen-b
 - 部分预测的 `retry.csv`：只有 image 列，保留原来源相对路径，可直接复用为 input-data。
 - 可选 `crops/`、`masked/`、`overlay/`：按导出选项生成的 RGBA 对象裁剪、纯黑/二值显示图和彩色/黑白轮廓；不自动生成 preview，也不再套 `exports/` 目录。
 
-**训练：** head.pth 是 best 推理 head；head_latest.pth、head_epoch_NNNN.pth 包含 optimizer、LR ledger、stopping 和 RNG 恢复状态。`logs/epoch_metrics.segment.csv` 记录完整 epoch，`logs/training_curves_segment.pdf` 绘制同一历史并标出所选轮次，run_marker.json 绑定可验证 latest，`logs/downstream-segment-train.log` 记录身份、恢复起点及逐 epoch 摘要。推理 head 和恢复 snapshot 不可互换。segment 的日志与逐轮指标和 pretrain／downstream classify 一样位于 `logs/`；旧的根目录 `history.csv` 与 `run.log` 名称已弃用且不提供别名，旧 run 不能原地续训。
+**训练：** head.pth 是 best 推理 head；head_latest.pth、head_epoch_NNNN.pth 包含 optimizer、LR ledger、stopping 和 RNG 恢复状态。`logs/epoch_metrics.segment.csv` 记录完整 epoch，`logs/training_curves_segment.pdf` 绘制同一历史并标出所选轮次，run_marker.json 绑定可验证 latest，`logs/downstream-segment-train.log` 记录身份、恢复起点和每轮一行摘要（epoch/updates/LR、CE/Dice/total loss、验证 mIoU/mDice/Boundary IoU）。`aug_foreground_rate`、`aug_fallback_rate`、`aug_crop_sides`、`eligible_class_pixels` 用于诊断采样、前景覆盖、回退及类别监督覆盖，继续保留在 CSV，不逐轮打印到屏幕。阶段日志输出时清除并重绘活动进度条，让消息另起一行。有效快照已达到请求的总轮数时，恢复会直接发布保存的最佳 head，不增加更新；分支到新目录也会写出 latest/history/marker，且可从返回的 latest 继续恢复。推理 head 和恢复 snapshot 不可互换。segment 的日志与逐轮指标和 pretrain／downstream classify 一样位于 `logs/`；旧的根目录 `history.csv` 与 `run.log` 名称已弃用且不提供别名，旧 run 不能原地续训。
 
 **进度与结果：** 交互终端显示发现批次、预测／评估图像和训练轮次／批次／验证进度。进度条写到 stderr，重定向时关闭，不进入 run 日志。各叶命令通过 `[Info]` 输出结果摘要，通过 `[Saved]` 列出实际产物路径；`logs/downstream-segment-<operation>.log` 使用共享 TeeLogger 的带时间戳纯文本格式，包含版本/提交头、可复制执行的 `Command:`（显式 CLI 选项）、Requested/Effective settings 及 stdout 消息，不再逐行保存 JSON。路径显示为字符串，不含 Python 对象表示；训练记录保留实际解析的设置、逐轮摘要以及分开的 `encoder_device`／`head_device`；原地续训追加日志。训练报告最佳轮次／分数，预测报告图像与候选／区域数量，评估报告主要像素指标。
 
-`labels/` 始终保存数值类别 ID（discovery 为 0/1），用于离线评价和数值测量；--save-masked-image 仅控制 masked/ 显示图；需要看图时选择 masked 或 overlay 导出，不要缩放评价标签。`--save-masked-image black` 保留原 RGB 背景、将前景涂黑；`--save-masked-image binary` 选择白前景黑背景。`--save-overlay monochrome` 选择黑白双线轮廓。两项均默认 `none`，即不导出。区域 JSON 的 `segmentation.counts` 是压缩 COCO RLE，不是对象数。新文件保留来源相对目录并替换原扩展名：`group/a.jpg` 对应 `labels/group/a.png`、`regions/group/a.json`、`masked/group/a.png`、`overlay/group/a.png` 或 `crops/group/a-candidate-0001.png`，来源 image_key 不变。同相对路径下 a.jpg/a.png 及生成文件/目录冲突在清理输出前拒绝。CSV、manifest、导出引用同步保存实际路径。哈希仍用于完整性校验，旧 masks/ 产物无需迁移仍可读取。
+`labels/` 始终保存数值类别 ID（discovery 为 0/1），用于离线评价和数值测量；--save-masked-image 仅控制 masked/ 显示图；需要看图时选择 masked 或 overlay 导出，不要缩放评价标签。`--save-masked-image black` 保留原 RGB 背景、将前景涂黑；透明源图（包括调色板透明度）仅在 masked/overlay 显示时合成白底，不改变不透明像素、推理 RGB/guided 输入或 crop 原始像素；`--save-masked-image binary` 选择白前景黑背景。`--save-overlay monochrome` 选择黑白双线轮廓。两项均默认 `none`，即不导出。区域 JSON 的 `segmentation.counts` 是压缩 COCO RLE，不是对象数。新文件保留来源相对目录并替换原扩展名：`group/a.jpg` 对应 `labels/group/a.png`、`regions/group/a.json`、`masked/group/a.png`、`overlay/group/a.png` 或 `crops/group/a-candidate-0001.png`，来源 image_key 不变。同相对路径下 a.jpg/a.png、大小写/Unicode 别名及启用模式的生成文件/目录冲突在清理输出前拒绝。动态成功加入的图片也进入最终清单，complete 产品必须能逐图回读。CSV、manifest、导出引用同步保存实际路径。哈希仍用于完整性校验，旧 masks/ 产物无需迁移仍可读取。
 
 预测诊断记录实际窗口矩形、名义 stride 和每个窗口的 padding／几何 trace。评估新增 `per_image_boundaries.csv`，记录每图每类边界样本和命中数，并输出空图标志及显式确认空图的前景响应率。
 
-**评价：** 完整报告包括 metrics.csv、per_class.csv、per_image.csv、per_object_coverage.csv、per_image_boundaries.csv、原始/归一化 confusion_matrix*.csv、有界 confusion.pdf、coco_metrics.csv、适用时的 coco_id_map.json、summary.json、provenance 与 log。`metrics.csv` 含 `foreground_boundary_iou`（汇总）、其逐图中位数、`foreground_hd95_median_px`，以及前景 FN/FP 分解与 `foreground_fn_share`；`per_class.csv` 增加每类 Boundary IoU、HD95 与 FN/FP；`per_image.csv` 同时给出逐图值，便于排序最差图像。缺失 truth 预测或真值像素无支持时输出 incomplete 摘要，不对缩小子集发布正式聚合。联合 discovery 的报告位于 evaluation/，不改写预测状态。
+**评价：** 完整报告包括 metrics.csv、per_class.csv、per_image.csv、per_object_coverage.csv、per_image_boundaries.csv、原始/归一化 confusion_matrix*.csv、有界 confusion.pdf、coco_metrics.csv、适用时的 coco_id_map.json、summary.json、provenance 与 log。`metrics.csv` 含 `foreground_boundary_iou`（汇总）、其逐图中位数、`foreground_hd95_median_px`，以及前景 FN/FP 分解与 `foreground_fn_share`；`per_class.csv` 增加每类 Boundary IoU、HD95 与 FN/FP；`per_image.csv` 同时给出逐图值，便于排序最差图像。对象覆盖率仅计算与该真值对象同类别且有支持的预测，其他前景类别不算正确覆盖。缺失 truth 预测或真值像素无支持时输出 incomplete 摘要，不对缩小子集发布正式聚合。incomplete 的 per_image.csv 列出全部 missing/coverage_incomplete/available 图片及像素缺口；summary.json 记录缺失输出、coverage_incomplete_images 和 covered_images。每张请求图片均有 eligible/supported/missing 像素值：无预测图将全部有效真值面积计为缺失，完整图缺失为 0；返回值与 summary 总数均覆盖整份请求。联合 discovery 的报告位于 evaluation/，不改写预测状态。
 
 ## 示例
 
@@ -577,7 +596,7 @@ otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-
 # Resume verified latest state in place; do not pass --overwrite
 otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --categories Head --categories Pronotum --assume-annotations-complete --augmentation conservative --lr-schedule warmup-cosine --warmup-epochs 2 --long-tail ce --resume parts-fit/head_latest.pth --max-epochs 80 --out-dir parts-fit
 # Source-space tiles keep the fitted network size and average overlapping logits
-otuformer downstream segment semantic predict --head parts-fit/head.pth --checkpoint ssl.pth --input-images-dir images --input-data test.csv --inference-mode sliding --tile-size 1024 --tile-overlap 0.25 --save-object-crops --out-dir tiled
+otuformer downstream segment semantic predict --head parts-fit/head.pth --checkpoint ssl.pth --input-images-dir images --input-data test.csv --inference-mode sliding --tile-size 1024 --tile-overlap 0.25 --save-object-crops separate --out-dir tiled
 # Offline connectivity changes counts only; AP uses the original scored regions
 otuformer downstream segment semantic evaluate --predictions tiled --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --connectivity 4 --out-dir tiled-eval
 ```

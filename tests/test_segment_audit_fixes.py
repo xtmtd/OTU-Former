@@ -103,7 +103,7 @@ def test_rejected_edge_proposal_can_retry_distinct_component_with_cap_one(monkey
 @pytest.mark.parametrize("command,values", [
     ("downstream segment discover", {"checkpoint": "ssl.pth", "input_images_dir": "images", "out_dir": "out"}),
     ("downstream segment semantic train", {"spatial_input": "cache", "train_data": "train.csv", "val_data": "val.csv", "coco_instances": "truth.json", "out_dir": "out"}),
-    ("downstream segment semantic predict", {"spatial_input": "cache", "head": "head.pth", "out_dir": "out"}),
+    ("downstream segment semantic predict", {"spatial_input": "cache", "head": "head.pth", "out_dir": "out", "refine_boundaries": "none"}),
     ("downstream segment semantic evaluate", {"predictions": "predictions", "truth_data": "truth.csv", "coco_instances": "truth.json", "out_dir": "out"}),
 ])
 def test_workflow_builds_segment_argv(command, values):
@@ -196,7 +196,7 @@ def test_evaluation_publishes_per_image_boundary_and_empty_evidence(tmp_path):
 def test_sliding_records_realized_rectangles_stride_and_padding(tmp_path):
     from test_segment_prediction import _row, _WindowSource, _head
     from otuformer.downstream.segment.prediction import predict_semantic
-    result = predict_semantic(_head(), _WindowSource(), _row(tmp_path, size=(8, 3)),
+    result = predict_semantic(_head(), _WindowSource(), _row(tmp_path, size=(8, 3)), refine="none",
                               inference_mode="sliding", tile_size=4, tile_overlap=0)
     assert result.diagnostics["stride"] == 4
     windows = result.diagnostics["window_geometry"]
@@ -293,7 +293,7 @@ def test_segment_commands_show_progress_only_on_terminal_and_keep_logs_clean(tmp
     runtime.run_discover({"spatial_input": cache, "out_dir": tmp_path / "discovery", "cpus": 1})
     trained = runtime.run_train(_train_request(tmp_path, cache, coco, train, val))
     runtime.run_predict({"spatial_input": cache, "head": trained.record["head"],
-                         "out_dir": tmp_path / "prediction", "cpus": 1})
+                         "out_dir": tmp_path / "prediction", "cpus": 1, "refine_boundaries": "none"})
     runtime.run_evaluate({"predictions": tmp_path / "prediction", "truth_data": val,
                           "coco_instances": coco, "out_dir": tmp_path / "evaluation", "cpus": 1})
     console = capsys.readouterr().err
@@ -360,7 +360,7 @@ def test_segment_completion_reports_actual_artifacts_to_console_and_log(tmp_path
     assert "[Info] Segment discover: complete" in log
     assert outcome.exit_code == 0
     runtime.run_predict({"spatial_input": cache, "head": trained.record["head"],
-                         "out_dir": tmp_path / "semantic", "cpus": 1})
+                         "out_dir": tmp_path / "semantic", "cpus": 1, "refine_boundaries": "none"})
     assert "prediction_manifest.json" in capsys.readouterr().out
     runtime.run_evaluate({"predictions": tmp_path / "semantic", "truth_data": val,
                           "coco_instances": coco, "out_dir": tmp_path / "evaluation", "cpus": 1})

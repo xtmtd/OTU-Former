@@ -111,7 +111,7 @@ def reconstruct(
         values, coverage, view_xy, view_hw=view_hw, patch_hw=patch_hw
     )
     patch_h, patch_w = int(patch_hw[0]), int(patch_hw[1])
-    points = view_xy.reshape(-1, 2).to(dtype=torch.float64)
+    points = view_xy.reshape(-1, 2).to(device=values.device, dtype=torch.float64)
     grid_x = points[:, 0] / patch_w - 0.5
     grid_y = points[:, 1] / patch_h - 0.5
     finite = torch.isfinite(grid_x) & torch.isfinite(grid_y)
@@ -130,10 +130,10 @@ def reconstruct(
     )
 
     flat_values = values.reshape(channels, height_cells * width_cells)
-    flat_coverage = coverage.reshape(height_cells * width_cells).to(dtype=torch.float64)
+    flat_coverage = coverage.reshape(height_cells * width_cells).to(device=values.device, dtype=torch.float64)
     queries = int(points.shape[0])
-    weight = torch.zeros(queries, dtype=torch.float64)
-    numerator = torch.zeros(channels, queries, dtype=torch.float64)
+    weight = values.new_zeros(queries, dtype=torch.float64)
+    numerator = values.new_zeros(channels, queries, dtype=torch.float64)
     for raw_x, raw_y, cell_weight in cells:
         # Clamping folds edge weights into the border cell, the half-pixel
         # lattice-edge convention; no value is extrapolated beyond the grid.
@@ -156,7 +156,7 @@ def reconstruct(
         )
 
     support = finite & (weight > 0)
-    out = torch.zeros(channels, queries, dtype=torch.float64)
+    out = values.new_zeros(channels, queries, dtype=torch.float64)
     if bool(support.any()):
         # Divide only supported queries: a zero denominator is never evaluated.
         out[:, support] = numerator[:, support] / weight[support]
@@ -234,7 +234,7 @@ def reconstruct_source(
     else:
         inside[:] = False
 
-    query = torch.as_tensor(mapped, dtype=torch.float64)
+    query = torch.as_tensor(mapped, dtype=torch.float64, device=values.device)
     reconstruction = reconstruct(
         values,
         coverage,
@@ -242,7 +242,7 @@ def reconstruct_source(
         view_hw=(view_h, view_w),
         patch_hw=patch_hw,
     )
-    supported = reconstruction.support & torch.as_tensor(inside)
+    supported = reconstruction.support & torch.as_tensor(inside, device=values.device)
     shape = (y1 - y0, x1 - x0)
     values_out = reconstruction.values.reshape(
         int(values.shape[0]), *shape

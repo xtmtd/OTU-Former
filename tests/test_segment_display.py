@@ -28,6 +28,48 @@ def test_masked_modes_preserve_background_or_show_binary(tmp_path):
     assert np.all(shown[0, 0] == 0) and np.all(shown[3, 3] == 255)
 
 
+def test_transparent_source_displays_use_white_without_changing_crop_rgb(tmp_path):
+    from otuformer.downstream.segment.visualization import render_crops
+
+    pred = prediction()
+    rgba = np.zeros((8, 9, 4), np.uint8)
+    rgba[2:6, 2:6] = [20, 40, 60, 255]
+    rgba[0, 1] = [0, 0, 0, 128]
+    rgba[0, 2] = [10, 20, 30, 255]
+    render_masked_image(tmp_path / "black.png", pred, rgba)
+    shown = np.asarray(Image.open(tmp_path / "black.png"))
+    assert shown.shape == (8, 9, 3)
+    np.testing.assert_array_equal(shown[0, 0], [255, 255, 255])
+    np.testing.assert_array_equal(shown[0, 1], [127, 127, 127])
+    np.testing.assert_array_equal(shown[0, 2], [10, 20, 30])
+    np.testing.assert_array_equal(shown[3, 3], [0, 0, 0])
+    render_overlay(tmp_path / "overlay.png", pred, rgba)
+    np.testing.assert_array_equal(np.asarray(Image.open(tmp_path / "overlay.png"))[0, 0], [255]*3)
+    for mode in ("separate", "sheet", "megacrops"):
+        entries = render_crops(tmp_path / mode, pred, rgba, key_id="a", mode=mode)
+        crop = np.asarray(Image.open(entries[0]["path"]))
+        np.testing.assert_array_equal(crop[1, 1], [20, 40, 60, 255])
+
+
+def test_verified_rgba_loader_retains_alpha_for_display_and_rgb_for_guide(tmp_path):
+    from otuformer.data.provenance import snapshot_bytes
+    from otuformer.downstream.segment.runtime import _export_rgb
+    from otuformer.downstream.segment.records import SegmentRow
+    from otuformer.downstream.segment.refinement import luma
+
+    path = tmp_path / "alpha.png"
+    rgba = np.zeros((8, 9, 4), np.uint8)
+    rgba[2:6, 2:6] = [20, 40, 60, 255]
+    Image.fromarray(rgba).save(path)
+    _, snapshot = snapshot_bytes(path)
+    row = SegmentRow("alpha.png", 9, 8, snapshot.sha256, snapshot, {}, ())
+    loaded = _export_rgb({"save_masked_image": "black"}, row, None)
+    np.testing.assert_array_equal(loaded, rgba)
+    np.testing.assert_array_equal(luma(loaded[..., :3]), luma(rgba[..., :3]))
+    render_masked_image(tmp_path / "shown.png", prediction(), loaded)
+    np.testing.assert_array_equal(np.asarray(Image.open(tmp_path / "shown.png"))[0, 0], [255]*3)
+
+
 def test_monochrome_overlay_has_black_and_white_contours(tmp_path):
     pred = prediction()
     rgb = np.full((8, 9, 3), 100, np.uint8)
@@ -163,7 +205,7 @@ def test_nested_crops_and_symlink_paths_are_safe(tmp_path):
     schema = ClassSchema.build(("insect",), (1,))
     root = tmp_path / "product"
     writer = PredictionWriter(root, task="discovery", schema=schema, provenance={})
-    row = writer.add(prediction(), rgb=np.full((8, 9, 3), 100, np.uint8), save_object_crops=True,
+    row = writer.add(prediction(), rgb=np.full((8, 9, 3), 100, np.uint8), save_object_crops="separate",
                      save_masked_image="black", save_overlay="color")
     assert (root / "crops/group/a-o1.png").is_file()
     assert row["exports"]["masked_image"] == "masked/group/a.png"

@@ -117,6 +117,7 @@ def test_cache_train_predict_evaluate_against_independent_pixel_arithmetic(tmp_p
             "downstream", "segment", "semantic", "predict",
             "--head", str(tmp_path / "fit" / "head.pth"),
             "--spatial-input", str(cache),
+            "--refine-boundaries", "none",
             "--out-dir", str(tmp_path / "predictions"),
         ],
     )
@@ -270,6 +271,7 @@ def test_partial_prediction_keeps_retry_and_evaluation_gate(tmp_path):
             "--head", str(tmp_path / "fit" / "head.pth"),
             "--spatial-input", str(cache),
             "--input-data", str(retry),
+            "--refine-boundaries", "none",
             "--out-dir", str(tmp_path / "predictions"),
         ]
     )

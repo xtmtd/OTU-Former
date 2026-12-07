@@ -27,8 +27,8 @@ from .metrics import (
     preflight_dense_metrics,
     summarize_confusion,
 )
-from .records import ClassSchema, SegmentSelection
-from .regions import extract_regions
+from .records import ClassSchema, SegmentSelection, category_ids
+from .regions import extract_regions, group_regions
 
 __all__ = [
     "boundary_statistics",
@@ -38,8 +38,42 @@ __all__ = [
 
 _SUPPORTED_PRODUCT_TASKS = ("semantic", "discovery")
 
+# Identity/coverage, pixel overlap, foreground errors, boundaries, then counts.
+_CSV_ATTRIBUTE_ORDER = {
+    "metrics.csv": """
+        class_count connectivity truth_images prediction_images eligible_pixels
+        foreground_miou foreground_mdice pixel_accuracy
+        foreground_false_negative foreground_false_positive foreground_fn_share
+        boundary_tolerance_px boundary_iou_band_px foreground_boundary_iou
+        foreground_boundary_iou_median foreground_boundary_images
+        foreground_hd95_median_px foreground_hd95_images
+        count_kind count_reference count_samples count_mae count_mean_signed_error
+        count_exact_rate confirmed_empty_images confirmed_empty_foreground_rate
+    """.split(),
+    "per_image.csv": """
+        image_key status width height eligible_pixels truth_foreground prediction_foreground
+        foreground_miou foreground_mdice pixel_accuracy false_negative false_positive fn_share
+        boundary_tolerance_px boundary_truth boundary_predicted boundary_truth_hits
+        boundary_predicted_hits boundary_precision boundary_recall boundary_f1
+        boundary_iou_band_px boundary_iou hd95_px
+        region_count candidate_count megaregion_count megaregion_distance_px count_kind
+        count_reference truth_empty prediction_empty confirmed_empty
+    """.split(),
+    "per_class.csv": """
+        class_id class_name support predicted iou dice precision recall
+        false_negative false_positive boundary_precision boundary_recall boundary_f1
+        boundary_iou hd95_px hd95_images
+    """.split(),
+}
+
 
 def _write_csv(path: Path, columns: list[str], rows: list[Mapping[str, Any]]) -> None:
+    order = _CSV_ATTRIBUTE_ORDER.get(path.name, [])
+    if path.name == "metrics.csv":
+        rank = {name: index for index, name in enumerate(order)}
+        rows = sorted(rows, key=lambda row: rank.get(str(row["metric"]), len(rank)))
+    elif order:
+        columns = [name for name in order if name in columns] + [name for name in columns if name not in order]
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=columns)
     writer.writeheader()
@@ -208,8 +242,9 @@ def per_object_coverage(
     width: int,
     height: int,
 ) -> list[dict[str, Any]]:
-    """Per-truth-instance coverage by the predicted foreground union."""
-    foreground = (np.asarray(labels) > 0) & np.asarray(support)
+    """Per-truth-instance coverage by the matching-class predicted union."""
+    labels = np.asarray(labels)
+    support = np.asarray(support)
     rows: list[dict[str, Any]] = []
     for annotation in truth_annotations:
         class_id = _class_for(annotation, schema)
@@ -233,7 +268,7 @@ def per_object_coverage(
                 "annotation_id": annotation.get("id"),
                 "class_id": class_id,
                 "visible_area": area,
-                "coverage": float((visible & foreground).sum()) / area,
+                "coverage": float((visible & support & (labels == class_id)).sum()) / area,
                 "reason": "",
             }
         )
@@ -250,8 +285,10 @@ def _class_for(annotation: Mapping[str, Any], schema: ClassSchema) -> int | None
 def preflight_evaluation(
     product: PredictionProduct, truth: SegmentSelection, *, connectivity: int | None = None,
     boundary_tolerance_px: int | None = None, counts_reference: str | None = None,
-) -> None:
-    """Verify scoring inputs before runtime may replace an existing report."""
+    categories: tuple[str, ...] = (),
+) -> dict[str, dict[str, int]]:
+    """Verify inputs and collect all support gaps before replacing a report."""
+    category_ids(product.schema, categories)
     preflight_dense_metrics(product.schema.class_count)
     if product.schema.names != truth.schema.names and not (
         product.task == "discovery" and len(product.schema.names) == len(truth.schema.names) == 1
@@ -259,16 +296,30 @@ def preflight_evaluation(
         raise ValueError("prediction and truth class names disagree")
     if connectivity is not None and connectivity not in (4, 8):
         raise ValueError("connectivity must be 4 or 8")
+    coverage_counts = {}
+    available = set(product.keys)
     for row in truth.rows:
         _tolerance(row.width, row.height, boundary_tolerance_px)
         if counts_reference:
             text = (row.metadata.get(counts_reference) or "").strip()
             if text and (not np.isfinite(float(text)) or float(text) < 0):
                 raise ValueError("count references must be finite and nonnegative")
-        if row.image_key in product.keys:
+        from .targets import build_truth
+
+        eligible = np.asarray(build_truth(row, truth.schema).eligible)
+        eligible_pixels = int(eligible.sum())
+        supported_pixels = 0
+        if row.image_key in available:
             prediction = product.read(row.image_key)
             if prediction.labels.shape != (row.height, row.width):
                 raise ValueError("prediction and truth image dimensions disagree")
+            supported_pixels = int((eligible & prediction.support).sum())
+        coverage_counts[row.image_key] = {
+            "eligible": eligible_pixels,
+            "supported": supported_pixels,
+            "missing": eligible_pixels - supported_pixels,
+        }
+    return coverage_counts
 
 
 def evaluate_product(
@@ -279,14 +330,18 @@ def evaluate_product(
     boundary_tolerance_px: int | None = None,
     out_dir: Path,
     counts_reference: str | None = None,
+    categories: tuple[str, ...] = (),
 ) -> Mapping[str, Any]:
     """Evaluate a finalized prediction product against the explicit truth list."""
     if isinstance(product, Path):
         product = open_predictions(product)
     if not isinstance(product, PredictionProduct):
         raise ValueError("evaluate_product needs an opened prediction product")
-    preflight_evaluation(product, truth, connectivity=connectivity,
-                         boundary_tolerance_px=boundary_tolerance_px, counts_reference=counts_reference)
+    coverage_counts = preflight_evaluation(product, truth, connectivity=connectivity,
+                                        boundary_tolerance_px=boundary_tolerance_px, counts_reference=counts_reference,
+                                        categories=categories)
+    selected_ids = category_ids(product.schema, categories)
+    selected_names = [product.schema.name_for(i) for i in selected_ids]
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     reconciled = False
@@ -323,17 +378,30 @@ def evaluate_product(
             "class_map": dict(product.schema.to_json()),
         },
         "truth": dict(truth.identity),
+        "report_categories": selected_names,
+        "prediction_retained_categories": (product.manifest.get("provenance") or {}).get("retained_categories", list(product.schema.names)),
+        "pixel_accuracy_scope": "full_schema",
+        "count_reference_scope": selected_names,
         "connectivity": resolved_connectivity,
         "boundary_tolerance_px": boundary_tolerance_px,
         "counts_reference": counts_reference,
         "images": truth_keys,
     }
+    removed = sorted(set(selected_names) - set(provenance["prediction_retained_categories"]))
+    provenance["report_categories_removed_by_prediction"] = removed
+    if removed:
+        print(f"[Warning] Report includes categories removed by prediction: {removed}; metrics describe the filtered product, not the original model for these classes.")
     _write_json(out_dir / "run_provenance.json", provenance)
-    if missing:
-        _write_incomplete(out_dir, product, truth_keys, missing, resolved_connectivity)
+    if missing or any(entry["missing"] for entry in coverage_counts.values()):
+        _write_incomplete(out_dir, product, truth_keys, missing, resolved_connectivity, coverage=coverage_counts)
         return {
             "status": "incomplete",
+            "reason": "prediction_coverage_missing" if any(coverage_counts[key]["missing"] for key in available if key in coverage_counts) else "prediction_missing",
             "missing": missing,
+            "eligible_pixels": sum(entry["eligible"] for entry in coverage_counts.values()),
+            "supported_pixels": sum(entry["supported"] for entry in coverage_counts.values()),
+            "missing_pixels": sum(entry["missing"] for entry in coverage_counts.values()),
+            "coverage": coverage_counts,
             "requested": len(truth_keys),
             "available": len(truth_keys) - len(missing),
         }
@@ -363,33 +431,13 @@ def evaluate_product(
             raise ValueError(
                 f"prediction {labels.shape} and truth {eligible.shape} disagree"
             )
-        missing_support = eligible & ~support
-        if bool(missing_support.any()):
-            _write_incomplete(
-                out_dir,
-                product,
-                truth_keys,
-                [],
-                resolved_connectivity,
-                coverage={
-                    row.image_key: {
-                        "eligible": int(eligible.sum()),
-                        "supported": int((eligible & support).sum()),
-                        "missing": int(missing_support.sum()),
-                    }
-                },
-            )
-            return {
-                "status": "incomplete",
-                "reason": "prediction_coverage_missing",
-                "image": row.image_key,
-                "missing_pixels": int(missing_support.sum()),
-            }
         predicted = np.where(support, labels, 0)
         counts = pixel_confusion(
             semantic_truth.labels, predicted, eligible, class_count=class_count
         )
         everything += counts
+        selected_predicted = np.where(np.isin(predicted, selected_ids), predicted, 0)
+        selected_truth = np.where(np.isin(semantic_truth.labels, selected_ids), semantic_truth.labels, 0)
         tolerance = _tolerance(
             row.width, row.height, boundary_tolerance_px
         )
@@ -400,6 +448,7 @@ def evaluate_product(
             class_count=class_count,
             tolerance=tolerance,
         )
+        stats = {key: value for key, value in stats.items() if key in selected_ids}
         for class_id, entry in stats.items():
             bucket = boundary_totals.setdefault(
                 class_id,
@@ -413,6 +462,7 @@ def evaluate_product(
         surfaces = surface_statistics(
             semantic_truth.labels, predicted, eligible, class_count=class_count, band_px=band_px
         )
+        surfaces = {key: value for key, value in surfaces.items() if key in selected_ids}
         for class_id, entry in surfaces.items():
             bucket = surface_totals.setdefault(class_id, {"intersection": 0, "union": 0})
             bucket["intersection"] += int(entry["intersection"])
@@ -430,13 +480,14 @@ def evaluate_product(
         image_hd95 = max(defined) if defined else None
         if image_hd95 is not None:
             hd95_values.append(image_hd95)
-        false_negative = int(np.asarray(counts)[1:, 0].sum())
-        false_positive = int(np.asarray(counts)[0, 1:].sum())
+        rest_ids = tuple(i for i in range(class_count) if i not in selected_ids)
+        false_negative = int(counts[np.ix_(selected_ids, rest_ids)].sum())
+        false_positive = int(counts[np.ix_(rest_ids, selected_ids)].sum())
         error_pixels = false_negative + false_positive
         for class_id, entry in stats.items():
             per_image_boundaries.append({"image_key": row.image_key, "class_id": class_id,
                                          "boundary_tolerance_px": tolerance, **entry})
-        summary = summarize_confusion(counts)
+        summary = summarize_confusion(counts, foreground_ids=selected_ids)
         # Annotation -> channel mapping uses the verified truth schema; the
         # product schema supplies only the output channel order (same names).
         coverage = per_object_coverage(
@@ -448,10 +499,19 @@ def evaluate_product(
             height=row.height,
         )
         for item in coverage:
+            if item["class_id"] not in selected_ids:
+                continue
             coverage_rows.append({"image_key": row.image_key, **item})
         regions = extract_regions(
-            predicted, support, probabilities=None, connectivity=resolved_connectivity
+            selected_predicted, support, probabilities=None, connectivity=resolved_connectivity
         )
+        distance_px = float(product.index[row.image_key].get(
+            "megaregion_distance_px", (product.manifest.get("provenance") or {}).get("megaregion_distance_px", 5.0)
+        ))
+        megaregion_count = len(group_regions(
+            prediction.objects if product.task == "discovery" else regions,
+            distance_px=distance_px,
+        ))
         reference = None
         if counts_reference:
             text = (row.metadata.get(counts_reference) or "").strip()
@@ -471,12 +531,14 @@ def evaluate_product(
                 "foreground_mdice": summary["foreground_mdice"],
                 "pixel_accuracy": summary["pixel_accuracy"],
                 "eligible_pixels": int(eligible.sum()),
-                "prediction_foreground": int(((predicted > 0) & support).sum()),
+                "prediction_foreground": int(((selected_predicted > 0) & support).sum()),
                 "truth_foreground": int(
-                    ((semantic_truth.labels > 0) & eligible).sum()
+                    ((selected_truth > 0) & eligible).sum()
                 ),
                 "region_count": len(regions),
                 "candidate_count": candidate_count,
+                "megaregion_count": megaregion_count,
+                "megaregion_distance_px": distance_px,
                 "count_kind": "candidate_count" if product.task == "discovery" else "region_count",
                 "boundary_tolerance_px": tolerance,
                 **{f"boundary_{name}": value for name, value in foreground_boundaries.items()},
@@ -486,14 +548,14 @@ def evaluate_product(
                 "false_negative": false_negative,
                 "false_positive": false_positive,
                 "fn_share": false_negative / error_pixels if error_pixels else None,
-                "truth_empty": not bool(((semantic_truth.labels > 0) & eligible).any()),
-                "prediction_empty": not bool(((predicted > 0) & support).any()),
+                "truth_empty": not bool(((selected_truth > 0) & eligible).any()),
+                "prediction_empty": not bool(((selected_predicted > 0) & support).any()),
                 "confirmed_empty": str(row.metadata.get("confirmed_empty", "")).strip().lower() in ("1", "true", "yes", "y", "t"),
                 "count_reference": reference,
             }
         )
 
-    summary = summarize_confusion(everything)
+    summary = summarize_confusion(everything, foreground_ids=selected_ids)
     class_names = ["background", *product.schema.names]
     per_class_rows = []
     boundaries = _boundary_summary(
@@ -503,6 +565,8 @@ def evaluate_product(
     )
     for entry in summary["per_class"]:
         class_id = entry["class_id"]
+        if class_id and class_id not in selected_ids:
+            continue
         boundary = boundaries.get(class_id, {})
         surface = surface_totals.get(class_id, {})
         surface_union = int(surface.get("union", 0))
@@ -517,8 +581,8 @@ def evaluate_product(
                 "dice": entry["dice"],
                 "precision": entry["precision"],
                 "recall": entry["recall"],
-                "false_negative": int(everything[class_id, 0]) if class_id else None,
-                "false_positive": int(everything[0, class_id]) if class_id else None,
+                "false_negative": int(everything[class_id, rest_ids].sum()) if class_id else None,
+                "false_positive": int(everything[rest_ids, class_id].sum()) if class_id else None,
                 "boundary_precision": boundary.get("boundary_precision"),
                 "boundary_recall": boundary.get("boundary_recall"),
                 "boundary_f1": boundary.get("boundary_f1"),
@@ -570,8 +634,8 @@ def evaluate_product(
     pooled_boundary_union = sum(
         int(entry.get("union", 0)) for entry in surface_totals.values()
     )
-    foreground_false_negative = int(everything[1:, 0].sum())
-    foreground_false_positive = int(everything[0, 1:].sum())
+    foreground_false_negative = int(everything[np.ix_(selected_ids, rest_ids)].sum())
+    foreground_false_positive = int(everything[np.ix_(rest_ids, selected_ids)].sum())
     foreground_errors = foreground_false_negative + foreground_false_positive
     boundary_metrics = {
         "foreground_boundary_iou": (
@@ -674,7 +738,7 @@ def evaluate_product(
         title="Row-normalized confusion matrix (known truth)",
         bounded=True,
     )
-    coco = _coco_metrics(product, truth, out_dir, has_custom_void=has_custom_void)
+    coco = _coco_metrics(product, truth, out_dir, has_custom_void=has_custom_void, selected_ids=selected_ids)
     _write_csv(
         out_dir / "coco_metrics.csv",
         ["metric", "value", "reason"],
@@ -691,6 +755,8 @@ def evaluate_product(
                 **boundary_metrics,
                 **{key: value for key, value in counts_metrics.items() if key.startswith("count_")},
             },
+            "report_categories": selected_names,
+            "pixel_accuracy_scope": "full_schema",
             "counts": counts_metrics,
             "coco": {"status": coco["status"], "reason": coco.get("reason")},
             "connectivity": resolved_connectivity,
@@ -717,14 +783,18 @@ def _write_incomplete(
     *,
     coverage: Mapping[str, Any] | None = None,
 ) -> None:
+    coverage = dict(coverage or {})
     rows = [
         {
             "image_key": key,
-            "status": "missing" if key in missing else "available",
+            "status": "missing" if key in missing else "coverage_incomplete" if coverage.get(key, {}).get("missing", 0) else "available",
+            "eligible_pixels": coverage.get(key, {}).get("eligible"),
+            "supported_pixels": coverage.get(key, {}).get("supported"),
+            "missing_pixels": coverage.get(key, {}).get("missing"),
         }
         for key in truth_keys
     ]
-    _write_csv(out_dir / "per_image.csv", ["image_key", "status"], rows)
+    _write_csv(out_dir / "per_image.csv", ["image_key", "status", "eligible_pixels", "supported_pixels", "missing_pixels"], rows)
     _write_json(
         out_dir / "summary.json",
         {
@@ -733,7 +803,12 @@ def _write_incomplete(
             "requested": len(truth_keys),
             "available": len(truth_keys) - len(missing),
             "connectivity": connectivity,
-            "coverage": dict(coverage or {}),
+            "coverage": coverage,
+            "coverage_incomplete_images": sum(key not in missing and entry["missing"] > 0 for key, entry in coverage.items()),
+            "covered_images": sum(key not in missing and entry["missing"] == 0 for key, entry in coverage.items()),
+            "eligible_pixels": sum(entry["eligible"] for entry in coverage.values()),
+            "supported_pixels": sum(entry["supported"] for entry in coverage.values()),
+            "missing_pixels": sum(entry["missing"] for entry in coverage.values()),
             "formal_metrics": "not reported for a reduced subset",
         },
     )
@@ -745,6 +820,7 @@ def _coco_metrics(
     out_dir: Path,
     *,
     has_custom_void: bool,
+    selected_ids: tuple[int, ...],
 ) -> dict[str, Any]:
     if has_custom_void:
         return {
@@ -769,6 +845,7 @@ def _coco_metrics(
     category_ids = {
         class_id: int(source_id)
         for class_id, source_id in enumerate(truth.schema.source_ids, start=1)
+        if class_id in selected_ids
     }
     ground_truth = {
         "images": [
@@ -791,7 +868,7 @@ def _coco_metrics(
     for row in truth.rows:
         for annotation in row.annotations:
             class_id = _class_for(annotation, truth.schema)
-            if class_id is None:
+            if class_id not in category_ids:
                 continue
             if "segmentation" not in annotation:
                 continue
@@ -879,15 +956,16 @@ def _coco_metrics(
         {"metric": "AP50_segm", "value": _value(ap50), "reason": "" if ap50 >= 0 else "unavailable"},
         {"metric": "AP75_segm", "value": _value(ap75), "reason": "" if ap75 >= 0 else "unavailable"},
         {"metric": "AP_small_segm", "value": _value(ap_small), "reason": "" if ap_small >= 0 else "unavailable"},
-        {"metric": "maxDets", "value": "1,10,100", "reason": ""},
     ]
     names = ["AP_medium_segm", "AP_large_segm", "AR1_segm", "AR10_segm",
              "AR100_segm", "AR_small_segm", "AR_medium_segm", "AR_large_segm"]
     rows.extend({"metric": name, "value": _value(value), "reason": "" if value >= 0 else "unavailable"}
                 for name, value in zip(names, all_stats[4:]))
+    rows.append({"metric": "maxDets", "value": "1,10,100", "reason": ""})
     provenance_path = out_dir / "run_provenance.json"
     provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
     provenance["coco"] = {"annotation_id_map": id_map, "max_dets": [1, 10, 100],
+                          "report_categories": [product.schema.name_for(i) for i in selected_ids],
                           "area_ranges": evaluator.params.areaRng, "iou_type": "segm"}
     _write_json(provenance_path, provenance)
     status = "N/A" if ap < 0 else "reported"

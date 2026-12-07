@@ -104,6 +104,15 @@ class ClassSchema:
         )
 
 
+def category_ids(schema: ClassSchema, categories: tuple[str, ...] = ()) -> tuple[int, ...]:
+    """Resolve exact foreground names in saved schema order without renumbering."""
+    unknown = set(categories) - set(schema.names)
+    if unknown:
+        raise ValueError(f"unknown categories: {sorted(unknown)}; expected names from {schema.names}")
+    selected = set(categories or schema.names)
+    return tuple(index for index, name in enumerate(schema.names, 1) if name in selected)
+
+
 @dataclass(frozen=True)
 class SegmentRow:
     """One selected source image and its original-space truth inputs."""

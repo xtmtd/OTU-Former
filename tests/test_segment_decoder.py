@@ -58,6 +58,26 @@ def test_v1_head_artifact_is_refused(tmp_path):
         load_head(tmp_path / "head.pth", expected_feature={})
 
 
+@pytest.mark.parametrize("arch,upsample", [
+    ("decodre", 1), ("linear", 4), ("decoder", 1), ("decoder", 3),
+    (None, 1), ("linear", None), ("linear", True), ("decoder", 2.5),
+])
+def test_v2_architecture_metadata_rejected_at_load(tmp_path, arch, upsample):
+    payload = {
+        "format": HEAD_FORMAT, "feature": {}, "schema": SCHEMA.to_json(),
+        "head": torch.nn.Conv2d(8, SCHEMA.class_count, 1).state_dict(),
+        "tuned_blocks": 0, "tuned_names": [], "tuned": {}, "tuned_digest": None,
+    }
+    if arch is not None:
+        payload["arch"] = arch
+    if upsample is not None:
+        payload["upsample"] = upsample
+    path = tmp_path / "head.pth"
+    torch.save(payload, path)
+    with pytest.raises(ValueError, match="arch|upsample"):
+        load_head(path, expected_feature={})
+
+
 def test_decoder_head_round_trip_writes_v2_metadata(tmp_path):
     contract = {
         "checkpoint_sha256": "c" * 64, "branch": "teacher",
@@ -68,7 +88,7 @@ def test_decoder_head_round_trip_writes_v2_metadata(tmp_path):
     head = SegmentDecoder(8, SCHEMA.class_count, upsample=4)
     payload = {
         "format": HEAD_FORMAT, "arch": "decoder", "upsample": 4,
-        "decoder": {"width": 64}, "tuned_blocks": 0, "tuned": {},
+        "decoder": {"width": 64}, "tuned_blocks": 0, "tuned_names": [], "tuned": {},
         "tuned_digest": None,
         "selection": {"metric": "miou", "score_name": "foreground_miou", "score": 0.5},
         "head": head.state_dict(), "schema": SCHEMA.to_json(),
@@ -96,7 +116,7 @@ def test_tuned_weights_round_trip_and_digest_mismatch_is_refused(tmp_path):
                 "patch_hw": [8, 8], "grid_hw": [4, 4], "position": None, "product_id": None}
     payload = {
         "format": HEAD_FORMAT, "arch": "linear", "upsample": 1,
-        "tuned_blocks": 1, "tuned": tuned, "tuned_digest": digest,
+        "tuned_blocks": 1, "tuned_names": ["blocks.11"], "tuned": tuned, "tuned_digest": digest,
         "head": torch.nn.Conv2d(8, 2, 1).state_dict(), "schema": SCHEMA.to_json(),
         "feature": contract, "network_size": 32,
     }

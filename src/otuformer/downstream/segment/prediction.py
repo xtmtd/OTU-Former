@@ -14,14 +14,30 @@ from typing import Any
 import numpy as np
 import torch
 
-from .records import ImagePrediction, SegmentRow, ViewRequest
+from .records import ImagePrediction, SegmentRow, ViewRequest, ClassSchema, category_ids
 from .reconstruction import reconstruct_source, scaled_coverage
 
 __all__ = [
     "WINDOW_LIMIT",
     "predict_semantic",
     "plan_windows",
+    "select_prediction_categories",
 ]
+
+
+def select_prediction_categories(
+    prediction: ImagePrediction, schema: ClassSchema, categories: tuple[str, ...] = (),
+) -> ImagePrediction:
+    """Filter completed predictions; never restrict model competition or reindex."""
+    from dataclasses import replace
+
+    ids = category_ids(schema, categories)
+    return replace(
+        prediction,
+        labels=np.where(np.isin(prediction.labels, ids), prediction.labels, 0),
+        objects=tuple(obj for obj in prediction.objects if obj.class_id in ids),
+        diagnostics={**prediction.diagnostics, "retained_categories": [schema.name_for(i) for i in ids]},
+    )
 
 #: v1 per-image safety limit on the number of sliding windows at one scale.
 WINDOW_LIMIT = 4096
@@ -211,9 +227,9 @@ def predict_semantic(
     tile_size: int | None = None,
     tile_overlap: float = 0.25,
     connectivity: int = 8,
-    min_region_score: float = 0.0,
+    min_region_score: float = 0.5,
     min_region_area_fraction: float = 0.0,
-    refine: str = "none",
+    refine: str = "guided",
     guide: np.ndarray | None = None,
     extra_sources: "tuple[Any, ...]" = (),
     upsample: int = 1,
@@ -278,15 +294,14 @@ def predict_semantic(
         probabilities, supported = fuse_scale_probabilities(per_scale)
     if refine not in ("none", "guided"):
         raise ValueError(f"unknown refinement {refine!r}")
+    radius_px = None
     if refine == "guided":
         if guide is None:
             raise ValueError("guided refinement needs the original RGB")
         from .refinement import luma, refine_probabilities, refinement_radius
 
-        probabilities = refine_probabilities(
-            probabilities, luma(guide), supported,
-            radius=refinement_radius(int(row.width), int(row.height)),
-        )
+        radius_px = refinement_radius(int(row.width), int(row.height))
+        probabilities = refine_probabilities(probabilities, luma(guide), supported, radius=radius_px)
     labels = np.where(supported, probabilities.argmax(axis=0), 0).astype(np.int32)
     objects = extract_regions(
         labels, supported, probabilities=probabilities, connectivity=connectivity
@@ -315,6 +330,7 @@ def predict_semantic(
             "connectivity": int(connectivity),
             "upsample": int(upsample),
             "refinement": refine,
+            "radius_px": radius_px,
             "tta_scales": len(per_scale),
             "tta_windows": extra_windows,
             "region_filter": {

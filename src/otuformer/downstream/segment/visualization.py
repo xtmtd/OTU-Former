@@ -20,7 +20,18 @@ def _rgb(rgb: np.ndarray) -> np.ndarray:
     values = np.asarray(rgb)
     if values.dtype != np.uint8:
         values = np.clip(values, 0, 255).astype(np.uint8)
-    return values
+    return values[..., :3]
+
+
+def _display_rgb(source: np.ndarray) -> np.ndarray:
+    """Composite source transparency on white for inspection, never for inference."""
+    from PIL import Image
+
+    values = np.asarray(source)
+    if values.ndim == 3 and values.shape[2] == 4:
+        rgba = Image.fromarray(values)
+        return np.asarray(Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")).copy()
+    return _rgb(values).copy()
 
 
 def _save(path: Path, array: np.ndarray) -> None:
@@ -31,25 +42,60 @@ def _save(path: Path, array: np.ndarray) -> None:
 
 
 def _rle_mask(obj) -> np.ndarray:
-    from ...data.masks import require_pycocotools
+    from ...data.masks import require_pycocotools, quiet_pycocotools_decode
 
     mask_utils = require_pycocotools()
     payload = dict(obj.mask_rle)
     counts = payload["counts"]
     if isinstance(counts, str):
         counts = counts.encode("ascii")
-    decoded = mask_utils.decode(
-        {"size": [int(payload["size"][0]), int(payload["size"][1])], "counts": counts}
-    )
+    with quiet_pycocotools_decode():
+        decoded = mask_utils.decode(
+            {"size": [int(payload["size"][0]), int(payload["size"][1])], "counts": counts}
+        )
     return np.asarray(decoded, dtype=bool)
 
 
 def render_crops(
-    directory: Path, prediction: ImagePrediction, rgb: np.ndarray, *, key_id: str
+    directory: Path, prediction: ImagePrediction, rgb: np.ndarray, *, key_id: str,
+    mode: str = "separate", megaregion_distance_px: float = 5.0,
 ) -> list[dict[str, Any]]:
-    """One tight RGBA PNG per object containing only that object's mask."""
+    """Tight RGBA crops, written separately or assembled at native resolution."""
+    if mode not in ("separate", "sheet", "megacrops"):
+        raise ValueError("crop mode must be separate, sheet or megacrops")
+    if mode != "separate":
+        from .regions import group_regions
+
+        groups = (tuple(range(len(prediction.objects))),) if mode == "sheet" else group_regions(
+            prediction.objects, distance_px=megaregion_distance_px
+        )
+        entries = []
+        source = _rgb(rgb)
+        for number, indices in enumerate(groups, 1):
+            if not indices:
+                continue
+            union = np.zeros(prediction.labels.shape, dtype=bool)
+            for index in indices:
+                union |= _rle_mask(prediction.objects[index])
+            ys, xs = np.nonzero(union)
+            x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+            group_id = f"megaregion-{number:04d}"
+            suffix = "" if mode == "sheet" else f"-{group_id}"
+            path = Path(directory) / f"{key_id}{suffix}.png"
+            _save(path, np.dstack([source[y0:y1, x0:x1], union[y0:y1, x0:x1].astype(np.uint8) * 255]))
+            for index in indices:
+                obj = prediction.objects[index]
+                x, y, w, h = obj.bbox_xywh
+                entry = {"object_id": obj.object_id, "path": path.as_posix(),
+                         "offset_x": x, "offset_y": y,
+                         "sheet_bbox_xywh": [x - x0, y - y0, w, h]}
+                if mode == "megacrops":
+                    entry["megaregion_id"] = group_id
+                entries.append(entry)
+        by_id = {entry["object_id"]: entry for entry in entries}
+        return [by_id[obj.object_id] for obj in prediction.objects]
+
     directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
     source = _rgb(rgb)
     crops: list[dict[str, Any]] = []
     for obj in prediction.objects:
@@ -83,7 +129,7 @@ def render_masked_image(path: Path, prediction: ImagePrediction, rgb: np.ndarray
     elif mode == "black":
         if rgb is None:
             raise ValueError("black masked display needs original RGB pixels")
-        shown = _rgb(rgb).copy()
+        shown = _display_rgb(rgb)
         shown[foreground] = 0
     else:
         raise ValueError("masked image mode must be black or binary")
@@ -110,7 +156,7 @@ def render_overlay(path: Path, prediction: ImagePrediction, rgb: np.ndarray, *, 
         raise ValueError("overlay mode must be color or monochrome")
     from PIL import Image, ImageDraw
 
-    source = _rgb(rgb).copy()
+    source = _display_rgb(rgb)
     image = Image.fromarray(source)
     draw = ImageDraw.Draw(image)
     for obj in prediction.objects:

@@ -164,7 +164,9 @@ def boundary_surface(
     return stats
 
 
-def summarize_confusion(counts: np.ndarray) -> Mapping[str, Any]:
+def summarize_confusion(
+    counts: np.ndarray, *, foreground_ids: tuple[int, ...] | None = None,
+) -> Mapping[str, Any]:
     """Per-class supports/IoU/Dice/precision/recall and foreground means."""
     matrix = np.asarray(counts)
     if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
@@ -210,7 +212,7 @@ def summarize_confusion(counts: np.ndarray) -> Mapping[str, Any]:
                 "recall": recall,
             }
         )
-    foreground = per_class[1:]
+    foreground = per_class[1:] if foreground_ids is None else [per_class[index] for index in foreground_ids]
     scored = [entry for entry in foreground if entry["iou"] is not None]
     foreground_miou = (
         float(np.mean([entry["iou"] for entry in scored])) if scored else None

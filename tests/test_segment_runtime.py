@@ -156,7 +156,7 @@ def test_joint_discovery_refuses_an_overwrite_that_would_delete_truth(tmp_path):
                 "annotations_complete": True,
                 "input_bbox_format": "xywh",
                 "boundary_tolerance_px": None,
-                "save_object_crops": False,
+                "save_object_crops": "none",
                 "save_masked_image": "none",
                 "save_overlay": "none",
                 "output_bbox_format": "xywh",
@@ -204,7 +204,7 @@ def test_solver_failure_is_a_partial_failure_not_a_successful_zero(tmp_path, mon
             "annotations_complete": False,
             "input_bbox_format": "xywh",
             "boundary_tolerance_px": None,
-            "save_object_crops": False,
+            "save_object_crops": "none",
             "save_masked_image": "none",
             "save_overlay": "none",
             "output_bbox_format": "xywh",
@@ -298,7 +298,8 @@ def test_resume_refuses_changed_truth_identity(tmp_path):
         )
 
 
-def test_exports_are_wired_and_need_original_pixels(tmp_path):
+@pytest.mark.parametrize("crop_mode", ["separate", "sheet"])
+def test_exports_are_wired_and_need_original_pixels(tmp_path, crop_mode):
     cache, coco, train, val = _cache_and_truth(tmp_path)
     first = _train_once(tmp_path, cache, coco, train, val)
     base = {
@@ -321,13 +322,15 @@ def test_exports_are_wired_and_need_original_pixels(tmp_path):
         "batch_size": 1,
         "num_workers": 0,
         "cpus": 1,
-        "save_object_crops": True,
+        "save_object_crops": crop_mode,
         "save_masked_image": "black",
         "save_overlay": "color",
         "output_bbox_format": "xyxy",
     }
     outcome = run_predict(dict(base))
     assert outcome.status == "complete"
+    manifest = json.loads((tmp_path / "predictions/prediction_manifest.json").read_text())
+    assert manifest["provenance"]["save_object_crops"] == crop_mode
     assert (tmp_path / "predictions" / "logs" / "downstream-segment-predict.log").is_file()
     log = (tmp_path / "predictions" / "logs" / "downstream-segment-predict.log").read_text()
     assert log.count("[Saved]") > 0
@@ -587,6 +590,7 @@ def test_load_head_ignores_source_provenance_but_not_the_contract(tmp_path):
         "format": "segment-head-v2",
         "arch": "linear",
         "upsample": 1,
+        "tuned_blocks": 0, "tuned_names": [], "tuned": {}, "tuned_digest": None,
         "head": head.state_dict(),
         "schema": SCHEMA.to_json(),
         "feature": contract,

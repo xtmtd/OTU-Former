@@ -15,7 +15,60 @@ import numpy as np
 
 from .records import MaskObject
 
-__all__ = ["extract_regions", "filter_regions", "counts_by_class"]
+__all__ = ["extract_regions", "filter_regions", "counts_by_class", "group_regions"]
+
+
+def group_regions(
+    objects: tuple[MaskObject, ...], *, distance_px: float = 5.0
+) -> tuple[tuple[int, ...], ...]:
+    """Stable transitive groups by exact source foreground pixel-centre distance."""
+    import math
+    from scipy.ndimage import binary_erosion
+    from scipy.spatial import cKDTree
+    from ...data.masks import require_pycocotools, quiet_pycocotools_decode
+
+    if isinstance(distance_px, bool) or not math.isfinite(distance_px) or distance_px < 0:
+        raise ValueError("megaregion distance must be finite and nonnegative")
+    mask_utils = require_pycocotools()
+    masks, borders = [], []
+    for obj in objects:
+        x, y, w, h = obj.bbox_xywh
+        with quiet_pycocotools_decode():
+            decoded = np.asarray(mask_utils.decode(dict(obj.mask_rle)), dtype=bool)
+        mask = decoded[y:y+h, x:x+w].copy()
+        masks.append(mask)
+        borders.append(np.argwhere(mask & ~binary_erosion(mask, border_value=0)) + [y, x])
+    trees = [cKDTree(points) for points in borders]
+    parents = list(range(len(objects)))
+
+    def root(index):
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    for i, first in enumerate(objects):
+        x, y, w, h = first.bbox_xywh
+        for j in range(i + 1, len(objects)):
+            if root(i) == root(j):
+                continue
+            a, b, c, d = objects[j].bbox_xywh
+            dx = max(0, x - (a + c - 1), a - (x + w - 1))
+            dy = max(0, y - (b + d - 1), b - (y + h - 1))
+            if math.hypot(dx, dy) > distance_px:
+                continue
+            left, top, right, bottom = max(x, a), max(y, b), min(x+w, a+c), min(y+h, b+d)
+            overlap = right > left and bottom > top and bool((
+                masks[i][top-y:bottom-y, left-x:right-x]
+                & masks[j][top-b:bottom-b, left-a:right-a]
+            ).any())
+            if overlap or (len(borders[j]) and trees[i].query(borders[j], k=1)[0].min() <= distance_px):
+                left, right = root(i), root(j)
+                parents[max(left, right)] = min(left, right)
+    groups: dict[int, list[int]] = {}
+    for index in range(len(objects)):
+        groups.setdefault(root(index), []).append(index)
+    return tuple(tuple(indices) for indices in groups.values())
 
 
 def _structure(connectivity: int) -> np.ndarray:
@@ -120,7 +173,10 @@ def filter_regions(
     rejected = 0
     for obj in objects:
         if obj.score < float(min_score) or obj.area < floor:
-            decoded = np.asarray(mask_utils.decode(dict(obj.mask_rle)), dtype=bool)
+            from ...data.masks import quiet_pycocotools_decode
+
+            with quiet_pycocotools_decode():
+                decoded = np.asarray(mask_utils.decode(dict(obj.mask_rle)), dtype=bool)
             if decoded.shape != cleared.shape:  # pragma: no cover - RLE size is validated
                 raise ValueError(
                     f"region {obj.object_id} decodes to {decoded.shape}, not {cleared.shape}"

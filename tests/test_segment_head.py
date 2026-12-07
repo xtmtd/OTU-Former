@@ -381,13 +381,13 @@ def test_boundary_weight_only_weights_cross_entropy():
     from otuformer.downstream.segment.head import boundary_pixels, semantic_loss
 
     labels = torch.tensor([[1, 1, 0], [1, 1, 0], [0, 0, 0]], dtype=torch.long)
-    band = boundary_pixels(labels)
-    # boundary pixels are the ones with a differing neighbour: the 1/0 border cells
+    band = boundary_pixels(labels, torch.ones_like(labels, dtype=torch.bool), width=1)
+    # Only the foreground side of an observed class transition is weighted.
     assert band.reshape(3, 3)[1, 1].item() is True
     assert band.reshape(3, 3)[0, 0].item() is False
 
     logits = torch.zeros((2, 9), dtype=torch.float64)
-    logits[1] = 0.5  # confidently and wrongly foreground on every pixel
+    logits[1] = -0.5  # foreground pixels are the harder supervision
     eligible = torch.ones(9, dtype=torch.bool)
     flat = labels.reshape(-1)
     base, base_parts = semantic_loss(logits, flat, eligible)
@@ -411,7 +411,7 @@ def test_thin_structure_keeps_eligible_ce_under_boundary_weight():
     eligible = torch.ones(25, dtype=torch.bool)
     loss, parts = semantic_loss(
         logits, labels.reshape(-1), eligible,
-        boundary=boundary_pixels(labels), boundary_weight=2.0,
+        boundary=boundary_pixels(labels, eligible, width=8), boundary_weight=2.0,
     )
     assert float(loss) > 0
     assert float(parts["ce"]) > 0

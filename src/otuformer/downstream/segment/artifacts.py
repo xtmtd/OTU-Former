@@ -51,18 +51,24 @@ def _artifact_stem(image_key: str) -> str:
     return relative.with_suffix("").as_posix()
 
 
-def validate_artifact_names(image_keys: Iterable[str]) -> None:
+def validate_artifact_names(image_keys: Iterable[str], *, save_object_crops: str = "none") -> None:
     """Refuse duplicate or file/directory output paths before any publication."""
+    import unicodedata
+
     files: dict[str, str] = {}
     directories: set[str] = set()
     stems: dict[str, str] = {}
     for key in image_keys:
-        stem = _artifact_stem(key)
+        # Portable product names must not alias on case-insensitive filesystems.
+        stem = unicodedata.normalize("NFC", _artifact_stem(key)).casefold()
         if stem in stems:
             raise ValueError(f"artifact name collision: {stems[stem]!r} and {key!r} share {stem!r}")
         stems[stem] = key
-        for relative in (f"labels/{stem}.png", f"labels/{stem}.support.json",
-                         f"regions/{stem}.json", f"masked/{stem}.png", f"overlay/{stem}.png"):
+        paths = [f"labels/{stem}.png", f"labels/{stem}.support.json",
+                 f"regions/{stem}.json", f"masked/{stem}.png", f"overlay/{stem}.png"]
+        if save_object_crops == "sheet":
+            paths.append(f"crops/{stem}.png")
+        for relative in paths:
             path = Path(relative)
             parents = {parent.as_posix() for parent in path.parents if parent != Path(".")}
             conflict = relative in files or relative in directories or any(parent in files for parent in parents)
@@ -70,6 +76,22 @@ def validate_artifact_names(image_keys: Iterable[str]) -> None:
                 raise ValueError(f"artifact name collision for {key!r}: {relative}")
             files[relative] = key
             directories.update(parents)
+    # Reserve generated filenames only for the enabled crop mode.
+    import re
+
+    suffix = {"megacrops": r"megaregion-[0-9]{4,}",
+              "separate": r"(?:class[0-9]+-[0-9]{4,}|candidate-[0-9]{4,})"}.get(save_object_crops)
+    if suffix:
+        for stem in stems:
+            for index, part in enumerate((Path(stem), *Path(stem).parents)):
+                if part == Path("."):
+                    continue
+                if index and part.suffix != ".png":
+                    continue
+                candidate = part.as_posix() if index == 0 else part.with_suffix("").as_posix()
+                match = re.fullmatch(rf"(.+)-{suffix}", candidate)
+                if match and match.group(1) in stems:
+                    raise ValueError(f"artifact name collision: generated crop {part}")
 
 
 def _key_id(image_key: str) -> str:
@@ -130,9 +152,12 @@ def decode_support(payload: Mapping[str, Any]) -> np.ndarray:
 
     mask_utils = require_pycocotools()
     counts = payload["counts"].encode("ascii")
-    decoded = mask_utils.decode(
-        {"size": [int(payload["size"][0]), int(payload["size"][1])], "counts": counts}
-    )
+    from ...data.masks import quiet_pycocotools_decode
+
+    with quiet_pycocotools_decode():
+        decoded = mask_utils.decode(
+            {"size": [int(payload["size"][0]), int(payload["size"][1])], "counts": counts}
+        )
     return np.asarray(decoded, dtype=bool)
 
 
@@ -157,7 +182,8 @@ def write_prediction(
     schema: ClassSchema,
     rgb: np.ndarray | None = None,
     output_bbox_format: str = "xywh",
-    save_object_crops: bool = False,
+    save_object_crops: str = "none",
+    megaregion_distance_px: float = 5.0,
     save_masked_image: str = "none",
     save_overlay: str = "none",
 ) -> Mapping[str, Any]:
@@ -171,6 +197,19 @@ def write_prediction(
     for directory, path in ((LABELS_DIR, mask_path), (LABELS_DIR, support_path),
                             (REGIONS_DIR, regions_path)):
         _require_product_path(root, path.relative_to(root).as_posix(), directory, source_name)
+    if save_object_crops not in ("none", "separate", "sheet", "megacrops"):
+        raise ValueError("invalid crop mode; expected none, separate, sheet or megacrops")
+    from .regions import group_regions
+
+    groups = group_regions(prediction.objects, distance_px=megaregion_distance_px)
+    megaregions = []
+    for number, indices in enumerate(groups, 1):
+        boxes = [prediction.objects[index].bbox_xywh for index in indices]
+        x0, y0 = min(box[0] for box in boxes), min(box[1] for box in boxes)
+        x1, y1 = max(x+w for x,y,w,h in boxes), max(y+h for x,y,w,h in boxes)
+        megaregions.append({"megaregion_id": f"megaregion-{number:04d}",
+                            "object_ids": [prediction.objects[index].object_id for index in indices],
+                            "bbox": [x0, y0, x1-x0, y1-y0]})
     if save_masked_image not in ("none", "black", "binary") or save_overlay not in ("none", "color", "monochrome"):
         raise ValueError("invalid masked image or overlay value")
     if output_bbox_format not in _OBJECT_COLUMNS:
@@ -183,17 +222,20 @@ def write_prediction(
         raise ValueError("unsupported prediction pixels must carry storage fill 0")
     if labels.max(initial=0) >= schema.class_count:
         raise ValueError("prediction ids exceed the committed class schema")
-    if save_object_crops or save_masked_image != "none" or save_overlay != "none":
-        if rgb is None and (save_object_crops or save_overlay != "none" or save_masked_image == "black"):
+    if save_object_crops != "none" or save_masked_image != "none" or save_overlay != "none":
+        if rgb is None and (save_object_crops != "none" or save_overlay != "none" or save_masked_image == "black"):
             raise ValueError("RGB exports need the original image pixels; none were supplied")
-        for enabled, directory in ((save_object_crops, "crops"), (save_masked_image != "none", "masked"), (save_overlay != "none", "overlay")):
+        for enabled, directory in ((save_object_crops != "none", "crops"), (save_masked_image != "none", "masked"), (save_overlay != "none", "overlay")):
             if enabled:
                 _require_product_path(root, f"{directory}/{source_name}.png", directory, source_name)
-        if save_object_crops:
+        if save_object_crops == "separate":
             for obj in prediction.objects:
                 if not obj.object_id or Path(obj.object_id).name != obj.object_id or "\\" in obj.object_id:
                     raise ValueError("object ID must be a safe filename component")
                 _require_product_path(root, f"crops/{source_name}-{obj.object_id}.png", "crops", source_name)
+    if save_object_crops == "megacrops":
+        for group in megaregions:
+            _require_product_path(root, f"crops/{source_name}-{group['megaregion_id']}.png", "crops", source_name)
     _atomic_write(mask_path, _encode_png(labels, schema.encoding))
     support_payload = encode_support(support)
     _atomic_write(support_path, _json(support_payload))
@@ -201,6 +243,8 @@ def write_prediction(
         "image_key": prediction.image_key,
         "class_map": schema.to_json(),
         "diagnostics": dict(prediction.diagnostics),
+        "megaregion_distance_px": float(megaregion_distance_px),
+        "megaregions": megaregions,
         "objects": [
             {
                 "object_id": obj.object_id,
@@ -222,6 +266,7 @@ def write_prediction(
         key_id=source_name,
         rgb=rgb,
         save_object_crops=save_object_crops,
+        megaregion_distance_px=megaregion_distance_px,
         save_masked_image=save_masked_image,
         save_overlay=save_overlay,
     )
@@ -236,6 +281,8 @@ def write_prediction(
         "regions_sha256": _sha256(regions_path),
         "support_kind": support_payload["kind"],
         "region_count": len(prediction.objects),
+        "megaregion_count": len(groups),
+        "megaregion_distance_px": float(megaregion_distance_px),
         "exports": exports,
     }
 
@@ -246,20 +293,22 @@ def _exports(
     *,
     key_id: str,
     rgb: np.ndarray | None,
-    save_object_crops: bool,
+    save_object_crops: str,
+    megaregion_distance_px: float,
     save_masked_image: str,
     save_overlay: str,
 ) -> dict[str, Any]:
     from .visualization import render_crops, render_masked_image, render_overlay
 
     exports: dict[str, Any] = {"crops": [], "masked_image": None, "overlay": None}
-    if not (save_object_crops or save_masked_image != "none" or save_overlay != "none"):
+    if not (save_object_crops != "none" or save_masked_image != "none" or save_overlay != "none"):
         return exports
-    if rgb is None and (save_object_crops or save_overlay != "none" or save_masked_image == "black"):
+    if rgb is None and (save_object_crops != "none" or save_overlay != "none" or save_masked_image == "black"):
         raise ValueError("RGB exports need the original image pixels; none were supplied")
-    if save_object_crops:
+    if save_object_crops != "none":
         exports["crops"] = render_crops(
-            root / "crops", prediction, rgb, key_id=key_id
+            root / "crops", prediction, rgb, key_id=key_id, mode=save_object_crops,
+            megaregion_distance_px=megaregion_distance_px
         )
     if save_masked_image != "none":
         path = root / "masked" / f"{key_id}.png"
@@ -291,7 +340,10 @@ class PredictionWriter:
         if output_bbox_format not in _OBJECT_COLUMNS:
             raise ValueError("output_bbox_format must be xywh or xyxy")
         requested_keys = tuple(requested_keys)
-        validate_artifact_names(requested_keys)
+        crop_mode = str(provenance.get("save_object_crops", "none"))
+        validate_artifact_names(requested_keys, save_object_crops=crop_mode)
+        self._validated_modes = {crop_mode}
+        self._known_keys = set(requested_keys)
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.task = task
@@ -310,13 +362,20 @@ class PredictionWriter:
         *,
         rgb: np.ndarray | None = None,
         output_bbox_format: str | None = None,
-        save_object_crops: bool = False,
+        save_object_crops: str = "none",
+        megaregion_distance_px: float = 5.0,
         save_masked_image: str = "none",
         save_overlay: str = "none",
     ) -> dict[str, Any]:
         if prediction.image_key in self.rows:
             raise ValueError(f"{prediction.image_key!r} is already published")
-        validate_artifact_names(dict.fromkeys((*self.requested_keys, *self.rows, prediction.image_key)))
+        if prediction.image_key not in self._known_keys or save_object_crops not in self._validated_modes:
+            keys = tuple(dict.fromkeys((*self._known_keys, prediction.image_key)))
+            validate_artifact_names(keys, save_object_crops=save_object_crops)
+            if prediction.image_key not in self._known_keys:
+                self._validated_modes.clear()
+            self._known_keys.add(prediction.image_key)
+            self._validated_modes.add(save_object_crops)
         written = write_prediction(
             self.root,
             prediction,
@@ -324,6 +383,7 @@ class PredictionWriter:
             rgb=rgb,
             output_bbox_format=output_bbox_format or self.output_bbox_format,
             save_object_crops=save_object_crops,
+            megaregion_distance_px=megaregion_distance_px,
             save_masked_image=save_masked_image,
             save_overlay=save_overlay,
         )
@@ -346,6 +406,8 @@ class PredictionWriter:
                     "regions_sha256",
                     "support_kind",
                     "region_count",
+                    "megaregion_count",
+                    "megaregion_distance_px",
                 )
             },
             "error": "",
@@ -374,6 +436,11 @@ class PredictionWriter:
         if status not in ("complete", "partial"):
             raise ValueError("final prediction status must be complete or partial")
         failures = {key: tuple(value) for key, value in (failures or {}).items()}
+        if status == "complete":
+            unsuccessful = set(failures) | (set(self.requested_keys) - self.rows.keys())
+            unsuccessful.update(key for key, row in self.rows.items() if row["status"] != "success")
+            if unsuccessful:
+                raise ValueError(f"cannot publish a complete product; unsuccessful images: {sorted(unsuccessful)}")
         for key, codes in failures.items():
             self.rows[key] = {
                 "image_key": key,
@@ -392,14 +459,11 @@ class PredictionWriter:
                 "height": 0,
                 "image_sha256": "",
             }
-        ordered = [
-            self.rows[key]
-            for key in (self.requested_keys or tuple(self.rows))
-            if key in self.rows
-        ]
+        requested_keys = tuple(dict.fromkeys((*self.requested_keys, *self.rows)))
+        ordered = [self.rows[key] for key in requested_keys if key in self.rows]
         _write_per_image(self.root / PER_IMAGE, ordered)
         _write_objects(self.root / OBJECTS, self.objects, self.output_bbox_format, self.rows)
-        retry = [key for key in self.requested_keys if key in failures]
+        retry = [key for key in requested_keys if key in failures]
         if retry:
             temporary = self.root / "retry.csv"
             with temporary.open("w", newline="", encoding="utf-8") as handle:
@@ -418,7 +482,7 @@ class PredictionWriter:
                 **self.provenance,
                 "class_map_sha256": _sha256(self.root / CLASS_MAP),
             },
-            "requested_keys": list(self.requested_keys),
+            "requested_keys": list(requested_keys),
             "failures": {key: list(codes) for key, codes in failures.items()},
             "retry": retry,
             "images": ordered,
@@ -469,6 +533,8 @@ def _write_per_image(path: Path, rows: list[dict[str, Any]]) -> None:
         "regions_path",
         "regions_sha256",
         "region_count",
+        "megaregion_count",
+        "megaregion_distance_px",
         "error",
     ]
     buffer = io.StringIO()
@@ -608,10 +674,13 @@ class PredictionProduct:
             counts = rle.get("counts")
             if isinstance(counts, str):
                 counts = counts.encode("ascii")
-            decoded = np.asarray(
-                mask_utils.decode({"size": [height, width], "counts": counts}),
-                dtype=bool,
-            )
+            from ...data.masks import quiet_pycocotools_decode
+
+            with quiet_pycocotools_decode():
+                decoded = np.asarray(
+                    mask_utils.decode({"size": [height, width], "counts": counts}),
+                    dtype=bool,
+                )
             if int(decoded.sum()) != obj.area:
                 raise ValueError(
                     f"region {obj.object_id!r} of {image_key!r} declares area "

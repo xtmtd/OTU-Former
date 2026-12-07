@@ -344,19 +344,23 @@ performs automatic measurement, and a semantic region is not an instance.
   opt-in. Snapshot resume verifies feature, data, void bytes and settings before
   writing.
 - `downstream segment semantic train` also takes `--select-by miou|boundary-iou`,
-  `--boundary-weight`, `--head-arch linear|decoder`, `--head-upsample` and
+  `--boundary-weight`, `--head-arch linear|decoder` (default decoder, upsample 4), `--head-upsample` and
   `--trainable-blocks/--backbone-learning-rate` (decoder only, last block as read
   layer, online encoding). Head artifacts are `segment-head-v2`; v1 heads are refused.
 - `downstream segment semantic predict` — restores the fitted branch, layer, norm
   and network size (an explicit `--extract-size` is hidden and rejected); whole or
   bounded sliding inference; class PNGs always travel with their prediction support.
-  `--min-region-score` and `--min-region-area-fraction` default to 0 (disabled) and
-  drop low-probability or tiny same-class regions; rejected region pixels become
+  `--min-region-score` defaults to 0.5 (use 0 to disable);
+  `--min-region-area-fraction` remains 0 (disabled). They drop low-probability or tiny same-class regions; rejected region pixels become
   background so labels/, objects.csv, counts and crops stay consistent.
   It also supports `--tta-scales` (per-scale softmax then a probability average over
   supporting scales; 4096 windows per scale, 8192 across scales) and
-  `--refine-boundaries guided` (RGB-luma guided filter on class probabilities, needs
-  original pixels, changes the published masks).
+  `--refine-boundaries guided` by default (RGB-luma guided filter on class probabilities, needs
+  original pixels, changes the published masks). With a cache, provide verified
+  `--input-images-dir` or explicitly select `--refine-boundaries none`. Linear probes
+  require explicit `--head-arch linear`; saved heads are never reinterpreted as decoders.
+Audit-corrected contracts: per-object coverage requires matching-class supported predictions; wrong foreground classes do not count. Incomplete reports enumerate all missing/support-gap images with pixel counts and no reduced-subset scores. Crop name collisions are checked for the enabled mode before cleanup; no-crop runs do not reserve generated crop names. Valid resume at the target total epochs republishes best weights without updates, including latest/history/marker in a new branch that can actually resume. Every requested image has eligible/supported/missing pixel counts; absent predictions contribute their whole eligible area to missing totals. Reject portable case/Unicode path aliases before writes. Dynamically added successful keys join the final manifest and all complete-product keys must read back. Targeted software tests and exposed-set metrics are not final scientific/hardware acceptance.
+
 - `downstream segment semantic evaluate` — model-free offline scoring of a saved
   product against an explicit truth list; missing prediction support makes formal
   coverage incomplete rather than shrinking the denominator. Reports pixel IoU/Dice,
@@ -371,7 +375,7 @@ class IDs (discovery 0/1). Only requested displays go to product-root `masked/`,
 defaults to none: black paints foreground black on original RGB, binary needs no RGB.
 `--save-overlay none|color|monochrome` defaults to none: color draws class contours,
 monochrome draws black/white double contours and IDs on RGB. Unsupported display
-pixels use a gray checkerboard. Object crops remain RGBA.
+pixels use a gray checkerboard. Source alpha is retained for masked/overlay displays and composited on white so a black mask remains visible on transparent PNG backgrounds. This display-only treatment does not change inference RGB, guided luma, labels or native crop source pixels. `--save-object-crops none|separate|sheet|megacrops` defaults to none. Always pass a value: separate writes one tight RGBA crop per region; sheet unions all regions at original relative positions and takes their tight collective source bbox. `--save-object-crops megacrops --megaregion-distance-px 5` writes one such native-resolution crop per spatial group (distance immediately after crop mode). Groups use inclusive nearest foreground pixel-centre Euclidean distance, across classes and transitively; default 5 original-image pixels, finite and nonnegative, zero joins overlapping masks only. No pixel rescaling, rearranging, gap filling or numerical mask changes. The old bare flag is rejected. Sheet paths are `crops/<source stem>.png`; megacrops paths append `-megaregion-0001.png` etc. Per-object export entries keep source offsets and add crop-relative `sheet_bbox_xywh`; megacrops adds `megaregion_id`. One object stays pixel-identical; zero objects produce no crop. Enabled crop modes need verified RGB. Prediction/evaluation per_image.csv preserves region_count and adds megaregion_count/megaregion_distance_px; regions JSON records group IDs, members and source bboxes. The distance controls grouping even without crops. Spatial groups can merge neighbouring specimens and are not guaranteed specimen counts; count-reference metrics retain region/candidate semantics. Legacy evaluation defaults to 5 px and uses its resolved connectivity. Evaluation metric CSVs group identity/coverage, overlap, foreground errors, boundaries/distances and counts/empty cases, preserving existing values and confusion axes.
 JSON `segmentation.counts` is compressed COCO RLE, not an object count.
 New artifact paths retain source-relative directories and replace source extensions
 (`group/a.jpg` → `labels/group/a.png`, `masked/group/a.png`, `regions/group/a.json`,
@@ -388,8 +392,9 @@ Command with explicit CLI options and Requested/Effective settings. Each leaf wr
 with root `history.csv`/`run.log` cannot resume in place. Training logs report
 `encoder_device` and `head_device` separately: the linear head always trains on CPU,
 and a spatial cache runs no encoder. Render paths as
-strings, not Python objects; resolved head settings and epoch records stay visible. In-place
-resume appends; progress stays on stderr, outside the log. `--max-candidates 1` is an explicit single-object cap, not a calibrated
+strings, not Python objects; resolved head settings stay visible and epoch summaries use one core-metric line. Augmentation foreground/fallback/crop-side and eligible-class-pixel diagnostics remain in epoch CSV only. In-place resume appends; progress stays on stderr, outside the log, and tqdm clears/redraws bars for stage reports.
+
+Semantic train `--categories` defines model channels. Predict `--categories Head` (repeatable exact saved names) filters after full-model prediction, setting unselected labels to background and dropping objects while preserving full class map, IDs and support. Provenance/diagnostics record retained names and crop/group counts follow filtered outputs. Evaluate `--categories Head` selects report classes/foreground averages but loads full-schema truth; Head predictions on another class still count as FP, Head truth predicted as another class as FN. Per-class reports include the global background row plus selected foreground rows; boundary/coverage/AP/count reports concern selected classes. Pixel accuracy and confusion matrices stay full-schema. Foreground error decomposition is selected-set versus rest; explicit count references must describe that subset. Report provenance records scope and warns about categories removed by prediction. Prefer full prediction and evaluation-only selection for inspection. Omission selects all, duplicate names resolve in saved schema order, unknown names fail before cleanup. Neither selector retrains or renumbers classes. `--max-candidates 1` is an explicit single-object cap, not a calibrated
 object-presence test; rank-derived scores cannot serve as confidence thresholds.
 `--graph-threshold` defaults to 0.2 (finite [0,1)); it changes cosine graph edges,
 not object confidence. `--min-candidate-area-fraction` defaults to 0 (finite [0,1]);
