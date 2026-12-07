@@ -154,7 +154,7 @@ def test_fresh_process_workflow_and_resume(tmp_path, input_mode):
                      "--calibration", calibrated / "calibration.json", "--include-input-column", "group",
                      "--save-probabilities")
     assert {p.name for p in prediction.iterdir()} == {
-        "logs", "predictions.csv", "probabilities.csv", "summary.json", "run_provenance.json",
+        "logs", ".batch-resume", "predictions.csv", "probabilities.csv", "summary.json", "run_provenance.json",
     }
     evaluation = cli("evaluate", "evaluate", "--predictions", prediction, "--truth-data", fx["test"])
     before = {p.relative_to(evaluation): p.read_bytes() for p in evaluation.rglob("*") if p.is_file()}
@@ -799,12 +799,15 @@ def test_calibration_known_classes_must_be_modeled_even_without_unknown_data(
 
 
 def test_evaluate_does_not_verify_replaced_prediction_csv_from_old_provenance(trained, tmp_path: Path) -> None:
+    import shutil
     fx = trained["fx"]
     output = tmp_path / "predict"
     result = RUNNER.invoke(app, predict_args(trained, output))
     assert result.exit_code == 0, result.output
     predictions = output / "predictions.csv"
     rows = list(csv.DictReader(predictions.open(newline="")))
+    # Legacy directories have no mandatory batch publication receipt.
+    shutil.rmtree(output / ".batch-resume")
     rows[0]["candidate"] = rows[1]["candidate"]
     labels = json.loads(rows[0]["top5"])
     rows[0]["top5"] = json.dumps([rows[0]["candidate"], *[label for label in labels if label != rows[0]["candidate"]]])

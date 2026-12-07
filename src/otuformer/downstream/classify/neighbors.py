@@ -165,12 +165,13 @@ def rank_gallery(
     requested_k: int = 10,
     full: bool = False,
     gallery_labels: dict[str, str] | None = None,
+    _gallery_matrix=None,
 ) -> Ranking:
     """Rank the gallery for every query, deterministically."""
     if requested_k <= 0:
         raise RankingError("--top-k must be a positive integer")
     _check_disjoint(gallery, query)
-    gallery_matrix = normalized_rows(FeatureTable(
+    gallery_matrix = _gallery_matrix if _gallery_matrix is not None else normalized_rows(FeatureTable(
         path=gallery_features.path,
         ids=gallery_features.ids,
         matrix=_aligned(gallery_features, gallery),
@@ -267,6 +268,18 @@ def predict_knn(
         full=False,
         gallery_labels=labels,
     )
+    return knn_from_ranking(ranking, gallery=gallery)
+
+
+def knn_from_ranking(ranking: Ranking, *, gallery: Selection) -> KNNResult:
+    """Vote using the complete verified gallery's class order."""
+    labels = gallery.labels
+    if ranking.gallery_ids != tuple(gallery.ids):
+        raise RankingError("ranking gallery IDs do not match the gallery")
+    for query in ranking.queries:
+        for neighbor in query.neighbors:
+            if neighbor.sample_id not in gallery.ids or neighbor.label != labels.get(neighbor.sample_id):
+                raise RankingError("ranking neighbor differs from the gallery")
     predictions: list[KNNPrediction] = []
     for query_ranking in ranking.queries:
         votes: dict[str, int] = {}
@@ -309,11 +322,11 @@ def predict_knn(
     return KNNResult(
         predictions=tuple(predictions),
         gallery_ids=tuple(gallery.ids),
-        requested_k=int(requested_k),
+        requested_k=int(ranking.requested_k),
         effective_k=int(ranking.effective_k),
         gallery_labels=dict(labels),
-        gallery_feature_sha256=gallery_features.sha256,
-        query_feature_sha256=query_features.sha256,
+        gallery_feature_sha256=ranking.gallery_feature_sha256,
+        query_feature_sha256=ranking.query_feature_sha256,
     )
 
 

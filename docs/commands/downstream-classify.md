@@ -610,3 +610,15 @@ is the empirical resolution, not a sample-size requirement.
   including formatting. Reordering or re-exporting equivalent rows is not accepted.
 - Near-duplicate inventory (e.g. dHash) and full pretraining-exposure auditing
   are optional research follow-ups, not CLI prerequisites.
+
+## Resume batch inference
+
+`predict`, `retrieve` and `knn` accept boolean `--resume`. Repeat the original invocation with the same `--out-dir` and add `--resume`; resupply all inputs and analysis options. Do not combine it with `--overwrite`. `train --resume SNAPSHOT` remains a different interface; `calibrate` and `evaluate` do not gain resume.
+
+New inference runs automatically retain private `.batch-resume/` state, including checkpoint feature rows and per-query scores/rankings/votes. Keep it to recover; it occupies additional disk space and is not a public embedding format. Only one writer may use an output directory. Missing/unsupported state in a legacy directory is rejected; start a new output directory rather than assuming existing CSV rows are reusable. Current private recovery format is v2 with unit-content checksums; pre-checksum v1 state requires a new output directory. This does not change published CSV/product schemas.
+
+Resume validates ordered role/sample inventories, source bytes, checkpoint/head, embedding provenance, gallery labels and all analysis/rejection/export options before writing. Device, encoding batch size and worker counts may change; inputs, k/depth and policy may not. Failed encoding/query work is retried, healthy units are reused, and final tables are rebuilt in original order without duplicate rows. Missing/corrupt feature rows are re-encoded; downstream results are recomputed only when their consumed vectors change. A changed gallery invalidates all dependent rankings/votes/cosine decisions. Saved cosine/both calibration is revalidated against repaired gallery values and may refuse recovery; manual thresholds rescore those results. A refused compatibility check leaves the previous run unchanged.
+
+Final head and cosine scoring use one query row at a time on both initial and resumed runs, while image encoding stays batched. This stabilizes repairs on the same numerical backend but can change extremely close ties compared with historical multi-row scoring. Exact kNN class ties still use first class occurrence in the complete gallery. Device changes do not promise bitwise-identical floating-point results.
+
+A directory containing recovery state can be evaluated only after its final publication receipt authenticates all current output files. Both directory and explicit CSV evaluation inputs reject interrupted or edited publication. Resume the original command to rebuild it; do not edit or remove state to bypass this check. Legacy artifacts with no state retain their prior evaluation behavior.

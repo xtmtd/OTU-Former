@@ -146,6 +146,7 @@ def train_command(
 )
 def predict_command(
     ctx: typer.Context,
+    resume: bool = typer.Option(False, "--resume", help="Continue the same request in --out-dir; excludes --overwrite. Single writer only.", rich_help_panel="Output and safety"),
     head: Path = typer.Option(..., "--head", help="Trained linear-head checkpoint; its feature identity must match the supplied features.", path_type=Path, rich_help_panel="Input data"),
     input_data: Path = typer.Option(..., "--input-data", help="Prediction CSV with 'image' or 'id'. Labels are optional.", path_type=Path, rich_help_panel="Input data"),
     checkpoint: Path | None = typer.Option(None, "--checkpoint", help="OTU-Former SSL or fine-tune checkpoint. Requires --input-images-dir and excludes --embeddings.", path_type=Path, rich_help_panel="Feature source"),
@@ -175,7 +176,7 @@ def predict_command(
         "predict",
         log_path(out_dir, "predict"),
         dict(
-            head=head, input_data=input_data, checkpoint=checkpoint,
+            resume=resume, head=head, input_data=input_data, checkpoint=checkpoint,
             embeddings=embeddings, feature_id=feature_id,
             input_images_dir=input_images_dir, gallery_data=gallery_data,
             calibration=calibration, reject_max_softmax=reject_max_softmax,
@@ -204,6 +205,7 @@ def predict_command(
 )
 def retrieve_command(
     ctx: typer.Context,
+    resume: bool = typer.Option(False, "--resume", help="Continue the same request in --out-dir; excludes --overwrite. Single writer only.", rich_help_panel="Output and safety"),
     gallery_data: Path = typer.Option(..., "--gallery-data", help="Gallery CSV with 'image' or 'id'. IDs must be disjoint from query IDs. Labels are optional for ranking.", path_type=Path, rich_help_panel="Input data"),
     query_data: Path = typer.Option(..., "--query-data", help="Query CSV with 'image' or 'id'. Supply labels to score retrieval.", path_type=Path, rich_help_panel="Input data"),
     checkpoint: Path | None = typer.Option(None, "--checkpoint", help="OTU-Former SSL or fine-tune checkpoint. Requires --input-images-dir and excludes --embeddings.", path_type=Path, rich_help_panel="Feature source"),
@@ -229,7 +231,7 @@ def retrieve_command(
         "retrieve",
         log_path(out_dir, "retrieve"),
         dict(
-            gallery_data=gallery_data, query_data=query_data,
+            resume=resume, gallery_data=gallery_data, query_data=query_data,
             checkpoint=checkpoint, embeddings=embeddings, feature_id=feature_id,
             input_images_dir=input_images_dir, top_k=top_k,
             full_ranking=full_ranking, feature_branch=feature_branch,
@@ -255,6 +257,7 @@ def retrieve_command(
 )
 def knn_command(
     ctx: typer.Context,
+    resume: bool = typer.Option(False, "--resume", help="Continue the same request in --out-dir; excludes --overwrite. Single writer only.", rich_help_panel="Output and safety"),
     gallery_data: Path = typer.Option(..., "--gallery-data", help="Gallery CSV with 'image' or 'id' and non-empty 'label' for voting. IDs must be disjoint from query IDs.", path_type=Path, rich_help_panel="Input data"),
     query_data: Path = typer.Option(..., "--query-data", help="Query CSV with 'image' or 'id'. Supply labels to evaluate predictions.", path_type=Path, rich_help_panel="Input data"),
     k: int = typer.Option(..., "--k", help="Positive number of labeled gallery neighbors to vote; capped at gallery size.", rich_help_panel="Ranking"),
@@ -280,7 +283,7 @@ def knn_command(
         "knn",
         log_path(out_dir, "knn"),
         dict(
-            gallery_data=gallery_data, query_data=query_data, k=k, include_input_column=include_input_column,
+            resume=resume, gallery_data=gallery_data, query_data=query_data, k=k, include_input_column=include_input_column,
             checkpoint=checkpoint, embeddings=embeddings, feature_id=feature_id,
             input_images_dir=input_images_dir, feature_branch=feature_branch,
             eval_transform=eval_transform, batch_size=batch_size,

@@ -61,6 +61,16 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
         if len(train.ordered_labels) < 2:
             raise ValueError("the closed-set head needs at least two classes in the training selection")
         _validate_support(train.ordered_labels, val.ordered_labels, train.ordered_labels)
+    journal = None
+    batch_binding = None
+    if operation in ("predict", "retrieve", "knn"):
+        from .recovery import binding
+        from ..batch_resume import BatchJournal
+        batch_binding = binding(values, roles)
+        if values.get("resume"):
+            journal = BatchJournal.open(Path(values["out_dir"]), operation=operation, binding=batch_binding, resume=True)
+            for name in ("predictions.csv", "probabilities.csv", "ranking.csv", "evidence.csv", "summary.json", "run_provenance.json", "logs"):
+                journal._safe_path(name)
     prepared = prepare_features(values)
     identity = prepared["_feature_identity"]
     table = prepared.get("_prepared_feature_table")
@@ -122,6 +132,25 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
             prepared["_training_binding"] = binding
             prepared["_feature_identity"] = binding["feature_identity"]
     prepared["_prepared_roles"] = roles
+    if batch_binding is not None:
+        prepared["_batch_binding"] = batch_binding
+        prepared["_batch_resume"] = journal
+        # Stage repairs until saved calibration compatibility is proved.
+        if journal is not None and values.get("checkpoint") and artifact is not None:
+            from .recovery import load_feature_rows
+            recovered = {}
+            staged = []
+            for role in roles.values():
+                recovered[role.role] = load_feature_rows({**values, **prepared}, role, journal, staged=staged)
+            gallery = roles.get("gallery_data")
+            artifact.check_compatible(
+                head_identity=_head_identity(Path(values["head"]), prepared["_head"]),
+                feature_identity={k: v for k, v in identity.items() if k != "sha256"},
+                gallery_identity=gallery_identity(recovered["gallery"][0], gallery) if gallery else None,
+                scoring_algorithm="exact-cosine",
+            )
+            prepared["_recovered_features"] = recovered
+            prepared["_staged_features"] = staged
     prepared["_protected_paths"] = [record.access_path for role in roles.values() for record in role.records]
     if table is not None:
         prepared["_protected_paths"].extend(table.source_paths)
@@ -144,4 +173,23 @@ def execute(
         raise ValueError(f"unknown downstream operation {operation!r} for '{command}'")
     if operation == "evaluate":
         return commands.run_evaluate(values, out_dir, prepared=prepared)
-    return handlers[operation]({**values, **(prepared or {})}, out_dir)
+    merged = {**values, **(prepared or {})}
+    journal = merged.get("_batch_resume")
+    if operation in ("predict", "retrieve", "knn"):
+        from ..batch_resume import BatchJournal
+        from .context import RUN_RECORD_FILE
+        from .recovery import commit_feature, verify_sources
+        if journal is None:
+            journal = BatchJournal.open(out_dir, operation=operation, binding=merged["_batch_binding"], resume=False)
+        merged["_batch_resume"] = journal
+        verify_sources(journal)
+        journal.invalidate_publication()
+        (out_dir / RUN_RECORD_FILE).unlink(missing_ok=True)
+        for role, key, vector, metadata in merged.get("_staged_features", []):
+            commit_feature(journal, role, key, vector, metadata)
+    record = handlers[operation](merged, out_dir)
+    if journal is not None:
+        verify_sources(journal)
+        files = [out_dir / item["path"] for item in record.get("artifacts", [])]
+        journal.commit_publication(record=out_dir / RUN_RECORD_FILE, files=files)
+    return record

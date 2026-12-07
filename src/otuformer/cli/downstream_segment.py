@@ -118,6 +118,7 @@ def discover_command(
     batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading and image preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
     cpus: int = typer.Option(8, "--cpus", help="CPU threads for PyTorch and numerical operations; separate from image workers.", rich_help_panel="Runtime and reproducibility"),
+    resume: bool = typer.Option(False, "--resume", help="Continue this same request in --out-dir. Incompatible with --overwrite; single writer only.", rich_help_panel="Output and safety"),
     out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Output directory for the product. With truth evaluation, writes predictions/ and evaluation/ children.", rich_help_panel="Output and safety"),
     overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
     save_object_crops: str = typer.Option("none", "--save-object-crops", help="Crop export: none | separate (per object) | sheet (source-position union) | megacrops (source-position union per distance group). Native RGBA; RGB needed; explicit value required.", rich_help_panel="Output and safety"),
@@ -138,6 +139,7 @@ def discover_command(
     _run(
         "discover",
         {
+            "resume": resume,
             "out_dir": out_dir,
             "overwrite": overwrite,
             "checkpoint": checkpoint,
@@ -295,6 +297,7 @@ def semantic_predict_command(
     batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading and image preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
     cpus: int = typer.Option(8, "--cpus", help="CPU threads for PyTorch and numerical operations; separate from image workers.", rich_help_panel="Runtime and reproducibility"),
+    resume: bool = typer.Option(False, "--resume", help="Continue this same request in --out-dir. Incompatible with --overwrite; single writer only.", rich_help_panel="Output and safety"),
     out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Output directory.", rich_help_panel="Output and safety"),
     overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
     save_object_crops: str = typer.Option("none", "--save-object-crops", help="Crop export: none | separate (per object) | sheet (source-position union) | megacrops (source-position union per distance group). Native RGBA; RGB needed; explicit value required.", rich_help_panel="Output and safety"),
@@ -315,6 +318,7 @@ def semantic_predict_command(
     _run(
         "predict",
         {
+            "resume": resume,
             "out_dir": out_dir,
             "overwrite": overwrite,
             "head": head,

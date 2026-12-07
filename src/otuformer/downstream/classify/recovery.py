@@ -1,0 +1,221 @@
+"""Classification-specific feature and query units for private batch recovery."""
+from __future__ import annotations
+
+from dataclasses import replace
+import hashlib
+import io
+from pathlib import Path
+
+import numpy as np
+
+from ..batch_resume import BatchJournal, atomic_bytes, digest_file, json_bytes
+from .features import build_feature_table
+
+EXECUTION = {"resume", "overwrite", "out_dir", "device", "batch_size", "num_workers", "cpus"}
+
+
+def feature_row_generation(role, sample_id, vector):
+    array = np.asarray(vector, dtype="<f8")
+    if array.ndim != 1 or not np.isfinite(array).all():
+        raise ValueError("feature rows must be finite vectors")
+    return hashlib.sha256(json_bytes(["feature-row-v1", role, sample_id, len(array)]) + array.tobytes()).hexdigest()
+
+
+def gallery_feature_generation(table, gallery):
+    index = table.row_index()
+    return hashlib.sha256(json_bytes([(key, feature_row_generation("gallery", key, table.matrix[index[key]])) for key in gallery.ids])).hexdigest()
+
+
+def binding(values, roles):
+    def encode(value):
+        if isinstance(value, Path):
+            return str(value.resolve())
+        if isinstance(value, (tuple, list)):
+            return [encode(v) for v in value]
+        return value
+    options = {k: encode(v) for k, v in values.items() if not k.startswith("_") and k not in EXECUTION}
+    sources = {}
+    for key, value in values.items():
+        if key.startswith("_") or key in EXECUTION or key == "input_images_dir":
+            continue
+        for item in value if isinstance(value, (tuple, list)) else [value]:
+            if isinstance(item, (Path, str)) and Path(item).is_file():
+                path = Path(item).resolve()
+                sources[str(path)] = digest_file(path)
+                if key == "embeddings" and (path.parent / "run_provenance.json").is_file():
+                    sidecar = path.parent / "run_provenance.json"
+                    sources[str(sidecar)] = digest_file(sidecar)
+    role_records = {}
+    for key, sel in roles.items():
+        role_records[key] = {"ids": list(sel.ids), "selection": sel.source_sha256,
+                             "labels": sel.labels, "images": {key: {"path": str(r.access_path), "sha256": digest_file(r.access_path)} for key, r in zip(sel.ids, sel.records)}}
+    return {"options": options, "roles": role_records, "sources": sources, "algorithm": "classify-single-row-v1"}
+
+
+def verify_sources(journal, *, role=None, key=None):
+    binding = journal.manifest["binding"]
+    if role is None:
+        for path, digest in binding.get("sources", {}).items():
+            if not Path(path).is_file() or digest_file(Path(path)) != digest:
+                raise ValueError("bound classification source changed during execution")
+    for role_name, evidence in binding.get("roles", {}).items():
+        if role is not None and role_name.removesuffix("_data") != role:
+            continue
+        images = evidence.get("images", {})
+        entries = [images[key]] if key is not None and key in images else ([] if key is not None else images.values())
+        for entry in entries:
+            path, digest = entry["path"], entry["sha256"]
+            if not Path(path).is_file() or digest_file(Path(path)) != digest:
+                raise ValueError("bound classification image changed during execution")
+
+
+def subset(selection, ids):
+    positions = {key: i for i, key in enumerate(selection.ids)}
+    records = tuple(selection.records[positions[key]] for key in ids) if selection.records else ()
+    bundle = replace(selection.bundle, records=list(records)) if selection.bundle is not None else None
+    return replace(selection, ids=tuple(ids), row_count=len(ids), records=records, bundle=bundle,
+                   labels={k: selection.labels[k] for k in ids if k in selection.labels})
+
+
+def load_feature_rows(values, selection, journal, *, staged=None):
+    from .context import load_features
+    recovered = {}
+    settings = None
+    identity = None
+    for key in selection.ids:
+        value = journal.read_unit("feature", f"{selection.role}:{key}")
+        if value:
+            try:
+                vector = np.load(journal._safe_path(value["path"]), allow_pickle=False)
+                if vector.ndim != 1 or not np.isfinite(vector).all() or vector.dtype.kind != "f":
+                    raise ValueError("invalid recovered feature")
+                if vector.shape[0] != int(value["width"]) or feature_row_generation(selection.role, key, vector) != value["generation"]:
+                    raise ValueError("recovered feature identity mismatch")
+                recovered[key] = vector
+                settings, identity = value["settings"], value["identity"]
+            except (ValueError, OSError, KeyError):
+                pass
+    missing = [key for key in selection.ids if key not in recovered]
+    batch_size = max(1, int(values.get("batch_size", 32)))
+    for start in range(0, len(missing), batch_size):
+        keys = missing[start:start + batch_size]
+        clean = {k: v for k, v in values.items() if k not in {"_batch_resume", "_recovered_features"}}
+        table, settings = load_features(clean, role_selection=subset(selection, keys))
+        identity = table.identity
+        for key, vector in zip(keys, table.matrix):
+            recovered[key] = vector
+            value = {"settings": settings, "identity": identity}
+            if staged is not None:
+                staged.append((selection.role, key, vector, value))
+            else:
+                commit_feature(journal, selection.role, key, vector, value)
+    table = build_feature_table(np.stack([recovered[key] for key in selection.ids]), list(selection.ids), Path(values["checkpoint"]), identity=identity)
+    return table, settings
+
+
+def commit_feature(journal, role, key, vector, value):
+    verify_sources(journal, role=role, key=key)
+    path = journal.unit_path("feature", f"{role}:{key}", ".npy")
+    buffer = io.BytesIO()
+    np.save(buffer, np.asarray(vector, dtype=np.float64), allow_pickle=False)
+    atomic_bytes(path, buffer.getvalue())
+    metadata = {**value, "path": path.relative_to(journal.root).as_posix(), "width": int(len(vector)),
+                "generation": feature_row_generation(role, key, vector)}
+    journal.commit_unit("feature", f"{role}:{key}", metadata, files=[path])
+
+
+def cached(journal, stage, key, dependencies, compute):
+    if journal is None:
+        return compute()
+    value = journal.read_unit(stage, key)
+    if value is not None and value.get("dependencies") == dependencies:
+        return value["result"]
+    result = compute()
+    journal.commit_unit(stage, key, {"dependencies": dependencies, "result": result}, files=[])
+    return result
+
+
+def cached_logits(values, head, table, selection):
+    from .context import rows_for
+    matrix = rows_for(table, selection)
+    journal = values.get("_batch_resume")
+    rows = []
+    for key, vector in zip(selection.ids, matrix):
+        dep = {"row": feature_row_generation(selection.role, key, vector)}
+        logits = cached(journal, "logits", key, dep, lambda vector=vector: head.logits(np.ascontiguousarray(vector[None], dtype=np.float64))[0].tolist())
+        if np.asarray(logits).shape != (len(head.classes),) or not np.isfinite(logits).all():
+            raise ValueError("invalid recovered logits")
+        rows.append(logits)
+    return np.asarray(rows)
+
+
+def normalized_gallery(table, gallery):
+    from .neighbors import normalized_rows
+    from .data import FeatureTable
+    index = table.row_index()
+    matrix = table.matrix[[index[key] for key in gallery.ids]]
+    return np.ascontiguousarray(normalized_rows(FeatureTable(table.path, tuple(gallery.ids), matrix, table.dimensions)), dtype=np.float64)
+
+
+def cached_cosine(values, gallery, gallery_table, selection, table):
+    from .context import rows_for
+    from .neighbors import rank_gallery, gallery_scores
+    generation = gallery_feature_generation(gallery_table, gallery)
+    gallery_matrix = normalized_gallery(gallery_table, gallery)
+    rows = rows_for(table, selection)
+    journal = values.get("_batch_resume")
+    result = []
+    for key, vector in zip(selection.ids, rows):
+        dep = {"row": feature_row_generation(selection.role, key, vector), "gallery": generation}
+        def compute(key=key):
+            ranking = rank_gallery(gallery_table, gallery, table, subset(selection, [key]), requested_k=1, _gallery_matrix=gallery_matrix)
+            return gallery_scores(ranking)[key]
+        result.append(cached(journal, "cosine", key, dep, compute))
+    return np.asarray(result)
+
+
+def recovered_knn(values, ranking, gallery):
+    from dataclasses import asdict
+    from .neighbors import knn_from_ranking, Ranking, KNNResult, KNNPrediction, Candidate, Neighbor
+    journal = values.get("_batch_resume")
+    predictions = []
+    gallery_identity = hashlib.sha256(json_bytes([(key, gallery.labels.get(key)) for key in gallery.ids])).hexdigest()
+    for query in ranking.queries:
+        rank_unit = journal.read_unit("ranking", query.query_id) if journal is not None else None
+        dependencies = {"ranking": hashlib.sha256(json_bytes(asdict(query))).hexdigest(), "gallery": gallery_identity,
+                        "features": rank_unit["dependencies"] if rank_unit is not None else {}}
+        def compute(query=query):
+            single = replace(ranking, queries=(query,))
+            return asdict(knn_from_ranking(single, gallery=gallery).predictions[0])
+        item = cached(journal, "vote", query.query_id, dependencies, compute)
+        predictions.append(KNNPrediction(item["query_id"], tuple(Candidate(**c) for c in item["candidates"]), tuple(Neighbor(**n) for n in item["neighbors"])))
+    return KNNResult(tuple(predictions), ranking.gallery_ids, ranking.requested_k, ranking.effective_k,
+                     dict(gallery.labels), ranking.gallery_feature_sha256, ranking.query_feature_sha256)
+
+
+def recovered_ranking(values, gallery_table, gallery, query_table, query, *, requested_k, full=False, gallery_labels=None):
+    from .neighbors import rank_gallery, Ranking, QueryRanking, Neighbor
+    gallery_generation = gallery_feature_generation(gallery_table, gallery)
+    gallery_matrix = normalized_gallery(gallery_table, gallery)
+    journal = values.get("_batch_resume")
+    queries = []
+    index = query_table.row_index()
+    for key in query.ids:
+        dep = {"row": feature_row_generation(query.role, key, query_table.matrix[index[key]]), "gallery": gallery_generation}
+        def compute(key=key):
+            item = rank_gallery(gallery_table, gallery, query_table, subset(query, [key]), requested_k=requested_k, full=full, gallery_labels=gallery_labels, _gallery_matrix=gallery_matrix).queries[0]
+            return [{"sample_id": n.sample_id, "similarity": n.similarity, "label": n.label} for n in item.neighbors]
+        neighbors = cached(journal, "ranking", key, dep, compute)
+        expected = len(gallery.ids) if full else min(requested_k, len(gallery.ids))
+        ids = [n.get("sample_id") for n in neighbors]
+        if len(ids) != expected or len(set(ids)) != len(ids) or any(i not in gallery.ids for i in ids):
+            raise ValueError("invalid recovered ranking IDs")
+        labels = gallery.labels if gallery_labels is None else gallery_labels
+        for neighbor in neighbors:
+            if neighbor.get("label") != labels.get(neighbor["sample_id"]) or not np.isfinite(neighbor.get("similarity", np.nan)) or not -1 <= neighbor["similarity"] <= 1:
+                raise ValueError("invalid recovered neighbor evidence")
+        order = [(-n["similarity"], n["sample_id"]) for n in neighbors]
+        if order != sorted(order):
+            raise ValueError("invalid recovered ranking order")
+        queries.append(QueryRanking(key, tuple(Neighbor(**n) for n in neighbors)))
+    return Ranking(tuple(queries), tuple(gallery.ids), requested_k, len(gallery.ids) if full else min(requested_k, len(gallery.ids)), full, gallery_table.sha256, query_table.sha256)

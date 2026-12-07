@@ -125,6 +125,12 @@ def load_features(
     values: Mapping[str, Any], *, role_selection: Selection, epoch: int | None = None
 ) -> tuple[FeatureTable, dict[str, Any]]:
     """Load one role's features in whichever mode the invocation selected."""
+    recovered = values.get("_recovered_features", {}).get(role_selection.role)
+    if recovered is not None:
+        return recovered
+    if values.get("checkpoint") and values.get("_batch_resume") is not None:
+        from .recovery import load_feature_rows
+        return load_feature_rows(values, role_selection, values["_batch_resume"])
     if values.get("checkpoint"):
         batch: FeatureBatch = extract_final_cls(
             Path(values["checkpoint"]),

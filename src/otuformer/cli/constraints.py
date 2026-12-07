@@ -722,6 +722,8 @@ def validate_downstream(
             f"{', '.join(operations)}"
         )
 
+    if operation in ("predict", "retrieve", "knn") and values.get("resume") and values.get("overwrite"):
+        raise ValueError("--resume and --overwrite cannot be used together")
     if operation == "evaluate":
         return  # saved evidence only: no feature mode, no runtime options
 

@@ -81,6 +81,7 @@ _COMMON_FIELDS = {"out_dir", "overwrite"}
 _EXPORT_FIELDS = {"save_object_crops", "megaregion_distance_px", "save_masked_image", "save_overlay", "output_bbox_format"}
 
 DISCOVER_FIELDS = {
+    "resume",
     *_COMMON_FIELDS,
     *_SOURCE_FIELDS,
     *_COMPUTE_FIELDS,
@@ -134,6 +135,7 @@ TRAIN_FIELDS = {
     "warmup_epochs",
 }
 PREDICT_FIELDS = {
+    "resume",
     *_COMMON_FIELDS,
     *_SOURCE_FIELDS,
     *_COMPUTE_FIELDS,
@@ -186,6 +188,9 @@ def validate_request(
     explicit_options: frozenset[str] = frozenset(),
 ) -> None:
     """Reject unknown keys and combinations this leaf can never satisfy."""
+    if values.get("resume") and operation in ("predict", "discover"):
+        if values.get("overwrite") or values.get("predictions"):
+            raise SegmentInputError("invalid_resume", "--resume is incompatible with --overwrite and offline --predictions")
     if operation == "predict":
         values = {"refine_boundaries": "guided", "min_region_score": 0.5, **values}
     if operation not in _FIELDS:
@@ -494,7 +499,7 @@ def _input_paths(request: Mapping[str, Any], *extra: Path) -> tuple[Path, ...]:
         "train_data",
         "val_data",
     ):
-        if _given(request, name):
+        if _given(request, name) and not isinstance(request[name], bool):
             paths.append(Path(request[name]).expanduser())
     for path in extra:
         if path is not None:
@@ -515,7 +520,7 @@ def _precheck_out_dir(
         check_output_dir(
             Path(request["out_dir"]),
             overwrite=bool(request.get("overwrite")),
-            allow_existing=allow_existing,
+            allow_existing=allow_existing or request.get("resume") is True,
             protected_paths=_input_paths(request),
         )
     except ValueError as exc:
@@ -532,7 +537,7 @@ def _prepare_out_dir(
     prepare_output_dir(
         out_dir,
         overwrite=bool(request.get("overwrite")),
-        allow_existing=allow_existing,
+        allow_existing=allow_existing or request.get("resume") is True,
         protected_paths=protected,
     )
     state = _ACTIVE_RUN.get()
@@ -544,7 +549,7 @@ def _prepare_out_dir(
         import torch
 
         path = require_managed_path(_log_path(out_dir, str(state["operation"])), out_dir)
-        logger = TeeLogger(path, append=allow_existing)
+        logger = TeeLogger(path, append=allow_existing or request.get("resume") is True)
         state["logger"] = logger
         sys.stdout = logger
         state["output"] = out_dir
@@ -826,6 +831,8 @@ def run_discover(
     from .features import prepare_source
 
     validate_request("discover", request, explicit_options=explicit_options)
+    from . import recovery
+    recovery.preflight_resume(request, "discover")
     _precheck_out_dir(request)
     cpus = _apply_cpu_budget(request.get("cpus"))
     if _given(request, "predictions"):
@@ -854,13 +861,18 @@ def run_discover(
             exit_code=EXIT_COMPLETE if result["status"] == "complete" else EXIT_PARTIAL,
             record=result,
         )
+    from . import recovery
+    observed = {}
     with prepare_source(**_source_kwargs(request)) as source:
         inventory = load_prediction_inventory(
             image_root=Path(request["input_images_dir"]) if source.online else None,
             selection=Path(request["input_data"]) if _given(request, "input_data") else (
                 Path(request["truth_data"]) if _given(request, "truth_data") else None),
             spatial_reader=None if source.online else source._reader,
+            on_source_bytes=lambda key, digest: observed.__setitem__(key, digest),
         )
+        observed.update({row.image_key: row.image_sha256 for row in inventory.rows})
+        binding, journal = recovery.prepare(request, inventory, observed, "discover")
         joint = _given(request, "truth_data")
         schema = _discovery_schema(request) if joint else _discovery_schema_default()
         truth = None
@@ -890,7 +902,9 @@ def run_discover(
         if truth is not None:
             protected = tuple(dict.fromkeys((*protected, *truth.protected_paths)))
         out = _prepare_out_dir(request, protected)
+        journal = recovery.activate(request, binding, journal, observed, "discover")
         product_dir = out / "predictions" if joint else out
+        (product_dir / "prediction_manifest.json").unlink(missing_ok=True)
         writer = PredictionWriter(
             product_dir,
             task="discovery",
@@ -918,7 +932,17 @@ def run_discover(
         failures: dict[str, tuple[str, ...]] = dict(inventory.failures)
         feature_source = str(request.get("feature_source") or "block-grid")
         batch_size = max(1, int(request.get("batch_size") or 32))
-        rows = list(inventory.rows)
+        rows = []
+        for row in inventory.rows:
+            try:
+                if recovery.reuse(writer, journal, row.image_key, rgb=_export_rgb(request, row, source), export_options=_export_kwargs(request)):
+                    if journal.aliases_for(row.image_key):
+                        failures[row.image_key] = ("source_key_changed",)
+                    continue
+            except Exception as exc:
+                failures[row.image_key] = (type(exc).__name__, str(exc))
+                continue
+            rows.append(row)
         for start in progress(range(0, len(rows), batch_size), desc="Discover", unit="batch"):
             chunk = rows[start : start + batch_size]
             try:
@@ -954,15 +978,19 @@ def run_discover(
                     if prediction.diagnostics.get("stop_reason") == "solver_failure":
                         failures[row.image_key] = ("solver_failure",)
                         continue
+                    if prediction.image_key != row.image_key:
+                        journal.bind_alias(prediction.image_key, row.image_key)
+                        failures[row.image_key] = ("source_key_changed",)
                     writer.add(
                         prediction,
                         rgb=_export_rgb(request, row, source),
+                        journal=journal,
                         **_export_kwargs(request),
                     )
                 except Exception as exc:  # noqa: BLE001 - keep successful rows
                     failures[row.image_key] = (type(exc).__name__,)
         status = "complete" if not failures else "partial"
-        writer.finalize(status=status, failures=failures)
+        recovery.finalize(writer, journal, status=status, failures=failures)
     record: dict[str, Any] = {"product": str(product_dir), "failures": failures}
     if truth is not None:
         evaluation = evaluate_product(
@@ -975,6 +1003,7 @@ def run_discover(
         record["evaluation"] = evaluation["status"]
         if evaluation["status"] != "complete":
             status = "partial"
+    recovery.publish(journal, product_dir, complete=status == "complete")
     _log_run(
         out,
         "discover",
@@ -1113,6 +1142,8 @@ def run_predict(
 
     request = {"refine_boundaries": "guided", "min_region_score": 0.5, **request}
     validate_request("predict", request, explicit_options=explicit_options)
+    from . import recovery
+    recovery.preflight_resume(request, "predict")
     _precheck_out_dir(request)
     cpus = _apply_cpu_budget(request.get("cpus"))
     # Restore fitted numerical settings unless the caller explicitly supplied them.
@@ -1173,11 +1204,16 @@ def run_predict(
                     "a --tta-scales source is not the same feature contract: "
                     + "; ".join(problems),
                 )
+        from . import recovery
+        observed = {}
         inventory = load_prediction_inventory(
             image_root=Path(request["input_images_dir"]) if source.online else None,
             selection=Path(request["input_data"]) if _given(request, "input_data") else None,
             spatial_reader=None if source.online else source._reader,
+            on_source_bytes=lambda key, digest: observed.__setitem__(key, digest),
         )
+        observed.update({row.image_key: row.image_sha256 for row in inventory.rows})
+        binding, journal = recovery.prepare(request, inventory, observed, "predict")
         try:
             _preflight_tta_windows(request, inventory, 1 + len(extra))
             _preflight_prediction(request, inventory, source)
@@ -1187,6 +1223,8 @@ def run_predict(
             raise
         protected = _input_paths(request, *inventory.protected_paths)
         out = _prepare_out_dir(request, protected)
+        journal = recovery.activate(request, binding, journal, observed, "predict")
+        (out / "prediction_manifest.json").unlink(missing_ok=True)
         writer = PredictionWriter(
             out,
             task="semantic",
@@ -1235,6 +1273,10 @@ def run_predict(
         for row in progress(inventory.rows, desc="Segment predict", unit="image"):
             try:
                 rgb = _export_rgb(request, row, source)
+                if recovery.reuse(writer, journal, row.image_key, rgb=rgb, export_options=_export_kwargs(request)):
+                    if journal.aliases_for(row.image_key):
+                        failures[row.image_key] = ("source_key_changed",)
+                    continue
                 prediction = predict_semantic(
                     head,
                     source,
@@ -1255,15 +1297,20 @@ def run_predict(
                     num_workers=int(request.get("num_workers") or 0),
                 )
                 prediction = select_prediction_categories(prediction, schema, tuple(request.get("categories") or ()))
+                if prediction.image_key != row.image_key:
+                    journal.bind_alias(prediction.image_key, row.image_key)
+                    failures[row.image_key] = ("source_key_changed",)
                 writer.add(
                     prediction,
                     rgb=rgb,
+                    journal=journal,
                     **_export_kwargs(request),
                 )
             except Exception as exc:  # noqa: BLE001 - keep successful rows
                 failures[row.image_key] = (type(exc).__name__, str(exc))
         status = "complete" if not failures else "partial"
-        writer.finalize(status=status, failures=failures)
+        recovery.finalize(writer, journal, status=status, failures=failures)
+        recovery.publish(journal, out, complete=status == "complete")
     for other in extra:
         other.close()
     _log_run(

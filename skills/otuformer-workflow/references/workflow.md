@@ -415,3 +415,11 @@ errors differently).
 Environment maintenance, not an analysis step: `update --check` is read-only but
 contacts GitHub, and installation requires separate environment-change approval.
 Never add `--yes` to bypass consent, and never treat `--check` as an install.
+
+### Downstream batch inference recovery
+
+For classify predict/retrieve/knn and segment semantic predict/inference discover, repeat the exact original request and `--out-dir` with boolean `--resume`. Exclude `--overwrite`. Keep automatically generated `.batch-resume/`; it consumes disk and is private recovery evidence, not a portable feature format. Legacy products remain readable but cannot be adopted without state; use a new directory. Training still takes `--resume SNAPSHOT`. Offline discover/evaluate/calibrate do not gain batch resume. No simultaneous writers.
+
+Allow execution device/batch/workers/CPU changes, not source bytes or analysis/export options. Resume skips healthy work and retries missing units. A previously missing explicit segment key may acquire its first source digest after restoration; a bound key cannot change. Segment export-only repair skips encoding; changed numeric-generation digests rebuild that image's exports and remove only obsolete owned files. Attached discovery evaluation can restart without inference.
+
+Classification scores each query with one-row float64 shape on both first run and repair; encoding stays batched. Near ties may differ from historical multi-row scoring. Query feature changes invalidate only that query; gallery changes invalidate all consuming ranking/vote/cosine decisions. Saved cosine/both calibration is checked against repaired full-gallery values before live writes and can refuse recovery; manual policies rescore. kNN ties use full-gallery class order. Journaled classification products need their final authenticated receipt before either directory or explicit CSV evaluation can score them; never advise deleting state to bypass completeness checks.

@@ -186,6 +186,7 @@ def write_prediction(
     megaregion_distance_px: float = 5.0,
     save_masked_image: str = "none",
     save_overlay: str = "none",
+    journal=None,
 ) -> Mapping[str, Any]:
     """Write one image's mask/support/regions and optional RGB exports."""
     root = Path(root)
@@ -260,6 +261,25 @@ def write_prediction(
         ],
     }
     _atomic_write(regions_path, _json(regions))
+    numeric = {
+        "image_key": prediction.image_key, "status": "success", "key_id": key_id,
+        "width": int(labels.shape[1]), "height": int(labels.shape[0]),
+        "mask_path": mask_path.relative_to(root).as_posix(),
+        "support_path": support_path.relative_to(root).as_posix(),
+        "regions_path": regions_path.relative_to(root).as_posix(),
+        "mask_sha256": _sha256(mask_path), "support_sha256": _sha256(support_path),
+        "regions_sha256": _sha256(regions_path), "support_kind": support_payload["kind"],
+        "region_count": len(prediction.objects), "megaregion_count": len(groups),
+        "megaregion_distance_px": float(megaregion_distance_px),
+    }
+    if journal is not None:
+        source_key = journal.alias_source(prediction.image_key) or prediction.image_key
+        source_sha256 = journal.source_digest(source_key)
+        if source_sha256 is None:
+            raise ValueError("numeric prediction requires a bound source digest")
+        numeric.update(source_key=source_key, source_sha256=source_sha256)
+        journal.commit_unit("segment-numeric", prediction.image_key, numeric,
+                            files=[mask_path, support_path, regions_path])
     exports = _exports(
         root,
         prediction,
@@ -270,6 +290,8 @@ def write_prediction(
         save_masked_image=save_masked_image,
         save_overlay=save_overlay,
     )
+    if journal is not None:
+        commit_exports(journal, root, prediction.image_key, numeric, exports)
     return {
         "image_key": prediction.image_key,
         "key_id": key_id,
@@ -285,6 +307,37 @@ def write_prediction(
         "megaregion_distance_px": float(megaregion_distance_px),
         "exports": exports,
     }
+
+
+def export_files(root: Path, exports: Mapping[str, Any]) -> list[Path]:
+    paths = [root / exports[name] for name in ("masked_image", "overlay") if exports.get(name)]
+    paths.extend(Path(item["path"]) for item in exports.get("crops", []))
+    return paths
+
+
+def commit_exports(journal, root, key, numeric, exports):
+    old = journal.unit_value("segment-exports", key)
+    files = export_files(root, exports)
+    if old:
+        current = {journal.relative_path(path) for path in files}
+        for path in export_files(root, old["exports"]):
+            relative = journal.relative_path(path)
+            if relative not in current:
+                managed = journal._safe_path(relative)
+                product_relative = managed.relative_to(Path(root).resolve())
+                if product_relative.parts[0] not in {"crops", "masked", "overlay"}:
+                    raise ValueError("invalid managed export ownership")
+                managed.unlink(missing_ok=True)
+    value = {"generation": [numeric[k] for k in ("mask_sha256", "support_sha256", "regions_sha256")],
+             "exports": dict(exports)}
+    journal.commit_unit("segment-exports", key, value, files=files)
+    return value
+
+
+def read_saved_prediction(root: Path, item: Mapping[str, Any], *, schema: ClassSchema) -> ImagePrediction:
+    for field, directory in (("mask_path", LABELS_DIR), ("support_path", LABELS_DIR), ("regions_path", REGIONS_DIR)):
+        _require_product_path(root, item[field], directory, item["image_key"])
+    return PredictionProduct(root, {"task": "semantic"}, schema, {item["image_key"]: item}).read(item["image_key"])
 
 
 def _exports(
@@ -366,6 +419,7 @@ class PredictionWriter:
         megaregion_distance_px: float = 5.0,
         save_masked_image: str = "none",
         save_overlay: str = "none",
+        journal=None,
     ) -> dict[str, Any]:
         if prediction.image_key in self.rows:
             raise ValueError(f"{prediction.image_key!r} is already published")
@@ -386,6 +440,7 @@ class PredictionWriter:
             megaregion_distance_px=megaregion_distance_px,
             save_masked_image=save_masked_image,
             save_overlay=save_overlay,
+            journal=journal,
         )
         identity = self.images.get(prediction.image_key, {})
         row = {
@@ -421,17 +476,34 @@ class PredictionWriter:
             entry = _object_row(prediction.image_key, obj, self.schema)
             crop = crops.get(obj.object_id)
             if crop is not None:
-                entry["crop_path"] = Path(crop["path"]).relative_to(self.root).as_posix()
+                entry["crop_path"] = Path(crop["path"]).resolve().relative_to(self.root.resolve()).as_posix()
                 entry["offset_x"] = int(crop["offset_x"])
                 entry["offset_y"] = int(crop["offset_y"])
             self.objects.append(entry)
         return row
+
+    def add_saved(self, image_key: str, *, numeric: Mapping[str, Any], exports: Mapping[str, Any]) -> None:
+        prediction = read_saved_prediction(self.root, numeric, schema=self.schema)
+        row = {**dict(numeric), **self.images.get(image_key, {}), "status": "success", "error": "",
+               "exports": exports.get("exports", {})}
+        self.rows[image_key] = row
+        self._known_keys.add(image_key)
+        crops = {item["object_id"]: item for item in row["exports"].get("crops", [])}
+        for obj in prediction.objects:
+            entry = _object_row(image_key, obj, self.schema)
+            crop = crops.get(obj.object_id)
+            if crop is not None:
+                entry["crop_path"] = Path(crop["path"]).resolve().relative_to(self.root.resolve()).as_posix()
+                entry["offset_x"] = int(crop["offset_x"])
+                entry["offset_y"] = int(crop["offset_y"])
+            self.objects.append(entry)
 
     def finalize(
         self,
         *,
         status: str,
         failures: Mapping[str, Iterable[str]] | None = None,
+        alias_sources: Mapping[str, str] | None = None,
     ) -> Mapping[str, Any]:
         if status not in ("complete", "partial"):
             raise ValueError("final prediction status must be complete or partial")
@@ -459,18 +531,32 @@ class PredictionWriter:
                 "height": 0,
                 "image_sha256": "",
             }
-        requested_keys = tuple(dict.fromkeys((*self.requested_keys, *self.rows)))
+        extra_rows = self.rows.keys() - set(self.requested_keys)
+        if alias_sources:
+            source_order = {key: index for index, key in enumerate(self.requested_keys)}
+            extras = sorted(extra_rows, key=lambda key: (source_order[alias_sources[key]], key))
+            requested_keys = (*self.requested_keys, *extras)
+        else:
+            requested_keys = tuple(dict.fromkeys((*self.requested_keys, *self.rows)))
         ordered = [self.rows[key] for key in requested_keys if key in self.rows]
         _write_per_image(self.root / PER_IMAGE, ordered)
-        _write_objects(self.root / OBJECTS, self.objects, self.output_bbox_format, self.rows)
+        image_order = {key: index for index, key in enumerate(requested_keys)}
+        ordered_objects = sorted(self.objects, key=lambda obj: image_order[obj["image_key"]])
+        _write_objects(self.root / OBJECTS, ordered_objects, self.output_bbox_format, self.rows)
         retry = [key for key in requested_keys if key in failures]
+        retry_path = self.root / "retry.csv"
+        if retry_path.is_symlink():
+            raise ValueError("retry.csv must be a managed file, not a symlink")
         if retry:
-            temporary = self.root / "retry.csv"
-            with temporary.open("w", newline="", encoding="utf-8") as handle:
-                writer = csv.writer(handle)
-                writer.writerow(["image"])
-                for key in retry:
-                    writer.writerow([key])
+            import io
+            buffer = io.StringIO(newline="")
+            writer = csv.writer(buffer)
+            writer.writerow(["image"])
+            for key in retry:
+                writer.writerow([key])
+            _atomic_write(retry_path, buffer.getvalue().encode("utf-8"))
+        else:
+            retry_path.unlink(missing_ok=True)
         manifest = {
             "format": PRODUCT_FORMAT,
             "task": self.task,

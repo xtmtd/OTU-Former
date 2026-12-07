@@ -66,6 +66,8 @@ def test_knn_to_evaluate_scores_second_unique_candidate(tmp_path):
     metrics = json.loads((evaluated/'metrics.json').read_text())
     assert metrics['top1_accuracy'] == 0 and metrics['top5_accuracy'] == 1
     # Exercise the documented legacy evidence fallback with real generated evidence.
+    import shutil
+    shutil.rmtree(out / '.batch-resume')
     with (out/'predictions.csv').open('w',newline='') as handle:
         writer = csv.DictWriter(handle,fieldnames=['sample_id','predicted','candidates'])
         writer.writeheader();writer.writerow({key:rows[0][key] for key in writer.fieldnames})

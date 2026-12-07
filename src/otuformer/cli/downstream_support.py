@@ -74,9 +74,11 @@ def run_leaf(
 
     try:
         prepared = prepare(operation, values, explicit=explicit)
-        in_place = bool((prepared.get("_resume") or {}).get("in_place"))
+        training_in_place = bool((prepared.get("_resume") or {}).get("in_place"))
+        batch_in_place = operation in ("predict", "retrieve", "knn") and values.get("resume") is True and prepared.get("_batch_resume") is not None
+        in_place = training_in_place or batch_in_place
         protected = [*_protected(supplied), *prepared.get("_protected_paths", ())]
-        if in_place:
+        if training_in_place:
             # Resume rewrites files in place; only its verified latest snapshot
             # may also be an input from this output directory.
             other_inputs = {name: value for name, value in supplied.items() if name != "resume"}
@@ -139,7 +141,7 @@ def _protected(supplied: Mapping[str, Any]) -> list[Path]:
             continue
         value = supplied[name]
         entries = value if isinstance(value, (list, tuple)) else [value]
-        paths.extend(Path(item) for item in entries if item not in (None, ""))
+        paths.extend(Path(item) for item in entries if item not in (None, "") and not isinstance(item, bool))
     return paths
 
 

@@ -393,12 +393,7 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     head_path = Path(values["head"])
     head = values.get("_head") or load_head(head_path, feature_identity=feature_identity(values, features))
 
-    matrix = rows_for(features, input_selection)
-    logits = head.logits(matrix)
-    candidates = [head.classes[index] for index in logits.argmax(axis=1)]
-    exp = np.exp(logits - logits.max(axis=1, keepdims=True))
-    probabilities = exp / exp.sum(axis=1, keepdims=True)
-
+    from .recovery import cached_logits, cached_cosine
     policy: ThresholdPolicy | None = None
     calibration_record: dict[str, Any] | None = None
     threshold_record: dict[str, Any] = {
@@ -456,6 +451,10 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         )
         threshold_record = policy.as_record()
 
+    logits = cached_logits(values, head, features, input_selection)
+    candidates = [head.classes[index] for index in logits.argmax(axis=1)]
+    exp = np.exp(logits - logits.max(axis=1, keepdims=True))
+    probabilities = exp / exp.sum(axis=1, keepdims=True)
     rows_out: list[dict[str, Any]] = []
     if policy is None:
         for position, sample_id in enumerate(input_selection.ids):
@@ -474,12 +473,12 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         decisions = None
     else:
         softmax_scores = (
-            _softmax_scores(head, features, input_selection)
+            probabilities.max(axis=1)
             if policy.method in ("max-softmax", "both")
             else None
         )
         cosine_scores = (
-            _cosine_scores(gallery_sel, gallery_table, input_selection, features)
+            cached_cosine(values, gallery_sel, gallery_table, input_selection, features)
             if policy.method in ("gallery-cosine", "both")
             else None
         )
@@ -509,6 +508,20 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
 
     for row in rows_out:
         row.update(input_selection.input_metadata.get(row["sample_id"], {}))
+    journal = values.get("_batch_resume")
+    if journal is not None:
+        from .recovery import feature_row_generation, gallery_feature_generation
+        vectors = rows_for(features, input_selection)
+        gallery_generation = gallery_feature_generation(gallery_table, gallery_sel) if uses_gallery else None
+        for position, row in enumerate(rows_out):
+            key = row["sample_id"]
+            dependencies = {"row": feature_row_generation(input_selection.role, key, vectors[position])}
+            if uses_gallery:
+                dependencies["gallery"] = gallery_generation
+            result = {"prediction": row, "probabilities": probabilities[position].tolist() if values.get("save_probabilities") else None}
+            saved = journal.read_unit("prediction", key)
+            if saved != {"dependencies": dependencies, "result": result}:
+                journal.commit_unit("prediction", key, {"dependencies": dependencies, "result": result}, files=[])
     artifacts = [write_rows(out_dir / PREDICTIONS_FILE, rows_out)]
     probability_columns = None
     if values.get("save_probabilities"):
@@ -906,8 +919,9 @@ def run_retrieve(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
 
     full = bool(values.get("full_ranking"))
     requested = int(values.get("top_k", 10)) if not full else max(len(gallery.ids), 1)
-    ranking = rank_gallery(
-        gallery_table,
+    from .recovery import recovered_ranking
+    ranking = recovered_ranking(
+        values, gallery_table,
         gallery,
         query_table,
         query,
@@ -956,13 +970,10 @@ def run_knn(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     query_table, _ = load_features(values, role_selection=query)
     check_role_pair(gallery, query)
 
-    result = predict_knn(
-        gallery_table,
-        gallery,
-        query_table,
-        query,
-        requested_k=int(values["k"]),
-    )
+    from .recovery import recovered_ranking, recovered_knn
+    ranking = recovered_ranking(values, gallery_table, gallery, query_table, query,
+                                requested_k=int(values["k"]), gallery_labels=gallery.labels)
+    result = recovered_knn(values, ranking, gallery)
     prediction_rows = [
         {
             "sample_id": prediction.query_id,
@@ -1184,7 +1195,7 @@ def _render_confusion_matrix(path: Path, classes, normalized) -> None:
 
 def prepare_evaluate(values: Mapping[str, Any]) -> dict[str, Any]:
     """Load and validate saved evidence before a requested output is cleared."""
-    from .evaluation import evaluate_artifact, resolve_prediction_path
+    from .evaluation import evaluate_artifact, resolve_prediction_path, require_complete_batch_product
 
     truth = (
         selection(values, "truth_data", "truth")
@@ -1202,10 +1213,13 @@ def prepare_evaluate(values: Mapping[str, Any]) -> dict[str, Any]:
         else None
     )
     predictions = Path(values["predictions"])
+    publication = require_complete_batch_product(predictions)
     consumed_predictions = resolve_prediction_path(predictions)
     prediction_digest = sha256_file(consumed_predictions)
     result = evaluate_artifact(predictions, truth=truth, query=query, gallery=gallery)
     prior_roles, missing_evidence = _prior_role_evidence(predictions)
+    if require_complete_batch_product(predictions) != publication:
+        raise ValueError("publication changed while preparing evaluation")
     if sha256_file(consumed_predictions) != prediction_digest:
         raise ValueError("saved predictions changed while preparing evaluation")
     if query is not None and gallery is not None:
@@ -1224,6 +1238,8 @@ def prepare_evaluate(values: Mapping[str, Any]) -> dict[str, Any]:
         evidence_dir / name for name in (RUN_RECORD_FILE, "summary.json", EVIDENCE_FILE)
         if (evidence_dir / name).is_file()
     ]]
+    if publication is not None:
+        protected.extend([evidence_dir / ".batch-resume", evidence_dir / ".batch-resume/final.json"])
     held_out = _held_out_check(
         [
             (name, sel)

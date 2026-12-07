@@ -110,12 +110,14 @@ def _flag(row: Mapping[str, str], column: str) -> bool | None:
     )
 
 
-def _decode_image(path: Path) -> tuple[int, int, FileSnapshot]:
+def _decode_image(path: Path, on_bytes=None) -> tuple[int, int, FileSnapshot]:
     """Read verified RGB bytes once: dims and digest describe the same bytes."""
     from PIL import Image, UnidentifiedImageError
     import warnings
 
     data, snapshot = snapshot_bytes(path)
+    if on_bytes is not None:
+        on_bytes(snapshot.sha256)
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", Image.DecompressionBombWarning)
@@ -459,6 +461,7 @@ def load_prediction_inventory(
     image_root: Path | None,
     selection: Path | None,
     spatial_reader: Any = None,
+    on_source_bytes=None,
 ) -> PredictionInventory:
     """Every requested prediction identity, before shared-reader decoding."""
     if (image_root is None) == (spatial_reader is None):
@@ -540,7 +543,9 @@ def load_prediction_inventory(
         requested.append(key)
         try:
             resolved_key, path = _strict_reference(root, reference)
-            width, height, snapshot = _decode_image(path)
+            width, height, snapshot = _decode_image(
+                path, None if on_source_bytes is None else lambda digest: on_source_bytes(key, digest)
+            )
         except SegmentInputError as exc:
             if exc.code not in {"missing_image", "unreadable_image", "image_decode_failed"}:
                 raise

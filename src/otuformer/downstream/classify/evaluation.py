@@ -644,6 +644,31 @@ def resolve_prediction_path(predictions: Path) -> Path:
     return predictions
 
 
+def require_complete_batch_product(predictions: Path):
+    from ..batch_resume import BatchJournal
+    path = Path(predictions)
+    root = path if path.is_dir() else path.parent
+    state = root / ".batch-resume"
+    if not state.exists() and not state.is_symlink():
+        return None
+    manifest = BatchJournal._load(state / "manifest.json")
+    if not isinstance(manifest.get("operation"), str) or not isinstance(manifest.get("binding"), dict):
+        raise EvaluationError("malformed recovery publication manifest")
+    journal = BatchJournal.open(root, operation=manifest["operation"], binding=manifest["binding"], resume=True)
+    receipt = journal.require_publication()
+    from .context import RUN_RECORD_FILE
+    if receipt["record"] != RUN_RECORD_FILE:
+        raise EvaluationError("invalid classification publication record")
+    record = BatchJournal._load(journal._safe_path(receipt["record"]))
+    for item in record.get("artifacts", []):
+        if receipt["files"].get(item.get("path")) != item.get("sha256"):
+            raise EvaluationError("publication does not authenticate final artifact inventory")
+    resolved = journal.relative_path(resolve_prediction_path(predictions))
+    if resolved not in receipt["files"]:
+        raise EvaluationError("publication does not authenticate requested predictions")
+    return receipt
+
+
 def evaluate_artifact(
     predictions: Path,
     *,
@@ -652,6 +677,7 @@ def evaluate_artifact(
     gallery=None,
 ) -> dict[str, Any]:
     """Score one saved artifact against its truth, without any inference."""
+    receipt = require_complete_batch_product(predictions)
     predictions = resolve_prediction_path(predictions)
     if not predictions.is_file():
         raise EvaluationError(f"saved artifact not found: {predictions}")
@@ -666,12 +692,18 @@ def evaluate_artifact(
                 "retrieval/kNN evaluation needs --query-data and --gallery-data for "
                 "the relevance denominators and the class universe"
             )
-        return _evaluate_ranking(kind, rows, query, gallery, predictions)
+        result = _evaluate_ranking(kind, rows, query, gallery, predictions)
+        if require_complete_batch_product(predictions) != receipt:
+            raise EvaluationError("publication changed during evaluation")
+        return result
     if truth is None:
         raise EvaluationError(
             "classification/rejection evaluation needs --truth-data"
         )
-    return _evaluate_classification(kind, rows, truth, predictions)
+    result = _evaluate_classification(kind, rows, truth, predictions)
+    if require_complete_batch_product(predictions) != receipt:
+        raise EvaluationError("publication changed during evaluation")
+    return result
 
 
 def _evaluate_classification(kind, rows, truth, predictions: Path) -> dict[str, Any]:

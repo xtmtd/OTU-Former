@@ -77,7 +77,7 @@ otuformer cluster --embeddings runs/extract/embeddings.csv --out-dir runs/cluste
 
 `extract` 默认输出 embedding。使用 `--output-kind spatial --spatial-eval` 提取 patch 网格并评价同图几何对应；使用 `--output-kind spatial --spatial-input PRODUCT` 在独立输出目录生成不需要模型的报告。Checkpoint 提取共用 `--dump-model-structure`；embedding 的 `--feature-layers blocks.5` 选择经过最终 norm 的单层 CLS，省略时保留原行为。[extract 模式与指标解释](docs/commands/extract.cn.md#如何理解输出指标)说明检索／分类指标、空间诊断、PCK 比例及量化限制；它们不是可互换的质量总分。
 
-冻结特征鉴定可用 `otuformer downstream classify train` 在互斥的训练／验证清单上拟合，再用 `predict` 和离线 `evaluate` 处理留出的数据。参见[图像与嵌入模式快速开始](docs/commands/downstream-classify.cn.md)，内含快照续训。
+冻结特征鉴定可用 `otuformer downstream classify train` 在互斥的训练／验证清单上拟合，再用 `predict` 和离线 `evaluate` 处理留出的数据。参见[图像与嵌入模式快速开始](docs/commands/downstream-classify.cn.md)，内含快照续训。classify predict/retrieve/knn、segment semantic predict 和推理模式 discover 支持布尔 `--resume`：相同请求和输出目录续跑，与 `--overwrite` 互斥；新运行保留私有 `.batch-resume/`，旧目录需启动新运行。训练仍使用 `--resume SNAPSHOT`。
 
 <a id="doctor-command"></a>
 ## doctor 命令
