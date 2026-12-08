@@ -773,5 +773,53 @@ def _prepare_cached(
     )
 
 
+def cache_training_source(
+    source: SegmentFeatureSource, rows: Sequence[SegmentRow], *,
+    cache_dir: Path, batch_size: int, num_workers: int,
+    phase_callback=None,
+) -> SegmentFeatureSource:
+    """Seal deterministic base views with the standard spatial writer."""
+    import time
+    from ...spatial.storage import SpatialWriter
+    from ...spatial.records import SpatialSample
+    from ...spatial.extractor import _base_view_views, publish_spatial_run
+
+    started = time.monotonic()
+    identity = dict(source.identity)
+    if not Path(cache_dir).exists():
+        writer = SpatialWriter(
+            Path(cache_dir), contract=source.contract, layout="per-image",
+            samples=[SpatialSample(r.image_key, r.image_sha256, r.width, r.height) for r in rows],
+        )
+        for grid in source.iter_grids(rows, feature_source="block-grid", batch_size=batch_size, num_workers=num_workers):
+            output = grid.descriptors.permute(1, 2, 0).numpy()[None]
+            writer.write(_base_view_views(grid, grid.trace, source.contract, [output], 0))
+        writer.finish()
+        if phase_callback is not None:
+            phase_callback("manifest_written")
+        publish_spatial_run(Path(cache_dir), {"status": "completed"}, include_log=False)
+        if phase_callback is not None:
+            phase_callback("provenance_written")
+    cached = prepare_source(spatial_input=Path(cache_dir), branch=source.branch, layer=source.layer, feature_norm=source.norm)
+    try:
+        cached._reader.verify_logical_id()
+        if list(cached._reader.image_keys) != [r.image_key for r in rows]:
+            raise ValueError("training cache selected inventory differs")
+        for row in rows:
+            sample = cached._reader.sample_identity(row.image_key)
+            if sample["image_sha256"] != row.image_sha256 or (sample["width"], sample["height"]) != (row.width, row.height):
+                raise ValueError("training cache image identity differs")
+        if feature_contract(cached.identity) != feature_contract(identity):
+            raise ValueError("training cache feature contract differs")
+        cached.identity = identity
+        cached.execution = {"version": 1, "mode": "auto-spatial-cache", "cache_path": str(cache_dir),
+                            "product_id": cached._reader.product_id, "extraction_seconds": time.monotonic() - started}
+    except BaseException:
+        cached.close()
+        raise
+    source.close()
+    return cached
+
+
 def grid_identity_digest(identity: Mapping[str, object]) -> str:
     return canonical_digest(dict(identity))

@@ -120,14 +120,16 @@ def test_predict_filter_ranges_fail_before_output(option, value, tmp_path):
     keep.write_text("old")
     with pytest.raises(ValueError, match=option):
         validate_request("predict", {"spatial_input": "cache", "head": "head.pth",
-                                     "out_dir": out, option: value})
+                                     "out_dir": out, "input_images_dir": "images",
+                                     option: value})
     assert keep.read_text() == "old"
 
 
 def test_predict_rejects_an_explicit_extract_size():
     with pytest.raises(ValueError, match="extract-size"):
         validate_request("predict", {"spatial_input": "cache", "head": "head.pth",
-                                     "out_dir": "out", "extract_size": "224"},
+                                     "out_dir": "out", "input_images_dir": "images",
+                                     "extract_size": "224"},
                          explicit_options=frozenset({"extract_size"}))
 
 
@@ -148,7 +150,7 @@ def test_predict_score_filter_clears_pixels_and_records_the_floor(tmp_path):
     def predict(name, **extra):
         out = tmp_path / name
         runtime.run_predict({"spatial_input": cache, "head": head, "out_dir": out,
-                             "cpus": 1, **extra})
+                             "input_images_dir": tmp_path / "images", "cpus": 1, **extra})
         return out
 
     def objects(out):

@@ -2,11 +2,58 @@
 
 from __future__ import annotations
 
+import pytest
+
+
+def test_auto_epoch_pair_recovers_previous_commit_after_marker_interruption(tmp_path, monkeypatch):
+    import torch
+    import pytest
+    from otuformer.downstream.segment import snapshots
+
+    out = tmp_path / "fit"
+    out.mkdir()
+    state = {"format": snapshots.SNAPSHOT_FORMAT, "run_id": "test-run", "epoch": 1,
+             "execution": {"version": 1, "mode": "auto-spatial-cache"}, "head": {"w": torch.tensor([1.0])}}
+    snapshots.publish_training_pair(out, state)
+    original = snapshots.write_run_marker
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt("between latest and marker")
+    monkeypatch.setattr(snapshots, "write_run_marker", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        snapshots.publish_training_pair(out, {**state, "epoch": 2})
+    recovered = snapshots.read_training_pair(out)
+    assert recovered["epoch"] == 1
+    monkeypatch.setattr(snapshots, "write_run_marker", original)
+    snapshots.repair_training_pair(out)
+    assert snapshots.read_training_pair(out)["epoch"] == 1
+    assert snapshots.read_run_marker(out)["latest_epoch"] == 1
+
+
+
+@pytest.mark.parametrize("damage", ["latest", "previous", "marker"])
+def test_auto_interrupted_pair_refuses_unexplained_damage(tmp_path, monkeypatch, damage):
+    from otuformer.downstream.segment import snapshots
+    out = tmp_path / "fit"
+    out.mkdir()
+    state = {"format": SNAPSHOT_FORMAT, "run_id": "run", "epoch": 1}
+    snapshots.publish_training_pair(out, state)
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt()
+    monkeypatch.setattr(snapshots, "write_run_marker", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        snapshots.publish_training_pair(out, {**state, "epoch": 2})
+    target = out / {"latest": "head_latest.pth", "previous": ".head_previous.pth", "marker": "run_marker.json"}[damage]
+    target.write_bytes(b"{}" if damage == "marker" else b"damaged")
+    before = {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()}
+    with pytest.raises(ValueError):
+        snapshots.read_training_pair(out)
+    assert before == {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()}
+
+
 import json
 from pathlib import Path
 
 import numpy as np
-import pytest
 import torch
 
 from otuformer.downstream.segment.head import fit_head, load_head

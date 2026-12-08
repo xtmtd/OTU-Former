@@ -348,7 +348,156 @@ def write_run_marker(out_dir: Path, payload: Mapping[str, Any]) -> None:
     temporary = target.with_name(f".{target.name}.tmp")
     require_managed_path(temporary, out_dir)
     temporary.write_text(json.dumps(dict(payload), sort_keys=True), encoding="utf-8")
+    receipt = require_managed_path(Path(out_dir) / ".training-first-pair.json", out_dir)
+    if receipt.exists():
+        record = json.loads(receipt.read_text())
+        if record.get("phase") == "unpublished":
+            if record.get("marker") != dict(payload):
+                raise ValueError("first-pair marker differs from its publication record")
+            _write_pair_record(out_dir, receipt.name, {**record, "phase": "publishing"})
     temporary.replace(target)
+
+
+def _write_pair_record(out_dir: Path, name: str, record: Mapping[str, Any]) -> None:
+    import json
+
+    target = require_managed_path(Path(out_dir) / name, out_dir)
+    temporary = require_managed_path(target.with_name(target.name + ".tmp"), out_dir)
+    temporary.write_text(json.dumps(dict(record), sort_keys=True), encoding="utf-8")
+    temporary.replace(target)
+
+
+def validate_unpublished_first_pair(out_dir: Path, run_id: str) -> None:
+    """Only explicit pre-marker evidence permits restarting an unpaired latest."""
+    import json
+
+    out = Path(out_dir)
+    receipt = require_managed_path(out / ".training-first-pair.json", out)
+    if not receipt.is_file():
+        raise ValueError("unpaired latest has no first-publication evidence")
+    record = json.loads(receipt.read_text())
+    if record.get("version") != 1 or record.get("phase") != "unpublished":
+        raise ValueError("first marker may have been published; automatic restart refused")
+    state = _pair_state((out / "head_latest.pth").read_bytes(), record.get("marker") or {})
+    if state["run_id"] != run_id:
+        raise ValueError("first-publication evidence belongs to another attempt")
+
+
+def read_snapshot_bytes(snapshot_bytes: bytes) -> dict[str, Any]:
+    import io
+    import pickle
+    import torch
+
+    try:
+        state = torch.load(io.BytesIO(snapshot_bytes), map_location="cpu", weights_only=True)
+    except (pickle.UnpicklingError, EOFError, RuntimeError) as exc:
+        raise ValueError("training snapshot bytes are unreadable") from exc
+    if not isinstance(state, dict) or state.get("format") != SNAPSHOT_FORMAT:
+        raise ValueError("invalid training snapshot format")
+    _basic_types(state, "snapshot")
+    return state
+
+
+def _pair_state(snapshot_bytes: bytes, marker: Mapping[str, Any]) -> dict[str, Any]:
+    from ...data.provenance import sha256_bytes
+
+    state = read_snapshot_bytes(snapshot_bytes)
+    if (marker.get("run_id") != state.get("run_id")
+            or marker.get("latest_epoch") != state.get("epoch")
+            or marker.get("latest_sha256") != sha256_bytes(snapshot_bytes)):
+        raise ValueError("training snapshot/marker pair is inconsistent")
+    return state
+
+
+def read_training_pair(out_dir: Path) -> dict[str, Any]:
+    """Read a committed auto-cache pair, including a retained prior generation."""
+    import json
+    out = Path(out_dir)
+    journal = require_managed_path(out / ".training-pair.json", out)
+    require_managed_path(out / "head_latest.pth", out)
+    require_managed_path(out / "run_marker.json", out)
+    require_managed_path(out / ".head_previous.pth", out)
+    if journal.exists():
+        record = json.loads(journal.read_text())
+        if (record.get("version") != 1 or not isinstance(record.get("previous_marker"), dict)
+                or record.get("previous_epoch") != record["previous_marker"].get("latest_epoch")
+                or record.get("previous_sha256") != record["previous_marker"].get("latest_sha256")):
+            raise ValueError("invalid training pair journal")
+        try:
+            state = _pair_state((out / "head_latest.pth").read_bytes(), read_run_marker(out) or {})
+            if (state["run_id"] == record["run_id"] and state["epoch"] == record["next_epoch"]
+                    and read_run_marker(out)["latest_sha256"] == record["next_sha256"]):
+                return state
+        except (ValueError, OSError):
+            pass
+        marker = read_run_marker(out)
+        if marker != record["previous_marker"]:
+            raise ValueError("interrupted pair marker has unexplained changes")
+        latest_bytes = (out / "head_latest.pth").read_bytes()
+        from ...data.provenance import sha256_bytes
+        if sha256_bytes(latest_bytes) not in (record["previous_sha256"], record["next_sha256"]):
+            raise ValueError("interrupted latest bytes match neither recorded generation")
+        previous = out / ".head_previous.pth"
+        payload = previous.read_bytes()
+        state = _pair_state(payload, record["previous_marker"])
+        if state["run_id"] != record["run_id"]:
+            raise ValueError("retained training pair belongs to another run")
+        return state
+    return _pair_state((out / "head_latest.pth").read_bytes(), read_run_marker(out) or {})
+
+
+def repair_training_pair(out_dir: Path) -> None:
+    """Finish/roll back a validated pair transaction after all request checks."""
+    import json
+    out = Path(out_dir)
+    journal = out / ".training-pair.json"
+    if not journal.exists():
+        return
+    state = read_training_pair(out)
+    record = json.loads(journal.read_text())
+    marker = read_run_marker(out)
+    if marker.get("latest_sha256") != record["next_sha256"]:
+        temporary = require_managed_path(out / ".head_latest.pth.tmp", out)
+        temporary.write_bytes((out / ".head_previous.pth").read_bytes())
+        temporary.replace(require_managed_path(out / "head_latest.pth", out))
+        write_run_marker(out, record["previous_marker"])
+    journal.unlink()
+    (out / ".head_previous.pth").unlink(missing_ok=True)
+
+
+def publish_training_pair(out_dir: Path, state: Mapping[str, Any]) -> None:
+    """Keep the last committed pair until its successor is fully published."""
+    import json
+    from ...data.provenance import sha256_bytes
+    out = Path(out_dir)
+    latest = out / "head_latest.pth"
+    previous = None
+    if latest.exists() and read_run_marker(out) is not None:
+        previous = read_training_pair(out)
+        if previous["run_id"] != state["run_id"]:
+            raise ValueError("cannot replace another run's training pair")
+    next_path = require_managed_path(out / ".head_next.pth", out)
+    save_training_snapshot(next_path, state, out_dir=out)
+    next_digest = sha256_bytes(next_path.read_bytes())
+    if previous is not None:
+        marker = read_run_marker(out)
+        backup = require_managed_path(out / ".head_previous.pth", out)
+        backup.write_bytes(latest.read_bytes())
+        record = {"version": 1, "run_id": state["run_id"], "next_epoch": state["epoch"],
+                  "next_sha256": next_digest, "previous_epoch": previous["epoch"],
+                  "previous_sha256": marker["latest_sha256"], "previous_marker": marker}
+        target = require_managed_path(out / ".training-pair.json", out)
+        temporary = require_managed_path(out / ".training-pair.json.tmp", out)
+        temporary.write_text(json.dumps(record, sort_keys=True))
+        temporary.replace(target)
+    marker = {"run_id": state["run_id"], "latest_epoch": state["epoch"], "latest_sha256": next_digest}
+    if previous is None:
+        _write_pair_record(out, ".training-first-pair.json",
+                           {"version": 1, "phase": "unpublished", "marker": marker})
+    next_path.replace(require_managed_path(latest, out))
+    write_run_marker(out, marker)
+    (out / ".training-pair.json").unlink(missing_ok=True)
+    (out / ".head_previous.pth").unlink(missing_ok=True)
 
 
 def load_training_snapshot(

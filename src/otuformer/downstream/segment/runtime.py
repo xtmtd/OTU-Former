@@ -9,6 +9,7 @@ evidence; a complete run returns 0.
 from __future__ import annotations
 
 from pathlib import Path
+from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 import platform
@@ -40,6 +41,100 @@ EXIT_INVALID = 2
 _ACTIVE_RUN: ContextVar[dict[str, Any] | None] = ContextVar("segment_active_run", default=None)
 
 
+def _precheck_training_attempt(request: Mapping[str, Any]) -> None:
+    out = Path(request["out_dir"]).expanduser().resolve()
+    pending = out.parent / f".{out.name}.segment-train-pending"
+    if not pending.exists():
+        return
+    marker = pending / "attempt.json"
+    if not marker.is_file():
+        raise ValueError(f"training staging ownership is missing: {pending}")
+    import json
+    try:
+        attempt = json.loads(marker.read_text())
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"training staging ownership is unreadable: {pending}") from exc
+    if attempt.get("version") != 1:
+        raise ValueError("unknown training staging attempt version")
+    eligible = bool(request.get("checkpoint")) and (request.get("augmentation") or "none") == "none" and not request.get("trainable_blocks", 0)
+    if not eligible or attempt.get("destination") != str(out):
+        raise ValueError("pending automatic training attempt requires its original training mode and destination")
+
+
+def _precheck_training_parent(request: Mapping[str, Any]) -> None:
+    """A branch must never write inside, or around, its parent run."""
+    if not _given(request, "resume"):
+        return
+    resume = Path(request["resume"]).expanduser().absolute()
+    out = Path(request["out_dir"]).expanduser().absolute()
+    if resume.resolve() == (out / "head_latest.pth").resolve():
+        return
+    parent = resume.resolve().parent
+    if not any((parent / name).exists() for name in ("run_marker.json", ".segment-attempt.json", "feature_cache")):
+        return  # A standalone copied snapshot does not own its containing directory.
+    pending = out.parent / f".{out.name}.segment-train-pending"
+    lock = out.parent / f".{out.name}.segment-train.lock"
+    protected = (parent, parent.parent / f".{parent.name}.segment-train-pending",
+                 parent.parent / f".{parent.name}.segment-train.lock")
+    for path in (out, pending, lock):
+        candidate = path.resolve()
+        for root in protected:
+            root = root.resolve()
+            if candidate == root or root in candidate.parents or candidate in root.parents:
+                raise ValueError(f"branch output/staging overlaps parent recovery path: {path} and {root}")
+
+
+@contextmanager
+def training_lock(out_dir: Path):
+    """One OS-owned writer per destination, across every training route."""
+    import os
+    import stat
+    from .snapshots import require_managed_path
+
+    out = Path(out_dir).expanduser().absolute()
+    if out.is_symlink():
+        raise ValueError("training destination must not be a symbolic link")
+    out = out.resolve()
+    lock = out.parent / f".{out.name}.segment-train.lock"
+    require_managed_path(lock, out.parent)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(lock, flags | os.O_EXCL, 0o600)
+        created = True
+    except FileExistsError:
+        fd = os.open(lock, flags, 0o600)
+        created = False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("training lock must be a regular file without hard-link aliases")
+        if os.name == "nt":
+            import msvcrt
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise ValueError(f"semantic train destination is busy: {out}") from exc
+            try:
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"0")
+                    os.fsync(fd)
+                yield
+            finally:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError(f"semantic train destination is busy: {out}") from exc
+            yield
+    finally:
+        os.close(fd)
+
+
 def _run_lifecycle(operation: str):
     """Separate preflight rejection from failures after output preparation."""
     def decorate(runner):
@@ -51,7 +146,16 @@ def _run_lifecycle(operation: str):
                      "output": None, "logger": None, "terminal": sys.stdout,
                      "command_line": command_line, "explicit": kwargs.get("explicit_options", frozenset())}
             token = _ACTIVE_RUN.set(state)
+            lock = None
+            acquired = False
             try:
+                if operation == "train":
+                    validate_request("train", request, explicit_options=kwargs.get("explicit_options", frozenset()))
+                    _precheck_training_parent(request)
+                    lock = training_lock(Path(request["out_dir"]))
+                    lock.__enter__()
+                    acquired = True
+                    _precheck_training_attempt(request)
                 try:
                     outcome = runner(request, **kwargs)
                 except (Exception, KeyboardInterrupt) as exc:
@@ -72,6 +176,8 @@ def _run_lifecycle(operation: str):
                 if state["logger"] is not None:
                     state["logger"].close()
                 _ACTIVE_RUN.reset(token)
+                if acquired:
+                    lock.__exit__(None, None, None)
         return wrapped
     return decorate
 
@@ -1039,6 +1145,205 @@ def _published_identities(product) -> dict[str, dict[str, Any]]:
     }
 
 
+def _attempt_write(path: Path, record: Mapping[str, Any]) -> None:
+    import json
+    from .snapshots import require_managed_path
+    temporary = require_managed_path(path.with_suffix(".tmp"), path.parent)
+    temporary.write_text(json.dumps(dict(record), sort_keys=True))
+    temporary.replace(path)
+
+
+def _attempt_inventory(root: Path, owned: list[str]) -> None:
+    """Never clean an attempt containing paths not reserved by that attempt."""
+    from .snapshots import require_managed_path
+    allowed = set(owned)
+    for path in root.rglob("*"):
+        require_managed_path(path, root)
+        relative = path.relative_to(root).as_posix()
+        if path.is_dir():
+            if not any(name.startswith(relative + "/") for name in allowed):
+                raise ValueError(f"unowned directory in training attempt: {path}")
+        elif relative not in allowed:
+            raise ValueError(f"unowned file in training attempt: {path}")
+
+
+def _automatic_training(source, train, val, settings, request, protected, resume, state):
+    import json
+    import shutil
+    import uuid
+    from ...data.provenance import canonical_digest
+    from .features import cache_training_source
+    from .head import preflight_fit, _validate_settings, _checkpoint_identity, _resume_ledger, _require_disjoint
+    from .snapshots import (_compare_identity, require_managed_path, repair_training_pair,
+                            read_training_pair, validate_unpublished_first_pair)
+
+    out = Path(request["out_dir"]).expanduser().resolve()
+    pending = out.parent / f".{out.name}.segment-train-pending"
+    require_managed_path(pending, out.parent)
+    check_output_dir(pending, overwrite=False, allow_existing=True, protected_paths=protected)
+    marker = pending / "attempt.json"
+    resolved = _validate_settings(settings)
+    _require_disjoint(train, val)
+    expected = {"feature": dict(source.identity), "schema": train.schema.to_json(),
+                "train": train.identity.get("digest"), "val": val.identity.get("digest"),
+                "settings": _checkpoint_identity(source, resolved)["settings"]}
+    if state is not None:
+        _compare_identity(state.get("identity", {}), expected)
+        _resume_ledger(state["lr_ledger"], resolved, None, expected)
+        if (int(state["global_update"]) > int(state["lr_ledger"]["next_update"])
+                or int(state["epoch"]) * int(state["lr_ledger"]["updates_per_epoch"]) != int(state["global_update"])):
+            raise ValueError("saved epoch/update/LR ledger state is inconsistent")
+    parent_digest = request.get("_parent_snapshot_sha256") if resume is not None else None
+    binding = canonical_digest({"identity": expected, "max_epochs": resolved["max_epochs"],
+                                "out": str(out), "overwrite": bool(request.get("overwrite")),
+                                "parent_sha256": parent_digest})
+    attempt = None
+    if pending.exists():
+        if not marker.is_file():
+            raise ValueError(f"training staging ownership is missing: {pending}")
+        attempt = json.loads(marker.read_text())
+        if attempt.get("version") != 1:
+            raise ValueError("unknown training attempt version")
+        _attempt_inventory(pending, attempt["owned"] + ["attempt.json", "attempt.tmp", "activation/.segment-attempt.json", "activation/.segment-attempt.tmp"])
+        committed = None
+        token = out / ".segment-attempt.json"
+        installed = attempt.get("activated") or (
+            attempt.get("activating") and token.is_file()
+            and json.loads(token.read_text()).get("run_id") == attempt["run_id"]
+        )
+        if installed and ((out / "run_marker.json").exists() or (out / "run_marker.json").is_symlink()
+                          or (out / ".training-pair.json").exists()):
+            # An existing marker is committed evidence, never an unpaired first latest.
+            committed = read_training_pair(out)
+            if committed["run_id"] != attempt["run_id"]:
+                raise ValueError("committed training pair belongs to another attempt")
+        elif installed and (out / "head_latest.pth").exists():
+            validate_unpublished_first_pair(out, attempt["run_id"])
+        elif installed and (out / ".training-first-pair.json").exists():
+            raise ValueError("first-publication evidence has no matching latest snapshot")
+        if committed is not None:
+            if resume is None or Path(resume).resolve() != out / "head_latest.pth":
+                raise ValueError("current attempt has a committed pair; use --resume head_latest.pth")
+            if state is None or state["run_id"] != committed["run_id"]:
+                raise ValueError("resume does not belong to the committed attempt")
+            _attempt_inventory(out, attempt["final_owned"])
+        elif attempt.get("binding") != binding:
+            raise ValueError("training staging request or parent snapshot changed")
+    else:
+        attempt = {"version": 1, "binding": binding, "run_id": uuid.uuid4().hex,
+                   "destination": str(out), "identity": expected, "overwrite": bool(request.get("overwrite")),
+                   "activated": False, "owned": [], "parent_sha256": parent_digest}
+        if state is not None and Path(resume).resolve().parent == out:
+            attempt["run_id"] = state["run_id"]
+    token = out / ".segment-attempt.json"
+    installed = False
+    if attempt.get("activating") and token.is_file():
+        installed = json.loads(token.read_text()).get("run_id") == attempt["run_id"]
+    activated = attempt["activated"] or installed
+    if activated:
+        _attempt_inventory(out, attempt["final_owned"])
+    in_place = state is not None and Path(resume).resolve().parent == out
+    cache = out / "feature_cache" if (activated or in_place) and (out / "feature_cache").exists() else pending / "feature_cache"
+    require_managed_path(cache, out if cache.parent == out else pending)
+    existing_cache = cache.exists() and (cache / "run_provenance.json").is_file()
+    if cache == pending / "feature_cache" and not pending.exists():
+        pending.mkdir()
+        _attempt_write(marker, attempt)
+    if cache == pending / "feature_cache" and not existing_cache:
+        names = ["feature_cache/run_provenance.json", "feature_cache/run_provenance.json.part", "feature_cache/spatial_manifest.json", "feature_cache/spatial_index.jsonl"]
+        names += [f"feature_cache/features/{i:06d}.npz" for i in range(1, len(train.rows) + len(val.rows) + 1)]
+        attempt["owned"] = names
+        _attempt_write(marker, attempt)
+        if cache.exists() and not (cache / "run_provenance.json").exists():
+            if attempt.get("cache_state") not in ("extracting", "manifest_written"):
+                raise ValueError("training cache is incomplete or corrupt; owned evidence retained")
+            _attempt_inventory(pending, names + ["attempt.json", "attempt.tmp"])
+            for relative in reversed(names):
+                path = pending / relative
+                if path.is_file():
+                    path.unlink()
+            for directory in sorted((p for p in cache.rglob("*") if p.is_dir()), reverse=True):
+                directory.rmdir()
+            cache.rmdir()
+    def record_cache_phase(phase):
+        attempt["cache_state"] = phase
+        _attempt_write(marker, attempt)
+
+    if cache == pending / "feature_cache" and not cache.exists():
+        record_cache_phase("extracting")
+    cached = cache_training_source(source, [*train.rows, *val.rows], cache_dir=cache,
+                                   batch_size=resolved["batch_size"], num_workers=resolved["num_workers"],
+                                   phase_callback=record_cache_phase if cache == pending / "feature_cache" else None)
+    try:
+        if cache == pending / "feature_cache":
+            attempt["cache_state"] = "verified"
+            attempt["cache_product_id"] = cached.execution["product_id"]
+            _attempt_write(marker, attempt)
+        if state and cached.execution["product_id"] != state["execution"]["product_id"]:
+            raise ValueError("rebuilt training cache logical product_id changed")
+        cached.fit_preflight = preflight_fit(cached, train, val, settings=settings)
+        if state:
+            _compare_identity(state["identity"], cached.fit_preflight["expected"])
+            if state["lr_ledger"]["updates_per_epoch"] != cached.fit_preflight["updates_per_epoch"]:
+                raise ValueError("eligible training update count changed")
+        final_owned = [str(p.relative_to(cache)) for p in cache.rglob("*") if p.is_file()]
+        final_owned = ["feature_cache/" + p for p in final_owned]
+        final_owned += ["head.pth", ".head.pth.tmp", "head_latest.pth", ".head_latest.pth.tmp", "run_marker.json", ".run_marker.json.tmp",
+                        "logs/downstream-segment-train.log", "logs/epoch_metrics.segment.csv", "logs/.epoch_metrics.segment.csv.tmp", "logs/training_curves_segment.pdf",
+                        ".training-pair.json", ".training-pair.json.tmp", ".head_previous.pth", ".head_next.pth", "..head_next.pth.tmp",
+                        ".segment-attempt.json", ".segment-attempt.tmp",
+                        ".training-first-pair.json", ".training-first-pair.json.tmp"]
+        final_owned += [name for i in range(0, resolved["max_epochs"] + 1)
+                        for name in (f"head_epoch_{i:04d}.pth", f".head_epoch_{i:04d}.pth.tmp")]
+        attempt["final_owned"] = final_owned
+        def activate_output():
+            if not pending.exists():
+                pending.mkdir()
+            _attempt_write(marker, attempt)
+            if activated and not in_place:
+                # Before the first pair, repeat from the pinned parent or fresh seed.
+                for name in final_owned:
+                    if not name.startswith("feature_cache/") and name != ".segment-attempt.json":
+                        require_managed_path(out / name, out).unlink(missing_ok=True)
+            if not activated and not in_place:
+                # Install a directory carrying its ownership token atomically.
+                attempt["activating"] = True
+                _attempt_write(marker, attempt)
+                activation = pending / "activation"
+                activation.mkdir(exist_ok=True)
+                _attempt_write(activation / token.name, {"run_id": attempt["run_id"]})
+                prepare_output_dir(out, overwrite=bool(request.get("overwrite")), protected_paths=protected)
+                out.rmdir()
+                activation.replace(out)
+            if cache != out / "feature_cache":
+                cached._reader.close()
+                cache.replace(out / "feature_cache")
+                from .features import prepare_source
+                reopened = prepare_source(spatial_input=out / "feature_cache", branch=source.branch, layer=source.layer, feature_norm=source.norm)
+                cached._reader = reopened._reader
+                reopened._reader = None
+                cached.execution["cache_path"] = str(out / "feature_cache")
+            _prepare_out_dir({**request, "overwrite": False}, protected, allow_existing=True)
+            attempt["activated"] = True
+            _attempt_write(marker, attempt)
+            if in_place:
+                repair_training_pair(out)
+        cached.activate_output = activate_output
+        cached.attempt_run_id = state["run_id"] if in_place else attempt["run_id"]
+        cached.resume_state = state
+        def complete_attempt():
+            if pending.exists():
+                _attempt_inventory(pending, attempt["owned"] + ["attempt.json", "attempt.tmp", "activation/.segment-attempt.json", "activation/.segment-attempt.tmp"])
+                shutil.rmtree(pending)
+            require_managed_path(token, out).unlink(missing_ok=True)
+            require_managed_path(out / ".training-first-pair.json", out).unlink(missing_ok=True)
+        cached.attempt_complete = complete_attempt
+        return cached
+    except BaseException:
+        cached.close()
+        raise
+
+
 @_run_lifecycle("train")
 def run_train(
     request: Mapping[str, Any], *, explicit_options: frozenset[str] = frozenset()
@@ -1051,7 +1356,51 @@ def run_train(
     in_place = resume is not None and resume.expanduser().resolve(strict=False) == (
         Path(request["out_dir"]).expanduser() / "head_latest.pth"
     ).resolve(strict=False)
-    _precheck_out_dir(request, allow_existing=in_place)
+    pending = Path(request["out_dir"]).expanduser().absolute()
+    pending = pending.parent / f".{pending.name}.segment-train-pending"
+    eligible = bool(request.get("checkpoint")) and (request.get("augmentation") or "none") == "none" and not request.get("trainable_blocks", 0)
+    pending_attempt = pending / "attempt.json"
+    if pending.exists():
+        if not pending_attempt.is_file():
+            raise ValueError(f"training staging ownership is missing: {pending}")
+        try:
+            public_attempt = __import__("json").loads(pending_attempt.read_text())
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"training staging ownership is unreadable: {pending}") from exc
+        if public_attempt.get("version") != 1:
+            raise ValueError("unknown training staging attempt version")
+        request_owns_auto = eligible and public_attempt.get("destination") == str(Path(request["out_dir"]).expanduser().resolve())
+        if not request_owns_auto:
+            raise ValueError("pending automatic training attempt requires its original training mode and destination")
+    _precheck_out_dir(request, allow_existing=in_place or pending_attempt.is_file())
+    resume_state = None
+    if resume is not None:
+        from .snapshots import read_training_pair
+        if in_place:
+            resume_state = read_training_pair(Path(request["out_dir"]))
+        else:
+            from .snapshots import read_snapshot_bytes
+            from ...data.provenance import sha256_bytes
+            parent_bytes = resume.read_bytes()
+            parent = resume.resolve().parent
+            if resume.name == "head_latest.pth" and any(
+                (parent / name).exists() for name in ("run_marker.json", "feature_cache", ".segment-attempt.json")
+            ):
+                from .snapshots import _pair_state, read_run_marker
+                # Validate the exact bytes pinned below, not a second file read.
+                try:
+                    _pair_state(parent_bytes, read_run_marker(parent) or {})
+                except ValueError as exc:
+                    raise ValueError("parent latest is not a committed pair; recover the parent run first") from exc
+            resume_state = read_snapshot_bytes(parent_bytes)
+            request = {**request, "_parent_snapshot_sha256": sha256_bytes(parent_bytes)}
+        execution = resume_state.get("execution")
+        if "execution" in resume_state and (not isinstance(execution, Mapping)
+                or execution.get("version") != 1 or execution.get("mode") != "auto-spatial-cache"
+                or not isinstance(execution.get("product_id"), str)):
+            raise ValueError("unknown or invalid training execution record")
+    if pending.exists() and resume_state is not None and not resume_state.get("execution"):
+        raise ValueError("pending automatic training attempt cannot switch to legacy resume")
     cpus = _apply_cpu_budget(request.get("cpus"))
     image_root = Path(request["input_images_dir"]) if _given(request, "input_images_dir") else None
     sources = prepare_source(**_source_kwargs(request))
@@ -1118,15 +1467,19 @@ def run_train(
         }
         if "upsample" not in settings or settings["upsample"] in (None, 0):
             settings["upsample"] = 1 if settings.get("arch", "decoder") == "linear" else 4
-        result = fit_head(
-            sources,
-            train,
-            val,
-            out_dir=out,
-            settings=settings,
-            resume=resume,
-            prepare_output=lambda: _prepare_out_dir(request, protected, allow_existing=in_place),
-        )
+        auto = eligible
+        if resume_state is not None:
+            auto = auto and bool(resume_state.get("execution"))
+        if auto:
+            sources = _automatic_training(sources, train, val, settings, request, protected, resume, resume_state)
+        try:
+            result = fit_head(
+                sources, train, val, out_dir=out, settings=settings, resume=resume,
+                prepare_output=sources.activate_output if auto else lambda: _prepare_out_dir(request, protected, allow_existing=in_place),
+            )
+        finally:
+            if auto:
+                sources.close()
     _log_run(out, "train", {"status": "completed", "cpus": cpus, "head": result["head"]})
     return RunOutcome(status="complete", exit_code=EXIT_COMPLETE, record=result)
 

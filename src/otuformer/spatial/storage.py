@@ -881,15 +881,19 @@ class SpatialWriter:
         that store the same views under different plans, or with different labels,
         rasters or category tables, are not the same product.
         """
+        return self._logical_id(self.contract, self._entries, self._evaluation_plan, self.annotation_identity())
+
+    @staticmethod
+    def _logical_id(contract, entries, evaluation_plan, annotation_identity) -> str:
         payload = {
             "schema_version": SPATIAL_SCHEMA_VERSION,
-            "feature_contract": self.contract.to_json(),
+            "feature_contract": contract.to_json(),
             "support_version": SPATIAL_SUPPORT_VERSION,
             "appearance": dict(APPEARANCE_PROTOCOL),
-            "annotation_identity": self.annotation_identity(),
+            "annotation_identity": annotation_identity,
             "evaluation_plan": (
-                canonical_digest(self._evaluation_plan)
-                if self._evaluation_plan is not None
+                canonical_digest(evaluation_plan)
+                if evaluation_plan is not None
                 else None
             ),
             "entries": [
@@ -902,7 +906,7 @@ class SpatialWriter:
                     "feature_layers": entry["feature_layers"],
                     "arrays": entry["arrays"],
                 }
-                for entry in self._entries
+                for entry in entries
             ],
         }
         return canonical_digest(payload)
@@ -2258,6 +2262,19 @@ class SpatialReader:
     @property
     def image_keys(self) -> tuple[str, ...]:
         return self._selected
+
+    def verify_logical_id(self) -> str:
+        """Verify all payloads and recompute the layout-independent writer ID."""
+        for entry in self._index:
+            self.get_view(entry["sample"]["image_key"], entry["view_id"])
+        for item in self.manifest["files"]:
+            self._ensure_payload(item["path"])
+        if self.manifest["annotations"].get("status") != "absent":
+            raise SpatialRecordError("training cache must not contain annotation payloads")
+        logical_id = SpatialWriter._logical_id(self.contract, self._index, self.evaluation_plan, None)
+        if logical_id != self.product_id:
+            raise SpatialRecordError("spatial logical product_id does not match verified records")
+        return logical_id
 
     @property
     def product_id(self) -> str:

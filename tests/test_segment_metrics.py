@@ -13,6 +13,51 @@ from otuformer.downstream.segment.metrics import (
 )
 
 
+def test_boundary_surface_can_skip_hd95_without_changing_counts(monkeypatch):
+    from otuformer.downstream.segment import metrics
+
+    truth = np.zeros((8, 8), dtype=np.int32)
+    truth[1:6, 1:6] = 1
+    predicted = np.roll(truth, 1, axis=1)
+    valid = np.ones_like(truth, dtype=bool)
+    reference = metrics.boundary_surface(truth, predicted, valid, class_count=2, band_px=1)
+    assert reference[1]["hd95_px"] > 0
+
+    def forbidden(*args):
+        raise AssertionError("HD95 must not run")
+
+    monkeypatch.setattr(metrics, "hd95", forbidden)
+    actual = metrics.boundary_surface(
+        truth, predicted, valid, class_count=2, band_px=1, include_hd95=False
+    )
+    assert actual == {1: {**reference[1], "hd95_px": None}}
+
+
+def test_training_validation_skips_hd95_and_preserves_metrics(tmp_path, monkeypatch):
+    import torch
+    from otuformer.downstream.segment import head
+    from otuformer.downstream.segment.inputs import load_supervision
+    from test_segment_head import _FakeSource, _training_fixture
+
+    root, coco, train_csv, val_csv = _training_fixture(tmp_path)
+    val = load_supervision(val_csv, coco_instances=coco, image_root=root)
+    source = _FakeSource()
+    model = torch.nn.Conv2d(8, val.schema.class_count, 1)
+    original = head.boundary_surface
+    def full_surface(*args, **kwargs):
+        kwargs["include_hd95"] = True
+        return original(*args, **kwargs)
+    monkeypatch.setattr(head, "boundary_surface", full_surface)
+    reference = head._validate(source, model, val.rows, val.schema, val.schema.class_count)
+    monkeypatch.setattr(head, "boundary_surface", original)
+
+    def forbidden(*args):
+        raise AssertionError("training computed unused HD95")
+
+    monkeypatch.setattr("otuformer.downstream.segment.metrics.hd95", forbidden)
+    assert head._validate(source, model, val.rows, val.schema, val.schema.class_count) == reference
+
+
 def test_reference_confusion_and_foreground_means():
     counts = pixel_confusion(
         np.array([[0, 1, 2]]),

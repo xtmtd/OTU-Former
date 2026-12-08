@@ -222,6 +222,14 @@ def semantic_train_command(
     Selects the best head by foreground validation mIoU and writes a portable
     head.pth plus resumable latest/periodic snapshots. The encoder stays frozen;
     missing prediction support on a validation pixel aborts the epoch.
+    Frozen checkpoint training with augmentation=none automatically extracts
+    train/validation features into feature_cache/ before fitting. Extraction uses
+    --device and --num-workers; the cached head needs no encoder. All training
+    routes reject a busy destination. Before the first local committed snapshot,
+    retry the original command; a branch keeps --resume PARENT_SNAPSHOT. After
+    that pair commits, use --resume head_latest.pth, including after interruption
+    of a later replacement. Training boundary validation omits unused HD95;
+    offline evaluation retains it.
 
     Example:
       otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances masks.json --assume-annotations-complete --out-dir fit

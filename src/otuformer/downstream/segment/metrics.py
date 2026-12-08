@@ -146,6 +146,7 @@ def boundary_surface(
     *,
     class_count: int,
     band_px: int,
+    include_hd95: bool = True,
 ) -> dict[int, dict[str, Any]]:
     """Per-class Boundary IoU counts and HD95 for one image, on eligible pixels."""
     truth = np.asarray(truth)
@@ -159,7 +160,7 @@ def boundary_surface(
             "band_px": int(band_px),
             "intersection": int((truth_band & predicted_band).sum()),
             "union": int((truth_band | predicted_band).sum()),
-            "hd95_px": hd95(truth_band, predicted_band),
+            "hd95_px": hd95(truth_band, predicted_band) if include_hd95 else None,
         }
     return stats
 

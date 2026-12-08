@@ -62,6 +62,51 @@ def _row(tmp_path: Path, name: str = "a.png", size=(64, 48), seed: int = 5) -> S
     )
 
 
+def test_training_cache_is_standard_exact_and_closes_encoder(tmp_path):
+    from otuformer.downstream.segment.features import cache_training_source
+
+    checkpoint = _checkpoint(tmp_path / "ssl.pth", {"teacher": _state(2)})
+    rows = [_row(tmp_path, name="a.png"), _row(tmp_path, name="b.png")]
+    source = prepare_source(checkpoint=checkpoint, device="cpu")
+    identity = dict(source.identity)
+    expected = list(source.iter_grids(rows, feature_source="block-grid", batch_size=2, num_workers=0))
+    with cache_training_source(source, rows, cache_dir=tmp_path / "cache", batch_size=2, num_workers=0) as cached:
+        assert not source.online
+        assert not cached.online
+        assert cached.identity == identity
+        actual = list(cached.iter_grids(rows, feature_source="block-grid", batch_size=2, num_workers=0))
+        for a, b in zip(expected, actual):
+            assert torch.equal(a.descriptors, b.descriptors)
+            assert torch.equal(a.coverage, b.coverage)
+            assert a.trace.to_json() == b.trace.to_json()
+        assert cached.execution["product_id"] == cached._reader.product_id
+    assert (tmp_path / "cache/run_provenance.json").is_file()
+
+
+def test_training_cache_rejects_stale_logical_id(tmp_path):
+    import json
+    import hashlib
+    from otuformer.downstream.segment.features import cache_training_source
+
+    checkpoint = _checkpoint(tmp_path / "ssl.pth", {"teacher": _state(2)})
+    row = _row(tmp_path)
+    cache = tmp_path / "cache"
+    with cache_training_source(prepare_source(checkpoint=checkpoint, device="cpu"), [row], cache_dir=cache, batch_size=1, num_workers=0):
+        pass
+    manifest_path = cache / "spatial_manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["product_id"] = "0" * 64
+    manifest_path.write_text(json.dumps(manifest))
+    envelope_path = cache / "run_provenance.json"
+    envelope = json.loads(envelope_path.read_text())
+    artifact = next(item for item in envelope["artifacts"] if item["path"] == manifest_path.name)
+    artifact["sha256"] = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    envelope_path.write_text(json.dumps(envelope))
+    with prepare_source(checkpoint=checkpoint, device="cpu") as source:
+        with pytest.raises(ValueError, match="logical product_id"):
+            cache_training_source(source, [row], cache_dir=cache, batch_size=1, num_workers=0)
+
+
 def test_branch_identity_is_bound_and_absent_branches_fail(tmp_path):
     teacher = _state(1)
     student = _state(2)

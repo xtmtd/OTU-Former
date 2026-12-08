@@ -455,6 +455,16 @@ native 的裁剪边长超过图像短轴时截断到画布，不引入 padding�
 
 原地写前检查文件及临时路径；numbered snapshot 保留 optimizer、LR、RNG。
 
+### 自动训练特征与恢复
+
+新的 `--checkpoint` 训练在 `--trainable-blocks 0` 且 `--augmentation none` 时，将有序 train/val 图像并集一次性提取为标准逐图 spatial 产品。提取使用请求的编码设备、batch size 与图像 workers；后续 head 训练从磁盘读取，不保留活动 encoder。显式 `--spatial-input`、增强/微调训练及没有 execution 元数据的旧快照保留原路径。训练验证维持相同 Boundary IoU 计数与 best 选择，跳过未使用的 HD95；离线 evaluate 仍计算 HD95。
+
+接受后的 `<out-dir>/feature_cache/` 在训练完成后保留，占用额外磁盘。激活输出前使用同级 `.<out-dir-name>.segment-train-pending/feature_cache/`，中断后请保留它用于恢复。提取耗时与 epoch 耗时分开。所有选中载荷（包括验证集）及独立重算的逻辑产品 ID 均在修改日志/输出前验证；无效监督不会替换旧成功结果。resume 缺失缓存时，先检查身份和 LR horizon，再重建；重建 ID 必须等于快照固定的 ID。路径迁移或物理重排可保持同一逻辑 ID。完整但损坏的缓存直接拒绝，不静默重建。`head.pth` 配原 checkpoint 推理不依赖缓存。
+
+首组**本次训练的本地 latest/marker 提交成功前**，重复原命令并保留原 overwrite 意图。新训练从固定 seed、零更新重启；分支保留 `--resume PARENT_SNAPSHOT`，恢复固定父快照的权重、优化器、LR、RNG、历史和更新数。同路径父快照被替换会拒绝。分支不得与父输出、同级 pending 目录或锁重叠，也不能把递归覆盖目标设为包含这些路径的祖先目录。父 latest 替换尚未提交时，须先恢复父运行再建分支；编号或独立复制快照仍受支持。只有 latest、没有配套 marker 时不能原地 resume。原命令重启须有匹配的私有证据证明首个 marker 从未发布；marker 丢失、证据缺失或发布窗口不明确均只读拒绝，不清理状态。本次训练已有合法提交后，使用 `--resume <out-dir>/head_latest.pth`，即使 pending 清理被中断。后续替换在新组提交前保留上一合法组；resume 验证事务并从最后提交的 epoch 重放，不要求编号快照。请保留私有恢复文件。
+
+所有 `semantic train` 路径共用同级 OS 锁 `.<out-dir-name>.segment-train.lock`，覆盖提取、激活、训练和发布。活动竞争者（包括显式 spatial 加 `--overwrite`）报 busy，目录字节保持不变；进程退出后 OS 释放锁，可重试接管。锁文件保留原位。身份/所有权不匹配、符号链接或别名、未知暂存目录及用户混入文件均拒绝且不清理；不要手工修改恢复材料。
+
 ### `--resume`
 
 **适用：** train。**默认值：** unset。

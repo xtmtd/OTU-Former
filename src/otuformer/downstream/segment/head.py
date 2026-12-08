@@ -519,19 +519,9 @@ def _make_optimizer(head, source, tuned_names, resolved):
     return torch.optim.AdamW(groups, weight_decay=resolved["weight_decay"])
 
 
-def fit_head(
-    source: Any,
-    train: SegmentSelection,
-    val: SegmentSelection,
-    *,
-    out_dir: Path,
-    settings: Mapping[str, Any],
-    resume: Path | None = None,
-    prepare_output: Any = None,
-) -> Mapping[str, Any]:
-    """Train one frozen-backbone linear head with best/latest recovery."""
+def preflight_fit(source, train, val, *, settings: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Resolve effective supervision before any output is activated."""
     resolved = _validate_settings(settings)
-    out_dir = Path(out_dir)
     class_count = train.schema.class_count
     preflight_dense_metrics(class_count)
     from .targets import build_truth
@@ -570,7 +560,19 @@ def fit_head(
     val_counts = np.zeros(class_count, dtype=np.int64)
     for row in val.rows:
         truth = build_truth(row, val.schema)
-        val_counts += np.bincount(truth.labels[truth.eligible], minlength=class_count)
+        grid = _base_grid(source, row)
+        coverage, patch_hw = scaled_coverage(
+            grid.trace, token_patch_hw=tuple(grid.identity["patch_hw"]),
+            upsample=resolved["upsample"],
+        )
+        coverage = grid.coverage if coverage is None else coverage
+        support = reconstruct_source(
+            torch.zeros((1, *coverage.shape), dtype=torch.float64), coverage,
+            grid.trace, patch_hw=patch_hw,
+        ).support.cpu().numpy()
+        if bool((truth.eligible & ~support).any()):
+            raise ValidationCoverageError(f"{row.image_key!r} has eligible validation pixels without prediction support")
+        val_counts += np.bincount(truth.labels[truth.eligible & support], minlength=class_count)
     if bool((val_counts[1:] == 0).any()):
         raise ValueError("each selected class needs an eligible validation pixel before fitting")
     ce_weights = (
@@ -583,6 +585,31 @@ def fit_head(
         "val": val.identity.get("digest"),
         "settings": _checkpoint_identity(source, resolved)["settings"],
     }
+    return dict(resolved=resolved, class_count=class_count, retained=retained, excluded=excluded,
+                updates_per_epoch=updates_per_epoch, ledger=ledger, counts=counts,
+                val_counts=val_counts, ce_weights=ce_weights, expected=expected)
+
+
+def fit_head(
+    source: Any,
+    train: SegmentSelection,
+    val: SegmentSelection,
+    *,
+    out_dir: Path,
+    settings: Mapping[str, Any],
+    resume: Path | None = None,
+    prepare_output: Any = None,
+) -> Mapping[str, Any]:
+    """Train one frozen-backbone linear head with best/latest recovery."""
+    from ...utils.progress import progress
+    from .targets import build_truth
+
+    out_dir = Path(out_dir)
+    preflight = getattr(source, "fit_preflight", None) or preflight_fit(source, train, val, settings=settings)
+    resolved, class_count = preflight["resolved"], preflight["class_count"]
+    retained, excluded = preflight["retained"], preflight["excluded"]
+    updates_per_epoch, ledger = preflight["updates_per_epoch"], preflight["ledger"]
+    counts, ce_weights, expected = preflight["counts"], preflight["ce_weights"], preflight["expected"]
     device = torch.device("cpu")
     tuned_names: list[str] = []
     if resolved["trainable_blocks"]:
@@ -619,7 +646,7 @@ def fit_head(
     numpy_state = np.random.default_rng(resolved["seed"]).bit_generator.state
     torch_state = torch.get_rng_state()
     if resume is not None:
-        state = load_training_snapshot(
+        state = getattr(source, "resume_state", None) or load_training_snapshot(
             Path(resume), expected=expected, out_dir=out_dir
         )
         _validate_tuned_state(
@@ -678,7 +705,7 @@ def fit_head(
     best_tuned = {} if best_scores is None else dict(best_scores.get("tuned") or {})
     best_score = None if best_scores is None else best_scores.get("score")
     best_epoch = None if best_scores is None else best_scores.get("epoch")
-    run_id = _run_id(out_dir)
+    run_id = getattr(source, "attempt_run_id", None) or _run_id(out_dir)
     head_path = out_dir / "head.pth"
     latest_path = out_dir / "head_latest.pth"
     history_path = out_dir / "logs" / "epoch_metrics.segment.csv"
@@ -693,6 +720,9 @@ def fit_head(
         "logs/downstream-segment-train.log",
         "run_marker.json",
     ]
+    if getattr(source, "execution", None):
+        names.extend([".head_next.pth", ".head_previous.pth", ".training-pair.json", ".training-pair.json.tmp",
+                      ".training-first-pair.json", ".training-first-pair.json.tmp"])
     names.extend(
         f"head_epoch_{epoch:04d}.pth"
         for epoch in range(1, resolved["max_epochs"] + 1)
@@ -709,6 +739,7 @@ def fit_head(
              "feature": dict(source.identity), "data": expected, "settings": resolved,
              "train_rows": len(retained), "val_rows": len(val.rows),
              "encoder_device": source.device, "head_device": str(device),
+             "execution": getattr(source, "execution", None),
              "group_disjointness": "verified" if train.identity.get("group_column") else "unverified"})
 
     score_name = (
@@ -898,15 +929,17 @@ def fit_head(
             "torch_rng": torch.get_rng_state(),
             "excluded_rows": excluded,
         }
-        save_training_snapshot(latest_path, snapshot, out_dir=out_dir)
-        write_run_marker(
-            out_dir,
-            {
-                "run_id": run_id,
-                "latest_epoch": epoch + 1,
-                "latest_sha256": sha256_bytes(latest_path.read_bytes()),
-            },
-        )
+        if getattr(source, "execution", None):
+            from .snapshots import publish_training_pair
+            snapshot["execution"] = dict(source.execution)
+            publish_training_pair(out_dir, snapshot)
+            complete_attempt = getattr(source, "attempt_complete", None)
+            if complete_attempt:
+                complete_attempt()
+        else:
+            save_training_snapshot(latest_path, snapshot, out_dir=out_dir)
+            write_run_marker(out_dir, {"run_id": run_id, "latest_epoch": epoch + 1,
+                                      "latest_sha256": sha256_bytes(latest_path.read_bytes())})
         _write_history(history_path, history, out_dir)
         _log_run(out_dir, "train", {"status": "epoch_complete", **history[-1]})
         stopped = patience is not None and since_best >= patience
@@ -922,12 +955,20 @@ def fit_head(
     if not epochs:
         # A no-update branch still needs recovery state bound to its own run.
         snapshot = {**state, "run_id": run_id, "identity": expected, "lr_ledger": ledger}
-        save_training_snapshot(latest_path, snapshot, out_dir=out_dir)
-        write_run_marker(out_dir, {
-            "run_id": run_id,
-            "latest_epoch": start_epoch,
-            "latest_sha256": sha256_bytes(latest_path.read_bytes()),
-        })
+        if getattr(source, "execution", None):
+            from .snapshots import publish_training_pair
+            snapshot["execution"] = dict(source.execution)
+            publish_training_pair(out_dir, snapshot)
+            complete_attempt = getattr(source, "attempt_complete", None)
+            if complete_attempt:
+                complete_attempt()
+        else:
+            save_training_snapshot(latest_path, snapshot, out_dir=out_dir)
+            write_run_marker(out_dir, {
+                "run_id": run_id,
+                "latest_epoch": start_epoch,
+                "latest_sha256": sha256_bytes(latest_path.read_bytes()),
+            })
         save_training_snapshot(out_dir / f"head_epoch_{start_epoch:04d}.pth", snapshot, out_dir=out_dir)
         _write_history(history_path, history, out_dir)
     head.load_state_dict(best_head)
@@ -992,6 +1033,9 @@ def _resume_ledger(
     counts: torch.Tensor,
     expected: Mapping[str, Any],
 ) -> dict[str, Any]:
+    from .snapshots import _validate_ledger
+
+    _validate_ledger(stored)
     ledger = dict(stored)
     if int(ledger["updates_per_epoch"]) * int(ledger["max_epochs"]) < int(ledger["next_update"]):
         raise ValueError("stored LR ledger is shorter than its next update")
@@ -1167,6 +1211,7 @@ def _validate(
                 eligible,
                 class_count=class_count,
                 band_px=band_width(row.width, row.height),
+                include_hd95=False,
             )
             surface_intersection += sum(int(entry["intersection"]) for entry in surfaces.values())
             surface_union += sum(int(entry["union"]) for entry in surfaces.values())
