@@ -22,27 +22,49 @@ The toolbox packages an existing research workflow (ref/ibot20260115.py, ref/emb
 
 ```text
 src/otuformer/
-├── cli/          command parsing and orchestration
-├── training/     pretraining and fine-tuning
-├── embedding/    extraction, evaluation, pseudo-label logic
-├── delineation/  distances, trees, partitions, diversity
-├── vision/       CAM generation and ONNX export
-└── utils/        shared I/O, device, path, size, logging, checkpoint helpers
+├── cli/          command parsing and workflow orchestration
+├── data/         shared input records, readers, validation, and provenance
+├── delineation/  clustering, partitioning, annotation, and diversity logic
+├── downstream/   downstream classify, measure, and segment workflows
+├── embedding/    extraction, evaluation, pseudo-labeling, and similarity
+├── spatial/      spatial feature extraction, storage, and evaluation
+├── training/     pretraining, fine-tuning, objectives, and reporting
+├── utils/        shared I/O, devices, paths, progress, logging, checkpoints
+└── vision/       models/features, geometry, CAM, and ONNX export
 ```
 
-The tree is deliberately directory-level. A file-by-file list was maintained here
-until v0.10.1 and had drifted: it listed a `cli/` module that never existed and
-omitted several modules that do (`cli/update.py`, `vision/export.py`,
-`constants.py`, and four `utils/` modules). The user-facing command reference for these modules lives under
-`docs/commands/` (Section 7) and is not duplicated here.
+This tree is deliberately directory-level; command-specific references remain
+under `docs/commands/` (Section 7). Add a package here only when it exists in
+the supported source tree and its responsibility is stable enough to describe.
+Do not maintain a file-by-file inventory in this overview.
 
 ### 2.2 Layer convention
 
 ```
-CLI (cli/)  →  app service (inline in cli/)  →  core logic (training/ embedding/ delineation/ vision/)
+CLI (cli/)  →  workflow orchestration  →  domain packages (data/, delineation/,
+downstream/, embedding/, spatial/, training/, vision/)  →  focused shared support (utils/)
 ```
 
-The CLI layer is thin (argument parsing + logging scope + result printing). Core logic modules are importable independently of the CLI, enabling future Python API / skill usage.
+`cli/` owns argument parsing, command registration, user-facing orchestration,
+logging scope, and result presentation. Domain packages own workflow and
+scientific behavior; reusable input identity and validation belong in `data/`,
+and small demonstrated cross-domain primitives belong in `utils/` only when
+that ownership is semantically correct. A downstream workflow may compose
+lower-level domain packages, but a lower-level package must not import CLI
+parsing or orchestration. Keep intended dependency direction explicit.
+Package dependencies should be acyclic; any existing or necessary exception
+must be named, justified, and limited to a narrow API rather than treated as a
+general layer reversal.
+
+Core modules must remain importable without importing the CLI. This supports
+internal composition and possible future Python use, but does not by itself
+promise a stable public Python API. The spatial feature-reading design's
+[§6.1 narrow API](2026-11-12-spatial-geometry-features-design.md) defines the
+supported spatial reader surface; this migration inventory records its
+`open_spatial_product` contract as API-01. `ref/` is historical research/reference
+material, not an installable package layer or a destination for new supported
+runtime code; include it in migration only when an approved supported workflow
+consumes a specific artifact or behavior.
 
 ### 2.3 Run log contract
 
@@ -493,51 +515,42 @@ tqdm >= 4.66
 
 ## 7. Documentation Conventions
 
-The documentation has three layers, each with one owner:
-
-```text
-README.md / README.cn.md          front page, installation, operational flags,
-                                  and the command table
-    └── links to →                docs/commands/<command>.md (+ .cn.md)
-
-docs/superpowers/specs/*.md       design record: purpose, contracts, invariants
-docs/superpowers/plans/*.md       execution plans
-```
-
-The load-bearing rules:
-
-- **`docs/commands/` owns the analysis-command flag surface.** Defaults, allowed
-  values, and worked examples live there. The CLI is the executable source of
-  truth and the document must match generated `--help`.
-- **The master design links to design specs only**, never to `docs/commands/`.
-  Reader path to current flags: README → command document.
-- **Design specs may name flags a decision or invariant requires**, but they do
-  not duplicate an exhaustive current parameter reference.
-- **Documentation is fully bilingual** with the `.cn.md` suffix, enforced by a
-  pairing and structure test.
-- **Documentation assertions read a corpus**, not fixed filenames, so moving
-  reference material cannot silently break a content test.
-- **Local development documents are English-only.** Design specs, execution
-  plans, and developer guides under `docs/superpowers/` and `.pi/` have no
-  `.cn.md` counterpart. User-facing `README*` and `docs/commands/*` keep their
-  existing bilingual convention; the exception is scoped to development
-  documents, not a translation or deletion of the command reference.
+For conventions governing user-facing READMEs, runtime CLI help, and command
+manuals under `docs/commands/`, see the [documentation conventions spec](2026-09-29-otuformer-documentation-conventions-design.md). It defines their ownership and bilingual pairing, the boundary between concise help and detailed command references, parameter and example formats, and the related documentation checks. Workflow Skill conventions are specified in the [Workflow Skill design](2026-09-30-otuformer-workflow-skill-design.md).
 
 ## 8. Engineering Rules
 
 Short normative rules added after the training modularity work. They describe
 how changes are expected to be shaped, not a file map.
 
-1. **Ownership.** The CLI parses arguments and orchestrates; core modules own
-   behavior. Depend on explicit entry points and lightweight shared
-   definitions, and never import orchestration from a downstream consumer.
-   `otuformer.training.trainer.run_pretrain` / `run_finetune` stay importable as
-   compatibility entry points, but they are not a supported public API for
-   private helpers.
-2. **Reuse.** Share demonstrated behavior, not hypothetical extension points.
-   Separate method-specific state from reusable objectives and reporting. Avoid
-   a universal training engine and avoid dumping-ground `common` modules.
-3. **Configuration and CLI naming.** Keep requested, effective, inherited,
+1. **Ownership and dependency direction.** The CLI parses arguments and
+   orchestrates; domain packages own behavior. Lower-level packages must not
+   import CLI parsing/orchestration. Keep package dependencies acyclic and use
+   narrow explicit entry points; record and justify necessary cross-domain
+   dependencies. `otuformer.training.trainer.run_pretrain` / `run_finetune`
+   remain compatibility entry points, not a promise that private helpers are
+   supported public APIs. Current exceptions recorded in migration ledger X-01
+   are `delineation.annotate → cli.cluster` and `utils.checkpoint →
+   training.model`; their correction or explicit exception requires separate
+   approval and is outside this architecture-document
+   task.
+2. **Package and file placement.** Put behavior in the package that owns its
+   domain: command parsing/workflow
+   presentation in `cli/`; reusable input records, readers, validation and
+   provenance in `data/`; clustering, partitioning, annotation and diversity in
+   `delineation/`; downstream products in their
+   `downstream/{classify,measure,segment}` owner; spatial products in `spatial/`;
+   and model/training behavior in `training/`, `embedding/`, or `vision/`
+   according to responsibility. Keep `utils/` for small, demonstrated
+   cross-domain support with no more specific domain owner. Do not place code
+   in `ref/`, or create a new top-level package, `common` module, or generic
+   framework as a convenience bucket.
+3. **Reuse.** Share demonstrated behavior only when multiple real callers need
+   the same semantics and validation/error behavior. Keep method- or task-specific
+   state in its domain owner; do not unify coincidentally similar formats or
+   introduce hypothetical extension points, a universal training engine, or
+   plugin registries.
+4. **Configuration and CLI naming.** Keep requested, effective, inherited,
    and inactive settings distinct. Resolve once per invocation and validate
    before any output mutation. A new flag needs a real user decision,
    documented applicability, and explicit recovery semantics. Use named long
@@ -551,13 +564,13 @@ how changes are expected to be shaped, not a file map.
    compatibility decision. Each command design specifies exact flags, types,
    defaults, choices, conflicts, and mode applicability; its command document
    and generated `--help` must agree.
-4. **Help.** Expose every option and explain command-specific meaning and
+5. **Help.** Expose every option and explain command-specific meaning and
    interactions clearly. For an option with the same meaning as an existing one,
    copy its help wording by default; change it only where behavior or applicability
    differs. Include a concise example; keep extended detail in the bilingual
    command manual. The CLI owns declarations, manuals own full prose, README owns
    navigation, and schema/cards derive from runtime truth.
-5. **Verification (§8.5).** Choose focused tests by affected behavior while
+6. **Verification (§8.5).** Choose focused tests by affected behavior while
    iterating; widen at feature and contract boundaries and run the full suite at
    refactor, merge, and release gates. Report exact scope, failures, skips, and
    environment limits. These obligations are mandatory, and their detail lives in
@@ -567,7 +580,7 @@ how changes are expected to be shaped, not a file map.
    boundaries, and evidence requirements. This design states the obligation and
    links there; feature designs identify their affected behavior and required
    checks without maintaining a competing policy.
-6. **Performance.** Establish stage evidence before optimizing. Preserve
+7. **Performance.** Establish stage evidence before optimizing. Preserve
    reproducibility and safety, and distinguish startup, first-batch, steady
    state, and evaluation costs. Startup phases log a start before their slow
    operation so silence is never mistaken for a hang.
