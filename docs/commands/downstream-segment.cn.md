@@ -8,7 +8,7 @@
 
 Discovery candidate、semantic connected region 与真实个体数是不同概念。discovery 描述子、朝向与停止规则的默认设置仍待指定真实数据开发门槛验证。软件检查不代表模型质量、六对象召回或吞吐量验收。
 
-## 用法
+## 示例
 
 选择一个 leaf。需要模型的 leaf 在 checkpoint 与已完成 spatial 产品中二选一；离线评价使用已保存预测产品，不加载模型。
 
@@ -21,6 +21,23 @@ otuformer downstream segment semantic evaluate --predictions predictions --truth
 ```
 
 独立 discovery 直接把产品发布到 `discovery/`。加入 `--truth-data` 后，联合运行分别写入 `<out-dir>/predictions` 与 `<out-dir>/evaluation`；后续离线评价应指向 predictions 子目录。
+
+以下示例展示输出根目录、增广/恢复要求，以及原图 tile 边长与已拟合网络尺寸的区别。请用自己完整真值中的类别名和路径替换占位内容。
+
+```sh
+# Joint discovery with a single reference class and RGB inspection exports
+otuformer downstream segment discover --checkpoint ssl.pth --input-images-dir images --input-data all.csv --truth-data test.csv --coco-instances insects.json --categories Insect --assume-annotations-complete --save-overlay color --out-dir joint
+# Re-evaluate the exact saved joint predictions, without a checkpoint
+otuformer downstream segment discover --predictions joint/predictions --truth-data test.csv --coco-instances insects.json --categories Insect --assume-annotations-complete --out-dir joint-offline
+# Fit one mutually exclusive parts head using fresh augmented views
+otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --categories Head --categories Pronotum --assume-annotations-complete --augmentation conservative --lr-schedule warmup-cosine --warmup-epochs 2 --long-tail ce --out-dir parts-fit
+# Resume verified latest state in place; do not pass --overwrite
+otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --categories Head --categories Pronotum --assume-annotations-complete --augmentation conservative --lr-schedule warmup-cosine --warmup-epochs 2 --long-tail ce --resume parts-fit/head_latest.pth --max-epochs 80 --out-dir parts-fit
+# Source-space tiles keep the fitted network size and average overlapping logits
+otuformer downstream segment semantic predict --head parts-fit/head.pth --checkpoint ssl.pth --input-images-dir images --input-data test.csv --inference-mode sliding --tile-size 1024 --tile-overlap 0.25 --save-object-crops separate --out-dir tiled
+# Offline connectivity changes counts only; AP uses the original scored regions
+otuformer downstream segment semantic evaluate --predictions tiled --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --connectivity 4 --out-dir tiled-eval
+```
 
 ## 参数
 
@@ -591,25 +608,6 @@ nested/empty.png,complete,true,,specimen-b
 预测诊断记录实际窗口矩形、名义 stride 和每个窗口的 padding／几何 trace。评估新增 `per_image_boundaries.csv`，记录每图每类边界样本和命中数，并输出空图标志及显式确认空图的前景响应率。
 
 **评价：** 完整报告包括 metrics.csv、per_class.csv、per_image.csv、per_object_coverage.csv、per_image_boundaries.csv、原始/归一化 confusion_matrix*.csv、有界 confusion.pdf、coco_metrics.csv、适用时的 coco_id_map.json、summary.json、provenance 与 log。`metrics.csv` 含 `foreground_boundary_iou`（汇总）、其逐图中位数、`foreground_hd95_median_px`，以及前景 FN/FP 分解与 `foreground_fn_share`；`per_class.csv` 增加每类 Boundary IoU、HD95 与 FN/FP；`per_image.csv` 同时给出逐图值，便于排序最差图像。对象覆盖率仅计算与该真值对象同类别且有支持的预测，其他前景类别不算正确覆盖。缺失 truth 预测或真值像素无支持时输出 incomplete 摘要，不对缩小子集发布正式聚合。incomplete 的 per_image.csv 列出全部 missing/coverage_incomplete/available 图片及像素缺口；summary.json 记录缺失输出、coverage_incomplete_images 和 covered_images。每张请求图片均有 eligible/supported/missing 像素值：无预测图将全部有效真值面积计为缺失，完整图缺失为 0；返回值与 summary 总数均覆盖整份请求。联合 discovery 的报告位于 evaluation/，不改写预测状态。
-
-## 示例
-
-以下示例展示输出根目录、增广/恢复要求，以及原图 tile 边长与已拟合网络尺寸的区别。请用自己完整真值中的类别名和路径替换占位内容。
-
-```sh
-# Joint discovery with a single reference class and RGB inspection exports
-otuformer downstream segment discover --checkpoint ssl.pth --input-images-dir images --input-data all.csv --truth-data test.csv --coco-instances insects.json --categories Insect --assume-annotations-complete --save-overlay color --out-dir joint
-# Re-evaluate the exact saved joint predictions, without a checkpoint
-otuformer downstream segment discover --predictions joint/predictions --truth-data test.csv --coco-instances insects.json --categories Insect --assume-annotations-complete --out-dir joint-offline
-# Fit one mutually exclusive parts head using fresh augmented views
-otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --categories Head --categories Pronotum --assume-annotations-complete --augmentation conservative --lr-schedule warmup-cosine --warmup-epochs 2 --long-tail ce --out-dir parts-fit
-# Resume verified latest state in place; do not pass --overwrite
-otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --categories Head --categories Pronotum --assume-annotations-complete --augmentation conservative --lr-schedule warmup-cosine --warmup-epochs 2 --long-tail ce --resume parts-fit/head_latest.pth --max-epochs 80 --out-dir parts-fit
-# Source-space tiles keep the fitted network size and average overlapping logits
-otuformer downstream segment semantic predict --head parts-fit/head.pth --checkpoint ssl.pth --input-images-dir images --input-data test.csv --inference-mode sliding --tile-size 1024 --tile-overlap 0.25 --save-object-crops separate --out-dir tiled
-# Offline connectivity changes counts only; AP uses the original scored regions
-otuformer downstream segment semantic evaluate --predictions tiled --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --connectivity 4 --out-dir tiled-eval
-```
 
 ## 说明
 

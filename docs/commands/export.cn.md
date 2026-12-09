@@ -6,11 +6,25 @@
 
 把编码器与投影头导出为 ONNX，用于部署与 CPU 加速推理。导出的模型直接以图像为输入、输出嵌入向量。安装 ONNX Runtime 时，导出过程会在导出尺寸上用 CPU PyTorch 校验数值一致性。
 
-## 用法
+## 示例
 
 ```bash
 otuformer export \
     --checkpoint runs/finetune/finetune_latest.pth \
+    --out-dir runs/export
+```
+
+```bash
+# 基本用法
+otuformer export \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --out-dir runs/export
+
+# 自定义图像尺寸与 opset
+otuformer export \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --imgsz 224 \
+    --opset 17 \
     --out-dir runs/export
 ```
 
@@ -89,22 +103,6 @@ ONNX opset 版本。
 ## 输出
 
 - `encoder.onnx` — ONNX 编码器模型
-
-## 示例
-
-```bash
-# 基本用法
-otuformer export \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --out-dir runs/export
-
-# 自定义图像尺寸与 opset
-otuformer export \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --imgsz 224 \
-    --opset 17 \
-    --out-dir runs/export
-```
 
 ## 说明
 

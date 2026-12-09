@@ -6,12 +6,28 @@
 
 Apply expert corrections to a partition produced by `cluster` and write them back as refined OTU assignments. Rows listed in the corrections CSV override the original cluster; every other row is kept unchanged. With embeddings it also recomputes intra-class distances and draws an annotated UPGMA tree.
 
-## Usage
+## Examples
 
 ```bash
 otuformer annotate \
     --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
     --corrections corrections.csv \
+    --out-dir runs/annotate
+```
+
+```bash
+# Basic usage
+otuformer annotate \
+    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --corrections corrections.csv \
+    --out-dir runs/annotate
+
+# With embeddings (recompute intra-class distances and annotated UPGMA tree)
+otuformer annotate \
+    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --corrections corrections.csv \
+    --embeddings runs/extract/embeddings.csv \
+    --show-annotation-bar \
     --out-dir runs/annotate
 ```
 
@@ -89,21 +105,3 @@ Clear an existing non-empty output directory.
 - `pairwise_distance_summary_intra-class.csv` — Intra-class distance summary (with `--embeddings`)
 - `UPGMA_tree_partitions_annotated.pdf` — Annotated UPGMA tree (with `--embeddings`)
 - `annotation_summary.json` — Correction summary
-
-## Examples
-
-```bash
-# Basic usage
-otuformer annotate \
-    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
-    --corrections corrections.csv \
-    --out-dir runs/annotate
-
-# With embeddings (recompute intra-class distances and annotated UPGMA tree)
-otuformer annotate \
-    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
-    --corrections corrections.csv \
-    --embeddings runs/extract/embeddings.csv \
-    --show-annotation-bar \
-    --out-dir runs/annotate
-```

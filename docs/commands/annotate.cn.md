@@ -6,12 +6,28 @@
 
 把专家校正应用到 `cluster` 产出的划分上，回写为精化后的 OTU 分配。校正 CSV 中列出的行会覆盖原 cluster，其余行保持不变。提供嵌入向量时，还会重新计算类内距离并绘制带标注的 UPGMA 树。
 
-## 用法
+## 示例
 
 ```bash
 otuformer annotate \
     --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
     --corrections corrections.csv \
+    --out-dir runs/annotate
+```
+
+```bash
+# 基本用法
+otuformer annotate \
+    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --corrections corrections.csv \
+    --out-dir runs/annotate
+
+# 带嵌入向量（重新计算类内距离与标注 UPGMA 树）
+otuformer annotate \
+    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --corrections corrections.csv \
+    --embeddings runs/extract/embeddings.csv \
+    --show-annotation-bar \
     --out-dir runs/annotate
 ```
 
@@ -89,21 +105,3 @@ otuformer annotate \
 - `pairwise_distance_summary_intra-class.csv` — 类内距离摘要（提供 `--embeddings` 时）
 - `UPGMA_tree_partitions_annotated.pdf` — 标注 UPGMA 树（提供 `--embeddings` 时）
 - `annotation_summary.json` — 校正摘要
-
-## 示例
-
-```bash
-# 基本用法
-otuformer annotate \
-    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
-    --corrections corrections.csv \
-    --out-dir runs/annotate
-
-# 带嵌入向量（重新计算类内距离与标注 UPGMA 树）
-otuformer annotate \
-    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
-    --corrections corrections.csv \
-    --embeddings runs/extract/embeddings.csv \
-    --show-annotation-bar \
-    --out-dir runs/annotate
-```

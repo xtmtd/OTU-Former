@@ -25,7 +25,7 @@ otuformer downstream classify train --help
 Each leaf writes its own `--out-dir`, refuses to clear a directory that holds one
 of its own inputs, and logs to `logs/downstream-classify-<operation>.log`.
 
-## Usage
+## Examples
 
 ```bash
 # One affine head over frozen CLS features, selected by validation accuracy
@@ -65,6 +65,29 @@ otuformer downstream classify evaluate \
     --query-data query.csv --gallery-data gallery.csv \
     --out-dir runs/downstream/retrieve-metrics
 ```
+
+```bash
+# Reject weak evidence with a manual softmax threshold
+otuformer downstream classify predict \
+    --head runs/downstream/embedding-train/head.pth --embeddings query.features.csv --feature-id f1 \
+    --input-data query.csv --reject-max-softmax-threshold 0.8 \
+    --out-dir runs/downstream/predict-rejected
+
+# Calibrate a joint AND pair, then apply it
+otuformer downstream classify calibrate \
+    --head runs/downstream/embedding-train/head.pth --embeddings val.features.csv --embeddings unknown.features.csv --embeddings gallery.features.csv --feature-id f1 \
+    --known-data val.csv --unknown-data unknown.csv --gallery-data gallery.csv \
+    --score-method both --max-unknown-far 0.05 \
+    --out-dir runs/downstream/calibrate
+otuformer downstream classify predict \
+    --head runs/downstream/embedding-train/head.pth --embeddings query.features.csv --embeddings gallery.features.csv --feature-id f1 --input-data query.csv \
+    --calibration runs/downstream/calibrate/calibration.json \
+    --gallery-data gallery.csv --out-dir runs/downstream/predict-calibrated
+```
+
+`calibration.unknown_species` records accepted and total rows for each unknown species at the selected operating point; `calibration.species_equal_unknown_false_acceptance` averages their rates without reselecting thresholds. All score methods warn when the requested cap is finer than the empirical resolution.
+
+Read `calibration.json` before reuse: `protocol` identifies the calibration population, `policy` holds the thresholds or a reject-all rule, `calibration.counts` gives the numerators and denominators, and `calibration.achieved` gives known FRR (rejected / known) and unknown FAR (accepted / unknown). The joint AND policy accepts only when both thresholds pass. Known-only calibration cannot measure unknown FAR.
 
 ## Parameters
 
@@ -453,31 +476,6 @@ applicable aggregate that cannot be computed (for example complete `mAP` from a
 truncated ranking) has a blank `value` and the evaluator's reason; per-class,
 per-species and free-form diagnostics are not emitted as rows.
 
-## Examples
-
-```bash
-# Reject weak evidence with a manual softmax threshold
-otuformer downstream classify predict \
-    --head runs/downstream/embedding-train/head.pth --embeddings query.features.csv --feature-id f1 \
-    --input-data query.csv --reject-max-softmax-threshold 0.8 \
-    --out-dir runs/downstream/predict-rejected
-
-# Calibrate a joint AND pair, then apply it
-otuformer downstream classify calibrate \
-    --head runs/downstream/embedding-train/head.pth --embeddings val.features.csv --embeddings unknown.features.csv --embeddings gallery.features.csv --feature-id f1 \
-    --known-data val.csv --unknown-data unknown.csv --gallery-data gallery.csv \
-    --score-method both --max-unknown-far 0.05 \
-    --out-dir runs/downstream/calibrate
-otuformer downstream classify predict \
-    --head runs/downstream/embedding-train/head.pth --embeddings query.features.csv --embeddings gallery.features.csv --feature-id f1 --input-data query.csv \
-    --calibration runs/downstream/calibrate/calibration.json \
-    --gallery-data gallery.csv --out-dir runs/downstream/predict-calibrated
-```
-
-`calibration.unknown_species` records accepted and total rows for each unknown species at the selected operating point; `calibration.species_equal_unknown_false_acceptance` averages their rates without reselecting thresholds. All score methods warn when the requested cap is finer than the empirical resolution.
-
-Read `calibration.json` before reuse: `protocol` identifies the calibration population, `policy` holds the thresholds or a reject-all rule, `calibration.counts` gives the numerators and denominators, and `calibration.achieved` gives known FRR (rejected / known) and unknown FAR (accepted / unknown). The joint AND policy accepts only when both thresholds pass. Known-only calibration cannot measure unknown FAR.
-
 ## Notes
 
 ### Metrics and interpretation
@@ -611,7 +609,7 @@ is the empirical resolution, not a sample-size requirement.
 - Near-duplicate inventory (e.g. dHash) and full pretraining-exposure auditing
   are optional research follow-ups, not CLI prerequisites.
 
-## Resume batch inference
+### Resume batch inference
 
 `predict`, `retrieve` and `knn` accept boolean `--resume`. Repeat the original invocation with the same `--out-dir` and add `--resume`; resupply all inputs and analysis options. Do not combine it with `--overwrite`. `train --resume SNAPSHOT` remains a different interface; `calibrate` and `evaluate` do not gain resume.
 

@@ -6,11 +6,39 @@
 
 Self-supervised contrastive pre-training using a DINO/iBOT-style teacher-student ViT. It trains a student-teacher backbone on global and local crops with a patch-level objective, and requires no labels. The resulting checkpoints initialize `finetune`, or can be passed to `extract` directly.
 
-## Usage
+## Examples
 
 ```bash
 otuformer pretrain \
     --input-images-dir ./images \
+    --out-dir runs/pretrain
+```
+
+```bash
+otuformer pretrain --train-data images_union.csv --input-images-dir ./images \
+    --out-dir runs/pretrain --resume runs/pretrain/SSL_latest.pth --max-epochs 100
+```
+
+```bash
+# Basic usage
+otuformer pretrain \
+    --augmentation global-barcode \
+    --input-images-dir ./images \
+    --out-dir runs/pretrain
+
+# Use CSV to specify training subset
+otuformer pretrain \
+    --train-data images.csv \
+    --input-images-dir ./images \
+    --out-dir runs/pretrain
+
+# Custom model and training parameters
+otuformer pretrain \
+    --input-images-dir ./images \
+    --model-name vit_small_patch16_224 \
+    --max-epochs 100 \
+    --lr 1e-3 \
+    --batch-size 64 \
     --out-dir runs/pretrain
 ```
 
@@ -442,36 +470,6 @@ A resumed instant-metrics file can contain historical blank-identity rows next t
 Older OTU-Former versions may ignore DINO identity and objective state and resume a DINO checkpoint as relational through permissive loading. Resume DINO only with a version that explicitly supports this format; the new loader cannot protect a file opened by older software.
 
 Embedding-quality metrics use the shared [embedding metrics](embedding-metrics.md) definitions and field names.
-
-## Examples
-
-```bash
-otuformer pretrain --train-data images_union.csv --input-images-dir ./images \
-    --out-dir runs/pretrain --resume runs/pretrain/SSL_latest.pth --max-epochs 100
-```
-
-```bash
-# Basic usage
-otuformer pretrain \
-    --augmentation global-barcode \
-    --input-images-dir ./images \
-    --out-dir runs/pretrain
-
-# Use CSV to specify training subset
-otuformer pretrain \
-    --train-data images.csv \
-    --input-images-dir ./images \
-    --out-dir runs/pretrain
-
-# Custom model and training parameters
-otuformer pretrain \
-    --input-images-dir ./images \
-    --model-name vit_small_patch16_224 \
-    --max-epochs 100 \
-    --lr 1e-3 \
-    --batch-size 64 \
-    --out-dir runs/pretrain
-```
 
 ## Notes
 

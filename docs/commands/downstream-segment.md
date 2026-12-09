@@ -8,7 +8,7 @@ Discover class-agnostic foreground with MaskCut-style bounded proposals, or fit 
 
 Discovery candidates, semantic connected regions and physical specimens are different quantities. The discovery descriptors, orientation and stopping defaults remain provisional until the named real-data development gates are completed. Software checks do not establish model quality, six-object recall or throughput.
 
-## Usage
+## Examples
 
 Choose one leaf. Model-producing/consuming leaves take exactly one checkpoint or completed spatial product; offline evaluation takes a saved prediction product and no model.
 
@@ -21,6 +21,25 @@ otuformer downstream segment semantic evaluate --predictions predictions --truth
 ```
 
 The standalone discovery product is `discovery/`. Adding `--truth-data` switches to joint publication under `<out-dir>/predictions` and `<out-dir>/evaluation`; subsequent offline evaluation must point at that predictions child.
+
+These commands demonstrate the output roots, augmentation/recovery requirements, and separation between source tile size and fitted network size. Replace category names and paths with those present in your own complete truth data.
+
+```sh
+# Joint discovery with a single reference class and RGB inspection exports
+otuformer downstream segment discover --checkpoint ssl.pth --input-images-dir images --input-data all.csv --truth-data test.csv --coco-instances insects.json --categories Insect --assume-annotations-complete --save-overlay color --out-dir joint
+# Re-evaluate the exact saved joint predictions, without a checkpoint
+otuformer downstream segment discover --predictions joint/predictions --truth-data test.csv --coco-instances insects.json --categories Insect --assume-annotations-complete --out-dir joint-offline
+# Fit one mutually exclusive parts head using fresh augmented views
+otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --categories Head --categories Pronotum --assume-annotations-complete --augmentation conservative --lr-schedule warmup-cosine --warmup-epochs 2 --long-tail ce --out-dir parts-fit
+# Resume verified latest state in place; do not pass --overwrite
+otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --categories Head --categories Pronotum --assume-annotations-complete --augmentation conservative --lr-schedule warmup-cosine --warmup-epochs 2 --long-tail ce --resume parts-fit/head_latest.pth --max-epochs 80 --out-dir parts-fit
+# Source-space tiles keep the fitted network size and average overlapping logits
+otuformer downstream segment semantic predict --head parts-fit/head.pth --checkpoint ssl.pth --input-images-dir images --input-data test.csv --inference-mode sliding --tile-size 1024 --tile-overlap 0.25 --save-object-crops separate --out-dir tiled
+# Drop low-confidence and tiny regions; rejected pixels become background
+otuformer downstream segment semantic predict --head parts-fit/head.pth --spatial-input cache --refine-boundaries none --min-region-score 0.8 --min-region-area-fraction 0.001 --out-dir filtered
+# Offline connectivity changes counts only; AP uses the original scored regions
+otuformer downstream segment semantic evaluate --predictions tiled --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --connectivity 4 --out-dir tiled-eval
+```
 
 ## Parameters
 
@@ -591,27 +610,6 @@ The required grayscale files in `labels/` retain numeric class IDs (discovery 0/
 Prediction diagnostics include actual window rectangles, nominal stride and each realized padding/geometry trace. Evaluation adds `per_image_boundaries.csv` with per-class eligible/matched boundary counts, per-image empty flags and the foreground-response rate on explicitly confirmed-empty images.
 
 **Evaluation:** complete reports include `metrics.csv`, `per_class.csv`, `per_image.csv`, `per_object_coverage.csv`, `per_image_boundaries.csv`, raw/normalized `confusion_matrix*.csv`, bounded `confusion.pdf`, `coco_metrics.csv`, `coco_id_map.json` when applicable, `summary.json`, provenance and log. `metrics.csv` carries `foreground_boundary_iou` (pooled), its per-image median, `foreground_hd95_median_px`, and the foreground false-negative/false-positive decomposition with `foreground_fn_share`; `per_class.csv` adds per-class boundary IoU, HD95 and FN/FP; `per_image.csv` adds those per image so the worst images can be ranked. Object coverage counts only supported predictions matching each truth object's class; another foreground class is not correct coverage. Missing truth predictions or unsupported truth pixels produce an incomplete summary rather than formal aggregates over a reduced subset. Incomplete per_image.csv enumerates every missing/coverage_incomplete/available image and pixel gaps; summary.json records missing outputs, coverage_incomplete_images and covered_images. Eligible/supported/missing pixel fields cover every requested image: missing predictions contribute their full eligible truth area; complete images report zero missing. Returned and summary totals use the whole request. Joint discovery keeps this report under `evaluation/` without rewriting prediction status.
-
-## Examples
-
-These commands demonstrate the output roots, augmentation/recovery requirements, and separation between source tile size and fitted network size. Replace category names and paths with those present in your own complete truth data.
-
-```sh
-# Joint discovery with a single reference class and RGB inspection exports
-otuformer downstream segment discover --checkpoint ssl.pth --input-images-dir images --input-data all.csv --truth-data test.csv --coco-instances insects.json --categories Insect --assume-annotations-complete --save-overlay color --out-dir joint
-# Re-evaluate the exact saved joint predictions, without a checkpoint
-otuformer downstream segment discover --predictions joint/predictions --truth-data test.csv --coco-instances insects.json --categories Insect --assume-annotations-complete --out-dir joint-offline
-# Fit one mutually exclusive parts head using fresh augmented views
-otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --categories Head --categories Pronotum --assume-annotations-complete --augmentation conservative --lr-schedule warmup-cosine --warmup-epochs 2 --long-tail ce --out-dir parts-fit
-# Resume verified latest state in place; do not pass --overwrite
-otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --categories Head --categories Pronotum --assume-annotations-complete --augmentation conservative --lr-schedule warmup-cosine --warmup-epochs 2 --long-tail ce --resume parts-fit/head_latest.pth --max-epochs 80 --out-dir parts-fit
-# Source-space tiles keep the fitted network size and average overlapping logits
-otuformer downstream segment semantic predict --head parts-fit/head.pth --checkpoint ssl.pth --input-images-dir images --input-data test.csv --inference-mode sliding --tile-size 1024 --tile-overlap 0.25 --save-object-crops separate --out-dir tiled
-# Drop low-confidence and tiny regions; rejected pixels become background
-otuformer downstream segment semantic predict --head parts-fit/head.pth --spatial-input cache --refine-boundaries none --min-region-score 0.8 --min-region-area-fraction 0.001 --out-dir filtered
-# Offline connectivity changes counts only; AP uses the original scored regions
-otuformer downstream segment semantic evaluate --predictions tiled --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --connectivity 4 --out-dir tiled-eval
-```
 
 ## Notes
 

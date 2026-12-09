@@ -16,7 +16,7 @@ otuformer downstream classify train --help
 
 每个叶子写入自己的 `--out-dir`，拒绝清空包含本次输入的目录，并记录到 `logs/downstream-classify-<operation>.log`。
 
-## 用法
+## 示例
 
 ```bash
 # 在冻结 CLS 特征上训练一个仿射头，按验证集准确率选模
@@ -56,6 +56,29 @@ otuformer downstream classify evaluate \
     --query-data query.csv --gallery-data gallery.csv \
     --out-dir runs/downstream/retrieve-metrics
 ```
+
+```bash
+# 用手动 softmax 阈值拒判弱证据
+otuformer downstream classify predict \
+    --head runs/downstream/embedding-train/head.pth --embeddings query.features.csv --feature-id f1 \
+    --input-data query.csv --reject-max-softmax-threshold 0.8 \
+    --out-dir runs/downstream/predict-rejected
+
+# 校准联合 AND 阈值，再应用校准产物
+otuformer downstream classify calibrate \
+    --head runs/downstream/embedding-train/head.pth --embeddings val.features.csv --embeddings unknown.features.csv --embeddings gallery.features.csv --feature-id f1 \
+    --known-data val.csv --unknown-data unknown.csv --gallery-data gallery.csv \
+    --score-method both --max-unknown-far 0.05 \
+    --out-dir runs/downstream/calibrate
+otuformer downstream classify predict \
+    --head runs/downstream/embedding-train/head.pth --embeddings query.features.csv --embeddings gallery.features.csv --feature-id f1 --input-data query.csv \
+    --calibration runs/downstream/calibrate/calibration.json \
+    --gallery-data gallery.csv --out-dir runs/downstream/predict-calibrated
+```
+
+`calibration.unknown_species` 记录已选操作点下每个未知物种的接受数与总数；`calibration.species_equal_unknown_false_acceptance` 对这些物种的 FAR 等权平均，不重新选阈值。所有分数方法都会在目标上限细于经验分辨率时发出警告。
+
+复用前先读 `calibration.json`：`protocol` 指明校准使用哪些样本，`policy` 记录阈值或全部拒判规则，`calibration.counts` 给出分子和分母，`calibration.achieved` 给出已知误拒率（被拒的已知样本 / 已知样本）和未知误接受率（被接受的未知样本 / 未知样本）。联合 AND 要求两项都通过。仅用已知样本校准不能测量未知 FAR。
 
 ## 参数
 
@@ -418,31 +441,6 @@ checkpoint 模式始终要求 `image` 列，图像引用按 `--input-images-dir`
 
 `evaluate` 在 `metrics.json` 旁写出 `metrics.csv`，固定表头为 `metric,value,unavailable_reason`，每个汇总指标一行。分类报告先列 `classes`、`samples`、`known_samples`、`out_of_vocabulary_samples`，然后依次列整体/已知类 Top-1 与 Top-5、平衡准确率、precision、recall、F1、MCC、拒判率和逐分数 AUROC；其余指标按名称排序。`metrics.json` 中可用指标保持相同的相对顺序；真实的零写作 `0`。无法计算的适用汇总指标（例如截断排序上的完整 `mAP`）`value` 留空并给出评估器的原因；逐类、逐物种与自由文本诊断不会作为行输出。
 
-## 示例
-
-```bash
-# 用手动 softmax 阈值拒判弱证据
-otuformer downstream classify predict \
-    --head runs/downstream/embedding-train/head.pth --embeddings query.features.csv --feature-id f1 \
-    --input-data query.csv --reject-max-softmax-threshold 0.8 \
-    --out-dir runs/downstream/predict-rejected
-
-# 校准联合 AND 阈值，再应用校准产物
-otuformer downstream classify calibrate \
-    --head runs/downstream/embedding-train/head.pth --embeddings val.features.csv --embeddings unknown.features.csv --embeddings gallery.features.csv --feature-id f1 \
-    --known-data val.csv --unknown-data unknown.csv --gallery-data gallery.csv \
-    --score-method both --max-unknown-far 0.05 \
-    --out-dir runs/downstream/calibrate
-otuformer downstream classify predict \
-    --head runs/downstream/embedding-train/head.pth --embeddings query.features.csv --embeddings gallery.features.csv --feature-id f1 --input-data query.csv \
-    --calibration runs/downstream/calibrate/calibration.json \
-    --gallery-data gallery.csv --out-dir runs/downstream/predict-calibrated
-```
-
-`calibration.unknown_species` 记录已选操作点下每个未知物种的接受数与总数；`calibration.species_equal_unknown_false_acceptance` 对这些物种的 FAR 等权平均，不重新选阈值。所有分数方法都会在目标上限细于经验分辨率时发出警告。
-
-复用前先读 `calibration.json`：`protocol` 指明校准使用哪些样本，`policy` 记录阈值或全部拒判规则，`calibration.counts` 给出分子和分母，`calibration.achieved` 给出已知误拒率（被拒的已知样本 / 已知样本）和未知误接受率（被接受的未知样本 / 未知样本）。联合 AND 要求两项都通过。仅用已知样本校准不能测量未知 FAR。
-
 ## 说明
 
 ### 指标与解读
@@ -504,7 +502,7 @@ Top-1、Top-5（前五个实际候选中是否命中；`predict` 会保存线性
 - 参考库身份包含实际消费的特征值，因此重新提取或修改过的向量会让已固定的余弦阈值失效。绑定还包括参考库选择文件的字节和行序；应用校准产物预测、以及使用运行记录的参考库证据评估时，必须提供逐字节一致的原选择文件（包括格式）。仅重排行序或重新导出等价内容也不接受。
 - 近重复样本排查（例如 dHash）和完整的预训练暴露审计是可选研究工作，不是 CLI 的前置条件。
 
-## 批量推理续跑
+### 批量推理续跑
 
 `predict`、`retrieve` 和 `knn` 支持布尔 `--resume`。重复原命令，提供相同 `--out-dir`、原输入和全部分析参数，再添加 `--resume`；不能同时使用 `--overwrite`。训练仍是 `train --resume SNAPSHOT`；`calibrate` 和 `evaluate` 没有新增续跑参数。
 

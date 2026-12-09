@@ -6,7 +6,7 @@
 
 从检查点／ONNX 图提取图像级嵌入或空间 patch 网格，也可在不推理的情况下重读已完成的空间产物。embedding 写出供 `cluster`、`diversity`、`annotate` 使用的 `embeddings.csv`；spatial 写出几何、support 和诊断。有标签时计算嵌入指标；`--spatial-eval` 评价同图几何对应。两者衡量的能力不同。
 
-## 用法
+## 示例
 
 ```bash
 otuformer extract \
@@ -28,6 +28,68 @@ otuformer extract --checkpoint model.pt --input-images-dir ./images --feature-la
 ```
 
 没有所有模式共同必需的输入选项，所以 help 不显示统一的必填 `*`；程序会在清理输出前校验各模式的条件要求。
+
+```bash
+# 使用 PyTorch 检查点（CLS token 模式）
+otuformer extract \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --input-images-dir ./images \
+    --out-dir runs/extract
+
+# 使用已导出的 embedding ONNX 图
+otuformer extract \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --input-images-dir ./images \
+    --onnx-path runs/export/encoder.onnx \
+    --out-dir runs/extract
+
+# 仅解构模型结构：不需要图像，也不做推理
+otuformer extract \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --dump-model-structure \
+    --out-dir runs/layers
+
+# 带标签 CSV 的 attention-pool 模式
+otuformer extract \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --input-images-dir ./images \
+    --label-csv labels.csv \
+    --token-mode attention-pool \
+    --out-dir runs/extract
+```
+
+```bash
+# 同一选择上的全局诊断：相似度矩阵 + 热图
+otuformer extract \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --input-images-dir ./images \
+    --label-csv labels.csv \
+    --similarity-max-images 2000 \
+    --out-dir runs/vectors
+
+# 同一 checkpoint 与选择，spatial 图（独立输出类型）
+otuformer extract \
+    --output-kind spatial \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --input-images-dir ./images \
+    --label-csv labels.csv \
+    --coco-instances images/coco_instances.json \
+    --spatial-pca-map \
+    --spatial-query-csv queries.csv \
+    --spatial-masks \
+    --out-dir runs/spatial
+
+# 从已保存 spatial 产物渲染诊断（无需模型与图像）
+otuformer extract \
+    --output-kind spatial \
+    --spatial-input runs/spatial \
+    --spatial-pca-map \
+    --out-dir runs/spatial-visuals
+```
+
+`queries.csv` 使用原图像素坐标的 `image,x,y` 行，每个选中图像最多一行。embedding 与 spatial 分开运行，各自保留 provenance；只有在 checkpoint、选择与记录的预处理一致时才比较两者，并按稳定图像 ID 对齐产物，而不是按行顺序。
+
+<a id="如何理解输出指标"></a>
 
 ## 参数
 
@@ -369,69 +431,6 @@ ONNX Runtime 模型来源。Embedding 读取固定 CLS 图输出，保留旧的 
 
 嵌入质量指标使用共享的 [嵌入指标](embedding-metrics.cn.md) 定义与字段名。
 
-## 示例
-
-```bash
-# 使用 PyTorch 检查点（CLS token 模式）
-otuformer extract \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --input-images-dir ./images \
-    --out-dir runs/extract
-
-# 使用已导出的 embedding ONNX 图
-otuformer extract \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --input-images-dir ./images \
-    --onnx-path runs/export/encoder.onnx \
-    --out-dir runs/extract
-
-# 仅解构模型结构：不需要图像，也不做推理
-otuformer extract \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --dump-model-structure \
-    --out-dir runs/layers
-
-# 带标签 CSV 的 attention-pool 模式
-otuformer extract \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --input-images-dir ./images \
-    --label-csv labels.csv \
-    --token-mode attention-pool \
-    --out-dir runs/extract
-```
-
-```bash
-# 同一选择上的全局诊断：相似度矩阵 + 热图
-otuformer extract \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --input-images-dir ./images \
-    --label-csv labels.csv \
-    --similarity-max-images 2000 \
-    --out-dir runs/vectors
-
-# 同一 checkpoint 与选择，spatial 图（独立输出类型）
-otuformer extract \
-    --output-kind spatial \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --input-images-dir ./images \
-    --label-csv labels.csv \
-    --coco-instances images/coco_instances.json \
-    --spatial-pca-map \
-    --spatial-query-csv queries.csv \
-    --spatial-masks \
-    --out-dir runs/spatial
-
-# 从已保存 spatial 产物渲染诊断（无需模型与图像）
-otuformer extract \
-    --output-kind spatial \
-    --spatial-input runs/spatial \
-    --spatial-pca-map \
-    --out-dir runs/spatial-visuals
-```
-
-`queries.csv` 使用原图像素坐标的 `image,x,y` 行，每个选中图像最多一行。embedding 与 spatial 分开运行，各自保留 provenance；只有在 checkpoint、选择与记录的预处理一致时才比较两者，并按稳定图像 ID 对齐产物，而不是按行顺序。
-
-<a id="如何理解输出指标"></a>
 ## 说明
 
 ### 如何理解输出指标

@@ -6,11 +6,39 @@
 
 使用 DINO/iBOT 风格教师-学生 ViT 的自监督对比预训练。它在全局与局部裁剪上训练学生-教师骨干网络，并配合块级目标，无需任何标签。产出的检查点可用于初始化 `finetune`，也可直接交给 `extract` 使用。
 
-## 用法
+## 示例
 
 ```bash
 otuformer pretrain \
     --input-images-dir ./images \
+    --out-dir runs/pretrain
+```
+
+```bash
+otuformer pretrain --train-data images_union.csv --input-images-dir ./images \
+    --out-dir runs/pretrain --resume runs/pretrain/SSL_latest.pth --max-epochs 100
+```
+
+```bash
+# 基本用法
+otuformer pretrain \
+    --augmentation global-barcode \
+    --input-images-dir ./images \
+    --out-dir runs/pretrain
+
+# 使用 CSV 指定训练子集
+otuformer pretrain \
+    --train-data images.csv \
+    --input-images-dir ./images \
+    --out-dir runs/pretrain
+
+# 自定义模型与训练参数
+otuformer pretrain \
+    --input-images-dir ./images \
+    --model-name vit_small_patch16_224 \
+    --max-epochs 100 \
+    --lr 1e-3 \
+    --batch-size 64 \
     --out-dir runs/pretrain
 ```
 
@@ -430,36 +458,6 @@ KoLeo 数值带符号，其贡献不具备通常意义上的正损失占比；�
 较早的 OTU-Former 版本可能忽略 DINO 身份与目标状态，通过宽松加载把 DINO 检查点当作 relational 续跑。请只用明确支持该格式的版本续跑 DINO；新的加载器无法保护被旧版本打开的文件。
 
 嵌入质量指标使用共享的 [嵌入指标](embedding-metrics.cn.md) 定义与字段名。
-
-## 示例
-
-```bash
-otuformer pretrain --train-data images_union.csv --input-images-dir ./images \
-    --out-dir runs/pretrain --resume runs/pretrain/SSL_latest.pth --max-epochs 100
-```
-
-```bash
-# 基本用法
-otuformer pretrain \
-    --augmentation global-barcode \
-    --input-images-dir ./images \
-    --out-dir runs/pretrain
-
-# 使用 CSV 指定训练子集
-otuformer pretrain \
-    --train-data images.csv \
-    --input-images-dir ./images \
-    --out-dir runs/pretrain
-
-# 自定义模型与训练参数
-otuformer pretrain \
-    --input-images-dir ./images \
-    --model-name vit_small_patch16_224 \
-    --max-epochs 100 \
-    --lr 1e-3 \
-    --batch-size 64 \
-    --out-dir runs/pretrain
-```
 
 ## 说明
 

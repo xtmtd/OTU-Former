@@ -6,11 +6,39 @@
 
 从分区分配 CSV 或 OTU 表计算群落 alpha 多样性。每个丰度阈值都会输出 Richness、Chao1、ACE、Shannon、Simpson、Hill 数与 Pielou 均匀度。Faith's PD 通过 `--phylo` 计算，推荐基于 OTU 质心嵌入。
 
-## 用法
+## 示例
 
 ```bash
 otuformer diversity \
     --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --out-dir runs/diversity
+```
+
+```bash
+# 从分区分配计算
+otuformer diversity \
+    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --out-dir runs/diversity
+
+# 启用 Faith's PD（推荐：内部构建 OTU 质心 NJ 树）
+otuformer diversity \
+    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --phylo \
+    --embeddings runs/extract/embeddings.csv \
+    --save-nj-tree \
+    --nj-bootstrap 100 \
+    --out-dir runs/diversity
+
+# 旧方式：基于现有 Newick 树计算 Faith's PD
+otuformer diversity \
+    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --phylo \
+    --tree runs/cluster/UPGMA/UPGMA_Cosine.nwk \
+    --out-dir runs/diversity
+
+# 从 OTU 表计算
+otuformer diversity \
+    --otu-table-csv otu_table.csv \
     --out-dir runs/diversity
 ```
 
@@ -119,36 +147,6 @@ NJ 自助法的并行工作进程数。
 - `NJ_OTU_centroids.csv` — OTU 质心嵌入（配合 `--save-nj-centroids`）。
 
 各指标的定义见下方**说明**。
-
-## 示例
-
-```bash
-# 从分区分配计算
-otuformer diversity \
-    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
-    --out-dir runs/diversity
-
-# 启用 Faith's PD（推荐：内部构建 OTU 质心 NJ 树）
-otuformer diversity \
-    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
-    --phylo \
-    --embeddings runs/extract/embeddings.csv \
-    --save-nj-tree \
-    --nj-bootstrap 100 \
-    --out-dir runs/diversity
-
-# 旧方式：基于现有 Newick 树计算 Faith's PD
-otuformer diversity \
-    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
-    --phylo \
-    --tree runs/cluster/UPGMA/UPGMA_Cosine.nwk \
-    --out-dir runs/diversity
-
-# 从 OTU 表计算
-otuformer diversity \
-    --otu-table-csv otu_table.csv \
-    --out-dir runs/diversity
-```
 
 ## 说明
 

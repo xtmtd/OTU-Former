@@ -19,7 +19,7 @@ records keep axis identity, angle and evidence. Section lengths describe the
 supplied image plane, not a three-dimensional body dimension, and continuity
 filtering flags unusual sections rather than verifying appendages.
 
-## Usage
+## Examples
 
 ```bash
 otuformer downstream measure --mask-dir MASKS --out-dir OUT [OPTIONS]
@@ -30,6 +30,52 @@ Exactly one input mode is active per run. The command validates the whole input
 inventory and every supplied correction file before it creates or clears the
 output directory, then writes ordered tables, an optional figure set and one run
 record.
+
+```bash
+otuformer downstream measure --mask-dir masks --out-dir measured \
+  --section-cross-axis-policy diagnose --visualise
+
+# Explicit derived comparison plus independent conservative low-tail screening:
+otuformer downstream measure --mask-dir masks --out-dir compared \
+  --section-cross-axis-policy both --filter-low-valley-ratio 0.15 \
+  --visualise --save-sections
+```
+
+Uncalibrated PNG masks with the default continuity filter:
+
+```bash
+otuformer downstream measure \
+    --mask-dir masks/ \
+    --out-dir runs/measure-masks
+```
+
+RGBA cutouts measured through their binary alpha channel (the default encoding):
+
+```bash
+otuformer downstream measure \
+    --mask-dir runs/segment/cutouts/ \
+    --out-dir runs/measure-cutouts
+```
+
+Multi-category COCO input with calibration and the complete diagnostic set:
+
+```bash
+otuformer downstream measure \
+    --coco-instances runs/splits/lucaninae/annotations/instances.json \
+    --input-images-dir runs/splits/lucaninae/images \
+    --categories Head --categories Pronotum \
+    --pixel-size-um 0.42 --visualise \
+    --out-dir runs/measure-head-pronotum
+```
+
+Reusing an exported correction file, disabling filtering and adding a skeleton:
+
+```bash
+otuformer downstream measure \
+    --mask-dir masks/ --axes-file runs/measure-masks/axes.csv \
+    --section-filter none --skeleton-length --cpus 4 \
+    --out-dir runs/measure-corrected
+```
 
 ## Parameters
 
@@ -298,54 +344,6 @@ Existing run directories are not renamed.
   and effective settings, sources, coordinate methods and per-figure outcomes.
 
 Support classification and derived-profile availability are separate. Regular provenance retains aggregate support/tail evidence even without section exports. Saved spools and final artifact hashes use bounded reads. A corrupted support record aborts publication with failed status while preserving prior valid rows and computed counts; a late flush/close error invalidates the affected artifact. `diagnostics.publication` distinguishes provisional commits from valid published rows and retains the failing object identity. Plot-only failures retain valid measurements/RLE and report partial, nonzero outcome.
-
-## Examples
-
-```bash
-otuformer downstream measure --mask-dir masks --out-dir measured \
-  --section-cross-axis-policy diagnose --visualise
-
-# Explicit derived comparison plus independent conservative low-tail screening:
-otuformer downstream measure --mask-dir masks --out-dir compared \
-  --section-cross-axis-policy both --filter-low-valley-ratio 0.15 \
-  --visualise --save-sections
-```
-
-Uncalibrated PNG masks with the default continuity filter:
-
-```bash
-otuformer downstream measure \
-    --mask-dir masks/ \
-    --out-dir runs/measure-masks
-```
-
-RGBA cutouts measured through their binary alpha channel (the default encoding):
-
-```bash
-otuformer downstream measure \
-    --mask-dir runs/segment/cutouts/ \
-    --out-dir runs/measure-cutouts
-```
-
-Multi-category COCO input with calibration and the complete diagnostic set:
-
-```bash
-otuformer downstream measure \
-    --coco-instances runs/splits/lucaninae/annotations/instances.json \
-    --input-images-dir runs/splits/lucaninae/images \
-    --categories Head --categories Pronotum \
-    --pixel-size-um 0.42 --visualise \
-    --out-dir runs/measure-head-pronotum
-```
-
-Reusing an exported correction file, disabling filtering and adding a skeleton:
-
-```bash
-otuformer downstream measure \
-    --mask-dir masks/ --axes-file runs/measure-masks/axes.csv \
-    --section-filter none --skeleton-length --cpus 4 \
-    --out-dir runs/measure-corrected
-```
 
 ## Notes
 

@@ -6,7 +6,7 @@
 
 Supervised metric-learning fine-tuning of a pretrained backbone with labelled data. `--loss` selects the objective (`arcface`, `supcon`, `subcenter-arcface`, or `subcenter-arcface-compact`) and produces embeddings that separate known species for OTU clustering. A pretrain checkpoint and a labelled CSV are required; an optional extra round can add pseudo-labels for unlabelled images of known species.
 
-## Usage
+## Examples
 
 ```bash
 otuformer finetune \
@@ -14,6 +14,53 @@ otuformer finetune \
     --train-data labels.csv \
     --input-images-dir ./images \
     --out-dir runs/finetune
+```
+
+```bash
+otuformer finetune --train-data labels_union.csv --input-images-dir ./images \
+    --out-dir runs/finetune --resume runs/finetune/finetune_latest.pth \
+    --finetune-epochs 50
+```
+
+```bash
+# Basic usage
+otuformer finetune \
+    --checkpoint runs/pretrain/SSL_latest.pth \
+    --train-data labels.csv \
+    --input-images-dir ./images \
+    --out-dir runs/finetune
+
+# Resume training
+otuformer finetune \
+    --resume runs/finetune/finetune_latest.pth \
+    --train-data labels.csv \
+    --input-images-dir ./images \
+    --out-dir runs/finetune
+
+# Custom parameters
+otuformer finetune \
+    --checkpoint runs/pretrain/SSL_latest.pth \
+    --train-data labels.csv \
+    --input-images-dir ./images \
+    --model-name vit_small_patch16_224 \
+    --augmentation conservative \
+    --finetune-epochs 50 \
+    --finetune-lr 3e-4 \
+    --freeze-ratio 0.5 \
+    --loss arcface \
+    --out-dir runs/finetune
+```
+
+```bash
+# finetune#1 records its expert-manifest and SSL identity for later reuse
+otuformer finetune --checkpoint runs/pretrain/SSL_latest.pth \
+    --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
+    --out-dir RUN_ROOT/finetune1 --finetune-epochs 20
+
+# finetune#2: one automatic pseudo round from the same original SSL checkpoint
+otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
+    --pseudo-label-from RUN_ROOT/finetune1/finetune_latest.pth \
+    --out-dir RUN_ROOT/finetune2 --finetune-epochs 20
 ```
 
 ## Parameters
@@ -310,55 +357,6 @@ Clear an existing non-empty output directory.
 - `logs/umap.train.epoch_<N>.pdf` — Periodic UMAP plots (when not disabled)
 
 Embedding-quality metrics use the shared [embedding metrics](embedding-metrics.md) definitions and field names.
-
-## Examples
-
-```bash
-otuformer finetune --train-data labels_union.csv --input-images-dir ./images \
-    --out-dir runs/finetune --resume runs/finetune/finetune_latest.pth \
-    --finetune-epochs 50
-```
-
-```bash
-# Basic usage
-otuformer finetune \
-    --checkpoint runs/pretrain/SSL_latest.pth \
-    --train-data labels.csv \
-    --input-images-dir ./images \
-    --out-dir runs/finetune
-
-# Resume training
-otuformer finetune \
-    --resume runs/finetune/finetune_latest.pth \
-    --train-data labels.csv \
-    --input-images-dir ./images \
-    --out-dir runs/finetune
-
-# Custom parameters
-otuformer finetune \
-    --checkpoint runs/pretrain/SSL_latest.pth \
-    --train-data labels.csv \
-    --input-images-dir ./images \
-    --model-name vit_small_patch16_224 \
-    --augmentation conservative \
-    --finetune-epochs 50 \
-    --finetune-lr 3e-4 \
-    --freeze-ratio 0.5 \
-    --loss arcface \
-    --out-dir runs/finetune
-```
-
-```bash
-# finetune#1 records its expert-manifest and SSL identity for later reuse
-otuformer finetune --checkpoint runs/pretrain/SSL_latest.pth \
-    --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
-    --out-dir RUN_ROOT/finetune1 --finetune-epochs 20
-
-# finetune#2: one automatic pseudo round from the same original SSL checkpoint
-otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
-    --pseudo-label-from RUN_ROOT/finetune1/finetune_latest.pth \
-    --out-dir RUN_ROOT/finetune2 --finetune-epochs 20
-```
 
 ## Notes
 

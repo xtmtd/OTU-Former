@@ -6,11 +6,41 @@
 
 Cluster embeddings into morphological OTUs (morphOTUs) by UPGMA hierarchical clustering. It builds a pairwise distance matrix, constructs the dendrogram, and partitions it across a scan of distance cutoffs, with optional PCA whitening, local scaling, and bootstrap support estimation.
 
-## Usage
+## Examples
 
 ```bash
 otuformer cluster \
     --embeddings runs/extract/embeddings.csv \
+    --out-dir runs/cluster
+```
+
+```bash
+# Basic usage
+otuformer cluster \
+    --embeddings runs/extract/embeddings.csv \
+    --out-dir runs/cluster
+
+# With PCA whitening, local scaling, and bootstrap support
+otuformer cluster \
+    --embeddings runs/extract/embeddings.csv \
+    --pca-whitening true \
+    --local-scaling true \
+    --num-replicates 100 \
+    --out-dir runs/cluster
+
+# Custom distance metric and cutoff range
+otuformer cluster \
+    --embeddings runs/extract/embeddings.csv \
+    --distance euclidean \
+    --cutoff-min 0.1 \
+    --cutoff-max 0.8 \
+    --cutoff-step 0.02 \
+    --out-dir runs/cluster
+
+# With label CSV for partition quality evaluation
+otuformer cluster \
+    --embeddings runs/extract/embeddings.csv \
+    --label-csv labels.csv \
     --out-dir runs/cluster
 ```
 
@@ -196,35 +226,3 @@ This value is a property of the fixed output topology and the labels, not of the
 sampled partition tree; see the [workflow execution efficiency design](../superpowers/specs/2026-11-18-workflow-execution-efficiency-design.md)
 and its [implementation plan](../superpowers/plans/2026-11-19-workflow-execution-efficiency.md)
 (2026-11-19).
-
-## Examples
-
-```bash
-# Basic usage
-otuformer cluster \
-    --embeddings runs/extract/embeddings.csv \
-    --out-dir runs/cluster
-
-# With PCA whitening, local scaling, and bootstrap support
-otuformer cluster \
-    --embeddings runs/extract/embeddings.csv \
-    --pca-whitening true \
-    --local-scaling true \
-    --num-replicates 100 \
-    --out-dir runs/cluster
-
-# Custom distance metric and cutoff range
-otuformer cluster \
-    --embeddings runs/extract/embeddings.csv \
-    --distance euclidean \
-    --cutoff-min 0.1 \
-    --cutoff-max 0.8 \
-    --cutoff-step 0.02 \
-    --out-dir runs/cluster
-
-# With label CSV for partition quality evaluation
-otuformer cluster \
-    --embeddings runs/extract/embeddings.csv \
-    --label-csv labels.csv \
-    --out-dir runs/cluster
-```

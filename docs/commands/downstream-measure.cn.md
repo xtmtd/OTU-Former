@@ -14,7 +14,7 @@ GPU 或分割模型：它解码提供的 COCO 实例或显式 PNG 掩膜，计�
 `length`、另一个称为 `width`；底层记录保留轴身份、角度与证据。截面长度描述的是
 提供的图像平面，不是三维体尺；连续性过滤标记异常截面，而不是验证附肢。
 
-## 用法
+## 示例
 
 ```bash
 otuformer downstream measure --mask-dir MASKS --out-dir OUT [OPTIONS]
@@ -23,6 +23,52 @@ otuformer downstream measure --coco-instances INSTANCES --input-images-dir IMAGE
 
 每次运行只激活一种输入模式。命令在创建或清空输出目录之前校验完整输入清单与所有
 提供的校正文件，然后写出有序表格、可选图件集和一份运行记录。
+
+```bash
+otuformer downstream measure --mask-dir masks --out-dir measured \
+  --section-cross-axis-policy diagnose --visualise
+
+# 显式派生对照，并独立启用保守低值筛选：
+otuformer downstream measure --mask-dir masks --out-dir compared \
+  --section-cross-axis-policy both --filter-low-valley-ratio 0.15 \
+  --visualise --save-sections
+```
+
+未标定 PNG 掩膜，使用默认连续性过滤：
+
+```bash
+otuformer downstream measure \
+    --mask-dir masks/ \
+    --out-dir runs/measure-masks
+```
+
+通过二值 alpha 通道测量 RGBA 抠图（默认编码）：
+
+```bash
+otuformer downstream measure \
+    --mask-dir runs/segment/cutouts/ \
+    --out-dir runs/measure-cutouts
+```
+
+多类别 COCO 输入，带标定与完整诊断图件：
+
+```bash
+otuformer downstream measure \
+    --coco-instances runs/splits/lucaninae/annotations/instances.json \
+    --input-images-dir runs/splits/lucaninae/images \
+    --categories Head --categories Pronotum \
+    --pixel-size-um 0.42 --visualise \
+    --out-dir runs/measure-head-pronotum
+```
+
+复用导出的校正文件、关闭过滤并加入骨架：
+
+```bash
+otuformer downstream measure \
+    --mask-dir masks/ --axes-file runs/measure-masks/axes.csv \
+    --section-filter none --skeleton-length --cpus 4 \
+    --out-dir runs/measure-corrected
+```
 
 ## 参数
 
@@ -266,54 +312,6 @@ profile／histogram 的符号与密度图例放在绘图区下方独立区域；
   来源、坐标方法与逐图结果。
 
 不保存截面时，provenance 仍有汇总证据。分块哈希及逐支持记录回滚避免整文件内存读取和半行登记。失败运行的 `diagnostics.publication` 区分临时提交数与最终有效行数，保留失败对象身份；flush/close 失败的产物不登记为有效。仅绘图失败则保留数值和 RLE，报告 partial、非零退出。
-
-## 示例
-
-```bash
-otuformer downstream measure --mask-dir masks --out-dir measured \
-  --section-cross-axis-policy diagnose --visualise
-
-# 显式派生对照，并独立启用保守低值筛选：
-otuformer downstream measure --mask-dir masks --out-dir compared \
-  --section-cross-axis-policy both --filter-low-valley-ratio 0.15 \
-  --visualise --save-sections
-```
-
-未标定 PNG 掩膜，使用默认连续性过滤：
-
-```bash
-otuformer downstream measure \
-    --mask-dir masks/ \
-    --out-dir runs/measure-masks
-```
-
-通过二值 alpha 通道测量 RGBA 抠图（默认编码）：
-
-```bash
-otuformer downstream measure \
-    --mask-dir runs/segment/cutouts/ \
-    --out-dir runs/measure-cutouts
-```
-
-多类别 COCO 输入，带标定与完整诊断图件：
-
-```bash
-otuformer downstream measure \
-    --coco-instances runs/splits/lucaninae/annotations/instances.json \
-    --input-images-dir runs/splits/lucaninae/images \
-    --categories Head --categories Pronotum \
-    --pixel-size-um 0.42 --visualise \
-    --out-dir runs/measure-head-pronotum
-```
-
-复用导出的校正文件、关闭过滤并加入骨架：
-
-```bash
-otuformer downstream measure \
-    --mask-dir masks/ --axes-file runs/measure-masks/axes.csv \
-    --section-filter none --skeleton-length --cpus 4 \
-    --out-dir runs/measure-corrected
-```
 
 ## 说明
 

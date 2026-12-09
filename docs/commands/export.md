@@ -6,11 +6,25 @@
 
 Export the encoder and its projector to ONNX for deployment and CPU-accelerated inference. The exported model takes images and returns embedding vectors directly. When ONNX Runtime is installed, the export validates its own numerics against CPU PyTorch at the export size.
 
-## Usage
+## Examples
 
 ```bash
 otuformer export \
     --checkpoint runs/finetune/finetune_latest.pth \
+    --out-dir runs/export
+```
+
+```bash
+# Basic usage
+otuformer export \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --out-dir runs/export
+
+# Custom image size and opset
+otuformer export \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --imgsz 224 \
+    --opset 17 \
     --out-dir runs/export
 ```
 
@@ -89,22 +103,6 @@ Clear an existing non-empty output directory.
 ## Outputs
 
 - `encoder.onnx` — ONNX encoder model
-
-## Examples
-
-```bash
-# Basic usage
-otuformer export \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --out-dir runs/export
-
-# Custom image size and opset
-otuformer export \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --imgsz 224 \
-    --opset 17 \
-    --out-dir runs/export
-```
 
 ## Notes
 

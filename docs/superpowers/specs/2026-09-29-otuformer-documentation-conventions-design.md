@@ -1,63 +1,32 @@
 # OTU-Former Documentation Conventions — Design
 
-Date: 2026-09-29
-Status: Proposed — awaiting operator approval. No README, CLI help, test, or
-version change is permitted before approval.
-Target release: v0.10.1 (documentation-only patch; no functional change).
-Delivery: one uncommitted working-tree change set. The operator commits and
-tags; this design does not prescribe a commit split.
+Original date: 2026-09-29
+Status: **Current owner; Task 3 convention revision in progress.** The first `downstream-classify` heading-level batch is complete and accepted. The revised help/manual conventions and validator alignment are pending focused verification and operator acceptance.
+Scope: README, runtime CLI help, and `docs/commands/` manuals. Workflow Skill changes are excluded from Task 3 and reserved for Task 7.
 
 ## 1. Purpose and scope
 
-The two READMEs are 1047 (`README.md`) and 954 (`README.cn.md`) lines, and
-about 60% of that is per-command reference material that grows with every
-release. They are hard to navigate and every feature release edits the same two
-files, which is why the v0.10.0 register work left `## Overview`'s command list
-and the design spec's flag lists drifting from the code.
+This document is the detailed owner for user-facing README, runtime CLI help,
+and `docs/commands/` conventions. The master design states the layer boundaries
+and links here; it does not duplicate these templates. Rules are maintained
+against the current runtime command tree and focused documentation validation,
+not release-specific file counts or one-time migration requirements.
 
-The immediate goal is to restructure both READMEs into a short front page plus
-one reference document per command, following the shape used by the sibling
-`phyloAI` project (`README.md` 161 lines + `docs/commands/*.md` + `.zh.md`
-twins).
+Task 3's approved direction is concise help, command manuals as the full current
+contract, consistent parameter classification and records, and no required
+version-history section. The workflow Skill is outside Task 3 and remains
+assigned to Task 7.
 
-The durable goal is that the rules outlive this change. Sections 2–7 of this
-document are the standing conventions: the layer model, the language and naming
-rules, the command-document skeleton, the `--help` boundary, the new-module
-checklist, and the test corpus contract. The one-time v0.10.1 landing steps
-live in the [execution plan](../plans/2026-09-29-otuformer-documentation-conventions.md).
-The master design
-([2026-03-29-otuformer-design.md](2026-03-29-otuformer-design.md)) gains a short
-`Documentation Conventions` section that states the load-bearing rules and links
-here; it does not copy this document.
+This document does not authorize runtime behavior or CLI changes, help/manual
+migration batches, version changes, or releases. Those require the specific
+proposals and approvals in the parent migration plan. The CSV `image`/`id` rule
+below is a target documentation contract; if a runtime reader differs, propose
+a separate evidence-backed implementation batch before changing code.
 
-In scope:
-
-- splitting the command reference out of both READMEs into `docs/commands/`;
-- moving the three multi-paragraph, app-level `--help` blocks into those
-  documents;
-- establishing the conventions above as the standing rules for future modules;
-- retargeting the existing documentation assertions onto a documentation corpus;
-- the v0.10.1 version bump.
-
-Out of scope:
-
-- any change to CLI behaviour, options, defaults, or output files;
-- shortening any existing per-option `--help` string (Section 5.3);
-- a `CHANGELOG.md` (Section 8);
-- restructuring `docs/superpowers/{plans,specs}` or renaming `README.cn.md`;
-- adding CI (the repository has none; the test suite is the gate).
-
-The command reference is migrated, not rewritten: its content is moved without
-dropping documented behaviour, and every version-bearing behavioural statement
-currently in either README must survive. That set is not a fixed list of release
-numbers: it includes `0.2.1` (the `legacy` augmentation reproduction target),
-`v0.6.x` (the old `--mask-ratio` default), `v0.7.0`, `v0.7.1`, `v0.7.x`
-(fine-tune continuation), `v0.8.0`, `v0.9.0`, and `v0.10.0`. Before implementing,
-extract the version-bearing sentences from both READMEs and confirm a
-destination file for each. README framing and navigation (`Why`,
-`Workflow Overview`, `Quick Start`) may be rewritten for brevity, and the master
-design's Section 3 flag lists are deleted in favour of their new home. Neither
-is a licence to change a documented flag, default, or behaviour.
+The existing README/commands split, bilingual `.cn.md` pairing, stable published
+help URLs, corpus validation, and explicit README exceptions remain in force.
+Current compatibility semantics belong beside the parameter or workflow they
+affect, not in a required version chronology.
 
 ## 2. Layer model and link direction
 
@@ -82,10 +51,9 @@ docs/superpowers/plans/*.md
 - **README owns navigation and setup.** It may inline installation and
   operational content (Section 6.2) and must not inline analysis-command
   reference prose.
-- **`docs/commands/` owns the analysis-command flag surface.** The complete
-  parameter reference and the worked examples for `pretrain` … `export` live
-  there. README and `--help` carry only minimal quick-start invocations; those are
-  non-authoritative signposts and must stay valid. The inline operational
+- **`docs/commands/` owns the analysis-command contract.** Complete parameter
+  records and scenario examples live there. README and `--help` provide concise
+  entry points, not a second detailed contract. The inline operational
   surfaces for `doctor` and `update` (Section 6.2) are owned by the README, whose
   Update section lists every option the CLI defines, including the `-y` alias of
   `--yes`.
@@ -127,10 +95,13 @@ names, and code identifiers in English inside the Chinese files, exactly as
 
 3.5 **Section names stay parallel** between the two languages so a diff of a
 translated pair is reviewable. Command documents use `Purpose`/`目的`,
-`Usage`/`用法`, `Parameters`/`参数`, `Inputs`/`输入`, `Outputs`/`输出`,
-`Examples`/`示例`, `Notes`/`说明`, `Version Notes`/`版本注记`. The two reference
-documents use additional headings, whose translations are fixed here so the
-structure test can normalize both sides instead of guessing at a rendering:
+`Parameters`/`参数`, `Inputs`/`输入`, `Outputs`/`输出`, `Examples`/`示例`, and
+`Notes`/`说明`. There is no separate `Usage` section: concise invocation syntax
+and representative runnable scenarios belong together under `Examples`.
+`Version Notes` is not a required section; current behavior and compatibility
+constraints remain documented where they affect a parameter or workflow. The two
+reference documents use additional headings, whose translations are fixed here
+so the structure test can normalize both sides instead of guessing at a rendering:
 
 | English | Chinese |
 |---|---|
@@ -167,194 +138,227 @@ Overview`, `Quick Start`, and `Commands` are new.
 | `## Contact` | `## 联系方式` |
 | `## Citation` | `## 引用` |
 
-## 4. Command document skeleton
+## 4. Command document structure and parameter records
 
-Every command document uses this fixed order and never reorders it:
+Command documents are the detailed, current user reference. Keep this section
+order, omitting sections that genuinely do not apply:
 
 | Section | Content |
 |---|---|
-| `## Purpose` | What the command does and where it sits in the workflow; one or two short paragraphs. |
-| `## Usage` | Minimal invocation, then progressively richer invocations. |
-| `## Parameters` | One block per flag (aliases share a block), headed by the flag, then a line with its default and — when the CLI enumerates them — its allowed values, then a description at least as detailed as that option's `--help`. A definition list rather than a table: a table squeezes the flag column and forces a long description into a single cell. |
-| `## Inputs` | Required and optional input files, with their required columns or layout. |
-| `## Outputs` | Every file and directory written, with a one-line purpose each. |
-| `## Examples` | Copy-pasteable examples, each captioned with what it demonstrates. |
-| `## Notes` | Contracts and caveats: resume inheritance, validation order, interactions. |
-| `## Version Notes` | Version-tagged behaviour, newest first. |
+| `## Purpose` | What the command or task group does and its important boundary; concise, without repeating the examples. |
+| `## Examples` | Copy-pasteable, captioned scenarios and concise invocations covering common workflows and important branches. This replaces the former `Usage` section and stays before Parameters. |
+| `## Parameters` | Every applicable runtime option, grouped by executable leaf and functional panel. Use the parameter record below. |
+| `## Inputs` | Input roles, selection rules, required files and CSV columns/layouts. Do not duplicate parameter prose verbatim. |
+| `## Outputs` | Files/directories, publication and failure/resume behavior where relevant. |
+| `## Notes` | Cross-parameter contracts, interpretation limits, compatibility and caveats not clearer beside a single parameter. |
+| `## Version Notes` (optional) | Legacy section only; if retained, it appears last. Prefer recording current compatibility behavior beside the parameter or workflow it affects. |
 
-Three sections are required in every command document: `Purpose`, `Usage`, and
-`Parameters`. `Inputs`, `Outputs`, `Examples`, and `Notes` are omitted when
-genuinely inapplicable. `Version Notes` is required whenever the document has
-recoverable command-specific history: for a migrated document from its first
-post-v0.10.1 change (Section 4.3), and for a new command from its first
-behaviour change. A document with none — `cluster`, `annotate`, `diversity`,
-`cam`, `export`, and a newly added command's initial documentation — omits the
-section rather than inventing an entry for its own arrival. Section 7.4 checks
-the required set.
+`Purpose`, `Examples`, and `Parameters` are required, in that order. There is no
+separate `Usage` section; put concise invocations and scenarios in `Examples`,
+immediately after Purpose. Include
+`Inputs`, `Outputs`, and `Notes` when they add information not already clear from
+the parameter records. Examples should be useful enough for a reader to complete common and
+important workflows, but need not enumerate every parameter combination. Avoid
+repeating the same invocation in both prose and examples.
 
-4.1 **Each command document's `Parameters` section is authoritative for that
-command's CLI syntax, defaults, and allowed values, and is at least as detailed
-as generated `--help`.** The CLI is the executable source of truth; the document
-is the authoritative prose reference and must contain everything `--help` says
-about an option, including the constraints and caveats `--help` states, before
-adding anything of its own. The CLI implementation is
-the executable source of truth; the table is the authoritative prose reference
-and must match generated `--help`. A cross-cutting document owns a shared
-behavioural contract and links back to the affected command documents without
-duplicating their tabular definitions (Section 4.4). The parameter tables remain
-owned by those command documents; no extra anchor is required for them.
+### 4.1 Parameter families and panel order
 
-4.1.2 **One manual may own several executable leaves.** A nested task group
-(`otuformer downstream classify`) is documented in one task manual,
-`docs/commands/downstream-classify.md` and its `.cn.md` twin. The manuals distinguish
-preflight from live output, requested from resolved checkpoint device, and
-inference heads from resume snapshots. Their `Parameters`
-section groups each leaf's options under that leaf's own sub-heading. The README
-command table keeps one row for the task, linking that manual; neither the
-help-only groups nor each leaf get their own manual. Parameter coverage is then
-checked leaf-by-leaf against the runtime command tree: every leaf's options must
-appear, and no documented option may belong to no leaf. The schema keys a nested
-leaf by its full space-separated path, while the executable argv carries one token
-per CLI component.
+Classify parameters by role, then by scope: project-wide common, workflow-family
+shared, or leaf-specific. A repeated option name alone does not establish a
+shared contract. Record each leaf's actual type, default, allowed values,
+applicability, constraints and effects; values may differ across leaves.
 
-4.1.1 **Use consistent names for genuinely shared options.** New commands use
-named long options in `--kebab-case` and do not add single-letter aliases by
-default. Reuse established names when the meaning is the same, including
-`--checkpoint`, `--batch-size`, `--num-workers`, `--device`, `--seed`,
-`--out-dir`, and `--overwrite`. Use distinct task-scoped names when concepts or
-provenance differ; do not unify legacy names mechanically or change their
-meaning for consistency. The feature's design specifies each option's spelling,
-type, default, choices, conflicts, and applicability before the command is
-implemented; command docs state the resolved CLI contract.
+Use these functional families in the same order in CLI help and in the
+`Parameters` section when they apply:
 
-4.2 **Headings never carry a version number**, in command and reference documents
-alike. `### Embedding Metrics (v0.7.1)` becomes `## Embedding Metrics` in the
-metrics reference document, with the version recorded in that document's
-`Version Notes`.
+1. **Input and identity:** source selectors, files/directories, checkpoints,
+   feature tables, image roots, truth/query/gallery roles, annotations and
+   selection metadata.
+2. **Task and algorithm:** operation-specific model, training, inference,
+   evaluation, calibration, geometry and diagnostics controls. Split into only a
+   small number of purpose-based groups when that materially improves scanning.
+3. **Device and parallelism:** device selection, batch sizing, worker pools and
+   CPU thread budgets, with their actual scope made clear.
+4. **Output and safety:** output destinations, overwrite, resume/recovery and
+   persisted products or export controls.
 
-4.3 **`Version Notes` is the sole location for command- or reference-specific
-user-visible change history within the documentation.** This covers command
-documents and the
-two reference documents alike: the metrics reference records the v0.7.1
-comparability break, and the augmentation reference records the `legacy` 0.2.1
-reproduction target. Package versions also appear
-legitimately in `pyproject.toml`, the READMEs' `### Version` line, and design
-spec titles; those are unaffected. The section lists, newest first, the version
-that introduced or changed each user-visible behaviour:
+Omit empty groups. A multi-leaf manual lists each leaf's applicable options in
+full; common options are not replaced with a cross-page reference. Cross-cutting
+reference documents may explain shared behavior but do not replace the leaf's
+parameter record.
+
+### 4.2 Five-field parameter record
+
+Use the following field order for each option. Omit a field only when it does
+not apply; do not omit a relevant distinction merely to shorten a block.
 
 ```markdown
-## Version Notes
+### `--train-data PATH`
 
-- **v0.10.0** — `--register-tokens` selects `none`, `0`, or `4`; the resolved
-  count is recorded in checkpoints as `num_prefix_tokens`.
-- **v0.7.0** — `--patch-loss` selects the patch objective ...
+- **Purpose:** Training selection table.
+- **Format / minimum fields:** CSV with `image` (or `id` in feature-only mode)
+  and non-empty `label`; at least two classes.
+- **Applies to:** `train`.
+- **Type / default / values:** Path; required.
+- **Constraints / effects:** Must satisfy the train/validation identity-disjointness
+  contract; affects the classes recorded in the head.
 ```
 
-The rule is forward-looking, not retroactive. The version tags already present
-in the READMEs move with their content into the documents that now own it. From
-v0.10.1 onward, a change to user-visible behaviour appends an entry to each
-document it affects, in the same change; a document a release did not change
-gets no entry for that release, and no document is given empty historical
-entries that cannot be reconstructed from the repository's design specs.
+The five fields are **Purpose**, **Format / minimum fields**, **Applies to**,
+**Type / default / values**, and **Constraints / effects**. State runtime type,
+default, choices/range, requiredness and aliases accurately. For a manual owning
+one leaf, `Applies to` is unnecessary; for shared parameters in a task manual,
+name the leaves explicitly. For options with enumerated algorithm values, give a
+brief explanation and typical use for **each value**, not one general sentence
+for the option. Keep long mathematical rationale out of the record and link or
+explain it in the appropriate detailed contract. Safety, resume, overwrite,
+resource and output effects belong in Constraints / effects whenever relevant.
 
-4.4 **Cross-cutting contracts get a reference document of their own** rather
-than being duplicated in the commands that share them. v0.10.1 introduces two:
-`docs/commands/training-augmentation.md` owns the `--augmentation` and
-`--orientation-policy` behaviour shared by `pretrain` and `finetune`, and
-`docs/commands/embedding-metrics.md` owns the embedding-quality metric contract
-shared by `pretrain`, `finetune`, and `extract`.
+### 4.3 CSV identity and image-path contract
 
-A reference document is not a command document, so it does not use the Section 4
-skeleton. It has no `## Parameters` section, and its section list is chosen to fit
-its own contract rather than copied from the other reference document. The
-augmentation document uses:
+Use `image` for the image path relative to the declared image root and `id` for
+the stable sample identity. For a command that reads images, a CSV with only
+`image` uses that path as the row identity; a CSV with both columns uses `image`
+for file resolution and `id` for cross-artifact identity; if only `id` is
+provided, it must itself be a valid relative image path and serves as both path
+and identity. For feature-only or result-selection workflows that do not read
+images, `id` alone may identify rows.
 
-```text
-Purpose
-Usage                 the affected commands' invocations
-Affected Commands     which commands the contract covers, with a link to each
-Profiles              what each --augmentation value does
-Orientation Policies  what each --orientation-policy value does
-Resume and Inheritance
-Notes                 safety caveats
-Version Notes
-```
+Document required columns by input role and execution mode. For example,
+checkpoint-backed image input may require `image`, while feature-table input may
+use `id`; label, group, truth, annotation and metadata columns are required only
+where their role needs them. Do not describe `image` and `id` as interchangeable
+without stating their path and identity semantics.
 
-and the metrics document uses:
+This is the approved target documentation contract, not a claim that every
+runtime reader already implements it. Where runtime behavior differs, record the
+affected workflow rows and propose a separate, evidence-backed implementation
+batch before changing code. This conventions approval alone does not authorize
+that behavior migration.
 
-```text
-Purpose
-Affected Commands     which commands compute these metrics
-Metrics               each metric's definition
-Availability Rules    when a metric is unavailable, and what is written instead
-CSV Fields            the shared field names and the files that hold them
-Version Notes         cross-version rules and their release
-```
+### 4.4 `Version Notes` policy
 
-The tabular definition of each shared flag — flag, default, allowed values, one-
-line meaning — stays in the affected command documents' `Parameters` sections and
-links here. A reference document necessarily names each profile, policy, or
-metric while explaining its behaviour, but it does not duplicate the
-command-specific defaults or the compact allowed-values table; that duplication
-is what Section 4.1 forbids.
+`Version Notes` is not a required command/reference section. Git tags/commits and
+release records are the history source; do not duplicate them as a per-document
+chronology. Do retain any history-derived fact that changes the current contract
+(for example a compatibility mode's meaning, a legacy default, or a format
+constraint) beside the parameter or workflow it governs, without requiring a
+version-note section. Headings do not carry version numbers. The existing
+reference documents may keep their current structure until an approved batch
+updates them; new or migrated command documents follow this policy.
 
-## 5. The `--help` boundary
+Cross-cutting contracts may have a reference document of their own rather than
+being duplicated across command manuals. The existing augmentation and
+embedding-metrics references describe shared behavior for their affected
+commands and link back to those manuals. They do not replace the command-local
+parameter records or require a fixed section skeleton. Use scenario examples
+where useful; `Usage` is omitted in favor of scenario-oriented `Examples`, and
+`Version Notes` is not required.
 
-5.1 **`--help` is an index, not a manual.** It carries the command's one-line
-purpose, its examples, and per-option help, plus a URL pointer (Section 5.5) to
-the command document for contracts that need more than a sentence. For the
-commands whose content is inlined in the README, the pointer targets the README
-(Section 6.2).
+## 5. CLI help conventions
 
-5.2 **A pointer replaces a long block, not a short one.** A multi-paragraph
-block with its own sub-headings belongs in the command document. A per-option
-help string — however long — stays in the CLI, because it is read at the moment
-of use.
+`--help` is a concise entry point to the full command document, not a second
+manual. Use this order:
 
-5.3 **Existing per-option help is not shortened.** The only per-option help edits
-in v0.10.1 are URL repointing ([landing plan §8.3](../plans/2026-09-29-otuformer-documentation-conventions.md#83-help-edits)) and the short warning phrases
-retained from removed app-level blocks (Section 5.4, listed in that plan). If a
-future change wants to compress a specific per-option help, it lists the current
-text and the proposed text for operator approval before applying it; blanket "one
-sentence per option" rules are rejected.
+1. **Purpose:** one or two short sentences stating what the command does and its
+   important boundary. Do not open with a multi-paragraph workflow tutorial.
+2. **Examples:** a small set of representative invocations covering the main
+   operation or distinct input modes. Avoid repeating an invocation in the
+   purpose text and examples; put detailed scenario coverage in the command
+   document.
+3. **Documentation pointer:** a stable published URL to the corresponding
+   command document, or to the README for the inline `doctor`/`update` entries.
+4. **Options:** preserve every runtime option and its automatic type, default,
+   required marker and enumerated choices. Order option panels as input and
+   identity, task/algorithm, device/parallelism, output/safety; omit empty groups
+   and use only a few purpose-based subgroups inside task/algorithm.
 
-One bounded exception was approved on 2026-11-07 for the training CLI
-(`--ssl-method`, `--patch-loss` and the KoLeo wording): the operator approved the
-current and proposed text option by option, and the rule still holds — no
-unapproved compression, no blanket shortening, and the retained semantics
-(method applicability, independent patch selection, shared encoder/temperature,
-experimental marker) are asserted by the help tests. The exception is recorded
-in the [training modularity, CLI help and verification design](2026-11-07-training-modularity-cli-testing-design.md);
-this section remains the governing rule for every other option.
+Keep each option's custom help short and useful. State its purpose; do not repeat
+metadata already rendered by the CLI. Add the minimum CSV column requirement
+when a user cannot choose a valid input without it. For a non-obvious algorithm
+selector, briefly explain **each value** and give a simple typical-use cue; put
+full rationale, validation, interactions and examples in the command document.
+Keep a short point-of-use warning when omission could lead to data loss, an
+unsafe write, invalid recovery, or a materially misleading interpretation.
 
-5.4 **Safety-relevant warnings stay visible at the point of use.** The full
-explanation moves to the document, but the warning itself stays in the CLI: a
-phrase that changes what a user would type is retained in the relevant option's
-help. v0.10.1 retains exactly four phrases, enumerated in the [landing plan §8.3](../plans/2026-09-29-otuformer-documentation-conventions.md#83-help-edits) — that
-`color-robust` may suppress diagnostic colour, pattern, or metallic sheen; that
-`legacy` reproduces 0.2.1; that `conservative` is experimental; and that omitted
-experiment options inherit the finetune#1 resolved values. The rule is "short
-warning in the CLI, full explanation in the document", not "move the warning out
-of the CLI as well".
+The commands document is the complete contract. Its parameter record should be
+at least as detailed as needed to resolve syntax, defaults, allowed values,
+input schema, applicability, constraints and effects; help need not duplicate
+that explanation. A help-text change still needs a concrete proposal and focused
+rendered-help/schema checks under the parent migration plan; this rule does not
+authorize bulk shortening or runtime edits by itself.
 
-5.5 **Help pointers use a stable URL, not a repository-relative path.** The
-built wheel packages `src/otuformer` only (`pyproject.toml`
-`[tool.hatch.build.targets.wheel]`), so a user who installed through `pip` or
-`otuformer update` has no `docs/` tree on disk. A path such as
-`docs/commands/pretrain.md` would therefore be dead for exactly those users.
-Pointers in `--help` use the published URL form:
+### 5.1 Reusable parameter templates
+
+Use this catalog when standardizing option names, defaults/choices, panel placement
+or custom help. It is based on the 21 registered runtime leaves inspected for
+this revision (238 distinct long option names plus `-y`; 239 declared flag spellings across 21 leaves; 65 long names occur in more than one leaf). The
+listed defaults and meanings describe the current CLI, not approved target
+values. A repeated name is reusable only when its role and behavior match; mark
+other occurrences as explicit variants. Commands not named in a template keep
+their leaf-specific parameters and use the general rules above.
+
+#### Global templates
+
+| Template | Current uses / distinctions | Reusable help form |
+|---|---|---|
+| Output directory `--out-dir` | 19 leaves. Required in downstream leaves; standalone commands have different `runs/<command>` defaults. Some outputs are products, others reports. | `Directory for <product/report>.` Runtime shows requiredness/default. Name the output role; add a safety/overlap constraint only where it differs. |
+| Replace output `--overwrite` | 19 leaves, default `False`. Actual cleanup and failure residue differ by command. | `Replace existing output after preflight.` Add the command-specific cleanup/failure boundary; never imply rollback or atomicity generically. |
+| Image root `--input-images-dir` | 12 leaves. Required for image-backed training/extraction; optional or mode-dependent for downstream/cache and measurement workflows. | `Root directory of the source images.` Add when required and the exact mode/CSV column that uses it. |
+| Model checkpoint `--checkpoint` | 12 leaves; required in `cam`/`export`, optional in feature-source alternatives, initialization input in `finetune`, resume is a separate option. | `Checkpoint used for <initialize/encode/infer/export>.` State the role, accepted family only when constrained, and source alternatives/conflicts. Never call initialization, inference and resume one contract. |
+| Compute device `--device` | 12 leaves; current choices are `auto`, `cpu`, `cuda`, `mps`, usually default `auto`. Downstream linear heads may train on CPU while the device is used only for feature encoding. | `Device for <actual computation>.` Choices/default are runtime-rendered. Name the computation and any different device used by another stage. |
+| Encoding batch `--batch-size` | 11 leaves, currently default `32`; scope differs between training updates and feature encoding. | `Batch size for <encoding / head updates / both>.` Keep the scope phrase; runtime renders the value. |
+| Loader workers `--num-workers` | 12 leaves, current default `4`; `cam` marks the option reserved, while other commands use it for actual image loading/preparation. | `DataLoader workers for <loading stage>.` A reserved option must say it is reserved and must not borrow the active-worker template. |
+| Reproducibility `--seed` | 11 leaves, current default `42`; `evaluate` uses it for deterministic reporting rather than model inference. | `Random seed for <randomized operation>.` Add a range only if that leaf enforces one. |
+| CPU budget `--cpus` | 10 leaves; currently means PyTorch/numerical threads in some workflows, image/NJ/bootstrap worker processes in others; defaults include `1`, `8`, `12`. | Split into **CPU threads** (`CPU threads for <libraries/operations>.`) and **worker processes** (`<operation> worker processes; 1 runs serially.`). Do not unify the name/default until each leaf is assigned to the correct semantic template. |
+| Existing-run recovery `--resume` | 9 leaves; path-valued checkpoint in pretrain/finetune/classify-train, boolean continuation in classify inference and segment. Omitted values may inherit saved settings; restrictions vary. | Path form: `Checkpoint for resuming <training run>.` Boolean form: `Continue this same request in <output directory>.` State input resupply, inheritance and overwrite compatibility only as applicable. |
+| Selection CSVs | Shared role names include `--train-data`, `--val-data`, `--truth-data`, `--query-data`, `--gallery-data`, `--visualize-data`; schemas vary by workflow and image/feature mode. | `<Role> CSV selecting <rows>. Required columns: <minimum role-specific fields>.` For image-reading workflows, `image` is the image-root-relative path and row identity; with both columns, `image` resolves the file and `id` is stable identity; with only `id`, it must be a valid image-root-relative path and serves as both. In feature-only/result-selection workflows, `id` alone identifies the row and is not interpreted as an image path. Add the exact role-specific label/group/truth fields. |
+
+#### Workflow-local parameter matrix
+
+The matrix groups parameters by shared function across command families. The
+current-name column records runtime names; proposed common names are candidates
+for later review, not current CLI aliases. Reuse names and help when contracts
+match; retain the listed leaf-specific constraints. Runtime-rendered types,
+defaults and choices remain authoritative until a separately approved migration.
+
+| Function / roles | Applicable leaves | Current name → candidate common name | Reusable help template | Keep explicit |
+|---|---|---|---|---|
+| Training selection | `pretrain`, `finetune`, `downstream classify train`, `downstream segment semantic train` | `--train-data` → `--train-data`; `--val-data` → `--val-data` | `CSV selecting <training/validation> rows with <required columns>.` | Labels are optional for pretrain; labels define classes for fine-tune/classification; segment uses supervised rows. Classification validation labels must cover training classes; segment validation rows must be disjoint. Image-reading identity follows §4.3, including `id`-only relative image paths. |
+| Training duration/saves | Same four training leaves | `--max-epochs` → `--max-epochs`; `--save-every-epochs` → `--save-every-epochs` | `Total training epochs, including completed epochs on resume.` / `Save a <checkpoint/recovery snapshot> every N epochs.` | Current `--max-epochs` default is 50. Segment calls it a recovery snapshot; retain final-save behavior where applicable. |
+| Optimizer | Same four training leaves | `--lr`, `--finetune-lr`, `--metric-head-lr`, `--learning-rate` → candidate `--learning-rate` family; `--weight-decay` remains `--weight-decay` | `AdamW <learning rate/weight decay> for <model component>.` | Distinguish encoder vs head rates. Weight-decay defaults are 0.05 for pretrain and 0.0001 for fine-tune/classification/segment heads; do not silently normalize. |
+| Training augmentation / recovery | Same four training leaves | `--augmentation` → `--augmentation`; path-valued `--resume` → `--resume` | `Training augmentation: <value>: <short meaning/use>; ...` / `Checkpoint path for resuming this training run; resupply matching inputs.` | Choices, experimental/cache/checkpoint constraints, snapshot identity, inherited settings and overwrite conflict vary by leaf. Explain every enum value. Boolean inference `--resume` is a different contract and is not included here. |
+| Shared training runtime | Same four training leaves | `--batch-size`, `--num-workers`, `--device`, `--seed` keep current names | `Batch size for <head updates / feature encoding / both>.` / `DataLoader workers for <loading stage>.` / `Device for <actual computation>.` / `Random seed.` | Current batch size 32, workers 4, seed 42. Linear heads train on CPU; device selects feature-encoding device. Segment `--cpus` is a CPU-thread budget. |
+| Image-root and model source | `extract`, `cam`, classify `predict`/`retrieve`/`knn`/`calibrate`, segment `discover`/`semantic train`/`semantic predict`; also training leaves | `--input-images-dir` → `--input-images-dir`; `--checkpoint` → `--checkpoint` | `Root directory for image paths in the selected rows.` / `Checkpoint used to <initialize / encode / predict / export> for <operation>.` | Requiredness, cache/offline availability, checkpoint family and source alternatives vary. Initialization, inference, export and resume roles must not be conflated. Image IDs follow §4.3. |
+| Feature representation / preprocessing | `extract`, `export`, CAM and downstream classify/segment leaves that expose these controls | `--feature-branch`, `--feature-layers`, `--feature-norm`, `--extract-size`, `--eval-transform`; `--use-student` is a related boolean | `Feature/preprocessing setting for <operation>; omitted <uses default / inherits fitted-head or checkpoint setting>.` | State choices and explain each value briefly. Predict-time explicit values may have to match the fitted head. `--use-student` is not mechanically equivalent to branch selection; product applicability differs. |
+| Feature product selection | `extract`, `export`, segment cache consumers | `--output-kind` → `--output-kind`; `--spatial-input` → `--spatial-input` | `Product to write: <value>: <what it contains and typical use>; ...` / `Completed spatial-feature product used instead of online checkpoint encoding.` | Explain every `--output-kind` value; extract and export produce different product contracts. State mutual exclusion and feature compatibility for spatial input. |
+| Feature encoding / inference runtime | `extract`, `cam`, classify `predict`/`retrieve`/`knn`/`calibrate`, segment `discover`/`semantic train`/`semantic predict` | `--batch-size`, `--num-workers`, `--device`, `--seed` keep current names | Reuse global runtime templates, naming the encoded/predicted stage. | Cached input can bypass the encoder; `cam`'s worker option is reserved. Do not describe head training as device-accelerated when the head is CPU-trained. |
+| Query / gallery / calibration rows | classify `predict`, `retrieve`, `knn`, `calibrate`, `evaluate` where exposed | `--query-data`, `--gallery-data`, `--known-data`, `--unknown-data` keep role names | `CSV selecting <query/gallery/known/unknown> rows with <required columns>; labels are <required/optional for this operation>.` | State scoring/calibration role and query-gallery ID disjointness where enforced. For image-reading modes follow §4.3; feature-only IDs are identities, not image paths. |
+| Saved-product evaluation | classify `evaluate`, segment `semantic evaluate`, offline segment `discover` | `--predictions` → `--predictions`; `--truth-data` → `--truth-data` | `Saved <prediction/ranking> product to evaluate; this mode does not run model inference.` / `CSV selecting the exact truth rows required for <metric/task>.` | State accepted artifact kind, exact truth matching/coverage and required companion evidence. Do not list encoder/checkpoint options for offline evaluation. |
+| Report destination / replacement | All product and report leaves; especially saved-product evaluators | `--out-dir`, `--overwrite` keep current names | `Directory for <product/report>.` / `Replace existing output after preflight.` | Evaluation output must be separate from its input product. Describe cleanup and failure residue per leaf; never imply generic rollback/atomicity. |
+| Measurement source / workers | `downstream measure` | `--coco-instances`, `--mask-dir`, `--categories`, `--cpus` keep current names | `Choose one input source: <COCO instance masks / explicit mask directory>.` / `Repeatable exact category name; omitted selects <runtime default>.` / `<Operation> worker processes; 1 runs serially.` | State image-root requirements, mask schema, category behavior and worker unit/cap. This `--cpus` is process parallelism, distinct from CPU-thread budgets. |
+
+This matrix is the reusable help-template source for functionally similar
+parameters across workflows, including training, extraction/prediction and
+evaluation. It is not a full inventory of leaf-specific algorithm controls;
+those remain in command documents. Any future rename, default change or help
+migration must identify the affected leaves and compatibility consequences;
+this matrix alone authorizes no runtime changes.
+
+### 5.2 Published help URLs
+
+The built wheel packages `src/otuformer` only (`pyproject.toml`
+`[tool.hatch.build.targets.wheel]`), so installed users do not have the
+repository's `docs/` tree. Use a published URL:
 
 ```text
 https://github.com/xtmtd/OTU-Former/blob/main/docs/commands/<name>.md
 ```
 
-Define the base once as a module-level constant in `src/otuformer/cli/` and
-compose per-document URLs from it. This also repairs a defect that already
-exists: today's help text points at "the README", which the wheel does not ship
-either. The `main` ref is a deliberate simplification and can show
-documentation newer than the installed version; if that ever matters, resolve
-the ref from `__version__` with a `main` fallback for untagged installs, but do
-not add that now.
+Define the base once in `src/otuformer/cli/` and compose per-document URLs from
+it. The `main` ref may show documentation newer than the installed package;
+pinning a ref from `__version__` remains a separate proposal, not an implicit
+requirement.
 
 ## 6. Rules for a new CLI command
 
@@ -363,7 +367,7 @@ hold. An internal module with no CLI surface needs no README row and no command
 document; document it in the relevant design spec only when it introduces an
 architectural contract or user-visible behaviour. Under the current
 architecture, a top-level command is a single-callback sub-Typer app exposing
-named options rather than positional arguments (Section 7.6 enforces this):
+named options rather than positional arguments (the corpus tests enforce this):
 
 1. **README command table**: one row added, with a link to the new document. No
    per-command prose is added to the README.
@@ -371,14 +375,14 @@ named options rather than positional arguments (Section 7.6 enforces this):
    `docs/commands/<name>.cn.md`, both created in the same change, both opening
    with the language switch line.
 3. **Skeleton**: the Section 4 section order, with the required sections present.
-4. **Parameter fidelity**: every flag has its own block under `## Parameters`,
-   stating its default and, where the CLI enumerates them, its allowed values. The
-   CLI is the executable source; the blocks must match generated `--help`, and
-   Section 7.6 enforces the option names structurally.
-5. **Version note**: a `Version Notes` entry for anything introduced or changed
-   in this release.
-6. **Help boundary**: the app-level `--help` carries purpose, examples, and a
-   document pointer; no multi-paragraph contract block.
+4. **Parameter fidelity**: every applicable flag has a record under its leaf and
+   functional group, using the Section 4.2 fields where applicable. The runtime
+   CLI is executable truth; structural tests compare documented options against
+   it, while defaults/values and prose contracts are reviewed against runtime.
+5. **Current contract notes**: preserve compatibility, behavior and format facts
+   wherever they affect present use; a version-history section is not required.
+6. **Help boundary**: help follows Section 5: concise purpose, representative
+   examples, stable pointer, runtime options and short custom explanations.
 7. **Design record**: if the module has a design spec, its per-command section
    states purpose, outputs, key constraints, and links to the relevant design
    specs; it does not repeat the flag list.
@@ -490,35 +494,24 @@ removed option `--on-empty-pseudo` must not be documented" are the ones most
 likely to be reintroduced in a new file, so they must search the whole corpus,
 not one side.
 
-7.4 **Bilingual pairing and structure are enforced.** Two tests guard Section
-3.1 and Section 3.5:
+7.4 **Bilingual pairing and structure are enforced.**
+`test_every_command_doc_has_a_chinese_twin` checks one-to-one `.md`/`.cn.md`
+pairing. `test_command_doc_pairs_are_well_formed` checks the language-switch
+line, required sections for each document kind, and matching translated section
+order. When the Section 4 template changes in an approved batch, update the
+validator's required sections and field checks in the same batch.
 
-- `test_every_command_doc_has_a_chinese_twin` — `docs/commands/*.md` and
-  `docs/commands/*.cn.md` correspond one-to-one. Without it, Section 3.1 decays
-  into an intention.
-- `test_command_doc_pairs_are_well_formed` — for every pair: the title is
-  followed by the language-switch line, and that line points at both files of
-  the pair; every required section for its kind (Section 4 for command
-  documents, each reference document's Section 4.4 skeleton for the other two) is
-  present in both files; and the normalized section sequence is identical across
-  the pair, using the Section 3.5 translation table.
+7.5 **Contract assertions live with the owning document.** Runtime help checks
+cover rendered options and concise point-of-use warnings; corpus checks cover
+the detailed contract. Update both sides together when an approved batch moves
+or changes user-facing content.
 
-Pairing alone is too weak: an empty Chinese file, or a twin missing half its
-sections, passes a file-existence check.
-
-7.5 **Contract assertions live in the corpus test, not the help tests.** When a
-full explanation moves out of `--help` (Section 5.4), its short safety warning
-stays asserted in the help test while the complete contract is asserted against
-the document that now owns it. The help tests keep asserting flag existence and
-the retained short phrase.
-
-7.6 **Option coverage is enforced structurally, not by spot-check.**
-`test_command_doc_covers_every_cli_option` is parameterized over
-`command_doc_stems()` × {`en`, `cn`} (Section 7.1) — eight names, sixteen files
-today — so a Chinese table cannot drift while its English twin stays correct, and
-a new command document joins the sweep automatically. For each file it maps the
-document to its command, reads the `###` headings of the `## Parameters` list, and
-compares that set against the command's real options.
+7.6 **Option coverage is enforced structurally, not by spot-check.** The
+existing `test_command_doc_covers_every_cli_option` checks documented option
+sets against the runtime command tree for each bilingual command manual. Extend
+it in an approved implementation batch to validate leaf/group coverage and new
+parameter-record fields; its current heading check does not prove defaults,
+values, prose or effects match runtime.
 
 Reading the headings matters: a flag merely mentioned inside a description would
 otherwise be mistaken for a documented option. Real options come from
@@ -537,8 +530,9 @@ must handle aliases rather than the single case. Typer's `--help`,
 `--install-completion`, and `--show-completion` are injected by Click and never
 appear in the callback signature, so they need no filtering.
 
-The comparison is bidirectional: an option missing from the table fails, and a
-flag in the table that the CLI does not have fails too.
+The current option-set comparison is bidirectional: a missing runtime option
+or a documented non-option fails. It does not validate the full Section 4.2
+record.
 The two reference documents are excluded because no single command owns them
 (Section 4.4); Section 7.7 covers them instead. These tests do not compare
 defaults or allowed values; Section 9 states how those are verified. The
@@ -613,8 +607,8 @@ reference documents exist to enforce.
 
 Equality is never sufficient on its own — two files that both omit
 `--augmentation` would pass it. The assertions are `required <= present` and
-`en == cn`, never `present == required`, because a `Usage` example legitimately
-names other flags. Without the literal sets a reference document could keep its
+`en == cn`, never `present == required`, because examples may legitimately name
+other flags. Without the literal sets a reference document could keep its
 headings and command names, drop the whole contract, and still pass.
 
 7.8 **Cross-document links are asserted, not merely resolved.** Section 4.4 makes
@@ -654,70 +648,26 @@ command document could quietly stop linking the contract that governs it.
   a standing decision, not an omission.
 - **No `docs/commands/` index page.** The README command table is the index.
 - **No `.zh.md` migration.** Section 3.2.
-- **No per-option help compression.** Section 5.3.
+- **No bulk help/manual migration is authorized by this convention update.**
+  Each implementation batch still needs separate approval.
 - **No CI.** The repository has no CI configuration; the test suite remains the
   gate, run manually before the operator commits.
 - **No `README.cn.md` rename, no `docs/superpowers` restructuring.** Out of scope
   and unrelated to the problem.
 
-## 9. Verification and acceptance
+## 9. Validation principles
 
-Implementation is complete when:
+Use focused checks appropriate to the batch; a conventions update does not
+require a full-suite run or authorize a CLI/manual migration. Existing corpus
+checks remain responsible for bilingual pairs, required document structure,
+README command links, local links and runtime option coverage. Runtime help/schema
+is executable truth for names, types, defaults and choices; reviewers verify
+parameter prose and effects against the implementation.
 
-1. The full test suite passes, including the retargeted tests and the eight new
-   tests in `tests/test_docs.py`.
-2. `test_command_doc_covers_every_cli_option` passes for all sixteen command
-   documents — eight English, eight Chinese — and
-   `test_reference_docs_pairs_agree` passes for both reference pairs:
-   every CLI option appears in the corresponding `Parameters` list, and no
-   documented option is absent from the CLI. Defaults and allowed values are verified by hand
-   against `--help` for each of the eight commands before the change is declared
-   complete; that part is deliberately not automated (Section 7.6).
-3. No `docs/commands/*.md` lacks its `.cn.md` twin, and
-   `test_command_doc_pairs_are_well_formed` passes for every pair.
-4. Per README, the command table — bounded by that file's own Section 3.5
-   headings — parses to exactly one row per registered command and to the exact
-   expected `command → target` mapping: `docs/commands/<name>.md` in `README.md`,
-   `docs/commands/<name>.cn.md` in `README.cn.md`, and the two README anchors in
-   both. The language switches in all twenty documents resolve in both
-   directions. The two anchors are verified by
-   rendering both READMEs, not by assuming GitHub's slug for a Chinese heading.
-   Every non-HTTP local link in the two READMEs and in all twenty command
-   documents resolves from its own directory, every fragment corresponds to an
-   explicit `<a id>` in its target, and the command↔reference edges of Section 7.8
-   are present in the correct language. The README's Update section documents
-   `--check` and `--yes`/`-y`, checked by exact flag-set comparison rather than
-   substring search.
-5. `--help` renders and shows its documentation URL for the root app and for
-   every command: `otuformer --help`, `otuformer doctor --help`,
-   `otuformer update --help`, and `otuformer <command> --help` for all eight
-   analysis commands. This is a parameterized sweep driven by
-   `app.registered_groups`, not a sample of three and not a static list, so a new
-   command fails the suite if it omits its URL. URL comparisons use
-   whitespace-stripped output ([landing plan §8.4](../plans/2026-09-29-otuformer-documentation-conventions.md#84-test-retargeting)). The three removed blocks are gone
-   from `pretrain`, `finetune`, and `diversity`; the four retained phrases are
-   present in per-option help; and `update` shows its example line.
-6. Both READMEs are at most 200 lines and the `## Commands` table sits
-   immediately before `## License`.
-7. Every flag in each command document's `Parameters` list states its default, plus
-   an allowed-value line wherever the CLI enumerates the values. Every version-bearing behavioural statement
-   extracted from the READMEs before implementation has a destination in the
-   corpus — including `0.2.1`, `v0.6.x`, `v0.7.0`, `v0.7.1`, `v0.7.x`, `v0.8.0`,
-   `v0.9.0`, and `v0.10.0`. A note appears only in the documents whose behaviour
-   it describes; `cluster`, `annotate`, `diversity`, `cam`, and `export` have no
-   recoverable command-specific history and therefore no `Version Notes` section
-   until they change.
-8. `otuformer --version` reports `0.10.1`. The `update` unit test, with the
-   remote version mocked, asserts it prints `Current version : 0.10.1`. The real
-   `otuformer update --check` is not a pre-commit gate: it queries GitHub for the
-   latest tag, which does not exist until after this change is committed and
-   tagged. Run it by hand after the release.
-9. The master design's Section 2.1 shows the directory-level tree and lists no
-   individual modules, so it cannot drift file by file. Every directory it names
-   exists under `src/otuformer/`.
-10. The registered command set, the `docs/commands/` stems plus `doctor` and
-    `update`, and the README command table all agree, so a new command cannot be
-    added with a URL, a document, or a README row missing.
+For a separately approved help/manual batch, validate the affected leaves and
+bilingual files, rendered help, local links, and any changed input/output
+contract. Report passed, skipped and failed counts separately, with skip reasons.
+A skipped required check is not a pass.
 
 ## 10. Decision Record
 
@@ -739,20 +689,15 @@ Implementation is complete when:
   embedding metrics) explain shared behaviour and carry no parameter table.
 - The command table sits immediately before `## License`, not at the end of the
   file.
-- Headings carry no version numbers. `Version Notes` is the sole home for
-  command- or reference-specific user-visible change history inside the
-  documentation;
-  it is forward-looking from v0.10.1, a document a release did not change gets
-  no entry for that release, and a document with no recoverable history omits the
-  section rather than inventing entries.
-- `--help`: existing per-option help is not shortened. v0.10.1 only repoints URLs
-  and retains the four approved short phrases from the removed app-level blocks;
-  shortening any other per-option help requires separate operator approval.
+- Headings carry no version numbers. `Version Notes` is not required; current
+  compatibility behavior belongs with the parameter or workflow it affects.
+- Help is a concise entry point: keep runtime-rendered metadata, short custom
+  purpose text, per-value notes for important algorithm choices, necessary
+  point-of-use warnings, and a stable detailed-document link.
 - Help pointers use a GitHub URL rather than a repository-relative path, because
   the wheel does not ship `docs/`.
-- Safety-relevant warnings stay visible in the CLI at the point of use: the CLI
-  keeps a short phrase, the document carries the full explanation. Four phrases
-  are retained, and that list is approved rather than discovered.
+- Safety-relevant warnings stay visible in help at the point of use; the
+  command document carries the full explanation.
 - URL assertions compare whitespace-stripped help output, because Rich wraps a
   long URL mid-word at the default width.
 - Help-pointer, command-document, and README-row coverage is registry-driven, so
@@ -783,8 +728,8 @@ Implementation is complete when:
 - Each README's command table is asserted as a complete `command → target`
   mapping, so a wrong-but-existing target (an English row pointing at a `.cn.md`
   document, or `doctor` pointing at `#update-command`) fails.
-- No `CHANGELOG.md`; no `docs/commands/` index page; no CI.
-- v0.10.1 is a documentation-only patch; the operator commits and tags.
+- No `CHANGELOG.md`; the README command table remains the index. Commit and
+  release decisions follow the parent plan and current operator authorization.
 
 ## 11. References
 

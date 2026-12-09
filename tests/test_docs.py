@@ -25,7 +25,9 @@ REFERENCE_DOCS = {"training-augmentation", "embedding-metrics"}
 ANCHOR_COMMANDS = {"doctor": "#doctor-command", "update": "#update-command"}
 
 # Section 3.5 of the documentation conventions: every heading has one fixed
-# counterpart, so a pair can be normalized instead of guessed at.
+# counterpart, so a pair can be normalized instead of guessed at. Usage remains
+# mapped only for the training-augmentation reference pair; command manuals use
+# Examples instead.
 SECTIONS = {
     "Purpose": "目的",
     "Usage": "用法",
@@ -46,26 +48,25 @@ SECTIONS = {
 }
 CN_TO_EN = {cn: en for en, cn in SECTIONS.items()}
 
-# Sections each document kind must carry (documentation conventions, Section 4
-# and Section 4.4). ``Version Notes`` is conditional and therefore not listed.
-REQUIRED_COMMON = ("Purpose", "Usage")
+# Required sections follow documentation conventions Sections 4 and 4.4.
+# Usage is absent from command documents; Version Notes is optional everywhere.
 REQUIRED = {
-    "command": ("Purpose", "Usage", "Parameters"),
+    "command": ("Purpose", "Parameters", "Examples"),
     "training-augmentation": (
-        "Purpose", "Usage", "Affected Commands", "Profiles",
-        "Orientation Policies", "Resume and Inheritance", "Notes", "Version Notes",
+        "Purpose", "Affected Commands", "Profiles",
+        "Orientation Policies", "Resume and Inheritance", "Notes",
     ),
     "embedding-metrics": (
         "Purpose", "Affected Commands", "Metrics", "Availability Rules",
-        "CSV Fields", "Version Notes",
+        "CSV Fields",
     ),
 }
 
-# Fixed section order (conventions Section 4 and Section 4.4). Optional sections
-# are omitted, so a document's present sections must be a subsequence of this.
+# Fixed section order. Optional sections are omitted, so present sections must
+# be a subsequence of this order.
 CANONICAL = {
     "command": (
-        "Purpose", "Usage", "Parameters", "Inputs", "Outputs", "Examples",
+        "Purpose", "Examples", "Parameters", "Inputs", "Outputs",
         "Notes", "Version Notes",
     ),
     "training-augmentation": (
@@ -76,15 +77,6 @@ CANONICAL = {
         "Purpose", "Affected Commands", "Metrics", "Availability Rules",
         "CSV Fields", "Version Notes",
     ),
-}
-
-# Section 4.3: Version Notes is required whenever a command document has
-# recoverable command-specific history. A command whose documentation has no
-# behaviour change to record yet omits the section rather than announcing its own
-# arrival.
-COMMANDS_WITHOUT_HISTORY = {
-    "cluster", "annotate", "diversity", "cam", "export", "extract",
-    "downstream-classify", "downstream-segment",
 }
 
 COMMAND_MODULES = {
@@ -447,10 +439,9 @@ def test_command_doc_pairs_are_well_formed(name: str) -> None:
         present = sections_of(text)
         missing = [s for s in REQUIRED[kind] if s not in present]
         assert not missing, f"{path.name} is missing required sections: {missing}"
-        if kind == "command" and name not in COMMANDS_WITHOUT_HISTORY:
-            assert "Version Notes" in present, (
-                f"{path.name}: a command with recoverable command-specific "
-                "history must carry Version Notes"
+        if kind == "command":
+            assert "Usage" not in present, (
+                f"{path.name}: move concise invocations into Examples"
             )
         # Section 4 / 4.4: the fixed order, with optional sections omitted.
         ordered = [s for s in CANONICAL[kind] if s in present]

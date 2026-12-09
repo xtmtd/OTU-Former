@@ -6,7 +6,7 @@
 
 Extract image-level embedding vectors or spatial patch grids from a checkpoint/ONNX graph, or re-read a completed spatial product without inference. Embedding output writes `embeddings.csv` for `cluster`, `diversity`, and `annotate`; spatial output writes geometry, support and diagnostic records. Labels enable embedding-quality metrics; `--spatial-eval` enables same-image geometric correspondence. These measure different abilities.
 
-## Usage
+## Examples
 
 ```bash
 otuformer extract \
@@ -28,6 +28,68 @@ otuformer extract --checkpoint model.pt --input-images-dir ./images --feature-la
 ```
 
 No input option is required in every mode, so help has no universal required `*`; the mode-specific requirements above are enforced before output cleanup.
+
+```bash
+# Using PyTorch checkpoint (CLS token mode)
+otuformer extract \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --input-images-dir ./images \
+    --out-dir runs/extract
+
+# Using an exported embedding ONNX graph
+otuformer extract \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --input-images-dir ./images \
+    --onnx-path runs/export/encoder.onnx \
+    --out-dir runs/extract
+
+# Model structure only: no images, no inference
+otuformer extract \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --dump-model-structure \
+    --out-dir runs/layers
+
+# With label CSV in attention-pool mode
+otuformer extract \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --input-images-dir ./images \
+    --label-csv labels.csv \
+    --token-mode attention-pool \
+    --out-dir runs/extract
+```
+
+```bash
+# Global diagnostics for one selection: similarity matrix + heatmap
+otuformer extract \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --input-images-dir ./images \
+    --label-csv labels.csv \
+    --similarity-max-images 2000 \
+    --out-dir runs/vectors
+
+# Same checkpoint and selection, spatial maps (separate output kind)
+otuformer extract \
+    --output-kind spatial \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --input-images-dir ./images \
+    --label-csv labels.csv \
+    --coco-instances images/coco_instances.json \
+    --spatial-pca-map \
+    --spatial-query-csv queries.csv \
+    --spatial-masks \
+    --out-dir runs/spatial
+
+# Rendered diagnostics from a saved spatial product (no model, no images)
+otuformer extract \
+    --output-kind spatial \
+    --spatial-input runs/spatial \
+    --spatial-pca-map \
+    --out-dir runs/spatial-visuals
+```
+
+`queries.csv` has `image,x,y` rows in original-image pixels, at most one per selected image. Embedding and spatial runs are separate so each keeps its own provenance; compare them only when the checkpoint, selection and recorded preprocessing agree, and align products by stable image ID rather than row order.
+
+<a id="understanding-the-output-metrics"></a>
 
 ## Parameters
 
@@ -376,69 +438,6 @@ continuing on a path that is no longer the checked one.
 
 Embedding-quality metrics use the shared [embedding metrics](embedding-metrics.md) definitions and field names.
 
-## Examples
-
-```bash
-# Using PyTorch checkpoint (CLS token mode)
-otuformer extract \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --input-images-dir ./images \
-    --out-dir runs/extract
-
-# Using an exported embedding ONNX graph
-otuformer extract \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --input-images-dir ./images \
-    --onnx-path runs/export/encoder.onnx \
-    --out-dir runs/extract
-
-# Model structure only: no images, no inference
-otuformer extract \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --dump-model-structure \
-    --out-dir runs/layers
-
-# With label CSV in attention-pool mode
-otuformer extract \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --input-images-dir ./images \
-    --label-csv labels.csv \
-    --token-mode attention-pool \
-    --out-dir runs/extract
-```
-
-```bash
-# Global diagnostics for one selection: similarity matrix + heatmap
-otuformer extract \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --input-images-dir ./images \
-    --label-csv labels.csv \
-    --similarity-max-images 2000 \
-    --out-dir runs/vectors
-
-# Same checkpoint and selection, spatial maps (separate output kind)
-otuformer extract \
-    --output-kind spatial \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --input-images-dir ./images \
-    --label-csv labels.csv \
-    --coco-instances images/coco_instances.json \
-    --spatial-pca-map \
-    --spatial-query-csv queries.csv \
-    --spatial-masks \
-    --out-dir runs/spatial
-
-# Rendered diagnostics from a saved spatial product (no model, no images)
-otuformer extract \
-    --output-kind spatial \
-    --spatial-input runs/spatial \
-    --spatial-pca-map \
-    --out-dir runs/spatial-visuals
-```
-
-`queries.csv` has `image,x,y` rows in original-image pixels, at most one per selected image. Embedding and spatial runs are separate so each keeps its own provenance; compare them only when the checkpoint, selection and recorded preprocessing agree, and align products by stable image ID rather than row order.
-
-<a id="understanding-the-output-metrics"></a>
 ## Notes
 
 ### Understanding the output metrics

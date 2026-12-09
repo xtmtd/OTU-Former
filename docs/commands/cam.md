@@ -6,12 +6,35 @@
 
 Generate CAM heatmaps showing which image regions the model uses. Six algorithms are available (Grad-CAM, Grad-CAM++, LayerCAM, Score-CAM, Eigen-CAM, Ablation-CAM), and the overlay is inverted through the same preprocessing the model saw, so the heatmap lines up with the original image.
 
-## Usage
+## Examples
 
 ```bash
 otuformer cam \
     --checkpoint runs/finetune/finetune_latest.pth \
     --images-dir ./images \
+    --out-dir runs/cam
+```
+
+```bash
+# Basic usage
+otuformer cam \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --images-dir ./images \
+    --out-dir runs/cam
+
+# Use Grad-CAM++ and save raw arrays
+otuformer cam \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --images-dir ./images \
+    --cam-method gradcampp \
+    --save-npy raw \
+    --out-dir runs/cam
+
+# Inspect model layer structure first
+otuformer cam \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --images-dir ./images \
+    --dump-model-structure \
     --out-dir runs/cam
 ```
 
@@ -135,31 +158,6 @@ Clear an existing non-empty output directory.
 - `cam_summary.csv` — Metadata summary
 - `arrays/` — CAM arrays, created only for `--save-npy raw` or `--save-npy normalized` (no array is written by default). Saved arrays stay `float32` at model input resolution.
 - `model_layers.txt` — Model layer names (with `--dump-model-structure`)
-
-## Examples
-
-```bash
-# Basic usage
-otuformer cam \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --images-dir ./images \
-    --out-dir runs/cam
-
-# Use Grad-CAM++ and save raw arrays
-otuformer cam \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --images-dir ./images \
-    --cam-method gradcampp \
-    --save-npy raw \
-    --out-dir runs/cam
-
-# Inspect model layer structure first
-otuformer cam \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --images-dir ./images \
-    --dump-model-structure \
-    --out-dir runs/cam
-```
 
 ## Notes
 

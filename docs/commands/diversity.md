@@ -6,11 +6,39 @@
 
 Compute community alpha diversity from a partition assignment CSV or an OTU table. Richness, Chao1, ACE, Shannon, Simpson, Hill numbers, and Pielou evenness are written for every abundance threshold. Faith's PD is available through `--phylo`, preferably from OTU-centroid embeddings.
 
-## Usage
+## Examples
 
 ```bash
 otuformer diversity \
     --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --out-dir runs/diversity
+```
+
+```bash
+# From partition assignments
+otuformer diversity \
+    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --out-dir runs/diversity
+
+# With Faith's PD from OTU-centroid NJ (recommended)
+otuformer diversity \
+    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --phylo \
+    --embeddings runs/extract/embeddings.csv \
+    --save-nj-tree \
+    --nj-bootstrap 100 \
+    --out-dir runs/diversity
+
+# Legacy Faith's PD path from an existing Newick tree
+otuformer diversity \
+    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --phylo \
+    --tree runs/cluster/UPGMA/UPGMA_Cosine.nwk \
+    --out-dir runs/diversity
+
+# From OTU table
+otuformer diversity \
+    --otu-table-csv otu_table.csv \
     --out-dir runs/diversity
 ```
 
@@ -119,36 +147,6 @@ Exactly one input mode is required: `--assignments` (partition assignment CSV) o
 - `NJ_OTU_centroids.csv` — OTU centroid embeddings (with `--save-nj-centroids`).
 
 The definitions of the computed indices are in **Notes** below.
-
-## Examples
-
-```bash
-# From partition assignments
-otuformer diversity \
-    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
-    --out-dir runs/diversity
-
-# With Faith's PD from OTU-centroid NJ (recommended)
-otuformer diversity \
-    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
-    --phylo \
-    --embeddings runs/extract/embeddings.csv \
-    --save-nj-tree \
-    --nj-bootstrap 100 \
-    --out-dir runs/diversity
-
-# Legacy Faith's PD path from an existing Newick tree
-otuformer diversity \
-    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
-    --phylo \
-    --tree runs/cluster/UPGMA/UPGMA_Cosine.nwk \
-    --out-dir runs/diversity
-
-# From OTU table
-otuformer diversity \
-    --otu-table-csv otu_table.csv \
-    --out-dir runs/diversity
-```
 
 ## Notes
 

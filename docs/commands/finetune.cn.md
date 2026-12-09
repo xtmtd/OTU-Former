@@ -6,7 +6,7 @@
 
 用带标签数据对预训练骨干网络做监督度量学习微调。`--loss` 选择目标函数（`arcface`、`supcon`、`subcenter-arcface` 或 `subcenter-arcface-compact`），产出能把已知物种分开、供 OTU 聚类使用的嵌入向量。需要预训练检查点与带标签 CSV；可选的一轮额外流程可为同一批已知物种的未标注图像补充伪标签。
 
-## 用法
+## 示例
 
 ```bash
 otuformer finetune \
@@ -14,6 +14,53 @@ otuformer finetune \
     --train-data labels.csv \
     --input-images-dir ./images \
     --out-dir runs/finetune
+```
+
+```bash
+otuformer finetune --train-data labels_union.csv --input-images-dir ./images \
+    --out-dir runs/finetune --resume runs/finetune/finetune_latest.pth \
+    --finetune-epochs 50
+```
+
+```bash
+# 基本用法
+otuformer finetune \
+    --checkpoint runs/pretrain/SSL_latest.pth \
+    --train-data labels.csv \
+    --input-images-dir ./images \
+    --out-dir runs/finetune
+
+# 恢复训练
+otuformer finetune \
+    --resume runs/finetune/finetune_latest.pth \
+    --train-data labels.csv \
+    --input-images-dir ./images \
+    --out-dir runs/finetune
+
+# 自定义参数
+otuformer finetune \
+    --checkpoint runs/pretrain/SSL_latest.pth \
+    --train-data labels.csv \
+    --input-images-dir ./images \
+    --model-name vit_small_patch16_224 \
+    --augmentation conservative \
+    --finetune-epochs 50 \
+    --finetune-lr 3e-4 \
+    --freeze-ratio 0.5 \
+    --loss arcface \
+    --out-dir runs/finetune
+```
+
+```bash
+# finetune#1 记录专家清单与 SSL 身份，供后续复用
+otuformer finetune --checkpoint runs/pretrain/SSL_latest.pth \
+    --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
+    --out-dir RUN_ROOT/finetune1 --finetune-epochs 20
+
+# finetune#2：从同一原始 SSL 检查点出发的一轮自动伪标签
+otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
+    --pseudo-label-from RUN_ROOT/finetune1/finetune_latest.pth \
+    --out-dir RUN_ROOT/finetune2 --finetune-epochs 20
 ```
 
 ## 参数
@@ -298,55 +345,6 @@ UMAP 图中显示的最大类别数。
 - `logs/umap.train.epoch_<N>.pdf` — 周期 UMAP 图（未禁用时）
 
 嵌入质量指标使用共享的 [嵌入指标](embedding-metrics.cn.md) 定义与字段名。
-
-## 示例
-
-```bash
-otuformer finetune --train-data labels_union.csv --input-images-dir ./images \
-    --out-dir runs/finetune --resume runs/finetune/finetune_latest.pth \
-    --finetune-epochs 50
-```
-
-```bash
-# 基本用法
-otuformer finetune \
-    --checkpoint runs/pretrain/SSL_latest.pth \
-    --train-data labels.csv \
-    --input-images-dir ./images \
-    --out-dir runs/finetune
-
-# 恢复训练
-otuformer finetune \
-    --resume runs/finetune/finetune_latest.pth \
-    --train-data labels.csv \
-    --input-images-dir ./images \
-    --out-dir runs/finetune
-
-# 自定义参数
-otuformer finetune \
-    --checkpoint runs/pretrain/SSL_latest.pth \
-    --train-data labels.csv \
-    --input-images-dir ./images \
-    --model-name vit_small_patch16_224 \
-    --augmentation conservative \
-    --finetune-epochs 50 \
-    --finetune-lr 3e-4 \
-    --freeze-ratio 0.5 \
-    --loss arcface \
-    --out-dir runs/finetune
-```
-
-```bash
-# finetune#1 记录专家清单与 SSL 身份，供后续复用
-otuformer finetune --checkpoint runs/pretrain/SSL_latest.pth \
-    --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
-    --out-dir RUN_ROOT/finetune1 --finetune-epochs 20
-
-# finetune#2：从同一原始 SSL 检查点出发的一轮自动伪标签
-otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
-    --pseudo-label-from RUN_ROOT/finetune1/finetune_latest.pth \
-    --out-dir RUN_ROOT/finetune2 --finetune-epochs 20
-```
 
 ## 说明
 

@@ -6,12 +6,35 @@
 
 生成 CAM 热图，显示模型关注图像的哪些区域。提供六种算法（Grad-CAM、Grad-CAM++、LayerCAM、Score-CAM、Eigen-CAM、Ablation-CAM），并与模型所见相同的预处理做逆变换后叠加，使热图与原始图像对齐。
 
-## 用法
+## 示例
 
 ```bash
 otuformer cam \
     --checkpoint runs/finetune/finetune_latest.pth \
     --images-dir ./images \
+    --out-dir runs/cam
+```
+
+```bash
+# 基本用法
+otuformer cam \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --images-dir ./images \
+    --out-dir runs/cam
+
+# 使用 Grad-CAM++ 并保存原始数组
+otuformer cam \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --images-dir ./images \
+    --cam-method gradcampp \
+    --save-npy raw \
+    --out-dir runs/cam
+
+# 先查看模型层结构
+otuformer cam \
+    --checkpoint runs/finetune/finetune_latest.pth \
+    --images-dir ./images \
+    --dump-model-structure \
     --out-dir runs/cam
 ```
 
@@ -135,31 +158,6 @@ CAM 生成的计算设备：auto、cpu、cuda、mps。
 - `cam_summary.csv` — 元数据摘要
 - `arrays/` — CAM 数组，仅在 `--save-npy raw` 或 `--save-npy normalized` 时生成（默认不写任何数组）。保存的数组为模型输入分辨率的 `float32`。
 - `model_layers.txt` — 模型层名称（使用 `--dump-model-structure` 时）
-
-## 示例
-
-```bash
-# 基本用法
-otuformer cam \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --images-dir ./images \
-    --out-dir runs/cam
-
-# 使用 Grad-CAM++ 并保存原始数组
-otuformer cam \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --images-dir ./images \
-    --cam-method gradcampp \
-    --save-npy raw \
-    --out-dir runs/cam
-
-# 先查看模型层结构
-otuformer cam \
-    --checkpoint runs/finetune/finetune_latest.pth \
-    --images-dir ./images \
-    --dump-model-structure \
-    --out-dir runs/cam
-```
 
 ## 说明
 

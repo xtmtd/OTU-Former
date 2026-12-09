@@ -6,11 +6,41 @@
 
 通过 UPGMA 层次聚类把嵌入向量划分为形态学 OTU（morphOTU）。它构建两两距离矩阵、生成树状图，并在距离 cutoff 扫描过程中完成划分，可选启用 PCA 白化、局部缩放与 bootstrap 支持度估计。
 
-## 用法
+## 示例
 
 ```bash
 otuformer cluster \
     --embeddings runs/extract/embeddings.csv \
+    --out-dir runs/cluster
+```
+
+```bash
+# 基本用法
+otuformer cluster \
+    --embeddings runs/extract/embeddings.csv \
+    --out-dir runs/cluster
+
+# 启用 PCA 白化、局部缩放与 Bootstrap 支持率
+otuformer cluster \
+    --embeddings runs/extract/embeddings.csv \
+    --pca-whitening true \
+    --local-scaling true \
+    --num-replicates 100 \
+    --out-dir runs/cluster
+
+# 自定义距离度量与 cutoff 范围
+otuformer cluster \
+    --embeddings runs/extract/embeddings.csv \
+    --distance euclidean \
+    --cutoff-min 0.1 \
+    --cutoff-max 0.8 \
+    --cutoff-step 0.02 \
+    --out-dir runs/cluster
+
+# 带标签 CSV 用于划分质量评估
+otuformer cluster \
+    --embeddings runs/extract/embeddings.csv \
+    --label-csv labels.csv \
     --out-dir runs/cluster
 ```
 
@@ -189,35 +219,3 @@ CPU 线程数。
 | `monophyly_proportion` | 带标签物种中，其带标签叶恰好构成固定输出树某一演化支的全部带标签后代的物种占比。标签不完整时只评估带标签的叶：未标注的叶既不会并入也不会拆散某个物种，被表示的单一物种仍计为单系。分母为被匹配标签表示的物种数。与 `--metrics-sample-size`、抽样种子和 cutoff 无关。 |
 
 该值是固定输出拓扑与标签的属性，而不是抽样分区树的属性；参见[工作流执行效率设计](../superpowers/specs/2026-11-18-workflow-execution-efficiency-design.md)及其[实施计划](../superpowers/plans/2026-11-19-workflow-execution-efficiency.md)（2026-11-19）。
-
-## 示例
-
-```bash
-# 基本用法
-otuformer cluster \
-    --embeddings runs/extract/embeddings.csv \
-    --out-dir runs/cluster
-
-# 启用 PCA 白化、局部缩放与 Bootstrap 支持率
-otuformer cluster \
-    --embeddings runs/extract/embeddings.csv \
-    --pca-whitening true \
-    --local-scaling true \
-    --num-replicates 100 \
-    --out-dir runs/cluster
-
-# 自定义距离度量与 cutoff 范围
-otuformer cluster \
-    --embeddings runs/extract/embeddings.csv \
-    --distance euclidean \
-    --cutoff-min 0.1 \
-    --cutoff-max 0.8 \
-    --cutoff-step 0.02 \
-    --out-dir runs/cluster
-
-# 带标签 CSV 用于划分质量评估
-otuformer cluster \
-    --embeddings runs/extract/embeddings.csv \
-    --label-csv labels.csv \
-    --out-dir runs/cluster
-```
