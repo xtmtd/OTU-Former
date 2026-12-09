@@ -81,8 +81,10 @@ def test_measure_help_defaults_panels_and_docs():
     for absent in ("--checkpoint", "--device", "--seed", "--resume", "--batch-size"):
         assert absent not in text
     squashed = "".join(text.split())
-    assert "downstream-measure.md" in squashed
-    assert "docs/commands" in squashed
+    assert (
+        "https://github.com/xtmtd/OTU-Former/blob/main/docs/commands/downstream-measure.md"
+        in squashed
+    )
     assert "--mask-dirmasks" in squashed
 
 

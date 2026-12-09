@@ -12,7 +12,7 @@ from pathlib import Path
 
 import typer
 
-from otuformer.cli import docs_url, format_user_command
+from otuformer.cli import format_user_command
 from otuformer.cli.constraints import validate_measure_options
 
 COMMAND = "downstream measure"
@@ -212,8 +212,6 @@ def measure_command(
           --input-images-dir images --categories Head --categories Elytron \
           --pixel-size-um 0.5 --visualise --out-dir runs/measure
 
-    Docs:
-      https://github.com/zf-meng/OTU-Former/blob/main/docs/commands/downstream-measure.md
     """
     from otuformer.downstream.measure.inputs import MeasureInputError, prepare_measure
     from otuformer.downstream.measure.records import MeasureOptions

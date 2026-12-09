@@ -7,7 +7,7 @@ import sys
 import typer
 
 from otuformer import __version__
-from otuformer.cli import README_URL
+from otuformer.cli import README_URL, docs_url
 
 
 def detect_removed_no_phylo(argv: list[str]) -> bool:
@@ -84,5 +84,11 @@ app.add_typer(_export_mod.app, name="export")
 app.add_typer(_downstream_mod.app, name="downstream")
 app.add_typer(_update_mod.app, name="update")
 _downstream_mod.app.add_typer(_downstream_classify_mod.app, name="classify")
-_downstream_mod.app.command("measure")(_downstream_measure_mod.measure_command)
+_downstream_mod.app.command(
+    "measure",
+    help=(
+        f"{_downstream_measure_mod.measure_command.__doc__}\n"
+        f"Docs:\n  {docs_url('downstream-measure')}"
+    ),
+)(_downstream_measure_mod.measure_command)
 _downstream_mod.app.add_typer(_downstream_segment_mod.app, name="segment")
