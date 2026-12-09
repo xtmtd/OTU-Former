@@ -138,6 +138,19 @@ Overview`, `Quick Start`, and `Commands` are new.
 | `## Contact` | `## 联系方式` |
 | `## Citation` | `## 引用` |
 
+3.6 **Name parameters by function and role.** For equivalent functionality, use
+§5.1's approved canonical names rather than inventing a command-prefixed synonym.
+Use full words such as `learning-rate`; qualify independently controlled
+components (`backbone`, `head`). Retain `--cpus` for the command's main CPU
+computation and `--num-workers` for image loading/preparation; explain resource
+units in help rather than inventing separate names for each implementation.
+Keep role-specific input names and distinct contracts separate. Existing
+network-size spellings are explicitly retained. The canonical naming table is
+the development rule; runtime schema and command manuals still describe the
+currently implemented interface. Internal Python identifiers and persisted keys
+need not match a new external option spelling; changing them requires separate
+scope and compatibility review.
+
 ## 4. Command document structure and parameter records
 
 Command documents are the detailed, current user reference. Keep this section
@@ -213,6 +226,15 @@ brief explanation and typical use for **each value**, not one general sentence
 for the option. Keep long mathematical rationale out of the record and link or
 explain it in the appropriate detailed contract. Safety, resume, overwrite,
 resource and output effects belong in Constraints / effects whenever relevant.
+
+**Compatibility alias format:** Keep the canonical spelling alone in the
+parameter heading. If implemented aliases exist, add one optional metadata line
+immediately after Purpose: `- **Aliases:** <old spellings>.` In the Chinese twin
+use `- **兼容别名:** <old spellings>。` Omit this line when no aliases exist;
+retain the five substantive fields above. Do not append aliases to headings or
+scatter them across Type/Constraints fields. List only accepted spellings;
+boolean-to-choice legacy selectors need their actual conversion/conflict rules
+in Constraints / effects rather than being presented as interchangeable aliases.
 
 ### 4.3 CSV identity and image-path contract
 
@@ -298,51 +320,132 @@ values. A repeated name is reusable only when its role and behavior match; mark
 other occurrences as explicit variants. Commands not named in a template keep
 their leaf-specific parameters and use the general rules above.
 
+#### Approved canonical parameter names
+
+These target names are approved for functionally equivalent parameters in new
+development and subsequent Task 3 migration proposals. They are not a claim that
+the existing CLI already accepts them. Command manuals and runtime schemas must
+continue to describe implemented spellings until their migration is completed.
+Naming approval does not approve aliases, removal of old spellings, default or
+behavior changes, or persisted-field migrations. The parent plan records the
+approved preference to retain old spellings wherever feasible; exact alias
+sets, exceptions and conversion rules remain batch execution decisions. Apply the same name only to the same functional
+role, and preserve each leaf's actual input schema and applicability.
+
+| Functional role | Canonical name | Existing spellings / affected leaves | Required distinction |
+|---|---|---|---|
+| Source image root | `--input-images-dir` | Replace `cam --images-dir`; retain existing uses elsewhere. | Requiredness and image/feature/cache modes remain leaf-specific. |
+| Random seed | `--seed` | Replace `cluster --random-state`; retain existing uses elsewhere. | State the randomized operation; do not change its default or seed algorithm. |
+| Total training epochs | `--max-epochs` | Replace `finetune --finetune-epochs`; retain pretrain and downstream training names. | Total includes completed epochs on resume, not additional epochs. |
+| Base or primary learning rate | `--learning-rate` | Replace `pretrain --lr`; retain classify/segment primary head rates. | Explain the optimized component; a primary rate does not replace separately controlled component rates. |
+| Explicit backbone learning rate | `--backbone-learning-rate` | Replace `finetune --finetune-lr`; retain segment's existing option. | Finetune backbone rate and segment unfrozen-block rate retain their different applicability/defaults. |
+| Explicit head learning rate | `--head-learning-rate` | Replace `finetune --metric-head-lr`. | Includes the embedding head and, where applicable, classifier; preserve fallback to the backbone rate. Do not add a second name for a primary head rate already exposed as `--learning-rate`. |
+| Best-epoch selection metric | `--select-by` | Replace `downstream classify train --monitor`; retain segment train's name. | Preserve task-specific choices, tie handling and early-stopping behavior. |
+| Visualization switch | `--visualize` | Replace `downstream measure --visualise`. | Standardize spelling only; do not merge with `--save-overlay` or role-specific visualization controls. |
+| General input selection CSV | `--input-data` | Replace `extract --label-csv` and `cam --label-csv`; retain downstream input-selection names. | Selection and metadata roles remain explicit; cluster's metrics label CSV stays `--label-csv` (existing `--labels` alias is not generalized). |
+| Feature checkpoint branch | `--feature-branch` | Replace extract/export `--use-student` with an explicit `teacher`/`student` selector; retain downstream names. | Preserve per-product support and checkpoint-family behavior. A boolean-to-choice conversion needs explicit omission and conflict rules; pretrain initialization remains `--init-source`. |
+| Support-estimation replicates | `--support-replicates` | Replace cluster `--num-replicates` and diversity `--nj-bootstrap`. | Zero disables; preserve UPGMA versus NJ outputs and defaults. |
+| Support-estimation resampling | `--support-mode` | Retain cluster name; replace diversity `--nj-bootstrap-mode`. | Preserve `subsample` versus `bootstrap` meanings. |
+| Support subsampling fraction | `--subsample-ratio` | Retain cluster name; replace diversity `--nj-subsample-ratio`. | Fraction of embedding dimensions; retain mode-specific applicability. |
+| Main CPU computation parallelism | `--cpus` (retained) | Pretrain/finetune/extract/segment use numerical-library threads; cluster/diversity use support-estimation thread pools; measurement uses image-level processes. | Explain each leaf's unit, stage, default and cap. This is not a strict whole-program CPU-core limit; loading workers and nested library threads may be separate. |
+| Image loading/preparation workers | `--num-workers` (retained) | Existing image-loading/preparation leaves; CAM currently marks it reserved. | Distinct from `--cpus` where both exist. Explain the actual stage and zero-worker behavior where supported; preserve reserved status. |
+
+**Retained names and boundaries:** Do not rename network input-size controls in
+this migration: retain `--imgsz`, `--extract-size` and the separate crop/tile
+controls with their current roles. Retain `--cam-batch-size` separately from
+`--batch-size` (the current CAM CLI caps its effective value at 8). Retain
+`--num-workers` for DataLoader workers, including CAM's reserved status;
+`--checkpoint`, `--head`, `--init-checkpoint` and `--init-source` for their distinct
+model roles; path-valued versus boolean `--resume`; and separate
+`--feature-norm` / `--feature-l2-normalize` controls. Existing shared role names
+such as `--train-data`, `--val-data`, `--query-data`, `--gallery-data`,
+`--truth-data`, `--known-data`, `--unknown-data`, `--visualize-data`,
+`--out-dir`, `--overwrite`, `--device` and `--weight-decay` remain unchanged.
+Defaults, CSV semantics and persistence contracts are not normalized by naming.
+
+**CPU parallelism guidance:** Keep the existing `--cpus` name across numerical
+threads, support-estimation thread pools and image-processing pools. These are
+alternative implementations of a command's main CPU parallelism, not a reason
+to expose separate names. Keep `--num-workers` independently adjustable for
+image loading/preparation where applicable. Help must name the controlled stage
+and unit (library threads, thread-pool workers or worker processes), plus any
+serial behavior and effective cap needed to choose a value. Do not promise a
+whole-program core limit or imply control of nested threads/other pools. Preserve
+existing scheduling and defaults; this decision does not introduce a global
+resource allocator. More specific controls require a demonstrated need to tune
+multiple computation pools independently within one command.
+
+**Learning-rate role guidance:** A primary `--learning-rate` may control the
+pretraining model or a downstream task head; help must name the actual component.
+An independently adjustable backbone/head rate uses its qualified name. In
+finetune, explicitly state that `--head-learning-rate` covers the embedding head
+and applicable classifier and defaults to `--backbone-learning-rate`. In
+classify/segment training, state that the primary `--learning-rate` is for the
+head and explain a separate backbone rate where available. Do not infer
+identical optimized components or inheritance behavior from shared spelling.
+
+**Validation and schema guidance:** When reporting renamed options, leaf-specific
+errors use the implemented canonical spelling. Shared validators with different
+leaf spellings use a leaf-supplied canonical spelling (from the existing runtime
+option/schema metadata where available) or unambiguous neutral wording; do not
+guess the flag from a preserved internal identifier. Do not import CLI/schema
+code into core validators just to format an error. Test the user-visible message
+for each affected renamed leaf. Unchanged `--cpus` errors remain valid.
+
+Schema parameter identity is command-scoped: use `(command path, name)` for
+internal lookup and the same entry's `opts[0]` for canonical display/argv. Neither
+`name` nor `opts[0]` alone establishes cross-command semantic equivalence; compare
+role, type, applicability and effects before aggregating parameter families.
+
 #### Global templates
 
 | Template | Current uses / distinctions | Reusable help form |
 |---|---|---|
 | Output directory `--out-dir` | 19 leaves. Required in downstream leaves; standalone commands have different `runs/<command>` defaults. Some outputs are products, others reports. | `Directory for <product/report>.` Runtime shows requiredness/default. Name the output role; add a safety/overlap constraint only where it differs. |
 | Replace output `--overwrite` | 19 leaves, default `False`. Actual cleanup and failure residue differ by command. | `Replace existing output after preflight.` Add the command-specific cleanup/failure boundary; never imply rollback or atomicity generically. |
-| Image root `--input-images-dir` | 12 leaves. Required for image-backed training/extraction; optional or mode-dependent for downstream/cache and measurement workflows. | `Root directory of the source images.` Add when required and the exact mode/CSV column that uses it. |
+| Image root `--input-images-dir` | 12 current leaves; CAM currently uses `--images-dir` and targets the canonical name above. Required for image-backed training/extraction; optional or mode-dependent for downstream/cache and measurement workflows. | `Root directory of the source images.` Add when required and the exact mode/CSV column that uses it. |
 | Model checkpoint `--checkpoint` | 12 leaves; required in `cam`/`export`, optional in feature-source alternatives, initialization input in `finetune`, resume is a separate option. | `Checkpoint used for <initialize/encode/infer/export>.` State the role, accepted family only when constrained, and source alternatives/conflicts. Never call initialization, inference and resume one contract. |
 | Compute device `--device` | 12 leaves; current choices are `auto`, `cpu`, `cuda`, `mps`, usually default `auto`. Downstream linear heads may train on CPU while the device is used only for feature encoding. | `Device for <actual computation>.` Choices/default are runtime-rendered. Name the computation and any different device used by another stage. |
 | Encoding batch `--batch-size` | 11 leaves, currently default `32`; scope differs between training updates and feature encoding. | `Batch size for <encoding / head updates / both>.` Keep the scope phrase; runtime renders the value. |
 | Loader workers `--num-workers` | 12 leaves, current default `4`; `cam` marks the option reserved, while other commands use it for actual image loading/preparation. | `DataLoader workers for <loading stage>.` A reserved option must say it is reserved and must not borrow the active-worker template. |
-| Reproducibility `--seed` | 11 leaves, current default `42`; `evaluate` uses it for deterministic reporting rather than model inference. | `Random seed for <randomized operation>.` Add a range only if that leaf enforces one. |
-| CPU budget `--cpus` | 10 leaves; currently means PyTorch/numerical threads in some workflows, image/NJ/bootstrap worker processes in others; defaults include `1`, `8`, `12`. | Split into **CPU threads** (`CPU threads for <libraries/operations>.`) and **worker processes** (`<operation> worker processes; 1 runs serially.`). Do not unify the name/default until each leaf is assigned to the correct semantic template. |
+| Reproducibility `--seed` | 11 current leaves, current default `42`; cluster's `--random-state` targets the same name; `evaluate` uses it for deterministic reporting rather than model inference. | `Random seed for <randomized operation>.` Add a range only if that leaf enforces one. |
+| Main CPU parallelism `--cpus` | 10 leaves; numerical-library threads in pretrain/finetune/extract/segment, support-estimation thread pools in cluster/diversity, image-level processes in measurement; defaults include `1`, `8`, `12`. | `CPU threads for <libraries/operations>.` / `Thread-pool workers for support estimation.` / `Image worker processes; 1 runs serially, capped by selected image count.` Explain the actual stage/unit; preserve scope, default and cap without promising a whole-program CPU limit. |
 | Existing-run recovery `--resume` | 9 leaves; path-valued checkpoint in pretrain/finetune/classify-train, boolean continuation in classify inference and segment. Omitted values may inherit saved settings; restrictions vary. | Path form: `Checkpoint for resuming <training run>.` Boolean form: `Continue this same request in <output directory>.` State input resupply, inheritance and overwrite compatibility only as applicable. |
 | Selection CSVs | Shared role names include `--train-data`, `--val-data`, `--truth-data`, `--query-data`, `--gallery-data`, `--visualize-data`; schemas vary by workflow and image/feature mode. | `<Role> CSV selecting <rows>. Required columns: <minimum role-specific fields>.` For image-reading workflows, `image` is the image-root-relative path and row identity; with both columns, `image` resolves the file and `id` is stable identity; with only `id`, it must be a valid image-root-relative path and serves as both. In feature-only/result-selection workflows, `id` alone identifies the row and is not interpreted as an image path. Add the exact role-specific label/group/truth fields. |
 
 #### Workflow-local parameter matrix
 
 The matrix groups parameters by shared function across command families. The
-current-name column records runtime names; proposed common names are candidates
-for later review, not current CLI aliases. Reuse names and help when contracts
+name column records current spellings and approved canonical targets from the
+table above; target spellings are not current CLI aliases until implemented. Reuse names and help when contracts
 match; retain the listed leaf-specific constraints. Runtime-rendered types,
 defaults and choices remain authoritative until a separately approved migration.
 
-| Function / roles | Applicable leaves | Current name → candidate common name | Reusable help template | Keep explicit |
+| Function / roles | Applicable leaves | Current name → approved target / retained name | Reusable help template | Keep explicit |
 |---|---|---|---|---|
 | Training selection | `pretrain`, `finetune`, `downstream classify train`, `downstream segment semantic train` | `--train-data` → `--train-data`; `--val-data` → `--val-data` | `CSV selecting <training/validation> rows with <required columns>.` | Labels are optional for pretrain; labels define classes for fine-tune/classification; segment uses supervised rows. Classification validation labels must cover training classes; segment validation rows must be disjoint. Image-reading identity follows §4.3, including `id`-only relative image paths. |
-| Training duration/saves | Same four training leaves | `--max-epochs` → `--max-epochs`; `--save-every-epochs` → `--save-every-epochs` | `Total training epochs, including completed epochs on resume.` / `Save a <checkpoint/recovery snapshot> every N epochs.` | Current `--max-epochs` default is 50. Segment calls it a recovery snapshot; retain final-save behavior where applicable. |
-| Optimizer | Same four training leaves | `--lr`, `--finetune-lr`, `--metric-head-lr`, `--learning-rate` → candidate `--learning-rate` family; `--weight-decay` remains `--weight-decay` | `AdamW <learning rate/weight decay> for <model component>.` | Distinguish encoder vs head rates. Weight-decay defaults are 0.05 for pretrain and 0.0001 for fine-tune/classification/segment heads; do not silently normalize. |
+| Training duration/saves | Same four training leaves | `--finetune-epochs` → `--max-epochs`; other `--max-epochs` and `--save-every-epochs` retain their names | `Total training epochs, including completed epochs on resume.` / `Save a <checkpoint/recovery snapshot> every N epochs.` | Current total-epoch defaults are 20 for finetune (`--finetune-epochs`) and 50 for the other three leaves; preserve them. Segment calls it a recovery snapshot; retain final-save behavior where applicable. |
+| Optimizer | Same four training leaves | `--lr` → `--learning-rate`; `--finetune-lr` → `--backbone-learning-rate`; `--metric-head-lr` → `--head-learning-rate`; existing `--learning-rate`, `--backbone-learning-rate` and `--weight-decay` retain their roles | `AdamW <learning rate/weight decay> for <model component>.` | Distinguish encoder vs head rates. Weight-decay defaults are 0.05 for pretrain and 0.0001 for fine-tune/classification/segment heads; do not silently normalize. |
 | Training augmentation / recovery | Same four training leaves | `--augmentation` → `--augmentation`; path-valued `--resume` → `--resume` | `Training augmentation: <value>: <short meaning/use>; ...` / `Checkpoint path for resuming this training run; resupply matching inputs.` | Choices, experimental/cache/checkpoint constraints, snapshot identity, inherited settings and overwrite conflict vary by leaf. Explain every enum value. Boolean inference `--resume` is a different contract and is not included here. |
-| Shared training runtime | Same four training leaves | `--batch-size`, `--num-workers`, `--device`, `--seed` keep current names | `Batch size for <head updates / feature encoding / both>.` / `DataLoader workers for <loading stage>.` / `Device for <actual computation>.` / `Random seed.` | Current batch size 32, workers 4, seed 42. Linear heads train on CPU; device selects feature-encoding device. Segment `--cpus` is a CPU-thread budget. |
-| Image-root and model source | `extract`, `cam`, classify `predict`/`retrieve`/`knn`/`calibrate`, segment `discover`/`semantic train`/`semantic predict`; also training leaves | `--input-images-dir` → `--input-images-dir`; `--checkpoint` → `--checkpoint` | `Root directory for image paths in the selected rows.` / `Checkpoint used to <initialize / encode / predict / export> for <operation>.` | Requiredness, cache/offline availability, checkpoint family and source alternatives vary. Initialization, inference, export and resume roles must not be conflated. Image IDs follow §4.3. |
-| Feature representation / preprocessing | `extract`, `export`, CAM and downstream classify/segment leaves that expose these controls | `--feature-branch`, `--feature-layers`, `--feature-norm`, `--extract-size`, `--eval-transform`; `--use-student` is a related boolean | `Feature/preprocessing setting for <operation>; omitted <uses default / inherits fitted-head or checkpoint setting>.` | State choices and explain each value briefly. Predict-time explicit values may have to match the fitted head. `--use-student` is not mechanically equivalent to branch selection; product applicability differs. |
+| Shared training runtime | Same four training leaves | `--batch-size`, `--num-workers`, `--device`, `--seed` keep current names | `Batch size for <head updates / feature encoding / both>.` / `DataLoader workers for <loading stage>.` / `Device for <actual computation>.` / `Random seed.` | Current batch size 32, workers 4, seed 42. Linear heads train on CPU; device selects feature-encoding device. Segment retains `--cpus` for numerical-library threads, separate from image-loading/preparation `--num-workers`. |
+| Image-root and model source | `extract`, `cam`, classify `predict`/`retrieve`/`knn`/`calibrate`, segment `discover`/`semantic train`/`semantic predict`; also training leaves | CAM `--images-dir` → `--input-images-dir`; existing `--input-images-dir` and `--checkpoint` retain their names | `Root directory for image paths in the selected rows.` / `Checkpoint used to <initialize / encode / predict / export> for <operation>.` | Requiredness, cache/offline availability, checkpoint family and source alternatives vary. Initialization, inference, export and resume roles must not be conflated. Image IDs follow §4.3. |
+| Feature representation / preprocessing | `extract`, `export`, CAM and downstream classify/segment leaves that expose these controls | `--use-student` → `--feature-branch` with the conversion rules above; existing `--feature-branch`, `--feature-layers`, `--feature-norm`, `--extract-size`, `--eval-transform` retain their names | `Feature/preprocessing setting for <operation>; omitted <uses default / inherits fitted-head or checkpoint setting>.` | State choices and explain each value briefly. Predict-time explicit values may have to match the fitted head. `--use-student` is not mechanically equivalent to branch selection; product applicability differs. |
 | Feature product selection | `extract`, `export`, segment cache consumers | `--output-kind` → `--output-kind`; `--spatial-input` → `--spatial-input` | `Product to write: <value>: <what it contains and typical use>; ...` / `Completed spatial-feature product used instead of online checkpoint encoding.` | Explain every `--output-kind` value; extract and export produce different product contracts. State mutual exclusion and feature compatibility for spatial input. |
 | Feature encoding / inference runtime | `extract`, `cam`, classify `predict`/`retrieve`/`knn`/`calibrate`, segment `discover`/`semantic train`/`semantic predict` | `--batch-size`, `--num-workers`, `--device`, `--seed` keep current names | Reuse global runtime templates, naming the encoded/predicted stage. | Cached input can bypass the encoder; `cam`'s worker option is reserved. Do not describe head training as device-accelerated when the head is CPU-trained. |
 | Query / gallery / calibration rows | classify `predict`, `retrieve`, `knn`, `calibrate`, `evaluate` where exposed | `--query-data`, `--gallery-data`, `--known-data`, `--unknown-data` keep role names | `CSV selecting <query/gallery/known/unknown> rows with <required columns>; labels are <required/optional for this operation>.` | State scoring/calibration role and query-gallery ID disjointness where enforced. For image-reading modes follow §4.3; feature-only IDs are identities, not image paths. |
+| General input selection | `extract`, `cam`, classify `predict`, segment `discover`/`semantic predict` | extract/CAM `--label-csv` → `--input-data`; existing `--input-data` retained | `CSV selecting input images with <required columns>; optional metadata: <fields>.` | Preserve each reader's current schema and selection behavior. Cluster's metrics-only label CSV keeps its name. Target CSV identity semantics do not independently authorize reader changes. |
+| Best-epoch metric | classify `train`, segment `semantic train` | `--monitor` → `--select-by`; existing segment name retained | `Validation metric for best-epoch selection and early stopping: <value>: <meaning>; ...` | Choices, ties, warmup/weighting and early-stopping rules remain task-specific; resume identity is preserved. |
+| Support estimation | `cluster`, `diversity` | `--num-replicates` / `--nj-bootstrap` → `--support-replicates`; `--nj-bootstrap-mode` → `--support-mode`; `--nj-subsample-ratio` → `--subsample-ratio`; `--cpus` retained | `Support-estimation replicates; 0 disables.` / `Resampling: subsample (without replacement) or bootstrap (with replacement).` / `Fraction of feature dimensions per subsample.` / `Thread-pool workers for support estimation.` | UPGMA clade support and NJ consensus products differ. Preserve defaults, seed behavior, output names and mode-specific applicability. |
 | Saved-product evaluation | classify `evaluate`, segment `semantic evaluate`, offline segment `discover` | `--predictions` → `--predictions`; `--truth-data` → `--truth-data` | `Saved <prediction/ranking> product to evaluate; this mode does not run model inference.` / `CSV selecting the exact truth rows required for <metric/task>.` | State accepted artifact kind, exact truth matching/coverage and required companion evidence. Do not list encoder/checkpoint options for offline evaluation. |
 | Report destination / replacement | All product and report leaves; especially saved-product evaluators | `--out-dir`, `--overwrite` keep current names | `Directory for <product/report>.` / `Replace existing output after preflight.` | Evaluation output must be separate from its input product. Describe cleanup and failure residue per leaf; never imply generic rollback/atomicity. |
-| Measurement source / workers | `downstream measure` | `--coco-instances`, `--mask-dir`, `--categories`, `--cpus` keep current names | `Choose one input source: <COCO instance masks / explicit mask directory>.` / `Repeatable exact category name; omitted selects <runtime default>.` / `<Operation> worker processes; 1 runs serially.` | State image-root requirements, mask schema, category behavior and worker unit/cap. This `--cpus` is process parallelism, distinct from CPU-thread budgets. |
+| Measurement source / workers | `downstream measure` | `--cpus`, `--coco-instances`, `--mask-dir`, `--categories` retain their names | `Choose one input source: <COCO instance masks / explicit mask directory>.` / `Repeatable exact category name; omitted selects <runtime default>.` / `<Operation> worker processes; 1 runs serially.` | State image-root requirements, mask schema, category behavior and worker unit/cap. This budget is image-level process parallelism, distinct from numerical-library threads and support-estimation thread pools. |
 
 This matrix is the reusable help-template source for functionally similar
 parameters across workflows, including training, extraction/prediction and
 evaluation. It is not a full inventory of leaf-specific algorithm controls;
-those remain in command documents. Any future rename, default change or help
-migration must identify the affected leaves and compatibility consequences;
+those remain in command documents. An approved target name still needs an execution batch identifying affected
+leaves and compatibility consequences; any default or behavior change needs its
+own decision;
 this matrix alone authorizes no runtime changes.
 
 ### 5.2 Published help URLs
@@ -670,6 +773,19 @@ contract. Report passed, skipped and failed counts separately, with skip reasons
 A skipped required check is not a pass.
 
 ## 10. Decision Record
+
+- On reconsideration, the operator approved retaining `--cpus` for main CPU
+  computation parallelism and `--num-workers` for image loading/preparation.
+  This supersedes the earlier three-way CPU-name split. Explain each command's
+  thread/process unit, controlled stage and cap in help; retain current resource
+  semantics/defaults and do not promise a whole-program core limit.
+
+- The operator approved the canonical naming targets in §5.1 after cross-leaf
+  review, excluding network input-size renaming. Retain `--imgsz` and
+  `--extract-size`. This approves development naming guidance and target
+  mappings, not runtime migration, old-name removal, compatibility aliases,
+  persistence changes or normalized defaults. Execution strategy and boolean
+  branch-selector conversion rules remain to be decided before implementation.
 
 - The documentation has three layers with a fixed link direction; the master
   design links to design specs only, and the README links to command documents.
