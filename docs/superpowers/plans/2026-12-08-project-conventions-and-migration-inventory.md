@@ -192,7 +192,7 @@ These are cross-cutting requirements linked to the CLI/API rows, not independent
 | ID | Contract | Producer / owner evidence | Linked CLI rows (consumers) | Cross-cutting tests / inventory work |
 |---|---|---|---|---|
 | X-01 | Project architecture and dependency direction | `docs/superpowers/specs/2026-03-29-otuformer-design.md` §§2,8; package dirs include `cli`, `data`, `delineation`, `downstream`, `embedding`, `spatial`, `training`, `utils`, `vision` | CLI-01..CLI-21 and API-01 reader ownership | `tests/test_cli_startup.py`; static import scan confirms current reverse edges `src/otuformer/delineation/annotate.py → otuformer.cli.cluster` and `src/otuformer/utils/checkpoint.py → otuformer.training.model`. Master design now defines intended package ownership/direction and names both as unresolved exceptions. No production move or cycle repair is authorized by Task 2.
-| X-02 | CLI/help/manual conventions | `docs/superpowers/specs/2026-09-29-otuformer-documentation-conventions-design.md`; `docs/commands/`; `tests/test_docs.py` | CLI-01..CLI-21, README and workflow Skill | `tests/test_docs.py`, `tests/test_cli_schema.py`, `tests/test_segment_help.py`; map per-command help coverage |
+| X-02 | CLI/help/manual conventions | `docs/superpowers/specs/2026-09-29-otuformer-documentation-conventions-design.md`; `docs/commands/`; `tests/test_docs.py` | CLI-01..CLI-21, README and workflow Skill | `tests/test_docs.py`, `tests/test_cli_schema.py`, `tests/test_segment_help.py`; per-leaf coverage recorded in the Task 3 Step 1 leaf audit (2026-12-10); no row migrated |
 | X-03 | Runtime schema and constraints | `src/otuformer/cli_schema.py`, `src/otuformer/cli/constraints.py`, schema exporter under `skills/otuformer-workflow/scripts/` | CLI-01..CLI-21 options, Skill parameter cards and command manuals | `tests/test_cli_schema.py`, `tests/test_workflow_skill.py`; map schema keys/annotations and validation ownership |
 | X-04 | Output directory safety, overwrite and resume | `docs/superpowers/specs/2026-07-18-output-safety-and-resume-design.md`; `src/otuformer/utils/io.py`, command preflight/resume owners | CLI-02..CLI-09, CLI-11..CLI-21 (per-row applicability); CLI-01/10 have no analysis output directory | `tests/test_output_safety.py`, `tests/test_extract_cleanup_preflight.py`, `tests/test_downstream_batch_resume.py`, `tests/test_segment_batch_resume.py`; record per-row safety behavior |
 | X-05 | Run logging and configuration provenance | Master design §2.3; `src/otuformer/utils/logging.py`; command-local writers; `cluster` `Parameters:` parsed by `annotate` | CLI-02..CLI-09, CLI-11..CLI-21; producer-consumer pair CLI-05→CLI-06; row applicability to verify | `tests/test_segment_logging.py`, `tests/test_cli_annotate.py`, CLI/output tests; inventory record variants, requested/effective distinctions, timestamps, parser and append behavior; external readers unknown |
@@ -487,6 +487,156 @@ The former broad `read_text()` count (49 test files / 265 occurrences) is not ev
 - `tests/training/baseline_readers/` contains a legacy checkpoint reader loaded by `tests/training/test_koleo_shared.py`; determine whether fixture/tooling or active coverage before considering changes.
 - Candidate cleanup is unassessed. Do not delete based on names, age, apparent overlap, or test count; trace behavior/assertions and identify an equivalent replacement first.
 - Test path/node IDs are documented as the preferred narrow selection mechanism by the development testing policy. No test-directory reorganization is presumed necessary.
+
+## Task 3 Step 1 — Leaf Audit Against the Revised Conventions (2026-12-10)
+
+Status: **audit recorded; no migration authorized.** Read-only pass over the shipped Typer tree (21 leaves, 483 option instances, 239 flag spellings of which 238 are long names) and the 11 bilingual command manuals (368 parameter records), plus parent-group help and the README entries. Method: `get_command(app)` traversal for panels/options/help text, manual `## Parameters` heading and field parsing, and rendered `--help` spot checks. The findings below are what Step 2 must schedule into batches; this audit accepts no row and changes no runtime surface.
+
+| Coverage group | Leaves (option instances) | Panel state | Manual records | Five-field records | Alias lines |
+|---|---|---|---:|---:|---:|
+| Environment | `doctor` (0), `update` (2) | no panels (2 options) | README entries only | n/a | 0 |
+| Encoder training | `pretrain` (60), `finetune` (43) | 12 / 9 panels, order correct | 103 | 0 | 0 |
+| Feature and model tools | `extract` (50), `cam` (18), `export` (11) | `extract` correct; `cam` no panels; `export` 6 of 11 unpanelled | 79 | 0 | 0 |
+| Delineation and diversity | `cluster` (25), `annotate` (10), `diversity` (15) | no panels anywhere (50 options) | 50 | 0 | 0 |
+| Measurement | `downstream measure` (24) | 5 panels; runtime and output merged into one | 24 | 0 | 0 |
+| Classification | 6 leaves (112) | 6 panelled; 4 order deviations | 52 (covers 6 leaves) | 0 | 0 |
+| Segmentation | 4 leaves (113) | 4 panelled; 2 order deviations | 60 (covers 4 leaves) | 0 | 0 |
+
+### T3-1 §4.2 five-field record is absent everywhere
+
+0 of 368 manual parameter records carry **Purpose / Format · minimum fields /
+Applies to / Type · default · values / Constraints · effects**. All 11 pairs still
+use the compact `**Default:** … · **Allowed:** …` plus a one-line description
+(e.g. `docs/commands/cluster.md` §Parameters). This is the largest Step 4
+workload: 368 records across 11 pairs, 103 of them in the training pair alone.
+
+### T3-2 The only existing alias is undocumented in the manual
+
+`cluster` declares `--label-csv,--labels` and rendered help shows both spellings;
+the manual has one `### `--label-csv`` record with no `Aliases:` / `兼容别名:` line.
+No manual in the repository uses the §4.2 alias line yet.
+
+### T3-3 Panel structure is missing on five leaves and partial on one
+
+70 options carry no help panel: `cluster` 25, `annotate` 10, `diversity` 15,
+`cam` 18, `update` 2. `export` leaves 6 of 11 options unpanelled while the
+remainder sit in two panels. §4.1/§5 require the four functional families in
+order for every leaf that has options.
+
+### T3-4 Six leaves order their panels against the required families
+
+Required order is input and identity → task/algorithm → device/parallelism →
+output/safety. Deviations: `classify predict`, `classify retrieve` and
+`classify knn` place `Output and safety` first; `classify knn` places `Ranking`
+before `Feature source`; `classify calibrate` places `Feature source` after
+`Calibration`; `segment discover` and `segment semantic train` place
+`Feature source` before `Input data`; `measure` merges runtime and output into
+`Runtime and output`. `pretrain`, `finetune`, `extract`, `classify train`,
+`segment semantic predict` and `segment semantic evaluate` are already correct.
+
+### T3-5 Per-value guidance is mostly present, with named exceptions
+
+Most enumerations explain each value and give a use cue (`extract --token-mode`,
+`finetune --augmentation`, measure's section policies). Bare lists without a
+typical-use cue: `cluster --distance` (cosine or euclidean),
+`--input-bbox-format` on the three segment leaves (xywh / xyxy / auto), and
+`segment semantic train --lr-schedule` (constant or warmup-cosine).
+
+### T3-6 Point-of-use warnings are thin on destructive and recovery options
+
+`--overwrite` reads "Clear an existing non-empty output directory." on 18 leaves;
+only `measure` adds the partial-output/failure boundary. Path-valued `--resume`
+says "resupply matching inputs" but no leaf warns about invalid recovery when the
+supplied inputs differ from the snapshot.
+
+### T3-7 Single-leaf manuals do not group Parameters by panel
+
+`cluster`, `cam`, `annotate`, `diversity`, `export`, `extract`, `pretrain`,
+`finetune`, `measure` keep a flat `## Parameters` heading list, while §4.1 asks
+for the same functional grouping used in help. The combined classification and
+segmentation manuals do group by leaf and are the closest to conforming.
+
+### T3-8 Parent-group help is uneven
+
+`downstream segment semantic` has one sentence of help and no documentation URL;
+`downstream`, `downstream classify` and `downstream segment` have documentation
+URLs but no examples. All 21 leaves have purpose text, a quick example and a
+documentation URL; `doctor`/`update` point at their README anchors as §5 requires.
+
+### Verified with no change needed
+
+- Every leaf's own runtime option is documented in its manual (the `cluster` alias
+  aside), and no manual heading lacks a runtime option.
+- All 11 bilingual pairs have identical option-heading sets and identical section
+  sequences; the 54 structural documentation tests pass.
+- `--imgsz`, `--extract-size`, crop/tile controls, `--cam-batch-size` (effective cap
+  8), `--num-workers`, `--feature-norm` / `--feature-l2-normalize`, path-valued
+  versus boolean `--resume` and the shared role CSVs exist and stay distinct, as
+  §5.1's retained list claims.
+- No parameter declares a secondary/negative spelling, so alias declaration is
+  unambiguous; `cluster --label-csv/--labels` remains the only multi-spelling
+  option.
+- Persisted `Parameters:` keys are Python identifiers resolved through
+  `ctx.get_parameter_source`, so the approved external renames need not migrate
+  logs, checkpoints or provenance keys.
+
+### Task 3 execution progress (2026-12-10)
+
+Implemented, verified, not yet accepted as a whole task:
+
+- **Alias-first renames** (canonical spelling declared first, legacy spelling
+  retained on the same option, Python parameter names and persisted
+  `Parameters:` keys unchanged): cam `--input-images-dir`/`--input-data`;
+  cluster `--seed`/`--support-replicates`; diversity
+  `--support-replicates`/`--support-mode`/`--subsample-ratio`; pretrain
+  `--learning-rate`; finetune
+  `--max-epochs`/`--backbone-learning-rate`/`--head-learning-rate`; extract
+  `--input-data`; measure `--visualize`; classify train `--select-by`.
+- **`--cpus` retained** in all 10 leaves, per the approved spec: the earlier
+  `--cpu-threads`/`--support-workers`/`--image-workers` split was withdrawn
+  from code, manuals and tests before acceptance. Each leaf's help now names
+  its unit and stage (library threads, thread-pool workers, worker processes).
+- **Branch conversion**: `extract`/`export` expose `--feature-branch
+  teacher|student`; the legacy boolean `--use-student` still works; supplying
+  both is a CLI error. Internal `use_student` values and persisted keys are
+  unchanged.
+- **Help panels**: every option in every leaf except `doctor`/`update` now has a
+  panel, ordered input → task → runtime → output. `measure` split its merged
+  "Runtime and output" panel; `update` keeps a single implicit group (two
+  mutually exclusive flags, no artifact families) as a recorded exception.
+- **Manuals**: 11 bilingual pairs renamed to the canonical headings with
+  `Aliases:`/`兼容别名:` lines; `cluster --label-csv/--labels` now documents its
+  existing alias; extract/export document the branch selector plus the retained
+  legacy switch.
+- **Validators**: `option_descriptions` reads alias lines so a retained spelling
+  documented once satisfies the coverage check; `tests/test_cli_naming.py` pins
+  canonical-first declarations and the panel order.
+
+Operator-requested CLI defaults (2026-12-10, outside the naming migration):
+`--log-every-n-steps` 50 → 5 for `pretrain` and `finetune`; `--cpus` now
+defaults to 8 on every leaf (pretrain/finetune/extract 12 → 8, diversity 1 → 8;
+cluster/measure/segment were already 8). Manuals and default assertions were
+updated with the declarations.
+
+Task 3 accepted by the operator on 2026-12-10. All 370 bilingual records follow
+the §4.2 five-field format with per-leaf variants; per-value cues cover
+`cluster --distance`, `--input-bbox-format` and `--lr-schedule`;
+`--overwrite`/`--resume` state their partial-output and invalid-recovery
+boundaries; the alias line follows Purpose; single-leaf manuals group
+Parameters by functional panel; README entries and anchors were reviewed.
+Focused evidence: 666 passed, 0 skipped, 0 failed over twelve documentation,
+schema, CLI and leaf test files (297 s); `git diff --check` clean. The
+manual/runtime type-and-default guard and the schema/CLI branch-rule parity
+added in the second audit round are part of that run.
+
+### Step 2 inputs
+
+Each proposed batch must name its coverage group and B2/B3 ID, the exact
+source/manual/test paths and linked CLI rows, the records to convert to the
+five-field format, the panel plan, the alias lines, the per-value and warning
+copy, and the focused nodes (`tests/test_docs.py`, `tests/test_cli_schema.py`,
+`tests/test_segment_help.py`, `tests/test_measure_cli.py`, plus leaf-specific
+files). No batch, rename or runtime change is authorized by this audit.
 
 ## Normative Source State Map
 
