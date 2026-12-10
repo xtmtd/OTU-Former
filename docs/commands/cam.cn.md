@@ -161,12 +161,12 @@ otuformer cam \
 
 ## 输入
 
-`--input-images-dir` 存放要可视化的图像。可选的 `--input-data`（含 `image` 与 `label` 列）限定处理范围；不提供时使用目录下全部图像。
+`--input-images-dir` 存放要可视化的图像。可选的 `--input-data`（含 `image` 与 `label` 列）限定处理范围；不提供时使用目录下全部图像。`image` 是文本身份：裸写 `0001` 仍是 `0001`。
 
 ## 输出
 
 - `figures/` — CAM 叠加图像
-- `cam_summary.csv` — 元数据摘要
+- `cam_summary.csv` — 每张处理成功的图像一行，表头固定为 `image`、`label`、`pred_class`、`pred_prob`、`figure_path`、`cam_array_path`（未请求数组时为空单元格）。失败图像只记入日志、不占行；表头不随成功与否变化。
 - `arrays/` — CAM 数组，仅在 `--save-npy raw` 或 `--save-npy normalized` 时生成（默认不写任何数组）。保存的数组为模型输入分辨率的 `float32`。
 - `model_layers.txt` — 模型层名称（使用 `--dump-model-structure` 时）
 

@@ -1222,7 +1222,10 @@ def test_exports_are_wired_and_need_original_pixels(tmp_path, crop_mode):
     assert (tmp_path / "predictions" / "overlay").is_dir()
     assert (tmp_path / "predictions" / "masked").is_dir()
     objects = (tmp_path / "predictions" / "objects.csv").read_text()
-    assert "bbox_x0" in objects.splitlines()[0]
+    assert objects.splitlines()[0] == (
+        "image_key,object_id,class_id,class_name,bbox_x0,bbox_y0,bbox_x1,bbox_y1,"
+        "area,score,score_basis,offset_x,offset_y,crop_path"
+    )
 
     without_images = dict(base)
     without_images["out_dir"] = tmp_path / "no-images"

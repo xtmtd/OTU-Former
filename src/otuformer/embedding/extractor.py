@@ -116,7 +116,7 @@ class LabelCSVImageDataset(Dataset):
         eval_transform: str = "center-crop",
     ) -> None:
         self.transform = build_eval_transform(eval_transform, extract_size)
-        label_df = pd.read_csv(label_csv)
+        label_df = pd.read_csv(label_csv, dtype={"image": str})
         if "image" not in label_df.columns or "label" not in label_df.columns:
             raise ValueError("--input-data must contain 'image' and 'label' columns")
 
@@ -171,7 +171,7 @@ class CSVImageDataset(Dataset):
         eval_transform: str = "center-crop",
     ) -> None:
         self.transform = build_eval_transform(eval_transform, extract_size)
-        df = pd.read_csv(csv_path)
+        df = pd.read_csv(csv_path, dtype={"image": str})
         if "image" not in df.columns:
             raise ValueError("CSV must contain an 'image' column")
 

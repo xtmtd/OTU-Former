@@ -626,7 +626,7 @@ def _rows_sha256(rows: list[dict]) -> str:
 def _expert_rows_from_csv(path: Path) -> list[dict]:
     from otuformer.utils.io import read_csv
 
-    frame = read_csv(path)
+    frame = read_csv(path, dtype={"image": str})
     return [
         {"image": str(row["image"]), "label": str(row["label"]), "source": "expert"}
         for _index, row in frame.iterrows()
@@ -949,7 +949,7 @@ def prepare_pseudo_round(
             f"--long-tail must match the pseudo source ({cfg.get('long_tail')!r})"
         )
 
-    frame = read_csv(train_data)
+    frame = read_csv(train_data, dtype={"image": str})
     expert_rows = [
         {"image": str(row["image"]), "label": str(row["label"])}
         for _index, row in frame.iterrows()

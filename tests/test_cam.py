@@ -5,7 +5,9 @@ from PIL import Image
 
 from otuformer.vision.cam import (
     CAM_METHODS,
+    CAM_SUMMARY_COLUMNS,
     build_display_transform,
+    collect_image_rows,
     default_vit_target,
     get_module_by_name,
     infer_architecture,
@@ -425,8 +427,20 @@ def test_run_cam_end_to_end_on_a_registered_backbone(tmp_path, monkeypatch):
 
     summary = pd.read_csv(out_dir / "cam_summary.csv")
     assert len(summary) == 1
+    assert list(summary.columns) == list(CAM_SUMMARY_COLUMNS)
     assert list((out_dir / "figures").glob("*.png"))
     assert list((out_dir / "arrays").glob("*.npy"))
+
+
+def test_collect_image_rows_keeps_numeric_names_as_text(tmp_path):
+    """A bare numeric image name is identity, not a number (B-1)."""
+    label_csv = tmp_path / "labels.csv"
+    label_csv.write_text("image,label\n0001,cat\n", encoding="utf-8")
+
+    rows = collect_image_rows(tmp_path, label_csv)
+
+    assert rows["image"].tolist() == ["0001"]
+    assert rows["label"].tolist() == ["cat"]
 
 
 def test_run_cam_accepts_an_injected_relational_bundle(tmp_path, monkeypatch):

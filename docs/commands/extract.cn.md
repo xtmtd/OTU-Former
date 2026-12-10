@@ -115,7 +115,7 @@ otuformer extract \
 
 ### `--input-data`
 
-- **用途:** 含必需 `image` 列及可选 `label` 与其他元数据的 CSV。提供该选项即启用共享的严格校验数据路径：一个文件同时是选择器、元数据来源与指标/UMAP 的标签来源。仅 image 时生成 UMAP，不计算监督指标；attention-pool 训练仍需要 `label`，也可由缓存的 pooling 权重替代。
+- **用途:** 含必需 `image` 列及可选 `label` 与其他元数据的 CSV。提供该选项即启用共享的严格校验数据路径：一个文件同时是选择器、元数据来源与指标/UMAP 的标签来源。仅 image 时生成 UMAP，不计算监督指标；attention-pool 训练仍需要 `label`，也可由缓存的 pooling 权重替代。`image` 是文本身份，绝不能当数字读：裸写 `0001` 仍是 `0001`。
 - **兼容别名:** `--label-csv`
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
@@ -461,7 +461,7 @@ Embedding 与 spatial 评价回答不同问题。分数高或张量数值健康�
 
 矩阵是可选诊断：传入正的 `--similarity-max-images` 才会计算。它由写入 `embeddings.csv` 的同一批向量计算，行使用同样的稳定 `id`；不引入第二个特征来源，也不提供 top-k 输出。矩阵对称、包含对角线自相似，并始终保持 `embeddings.csv` 行序（热图重排只影响显示）。余弦值是表征相似度，不是概率或分类学距离；没有一致的 provenance 时，不同 checkpoint 之间不可直接比较。
 
-矩阵由两个行列顺序完全一致的文件承载：`similarity_matrix.csv`（`id` 列 + 每个图像一列）与 `similarity_matrix.npy`（float64）。不再单独生成 ids 文件——CSV 就是轴记录——`run_provenance.json` 记录两个路径、形状以及观测到的最小/最大/均值。
+矩阵由两个行列顺序完全一致的文件承载：`similarity_matrix.csv`（`id` 列 + 每个图像一列）与 `similarity_matrix.npy`（float64）。CSV 以完整浮点精度写出，两个文件承载相同数值；只在展示时取整。不再单独生成 ids 文件——CSV 就是轴记录——`run_provenance.json` 记录两个路径、形状以及观测到的最小/最大/均值。
 
 未提供或为 `0` 时，运行记录 `not_requested`，不写任何相似度文件。`--input-data` 已经决定选择的图像子集与顺序，不再提供第二个选择器。`--similarity-max-images` 在分配密集矩阵之前检查：超过上限时本次运行仍保留 `embeddings.csv`，并把两个相似度产物标记为不可用，记录图像数、上限与原因，绝不下采样行。`--similarity-heatmap-order hierarchical` 仅用平均连接法余弦距离（`1 - cosine similarity`）重排显示；并列项保持输入 ID 顺序，保存的顺序文件可复现该图。
 

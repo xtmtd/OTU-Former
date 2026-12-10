@@ -1439,3 +1439,17 @@ def test_fifo_keyed_batches_preserve_view_rng_and_alignment(tmp_path):
     assert set(worker_batch) == {"views", "image_key"}
     assert tuple(worker_batch["image_key"]) == ("img_0.png", "img_1.png")
     assert all(view.shape[0] == 2 for view in worker_batch["views"])
+
+
+def test_resolve_training_images_keeps_numeric_names_as_text(tmp_path):
+    """A bare numeric image reference is identity, not a number (B-1)."""
+    (tmp_path / "images").mkdir()
+    (tmp_path / "images" / "0001.png").write_bytes(b"x")
+    manifest = tmp_path / "labels.csv"
+    manifest.write_text("image,label\n0001.png,cat\n", encoding="utf-8")
+
+    resolved = dataset_module.resolve_training_images(
+        manifest, tmp_path / "images"
+    )
+
+    assert [str(ref) for ref in resolved.refs] == ["0001.png"]

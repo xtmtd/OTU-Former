@@ -149,6 +149,16 @@ SaveMode = Literal["none", "raw", "normalized"]
 
 SAVE_MODES = ("none", "raw", "normalized")
 
+# Declared summary header: portable order, empty cells for unavailable values.
+CAM_SUMMARY_COLUMNS = (
+    "image",
+    "label",
+    "pred_class",
+    "pred_prob",
+    "figure_path",
+    "cam_array_path",
+)
+
 
 def _validate_save_mode(save_npy: str) -> None:
     """Reject non-string or unknown save modes at the module API boundary.
@@ -470,7 +480,8 @@ def _image_files(images_dir: Path) -> list[Path]:
 
 def collect_image_rows(images_dir: Path, label_csv: Optional[Path]) -> pd.DataFrame:
     if label_csv is not None:
-        df = pd.read_csv(label_csv)
+        # Identity columns are text: a bare numeric image name must keep its zeros.
+        df = pd.read_csv(label_csv, dtype={"image": str})
         if "image" not in df.columns:
             raise ValueError("label_csv must include 'image' column")
         if "label" not in df.columns:
@@ -702,4 +713,7 @@ def run_cam(
             logging.exception("Failed on %s: %s", img_path, exc)
 
     if results:
-        pd.DataFrame(results).to_csv(out_dir / "cam_summary.csv", index=False)
+        # Fixed header: a failed image or a future extra key cannot reorder the table.
+        pd.DataFrame(results).reindex(columns=CAM_SUMMARY_COLUMNS).to_csv(
+            out_dir / "cam_summary.csv", index=False
+        )

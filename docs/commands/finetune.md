@@ -75,7 +75,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 ### `--train-data`
 
-- **Purpose:** CSV with 'image' and 'label' columns.
+- **Purpose:** CSV with 'image' and 'label' columns. `image` values are text identities: a bare `0001` stays `0001`.
 
 - **Type / default / values:** `Path`; required.
 

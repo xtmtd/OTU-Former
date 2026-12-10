@@ -1156,7 +1156,7 @@ def extract(
                 run_umap,
             )
 
-            label_df = pd.read_csv(label_csv)
+            label_df = pd.read_csv(label_csv, dtype={"image": str})
             if "image" not in label_df.columns:
                 raise ValueError("--label-csv must contain an 'image' column")
 

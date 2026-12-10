@@ -48,7 +48,7 @@ otuformer pretrain \
 
 ### `--train-data`
 
-- **Purpose:** Optional CSV with an 'image' column (paths relative to --input-images-dir). If omitted, all images under --input-images-dir are used recursively.
+- **Purpose:** Optional CSV with an 'image' column (paths relative to --input-images-dir). If omitted, all images under --input-images-dir are used recursively. `image` values are text identities: a bare `0001` stays `0001`.
 
 - **Type / default / values:** `Path`; default `none`.
 

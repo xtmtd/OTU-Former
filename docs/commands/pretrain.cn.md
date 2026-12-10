@@ -48,7 +48,7 @@ otuformer pretrain \
 
 ### `--train-data`
 
-- **用途:** 含 'image' 列的可选 CSV（路径相对于 --input-images-dir）。省略时递归使用 --input-images-dir 下的全部图像。
+- **用途:** 含 'image' 列的可选 CSV（路径相对于 --input-images-dir）。省略时递归使用 --input-images-dir 下的全部图像。`image` 是文本身份：裸写 `0001` 仍是 `0001`。
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 

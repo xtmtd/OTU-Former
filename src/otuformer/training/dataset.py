@@ -447,7 +447,7 @@ def resolve_training_images(
     images_root = Path(images_dir)
     refs: tuple[str, ...] = ()
     if csv_path is not None:
-        frame = pd.read_csv(csv_path)
+        frame = pd.read_csv(csv_path, dtype={"image": str})
         if "image" not in frame.columns:
             raise ValueError(f"CSV {csv_path} missing required 'image' column")
         refs = tuple(str(value) for value in frame["image"])
@@ -476,7 +476,7 @@ def resolve_dataset_image_paths(
                 p for p in images_root.rglob("*")
                 if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
             )
-        frame = pd.read_csv(csv_path)
+        frame = pd.read_csv(csv_path, dtype={"image": str})
         if "image" not in frame.columns:
             raise ValueError(f"CSV {csv_path} missing required 'image' column")
         refs = [str(value) for value in frame["image"]]
@@ -548,7 +548,7 @@ def prepare_relational_data(
     # paths.
     refs: tuple[str, ...] = ()
     if csv_path is not None:
-        frame = pd.read_csv(csv_path)
+        frame = pd.read_csv(csv_path, dtype={"image": str})
         if "image" not in frame.columns:
             raise ValueError(f"CSV {csv_path} missing required 'image' column")
         refs = tuple(str(value) for value in frame["image"])
@@ -1534,7 +1534,7 @@ class MetricDataset(Dataset):
         if rows is None:
             if csv_path is None:
                 raise ValueError("MetricDataset requires csv_path or rows")
-            df = pd.read_csv(csv_path)
+            df = pd.read_csv(csv_path, dtype={"image": str})
         else:
             df = pd.DataFrame(
                 {

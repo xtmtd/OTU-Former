@@ -75,7 +75,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 ### `--train-data`
 
-- **用途:** 含 'image' 与 'label' 列的 CSV。
+- **用途:** 含 'image' 与 'label' 列的 CSV。`image` 是文本身份：裸写 `0001` 仍是 `0001`。
 
 - **类型/默认值/取值:** `Path`; 必填。
 

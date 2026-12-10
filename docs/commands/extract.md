@@ -115,7 +115,7 @@ otuformer extract \
 
 ### `--input-data`
 
-- **Purpose:** CSV with a required 'image' column plus optional 'label' and any other metadata. Supplying it selects the shared, strictly validated data path; it is the selector, the metadata source, and the metrics/UMAP label source. In attention-pool mode it must include labels when cached pooling weights are missing.
+- **Purpose:** CSV with a required 'image' column plus optional 'label' and any other metadata. Supplying it selects the shared, strictly validated data path; it is the selector, the metadata source, and the metrics/UMAP label source. In attention-pool mode it must include labels when cached pooling weights are missing. `image` values are text identities, never numbers: a bare `0001` stays `0001` and must not be read as an integer.
 - **Aliases:** `--label-csv`
 
 - **Type / default / values:** `Path`; default `none`.
@@ -468,7 +468,7 @@ Directory-only embedding runs save structured similarity status in `similarity_s
 
 The matrix is opt-in: pass a positive `--similarity-max-images` value to enable it. It is computed from exactly the vectors written to `embeddings.csv`, with one stable `id` per row; it never adds a second feature source or a top-k output. It is symmetric, includes diagonal self-similarity, and keeps the `embeddings.csv` row order even when the heatmap is reordered. Cosine values are representation similarities, not probabilities or taxonomic distances, and are not comparable across checkpoints without recording the same provenance.
 
-The matrix is carried by two files with identical row/column order: `similarity_matrix.csv` (an `id` column plus one column per image) and `similarity_matrix.npy` (float64). There is no separate ids file - the CSV is the axis record - and `run_provenance.json` records both paths, the shape and the observed minimum, maximum and mean.
+The matrix is carried by two files with identical row/column order: `similarity_matrix.csv` (an `id` column plus one column per image) and `similarity_matrix.npy` (float64). The CSV values are written at full float precision, so both files carry the same numbers; round for display only. There is no separate ids file - the CSV is the axis record - and `run_provenance.json` records both paths, the shape and the observed minimum, maximum and mean.
 
 When the option is absent or `0`, the extraction records `not_requested` and writes no similarity files. `--input-data` already selects the image subset and order; there is no second selector. `--similarity-max-images` is checked before allocating the dense matrix: above the bound, the run keeps `embeddings.csv` and records both similarity products as unavailable with the count, bound and reason. It never downsamples rows. `--similarity-heatmap-order hierarchical` only reorders the display using average-linkage cosine distance (`1 - cosine similarity`); ties keep input-ID order, and the saved order file reproduces the figure.
 

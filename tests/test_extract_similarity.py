@@ -102,6 +102,11 @@ def test_matrix_csv_and_npy_round_trip(tmp_path) -> None:
     assert matrix.shape == (2, 2)
     assert matrix[0, 1] == pytest.approx(0.0)
     assert np.allclose(table.to_numpy(), matrix, atol=1e-6)
+    # The CSV keeps the float64 values, not a six-decimal rendering.
+    rows = ["b", "a"]
+    similarity._write_matrix_csv(out / "exact.csv", rows, np.array([[1.0, 1.0 / 3.0], [0.0, 1.0]]))
+    exact = pd.read_csv(out / "exact.csv", index_col="id")
+    assert exact.iloc[0, 1] == pytest.approx(1.0 / 3.0, abs=1e-15)
     # The CSV carries the axes; a separate ids file is redundant.
     assert not (out / "similarity_ids.csv").exists()
     assert {"similarity_matrix.csv", "similarity_matrix.npy"} <= set(status["files"])

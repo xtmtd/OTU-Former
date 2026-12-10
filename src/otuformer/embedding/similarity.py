@@ -102,9 +102,7 @@ def _write_matrix_csv(path: Path, ids: list[str], matrix: np.ndarray) -> None:
     """Wide CSV with an ``id`` column; both axes follow this file's order."""
     import pandas as pd
 
-    pd.DataFrame(matrix, index=ids, columns=ids).rename_axis("id").to_csv(
-        path, float_format="%.6f"
-    )
+    pd.DataFrame(matrix, index=ids, columns=ids).rename_axis("id").to_csv(path)
 
 
 def _write_order(path: Path, ids: list[str], order: list[int]) -> None:

@@ -57,7 +57,7 @@ otuformer cam \
 
 ### `--input-data`
 
-- **Purpose:** Optional CSV with 'image' and 'label' columns. If omitted, all images in --input-images-dir are used.
+- **Purpose:** Optional CSV with 'image' and 'label' columns. If omitted, all images in --input-images-dir are used. `image` values are text identities: a bare `0001` stays `0001`.
 - **Aliases:** `--label-csv`
 
 - **Type / default / values:** `Path`; default `none`.
@@ -166,7 +166,7 @@ otuformer cam \
 ## Outputs
 
 - `figures/` — CAM overlay images
-- `cam_summary.csv` — Metadata summary
+- `cam_summary.csv` — One row per processed image, with the fixed header `image`, `label`, `pred_class`, `pred_prob`, `figure_path`, `cam_array_path` (empty cell when no array was requested). Failed images are reported in the log and get no row; the header does not depend on which images succeeded.
 - `arrays/` — CAM arrays, created only for `--save-npy raw` or `--save-npy normalized` (no array is written by default). Saved arrays stay `float32` at model input resolution.
 - `model_layers.txt` — Model layer names (with `--dump-model-structure`)
 
