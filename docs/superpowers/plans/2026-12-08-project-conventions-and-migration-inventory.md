@@ -700,3 +700,12 @@ This order follows the operator-approved candidate sequence. Actual batch member
 - Resolve policy authority only in the separately approved convention topics; this inventory records document states and conflicts without changing them.
 - Separate operator authorization to start convention implementation/migration under Task 3 or a later task; only then does the feature freeze begin. Task 2's architecture-document consolidation is completed pre-freeze work and does not trigger it.
 - Each convention/template topic and each migration batch requires separate approval/acceptance as specified in the parent plan.
+
+## Artifact Contract Progress (2026-12-10)
+
+This note records migration state only; the rows above keep their own status.
+
+- **Migrated and verified under Task 5 batches A, B and G:** delineation assignment/summary/scan/metrics/distance tables and the annotate/diversity products (natural cluster order, six-decimal tags, duplicate metric columns dropped); `similarity_matrix.csv` full precision; textual `image` identity in the label/manifest readers; pinned `cam_summary.csv` header.
+- **Verified as declared no-change:** training metrics headers (`_PRETRAIN_*`/`_FINETUNE_FIELDS` asserted), measure tables (declared once plus `metric_definitions.csv` with unit/definition/method/missing rule), and classify prediction/metrics headers plus `candidate_encoding=json`.
+- **Header assertions added where none existed:** `embeddings.csv`, segment `objects.csv`, prediction `per_image.csv`, classify closed-set `predictions.csv`.
+- **Still open for every family:** Newick/JSON payload schemas, overwrite and failure residue, and external consumers. CLI-05..07 and the artifact families in this section remain `blocked` until those are evidenced; no row is accepted on test counts alone.
