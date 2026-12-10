@@ -1226,6 +1226,12 @@ def test_exports_are_wired_and_need_original_pixels(tmp_path, crop_mode):
         "image_key,object_id,class_id,class_name,bbox_x0,bbox_y0,bbox_x1,bbox_y1,"
         "area,score,score_basis,offset_x,offset_y,crop_path"
     )
+    per_image = (tmp_path / "predictions" / "per_image.csv").read_text()
+    assert per_image.splitlines()[0] == (
+        "image_key,status,width,height,mask_path,mask_sha256,support_path,"
+        "support_sha256,support_kind,regions_path,regions_sha256,region_count,"
+        "megaregion_count,megaregion_distance_px,error"
+    )
 
     without_images = dict(base)
     without_images["out_dir"] = tmp_path / "no-images"

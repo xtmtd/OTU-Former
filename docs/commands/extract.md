@@ -444,7 +444,7 @@ continuing on a path that is no longer the checked one.
 
 ## Outputs
 
-- `embeddings.csv` — Embedding vectors (`id`, `dim_0`, `dim_1`, ...)
+- `embeddings.csv` — Embedding vectors: a textual `id` column, then one `dim_0`…`dim_<k>` column per output dimension; `sample` sits directly after `id` when the input metadata supplied it. Rows keep the selected input order and values keep full float precision. Read `id` as text; a bare numeric name is an identity, not a number.
 - `metrics.csv` — Quality metrics (when `--input-data` provides at least two classes)
 - `umap.pdf` — UMAP visualization (when `--input-data` is provided and not disabled)
 - `similarity_matrix.csv` — All-pairs cosine similarity over exactly the published `embeddings.csv` vectors (only when `--similarity-max-images` is positive); the `id` column and the column headers are the stable axes, in `embeddings.csv` row order

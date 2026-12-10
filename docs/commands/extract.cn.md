@@ -437,7 +437,7 @@ otuformer extract \
 
 ## 输出
 
-- `embeddings.csv` — 嵌入向量（`id`, `dim_0`, `dim_1`, ...）
+- `embeddings.csv` — 嵌入向量：文本型 `id` 列，随后是每个输出维度一列 `dim_0`…`dim_<k>`；输入元数据提供样本时，`sample` 紧跟在 `id` 之后。行序保持选定的输入顺序，数值保持完整浮点精度。读取 `id` 时必须按文本处理：纯数字名称是身份标识，不是数值。
 - `metrics.csv` — 质量指标（`--input-data` 至少包含两个类别时）
 - `umap.pdf` — UMAP 可视化（提供 `--input-data`、未禁用且抽样后至少有 10 个样本时）
 - `similarity_matrix.csv` — 对已发布 `embeddings.csv` 向量计算的全对余弦相似度矩阵（仅当 `--similarity-max-images` 为正时）；`id` 列与各列标题即稳定轴，顺序与 `embeddings.csv` 一致

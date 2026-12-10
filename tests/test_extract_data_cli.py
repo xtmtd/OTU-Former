@@ -289,6 +289,12 @@ def test_extract_records_evaluation_uses_one_parse(tmp_path):
     assert metrics["label_schema"]["reported"] if "label_schema" in metrics else True
 
     frame = pd.read_csv(out / "embeddings.csv")
+    # Declared header: textual identity first, then contiguous dims (and sample).
+    header = (out / "embeddings.csv").read_text().splitlines()[0].split(",")
+    assert header[0] == "id"
+    dims = [name for name in header if name.startswith("dim_")]
+    assert dims == [f"dim_{index}" for index in range(len(dims))]
+    assert set(header) - set(dims) <= {"id", "sample"}
     mapping = [json.loads(line) for line in (out / "data_records.jsonl").read_text().splitlines()]
     assert len(mapping) == len(frame) == 12
 

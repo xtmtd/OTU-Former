@@ -1715,6 +1715,16 @@ def test_predict_saves_top5_and_evaluate_scores_it(trained, tmp_path: Path) -> N
     fx = trained["fx"]
     predict_dir = tmp_path / "predict"
     RUNNER.invoke(app, predict_args(trained, predict_dir))
+    with (predict_dir / "predictions.csv").open(newline="") as handle:
+        assert csv.DictReader(handle).fieldnames == [
+            "sample_id",
+            "candidate",
+            "final_label",
+            "max_softmax",
+            "top5",
+            "candidate_encoding",
+            "input_label",
+        ]
     rows = list(csv.DictReader((predict_dir / "predictions.csv").open()))
     assert rows
     for row in rows:
