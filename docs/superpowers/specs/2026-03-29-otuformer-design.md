@@ -88,6 +88,23 @@ a compatibility constraint owned by the detailed design. Output safety, resume,
 checkpoint payload and checkpoint `config` contents remain owned by their feature
 and artifact designs (X-07); presentation standardization must not change them.
 
+### 2.4 Artifact and table contracts
+
+Important generated data products that are naturally tabular and intended for
+people to inspect, filter, or compare should prefer CSV. JSON remains appropriate
+for nested or versioned machine-facing structures, and PDF/image formats remain
+appropriate for visual products. Define deterministic column and row order,
+stable identity, and discoverable units, missing-value semantics, and precision;
+retain meaningful input or algorithm order, otherwise use documented categories
+and stable keys. Missing-value encoding is artifact-specific; there is no
+universal token, and empty-cell behavior must not be generalized across writers.
+Existing writer behavior is the baseline, not automatic proof of a public
+contract: verify each artifact and its consumers before documenting or changing
+its schema. Complex output semantics belong in the owning command manual Note,
+synchronized with its `.cn.md` pair, and should link any generated explanation
+file. The proposed detailed owner, pending operator approval, is the
+[artifact and table contracts design](2026-12-10-artifact-and-table-contracts-design.md),
+which defines shared conventions and migration review requirements.
 
 ---
 
