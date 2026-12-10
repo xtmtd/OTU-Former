@@ -122,7 +122,11 @@ def requested_values(values: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def load_features(
-    values: Mapping[str, Any], *, role_selection: Selection, epoch: int | None = None
+    values: Mapping[str, Any],
+    *,
+    role_selection: Selection,
+    epoch: int | None = None,
+    on_batch=None,
 ) -> tuple[FeatureTable, dict[str, Any]]:
     """Load one role's features in whichever mode the invocation selected."""
     recovered = values.get("_recovered_features", {}).get(role_selection.role)
@@ -144,6 +148,7 @@ def load_features(
             progress=values.get("_encoder") is not None,
             augmentation=values.get("augmentation", "none") if epoch is not None else "none",
             seed=int(values.get("seed", 42)), epoch=epoch,
+            on_batch=on_batch,
         )
         return batch.table, batch.settings
     entries = values["embeddings"]

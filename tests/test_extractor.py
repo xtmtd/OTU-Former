@@ -1158,7 +1158,7 @@ def test_load_model_reads_ref_script_arcface_checkpoint(tmp_path: Path):
     assert isinstance(model.projector, ArcFaceEmbeddingHead)
     assert torch.equal(model.projector.net[0].weight, expected)
     assert size == 224
-    # ``--use-student`` has no effect on a checkpoint that stores no student.
+    # ``--feature-branch student`` has no effect on a checkpoint that stores no student.
     student_model, _ = _load_model(
         checkpoint, "vit_tiny_patch16_224", torch.device("cpu"), use_student=True
     )

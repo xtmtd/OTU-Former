@@ -35,7 +35,7 @@ def mask_run(tmp_path, masks: Path, name: str, **kwargs):
 
 def run(prepared, name: str = "run"):
     return run_measure(
-        prepared, command_line="otuformer downstream measure", parameter_block="{}"
+        prepared, command_line="otuformer downstream measure", requested_settings={}, effective_settings={}
     )
 
 
@@ -255,6 +255,8 @@ def test_unexpected_worker_failure_cancels_and_closes(tmp_path, monkeypatch):
     assert len(rows) == 1
     log = (tmp_path / "failure" / "logs" / "downstream-measure.log").read_text()
     assert "worker exploded" in log
+    # Unexpected execution failures keep the stack in the persistent log.
+    assert "Traceback (most recent call last)" in log
 
 
 def test_success_with_valid_crowd_is_complete(tmp_path):

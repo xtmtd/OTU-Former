@@ -190,19 +190,13 @@ otuformer extract \
 
 ### `--feature-branch`
 
-- **用途:** 读取的检查点分支：teacher（默认）或 student。与旧版 --use-student 开关等价，二者只能给一个。省略时保持教师分支，其对下游分析给出更好的嵌入（DINO/iBOT 惯例）。对微调检查点无影响。
+- **用途:** 读取的检查点分支：teacher（默认）或 student。省略时保持教师分支，其对下游分析给出更好的嵌入（DINO/iBOT 惯例）。对微调检查点无影响。
 
 - **类型/默认值/取值:** `str`；默认 `teacher`。取值：`teacher`、`student`。
 
-### `--use-student`
-
-- **用途:** 旧版布尔开关：加载学生权重而非教师（EMA 模型）。默认加载教师，其嵌入在下游分析中更好（DINO/iBOT 惯例）。对微调检查点无影响。等价于 `--feature-branch student`；不能与显式 `--feature-branch` 同时给出。
-
-- **类型/默认值/取值:** `bool`; 默认 `false`。
-
 ### `--onnx-path`
 
-- **用途:** ONNX Runtime 模型来源。Embedding 读取固定 CLS 图输出，保留旧的 checkpoint 覆盖行为；拒绝显式选层与结构导出。Spatial 按图声明的多层／norm／尺寸契约读取，拒绝 checkpoint／model-name／use-student／dump 覆盖，只接受与图契约完全匹配的其他显式值。空间产物读取拒绝 ONNX 输入。
+- **用途:** ONNX Runtime 模型来源。Embedding 读取固定 CLS 图输出，保留旧的 checkpoint 覆盖行为；拒绝显式选层与结构导出。Spatial 按图声明的多层／norm／尺寸契约读取，拒绝 checkpoint／model-name／feature-branch／dump 覆盖，只接受与图契约完全匹配的其他显式值。空间产物读取拒绝 ONNX 输入。
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 

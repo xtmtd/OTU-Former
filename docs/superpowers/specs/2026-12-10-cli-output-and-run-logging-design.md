@@ -1,6 +1,6 @@
 # CLI Output and Run Logging Design
 
-**Status:** Approved 2026-12-10 as the project's normative owner of CLI output and run logging. Batch 1 (shared logger contract and the UTC log-line timestamp format) is authorized and implemented; each command family still needs its own approved batch under "Proposed Task 4 migration sequence".
+**Status:** Approved 2026-12-10 as the project's normative owner of CLI output and run logging. Batch 1 (shared logger contract, initially proposed with UTC log-line timestamps) was authorized and implemented; the approved timestamp decision was later amended to local time with an explicit offset. Command-family batches are recorded as historical execution evidence in the migration plan; implementation and test evidence do not imply operator acceptance, which remains pending per batch.
 
 **Coverage:** this document fixes cross-command structure, lifecycle, and failure rules. Per-command metric/summary fields are appended by the approved batch proposals; until a batch's field table is approved and attached, that command's existing log fields remain the contract.
 
@@ -43,8 +43,8 @@ This document is the normative owner of that contract. The master design states 
 - Keep existing names. `downstream classify` flattens to `downstream-classify-<operation>.log`; `downstream segment` uses the established `downstream-segment-<operation>.log` and omits the `semantic` path component. Preserve each established filename rather than assuming every nested CLI segment appears in the name. The filename is not the command identity; the recorded `Command:` remains the replayable CLI invocation.
 - Preserve `extract.log` as the shared log for its current extraction modes. Preserve existing per-command append/truncate behavior as determined by the command's output-safety and resume contract; do not introduce a second path or rotate logs as part of this task.
 - The run boundary begins only after command-specific validation and output-safety preflight have succeeded and the command deliberately enters its execution/output-preparation phase. A rejected preflight has no run-log segment and must leave the output directory unchanged. Once this boundary begins, failures during log initialization, provenance capture, preparation, execution, artifact publication, or finalization are failures of that invocation; report them to the terminal and, when the log can be opened, persist them there. Do not claim that a run started if no run boundary was successfully written.
-- Every invocation that starts persistent logging has a distinct run boundary, including append/resume invocations. Record package version, best-effort project Git commit with dirty-state hint (or `unknown`), and UTC start time. These are diagnostic provenance hints, not a content hash. Do not dump the environment or arbitrary dependency state under this contract; a feature-specific provenance artifact may define additional fields.
-- Approved format (batch 1, 2026-12-10): every persisted line starts with `[YYYY-MM-DDTHH:MM:SSZ] ` — bracket-wrapped UTC ISO 8601, whole seconds, no fractional part, one space after `]`. It applies to event lines, to every line of a multi-line JSON block, and to the provenance header. Progress refreshes and post-close terminal-only messages are neither timestamped nor persisted. Consumers strip the prefix up to the first `"] "` (the rule `delineation.annotate._strip_log_prefix` already follows) and never match the timestamp's digits or timezone; historical logs carrying local `[YYYY-MM-DD HH:MM:SS] ` prefixes stay readable. This rule covers log lines only: timestamps inside structured artifacts (for example `run_provenance.json` `started_at`) remain owned by their artifact designs.
+- Every invocation that starts persistent logging has a distinct run boundary, including append/resume invocations. Record package version, best-effort project Git commit with dirty-state hint (or `unknown`), and a start timestamp carrying its UTC offset. These are diagnostic provenance hints, not a content hash. Do not dump the environment or arbitrary dependency state under this contract; a feature-specific provenance artifact may define additional fields.
+- Approved format (batch 1, amended 2026-12-10 on operator preference): every persisted line starts with `[YYYY-MM-DDTHH:MM:SS±HH:MM] ` — bracket-wrapped ISO 8601 in the machine's local zone carrying its explicit offset, whole seconds, no fractional part, one space after `]`. It applies to event lines, to every line of a multi-line JSON block, and to the provenance header. Progress refreshes and post-close terminal-only messages are neither timestamped nor persisted. Consumers strip the prefix up to the first `"] "` (the rule `delineation.annotate._strip_log_prefix` already follows) and never match the timestamp's digits or offset; historical logs carrying local `[YYYY-MM-DD HH:MM:SS] ` prefixes stay readable. This rule covers log lines only: timestamps inside structured artifacts (for example `run_provenance.json` `started_at`) remain owned by their artifact designs.
 
 ## Screen and persistent content
 
@@ -52,14 +52,44 @@ The screen and persistent log should use the same semantic records. The screen m
 
 ### Multi-line structured blocks
 
-Arguments and configuration are JSON, never Python `repr`. Existing record titles and serialization are part of the current contract: `Parameters:` blocks and `Requested settings:` / `Effective settings:` blocks remain as established per command; domain records include single-line JSON such as `Patch config:`, `SSL config:`, and `Relational target config:`. Their titles, layout, and consumer semantics must not be changed without a named approved batch. Any newly approved multi-line block uses UTF-8, two-space indentation, double quotes, deterministic key ordering, and JSON-compatible path strings.
+Arguments and configuration are JSON, never Python `repr`. Record shape follows
+the record's class, not its size, and this is the default form every family's
+batch converges to:
+
+- **Structured record** (dict/list payload): bare `Title:` line, then multi-line
+JSON with UTF-8, two-space indentation, double quotes, `sort_keys` ordering and
+JSON-compatible path strings. Writers use the shared `log_block(title, payload)`
+helper so the shape cannot drift.
+- **Scalar record**: `Title: value` on one line, never JSON-wrapped (for example
+`Resolved device: cpu` and `Augmentation profile: baseline`).
+- **Event record** (`[Info]`, `[Warning]`, `[Stage]`, `[Metrics]`, `[Error]`,
+`[Saved]`, `[Phase]`, `[Resume]`, `[UMAP]`): one line, never a multi-line payload
+and never a full config dump; keep a summary and let the structured artifact
+carry the detail. A generic `key: value` renderer must not flatten a mapping into
+the event line: render a mapping as a block, a list as its count, and scalars as
+`[Info] key: value`. When a list is reduced to a count, the same record must name
+the artifact that holds the per-item detail (for example `prediction_manifest.json`
+or `retry.csv`), so a failure is never reduced to an unexplained number.
+
+Titles, keys and consumer semantics stay stable. Deviations from this class rule
+are legacy exceptions that the owning family's approved batch converges; they are
+not a second contract. The class rule itself, and the batch records that adopted
+it, are the approved contract from 2026-12-10: they replace the earlier stance
+that whatever shape a writer already emitted was normative. Each converted
+record is listed in its batch entry so a reviewer can tell an approved shape
+change from drift. Recorded on 2026-12-10: pretrain's six single-line config
+records (`Resolved dense config`, `Patch config`, `SSL config`, `Relational target
+config`, `Relational queue config`, `Teacher temperature schedule`) and finetune's
+`[Info] Effective loss config` became structured blocks. A block title is never
+reused for prose: `Resolved:` always carries a JSON block, and a branch with no
+resolved configuration emits no `Resolved:` record.
 
 For any proposed block migration, the batch proposal must name the exact existing title(s), producer, consumer, docs, and tests before choosing a target vocabulary. Do not impose a third generic title family. `Parameters:` preserves CLI-facing keyword spellings and its established null semantics; note the finetune exception below rather than interpreting it as request-only. `Requested settings:` / `Effective settings:` preserve their two-part semantics. `Resolved:` is already used by extraction and must retain its command-specific contract. The proposed sparse `Config sources:` block is optional and requires explicit family-level approval; it must not silently replace existing records or invent provenance fields.
 
 `finetune` is an established exception: its `Parameters:` block combines CLI values with effective `loss`, `subcenters`, `compact_weight`, and `supcon_temperature`; for resume/pseudo rounds, inherited settings are substituted into the displayed record. Preserve this behavior unless an explicitly approved finetune batch changes it, and ensure the block or adjacent record makes inheritance distinguishable from CLI defaults. Its resolved loss echo means an inapplicable option can be `null` rather than its parser default.
 
 Established record catalog and value forms (moved here from master design §2.3;
-unchanged by this contract):
+titles and keys unchanged by the block-form rule):
 
 - `Command:` replays the CLI option spelling (`--disable-embedding-metrics`, not the derived `compute_embedding_metrics`) and POSIX-shell quotes values containing spaces.
 - Keyword spellings stay CLI-facing: `auto` and `none` are not replaced by resolved values.
@@ -81,7 +111,7 @@ Keep operational events on one timestamped line. Existing labels include `[Info]
 
 Record meaningful stage starts before slow work, stage outcomes, warnings/fallbacks, checkpoint save/removal/resume actions, metric summaries, and final status. Preserve command-specific domain terms and units; do not invent or recompute a metric solely for logging.
 
-Current `TeeLogger` writes the approved UTC `[YYYY-MM-DDTHH:MM:SSZ] ` prefix on new lines; lines written before that change keep their local `[YYYY-MM-DD HH:MM:SS] ` form and stay readable. Keep the timestamp outside the record body so consumers can strip it without changing payloads.
+Current `TeeLogger` writes the approved local-time-with-offset `[YYYY-MM-DDTHH:MM:SS±HH:MM] ` prefix on new lines; earlier lines keep whichever prefix they were written with and stay readable. Keep the timestamp outside the record body so consumers can strip it without changing payloads.
 
 ## Progress and metrics
 
@@ -122,7 +152,7 @@ Failure expression: if log close, hashing, provenance publication, or another fi
 
 The migration plan remains authoritative for approval gates and row-level acceptance. The 21 runtime leaves in the inventory define the CLI surface: CLI-01 `doctor`; CLI-02 `pretrain`; CLI-03 `finetune`; CLI-04 `extract`; CLI-05 `cluster`; CLI-06 `annotate`; CLI-07 `diversity`; CLI-08 `cam`; CLI-09 `export`; CLI-10 `update`; CLI-11 `downstream measure`; CLI-12..CLI-17 `downstream classify {train,predict,retrieve,knn,calibrate,evaluate}`; CLI-18 `downstream segment discover`; CLI-19..CLI-21 `downstream segment semantic {train,predict,evaluate}`. Persistent run-log migration covers CLI-02..CLI-09 and CLI-11..CLI-21, with CLI-05→CLI-06 treated as one producer-consumer batch. CLI-01 and CLI-10 receive terminal-output contract review only. The inventory's X-05 row has an appended source-verified writer/reader baseline; it must be reconciled against all source call sites and exact test nodes before Task 4 batch proposals. At minimum, the inventory names shared logging/progress helpers; CLI log writers; downstream measure, segment, and classify lifecycle writers; training display/report writers; embedding/extractor direct progress; all output `logs/*.log` paths (including CLI-04/07/08/11); and the `cluster`→`annotate` reader. Any unenumerated call site or unverified test mapping remains an explicit prerequisite gap. Each batch proposal must enumerate exact ledger paths and tests. Candidate work is serial; each batch requires its exact paths, linked inventory IDs, focused checks, expected assertions, operator approval, and acceptance before the next batch.
 
-1. **Contract and shared logger:** after approving this design, update the master pointer and Task 4 gates; add focused format/UTC/progress/terminal-lifecycle contract tests and adapt the shared logger only as necessary. Treat UTC timestamp conversion, new block formats, and writer behavior changes as named contract changes. No whole-project writer migration in this batch unless explicitly listed.
+1. **Contract and shared logger:** after approving this design, update the master pointer and Task 4 gates; add focused format/timestamp/progress/terminal-lifecycle contract tests and adapt the shared logger only as necessary. Treat timestamp conversion to the approved local-time-with-offset format, new block formats, and writer behavior changes as named contract changes. No whole-project writer migration in this batch unless explicitly listed.
 2. **Training and extraction:** `pretrain`, `finetune`, and the multiple `extract` entry points; verify established per-command block titles, request/resolved distinctions, epoch summary fields, checkpoint events, resume append, and progress exclusion. Explicitly decide and test whether single-line domain JSON records move to multi-line form. Preserve extraction's post-close `Run record saved:` sequence after log hashing.
 3. **Cluster → annotate producer/consumer pair:** migrate together; test new and legacy parser input, replayable invocation, and stable request-semantic consumer values (`distance`, PCA options and local-scaling options), including `local_k=0` automatic recomputation. Embeddings are a separate optional `--embeddings` CLI input, never read from the log; when omitted, distance products are skipped. `resolve_embeddings_path` is currently uncalled; removing or wiring it is a separate decision, not part of Task 4. Do not drive annotate from the resolved/effective k. Verify final products and error cases.
 4. **Other top-level product commands:** `diversity`, `cam`, `export` (and any in-scope writer confirmed by inventory); verify warnings/errors, final products before close, and their output safety.
@@ -130,7 +160,7 @@ The migration plan remains authoritative for approval gates and row-level accept
 6. **Downstream segment and measure:** migrate both domain lifecycles as a batch only if the approved proposal shows their assertions and finalization semantics can be reviewed together; otherwise split into separate segment and measure batches. Verify stderr capture, live events, partial outcomes, finalization and provenance failures, and directory-only batch outputs.
 7. **Public guidance and acceptance:** update bilingual README and applicable command manuals plus the workflow Skill/design references to the accepted paths, progress behavior, run states, troubleshooting, and artifact interpretation. Run only the focused documentation/Skill checks named in the approved proposal; do not claim Task 4 complete until every assigned X-05/CLI row is accepted or explicitly blocked by operator-approved disposition.
 
-This sequence is a proposal, not execution authorization. First extend and audit X-05 writer/reader coverage; inventory row membership and exact path/test lists must then be fixed in the corresponding Task 4 Step 1 proposals before runtime edits.
+This numbered sequence is the initial candidate order, not an execution record or authorization; it does not reflect the actual order in which later batches were implemented. The migration plan records historical batch execution, linked CLI/X-05 rows, test evidence, and pending acceptance separately. First extend and audit X-05 writer/reader coverage; inventory row membership and exact path/test lists must then be fixed in the corresponding Task 4 Step 1 proposals before runtime edits.
 
 ## Validation design
 

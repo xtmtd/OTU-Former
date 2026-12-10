@@ -52,7 +52,7 @@ def binding(values, roles):
     return {"options": options, "roles": role_records, "sources": sources, "algorithm": "classify-single-row-v1"}
 
 
-def verify_sources(journal, *, role=None, key=None):
+def verify_sources(journal, *, role=None, key=None, keys=None):
     binding = journal.manifest["binding"]
     if role is None:
         for path, digest in binding.get("sources", {}).items():
@@ -62,7 +62,12 @@ def verify_sources(journal, *, role=None, key=None):
         if role is not None and role_name.removesuffix("_data") != role:
             continue
         images = evidence.get("images", {})
-        entries = [images[key]] if key is not None and key in images else ([] if key is not None else images.values())
+        if keys is not None:
+            entries = [images[item] for item in keys if item in images]
+        elif key is not None:
+            entries = [images[key]] if key in images else []
+        else:
+            entries = images.values()
         for entry in entries:
             path, digest = entry["path"], entry["sha256"]
             if not Path(path).is_file() or digest_file(Path(path)) != digest:
@@ -96,25 +101,52 @@ def load_feature_rows(values, selection, journal, *, staged=None):
             except (ValueError, OSError, KeyError):
                 pass
     missing = [key for key in selection.ids if key not in recovered]
-    batch_size = max(1, int(values.get("batch_size", 32)))
-    for start in range(0, len(missing), batch_size):
-        keys = missing[start:start + batch_size]
+    encoded_identity = None
+    if missing:
         clean = {k: v for k, v in values.items() if k not in {"_batch_resume", "_recovered_features"}}
-        table, settings = load_features(clean, role_selection=subset(selection, keys))
-        identity = table.identity
-        for key, vector in zip(keys, table.matrix):
-            recovered[key] = vector
-            value = {"settings": settings, "identity": identity}
-            if staged is not None:
-                staged.append((selection.role, key, vector, value))
-            else:
-                commit_feature(journal, selection.role, key, vector, value)
+
+        def record_batch(keys, vectors, settings, feature_identity):
+            # Verify and journal each finished loader batch: one encoding pass,
+            # but a crash still loses at most one batch of work.
+            identity_record = feature_identity.as_record()
+            if identity is not None and identity != identity_record:
+                raise ValueError(
+                    "recovered feature rows were encoded with a different feature "
+                    "identity than this run; remove the batch-resume cache or rerun "
+                    "without --resume"
+                )
+            verify_sources(journal, role=selection.role, keys=keys)
+            for key, vector in zip(keys, vectors):
+                recovered[key] = vector
+                value = {"settings": settings, "identity": identity_record}
+                if staged is not None:
+                    staged.append((selection.role, key, vector, value))
+                else:
+                    commit_feature(journal, selection.role, key, vector, value)
+
+        table, settings = load_features(
+            clean,
+            role_selection=subset(selection, missing),
+            on_batch=record_batch,
+        )
+        # The rebuilt table must keep the encoder/checkpoint origin, otherwise a
+        # resumed run degrades to a provenance record without feature identity.
+        encoded_identity = table.identity
+    if encoded_identity is not None:
+        if identity is not None and identity != encoded_identity:
+            raise ValueError(
+                "recovered feature rows were encoded with a different feature "
+                "identity than this run; remove the batch-resume cache or rerun "
+                "without --resume"
+            )
+        identity = encoded_identity
     table = build_feature_table(np.stack([recovered[key] for key in selection.ids]), list(selection.ids), Path(values["checkpoint"]), identity=identity)
     return table, settings
 
 
 def commit_feature(journal, role, key, vector, value):
-    verify_sources(journal, role=role, key=key)
+    # Callers verify the bound sources per encoding chunk; per-row verification
+    # re-read every image and doubled encode I/O.
     path = journal.unit_path("feature", f"{role}:{key}", ".npy")
     buffer = io.BytesIO()
     np.save(buffer, np.asarray(vector, dtype=np.float64), allow_pickle=False)
@@ -164,11 +196,15 @@ def cached_cosine(values, gallery, gallery_table, selection, table):
     gallery_matrix = normalized_gallery(gallery_table, gallery)
     rows = rows_for(table, selection)
     journal = values.get("_batch_resume")
+    from otuformer.utils.progress import progress
+
     result = []
-    for key, vector in zip(selection.ids, rows):
+    # One bar for the whole role: the ranking calls below are per query and
+    # must not draw their own single-row bars.
+    for key, vector in zip(progress(selection.ids, desc="Score", unit="query"), rows):
         dep = {"row": feature_row_generation(selection.role, key, vector), "gallery": generation}
         def compute(key=key):
-            ranking = rank_gallery(gallery_table, gallery, table, subset(selection, [key]), requested_k=1, _gallery_matrix=gallery_matrix)
+            ranking = rank_gallery(gallery_table, gallery, table, subset(selection, [key]), requested_k=1, show_progress=False, _gallery_matrix=gallery_matrix)
             return gallery_scores(ranking)[key]
         result.append(cached(journal, "cosine", key, dep, compute))
     return np.asarray(result)
@@ -198,12 +234,14 @@ def recovered_ranking(values, gallery_table, gallery, query_table, query, *, req
     gallery_generation = gallery_feature_generation(gallery_table, gallery)
     gallery_matrix = normalized_gallery(gallery_table, gallery)
     journal = values.get("_batch_resume")
+    from otuformer.utils.progress import progress
+
     queries = []
     index = query_table.row_index()
-    for key in query.ids:
+    for key in progress(query.ids, desc="Retrieve", unit="query"):
         dep = {"row": feature_row_generation(query.role, key, query_table.matrix[index[key]]), "gallery": gallery_generation}
         def compute(key=key):
-            item = rank_gallery(gallery_table, gallery, query_table, subset(query, [key]), requested_k=requested_k, full=full, gallery_labels=gallery_labels, _gallery_matrix=gallery_matrix).queries[0]
+            item = rank_gallery(gallery_table, gallery, query_table, subset(query, [key]), requested_k=requested_k, full=full, gallery_labels=gallery_labels, show_progress=False, _gallery_matrix=gallery_matrix).queries[0]
             return [{"sample_id": n.sample_id, "similarity": n.similarity, "label": n.label} for n in item.neighbors]
         neighbors = cached(journal, "ranking", key, dep, compute)
         expected = len(gallery.ids) if full else min(requested_k, len(gallery.ids))

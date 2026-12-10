@@ -15,7 +15,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset
-from tqdm import tqdm
 
 from otuformer.training.dataset import (
     build_eval_transform,
@@ -28,6 +27,7 @@ from otuformer.utils.checkpoint import (
     resolve_checkpoint,
 )
 from otuformer.utils.device import resolve_device
+from otuformer.utils.progress import progress
 from otuformer.constants import (
     ATTENTION_POOLING_TYPES,
     TOKEN_MODES,
@@ -456,8 +456,8 @@ def _finetune_attention_query(
         running_loss = 0.0
         running_knn = 0.0
         num_steps = 0
-        pbar = tqdm(
-            loader, desc=f"Query Finetune [{epoch + 1}/{num_epochs}]", ncols=120
+        pbar = progress(
+            loader, desc=f"Query Finetune [{epoch + 1}/{num_epochs}]"
         )
         for imgs, label_idx in pbar:
             imgs = imgs.to(device)
@@ -844,7 +844,7 @@ def _extract_one_dir(
     all_embs: list[np.ndarray] = []
     desc = f"Extract {images_dir.name}" if images_dir.name else "Extract"
     with torch.no_grad():
-        for imgs, names in tqdm(loader, desc=desc, ncols=120):
+        for imgs, names in progress(loader, desc=desc):
             imgs = imgs.to(device)
             if isinstance(model, OTUFormerEncoder):
                 if effective is not None and effective.get("feature_layer"):
@@ -953,7 +953,7 @@ def _extract_one_csv(
     all_embs: list[np.ndarray] = []
 
     with torch.no_grad():
-        for batch in tqdm(loader, desc="Extract CSV", ncols=120):
+        for batch in progress(loader, desc="Extract CSV"):
             if len(batch) == 3:
                 imgs, names, samples = batch
             else:
@@ -1258,7 +1258,7 @@ def _extract_with_onnx(
     if detect_batch_mode(images_dir):
         subdirs = sorted(p for p in images_dir.iterdir() if p.is_dir())
         frames = []
-        for sub in tqdm(subdirs, desc="Batch dirs", ncols=120):
+        for sub in progress(subdirs, desc="Batch dirs"):
             df = _extract_one_dir_onnx(
                 session=session,
                 input_name=input_name,
@@ -1303,7 +1303,7 @@ def _extract_one_dir_onnx(
     all_ids: list[str] = []
     all_embs: list[np.ndarray] = []
     desc = f"Extract {images_dir.name}" if images_dir.name else "Extract"
-    for imgs, names in tqdm(loader, desc=desc, ncols=120):
+    for imgs, names in progress(loader, desc=desc):
         out = session.run(None, {input_name: imgs.numpy()})[0]
         all_ids.extend(names)
         all_embs.append(out)
@@ -1348,7 +1348,7 @@ def _extract_one_csv_onnx(
     all_samples: list[str] | None = [] if ds.samples is not None else None
     all_embs: list[np.ndarray] = []
 
-    for batch in tqdm(loader, desc="Extract CSV", ncols=120):
+    for batch in progress(loader, desc="Extract CSV"):
         if len(batch) == 3:
             imgs, names, samples = batch
         else:
@@ -1914,7 +1914,7 @@ def _extract_embeddings_result(
     if detect_batch_mode(images_dir):
         subdirs = sorted(p for p in images_dir.iterdir() if p.is_dir())
         frames = []
-        for sub in tqdm(subdirs, desc="Batch dirs", ncols=120):
+        for sub in progress(subdirs, desc="Batch dirs"):
             df = _extract_one_dir(
                 model,
                 sub,

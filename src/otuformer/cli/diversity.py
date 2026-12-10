@@ -167,7 +167,7 @@ def diversity(
         )
     except (ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
-    from otuformer.utils.logging import TeeLogger
+    from otuformer.utils.logging import TeeLogger, log_block
 
     tee = TeeLogger(out_dir / "logs" / "diversity.log")
     original_stderr = sys.stderr
@@ -193,8 +193,7 @@ def diversity(
             "cpus": cpus,
         }
         print(f"Command: {format_user_command(ctx, params, 'diversity')}")
-        print("Parameters:")
-        print(json.dumps(params, ensure_ascii=False, indent=2, sort_keys=True))
+        log_block("Parameters", params)
         print("-" * 80)
 
         min_values = [int(x.strip()) for x in min_abundance.split(",") if x.strip()]
@@ -208,11 +207,11 @@ def diversity(
             elif tree is not None:
                 tree_path = tree
             else:
-                typer.echo("Warning: --phylo set but neither --embeddings nor --tree provided; MPD skipped.")
+                typer.echo("[Warning] --phylo set but neither --embeddings nor --tree provided; MPD skipped.")
         if embeddings is not None and not phylo:
-            typer.echo("Warning: --embeddings provided without --phylo; embeddings ignored.")
+            typer.echo("[Warning] --embeddings provided without --phylo; embeddings ignored.")
         if tree is not None and not phylo:
-            typer.echo("Warning: --tree provided without --phylo; tree ignored.")
+            typer.echo("[Warning] --tree provided without --phylo; tree ignored.")
 
         # NJ tree / bootstrap / centroids output paths (global only)
         nj_tree_out = (out_dir / "NJ_OTU.nwk") if (save_nj_tree and embeddings_df is not None) else None
@@ -239,13 +238,13 @@ def diversity(
             table.reset_index().rename(columns={"index": "metric"}).to_csv(
                 out_csv, index=False
             )
-            typer.echo(f"Diversity table: {out_csv}")
+            typer.echo(f"[Saved] {out_csv}")
             if nj_tree_out is not None and nj_tree_out.exists():
-                typer.echo(f"NJ tree: {nj_tree_out}")
+                typer.echo(f"[Saved] {nj_tree_out}")
             if nj_boot_out is not None and nj_boot_out.exists():
-                typer.echo(f"NJ bootstrap tree: {nj_boot_out}")
+                typer.echo(f"[Saved] {nj_boot_out}")
             if nj_centroids_out is not None and nj_centroids_out.exists():
-                typer.echo(f"NJ centroids: {nj_centroids_out}")
+                typer.echo(f"[Saved] {nj_centroids_out}")
 
             if has_valid_samples(assignments_df):
                 per_sample_dir = out_dir / "per-sample"
@@ -262,10 +261,10 @@ def diversity(
                     sub_table.reset_index().rename(columns={"index": "metric"}).to_csv(
                         paths[sample], index=False
                     )
-                typer.echo(f"Per-sample outputs: {per_sample_dir}")
+                typer.echo(f"[Saved] {per_sample_dir}/")
             else:
                 typer.echo(
-                    "Warning: sample column missing or empty; per-sample outputs skipped."
+                    "[Warning] sample column missing or empty; per-sample outputs skipped."
                 )
         else:
             otu_raw = read_csv(otu_table_csv, encoding="utf-8-sig", header=None)
@@ -277,7 +276,7 @@ def diversity(
             global_table.reset_index().rename(columns={"index": "metric"}).to_csv(
                 out_csv, index=False
             )
-            typer.echo(f"Diversity table: {out_csv}")
+            typer.echo(f"[Saved] {out_csv}")
 
             per_sample_dir = out_dir / "per-sample"
             per_sample_dir.mkdir(parents=True, exist_ok=True)
@@ -286,7 +285,7 @@ def diversity(
                 sub_table.reset_index().rename(columns={"index": "metric"}).to_csv(
                     paths[sample], index=False
                 )
-            typer.echo(f"Per-sample outputs: {per_sample_dir}")
+            typer.echo(f"[Saved] {per_sample_dir}/")
     except Exception:
         traceback.print_exc(file=tee)
         raise

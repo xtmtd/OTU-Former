@@ -437,3 +437,50 @@ All five reported issues were reproduced with temporary synthetic fixtures befor
 5. Equivalent roots: `BatchJournal.relative_path` handles aliased physical output roots in unit and publication registration, evaluation, and managed-export retirement without resolving away symlinks below the output root. Three CLI inference workflows run/resume via an alias; inner symlink payloads remain rejected. Pre-checksum private v1 state refuses recovery with new-directory guidance; public legacy readers/schemas are unchanged.
 
 Verification: the same named 14-file combined gate above now reports **307 passed, 1 skipped, zero warnings** (97.09 s). The prior 300-test result is historical. Skip remains opt-in installed-distribution validation. Focused shared/segment/artifact/evaluation gate: **71 passed** at the earlier repair revision. `git diff --check` passes. No full suite, CUDA, installation, real-data analysis or independent scientific acceptance was performed.
+
+## Batch-resume performance follow-up — 2026-12-10
+
+**Problem (operator report):** classify `predict`/`retrieve`/`knn` encoded in
+`--batch-size` chunks instead of one pass, and were much slower than before.
+Cause: `operations.execute()` always opens a journal for those three leaves
+(fresh runs included), so `context.load_features()` routes through
+`recovery.load_feature_rows()`, which looped in `batch_size` steps and called
+`extract_final_cls()` once per step. Each call rebuilt the `DataLoader`, respawned
+`num_workers` workers, and each row re-read and re-hashed its image through
+`verify_sources()` inside `commit_feature()`.
+
+**Fix (single pass, per-batch durability):** `extract_final_cls()` now accepts an
+`on_batch(keys, vectors, settings, identity)` sink and builds its settings and
+identity record before the loop, so a caller can journal finished batches. The
+order check remains per batch, so a sink can never see misordered rows.
+
+- `recovery.load_feature_rows()` makes one `load_features()` call over all
+  missing rows; the sink verifies the digests of exactly that batch's keys and
+  then commits every row to the journal. Crash loss is bounded by one loader
+  batch, so no chunk-size knob is needed.
+- `verify_sources()` gained a `keys=` filter; `commit_feature()` no longer
+  verifies on its own (callers own it, and `execute()` still verifies the whole
+  binding before and after the handler).
+
+**Overhead removed for a 600-row role with `batch_size=32`:** 19 encoder
+passes/worker restarts → 1; image hashing 600 (per row) → 600 once, now spread
+over 19 batch checks instead of being repeated per chunk; journal commits stay
+600. Resume granularity is unchanged.
+
+**Scope:** classify `predict`, `retrieve`, `knn`. `calibrate` never opened a
+journal and keeps its direct encode; `evaluate` is unaffected.
+
+**Progress bars (same follow-up, operator report):** per-query ranking calls drew one progress bar per image. `rank_gallery()` gained
+`show_progress=`; `recovered_ranking()` now draws one `Retrieve` bar over the query role and calls `rank_gallery(show_progress=False)`,
+and `cached_cosine()` (predict/knn gallery scoring) draws one `Score` bar the same way. New node
+`tests/test_downstream_batch_resume.py::test_retrieval_progress_is_one_bar_per_role_not_per_query` asserts exactly one progress call
+covering all queries. `tests/test_downstream_batch_resume.py` + `test_downstream_neighbors.py` + `test_downstream_commands.py`
+124 passed; `test_downstream_cli.py` + `test_downstream_features.py` + `test_segment_audit_fixes.py` 67 passed.
+
+**Evidence:** new node
+`tests/test_downstream_batch_resume.py::test_feature_encoding_is_one_pass_with_per_batch_journal`
+asserts one encode call for 600 rows, 19 batch checks hashing 600 images total,
+and 600 journal commits. Suites: `test_downstream_batch_resume.py` +
+`test_downstream_commands.py` 102 passed; `test_downstream_cli.py` +
+`test_downstream_features.py` + `test_segment_audit_fixes.py` +
+`test_downstream_source_cli.py` 71 passed. No wall-clock benchmark recorded.

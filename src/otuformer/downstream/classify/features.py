@@ -170,6 +170,7 @@ def extract_final_cls(
     augmentation: str = "none",
     seed: int = 42,
     epoch: int | None = None,
+    on_batch=None,
 ) -> FeatureBatch:
     """Extract frozen final-CLS features for one validated selection."""
     if selection.image_root is None:
@@ -198,6 +199,30 @@ def extract_final_cls(
     loader = DataLoader(
         dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers
     )
+    identity = replace(identity, width=int(encoder.backbone.num_features))
+    settings = {
+        "checkpoint": str(checkpoint),
+        "branch": branch,
+        "model_name": architecture.model_name,
+        "model_name_from_metadata": architecture.model_name_from_metadata,
+        "source_key": architecture.source_key,
+        "checkpoint_image_size": int(recorded_size),
+        "requested_student": branch == "student",
+        "eval_transform": eval_transform,
+        "effective_image_size": size,
+        "batch_size": batch_size,
+        "num_workers": num_workers,
+        "requested_device": device,
+        "device": str(resolve),
+        "register_tokens": {
+            "actual": architecture.actual_register_tokens,
+            "added": architecture.added_register_tokens,
+        },
+        "frozen_parameters": True,
+        "token_mode": "cls",
+        "feature_layer": None,
+        "use_projector_output": False,
+    }
     vectors: list[torch.Tensor] = []
     ids: list[str] = []
     started = monotonic()
@@ -222,6 +247,13 @@ def extract_final_cls(
             if tuple(image_ids) != expected_image_ids:
                 raise ValueError("the encoder returned image records in an unexpected order")
             ids.extend(selection.ids[offset:offset + len(image_ids)])
+            if on_batch is not None:
+                on_batch(
+                    ids[offset:],
+                    vectors[-1].to(torch.float64).numpy(),
+                    settings,
+                    identity,
+                )
     if not vectors:
         raise ValueError(f"selection {selection.path} produced no images to encode")
     matrix = torch.cat(vectors, dim=0).to(torch.float64).numpy()
@@ -232,33 +264,9 @@ def extract_final_cls(
         )
     if progress:
         print(f"[Stage] Encoded {len(ids)} {phase} images in {monotonic() - started:.2f}s")
-    identity = replace(identity, width=int(matrix.shape[1]))
     reference = build_feature_table(
         matrix, ids, checkpoint, identity=identity.as_record()
     )
-    settings = {
-        "checkpoint": str(checkpoint),
-        "branch": branch,
-        "model_name": architecture.model_name,
-        "model_name_from_metadata": architecture.model_name_from_metadata,
-        "source_key": architecture.source_key,
-        "checkpoint_image_size": int(recorded_size),
-        "requested_student": branch == "student",
-        "eval_transform": eval_transform,
-        "effective_image_size": size,
-        "batch_size": batch_size,
-        "num_workers": num_workers,
-        "requested_device": device,
-        "device": str(resolve),
-        "register_tokens": {
-            "actual": architecture.actual_register_tokens,
-            "added": architecture.added_register_tokens,
-        },
-        "frozen_parameters": True,
-        "token_mode": "cls",
-        "feature_layer": None,
-        "use_projector_output": False,
-    }
     return FeatureBatch(
         selection=selection, table=reference, identity=identity, settings=settings
     )

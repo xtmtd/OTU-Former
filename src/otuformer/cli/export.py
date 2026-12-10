@@ -73,22 +73,11 @@ def export(
         ),
         rich_help_panel="Model and feature source",
     ),
-    use_student: bool = typer.Option(
-        False,
-        "--use-student",
-        help=(
-            "Spatial export only. Export the student weights; the graph records the "
-            "weight source it actually used. Rejected for embedding export, whose "
-            "graph has always exported the teacher/default weights."
-        ),
-        rich_help_panel="Model and feature source",
-    ),
     feature_branch: str = typer.Option(
         "teacher",
         "--feature-branch",
         help=(
-            "Checkpoint branch to read: teacher (default) or student. "
-            "Same selector as --use-student; supply only one of the two."
+            "Checkpoint branch to read: teacher (default) or student."
         ),
         rich_help_panel="Model and feature source",
     ),
@@ -124,7 +113,7 @@ def export(
     if ctx.invoked_subcommand is not None:
         return
 
-    use_student = resolve_feature_branch(ctx, use_student, feature_branch)
+    use_student = resolve_feature_branch(ctx, feature_branch)
 
     from otuformer.vision.export import export_to_onnx
     from otuformer.utils.io import prepare_output_dir
@@ -200,7 +189,7 @@ def export(
         )
     except (ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
-    from otuformer.utils.logging import TeeLogger
+    from otuformer.utils.logging import TeeLogger, log_block
 
     tee = TeeLogger(out_dir / "logs" / "export.log")
     original_stderr = sys.stderr
@@ -224,8 +213,7 @@ def export(
         # is echoed even though the persisted field is the resolved boolean.
         command_params = {**params, "feature_branch": feature_branch}
         print(f"Command: {format_user_command(ctx, command_params, 'export')}")
-        print("Parameters:")
-        print(json.dumps(params, ensure_ascii=False, indent=2, sort_keys=True))
+        log_block("Parameters", params)
         print("-" * 80)
 
         onnx_path = out_dir / "encoder.onnx"
@@ -245,19 +233,19 @@ def export(
             prepared_spatial=prepared_spatial,
             prepared_embedding=prepared_embedding,
         )
-        typer.echo(f"Export complete: {onnx_path}")
-        typer.echo(f"  Model:     {report['model_name']}")
+        typer.echo(f"[Saved] {onnx_path}")
+        typer.echo(f"[Info] Model: {report['model_name']}")
         if report.get("output_kind") == "spatial":
             contract = report["spatial"]["feature_contract"]
             typer.echo(
-                "  Layers:    "
+                "[Info] Layers: "
                 + ", ".join(layer["path"] for layer in contract["layers"])
             )
-            typer.echo(f"  Grid:      {contract['layers'][0]['grid_hw']}")
-            typer.echo(f"  Outputs:   {', '.join(report['spatial']['output_names'])}")
+            typer.echo(f"[Info] Grid: {contract['layers'][0]['grid_hw']}")
+            typer.echo(f"[Info] Outputs: {', '.join(report['spatial']['output_names'])}")
         else:
-            typer.echo(f"  Embed dim: {report['out_dim']}")
-        typer.echo(f"  Validated: {report['validated']}")
+            typer.echo(f"[Info] Embed dim: {report['out_dim']}")
+        typer.echo(f"[Info] Validated: {report['validated']}")
     except Exception:
         traceback.print_exc(file=tee)
         raise

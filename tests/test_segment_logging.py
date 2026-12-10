@@ -59,7 +59,10 @@ def test_all_segment_cli_logs_have_replayable_commands_and_plain_settings(tmp_pa
             assert "--assume-annotations-complete" in tokens
             assert "--annotations-complete" not in tokens
         assert "Requested settings:" in content and "Effective settings:" in content
-        plain = re.sub(r"(?m)^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\] ", "", content)
+        # Canonical block form: title line alone, JSON starting on the next line.
+        assert "Requested settings: {" not in content
+        assert "Effective settings: {" not in content
+        plain = re.sub(r"(?m)^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\] ", "", content)
         requested = json.loads(plain.split("Requested settings:\n", 1)[1].split("Effective settings:", 1)[0])
         assert requested["out_dir"] == str(root / name)
         assert "overwrite" not in requested

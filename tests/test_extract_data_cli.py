@@ -2061,7 +2061,7 @@ def test_embedding_cpus_sets_threads_and_is_logged(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert calls == [2]
     text = re.sub(
-        r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\] ",
+        r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\] ",
         "",
         (out / "logs" / "extract.log").read_text(),
         flags=re.M,
@@ -2085,7 +2085,7 @@ def test_embedding_log_covers_every_applicable_option(tmp_path):
     assert result.exit_code == 0, result.output
 
     text = re.sub(
-        r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\] ",
+        r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\] ",
         "",
         (out / "logs" / "extract.log").read_text(),
         flags=re.M,
@@ -2136,7 +2136,8 @@ def test_dump_model_structure_without_images_is_model_only(tmp_path, monkeypatch
     log = (out / "logs" / "extract.log").read_text()
     assert "model_layers.txt" in log
     assert "Command: otuformer extract" in log
-    assert "device=cpu" in log
+    # Structure-only resolution is a canonical block, not a prose record.
+    assert '"device": "cpu"' in log and "Resolved:" in log
     # A structure-only run publishes no extraction products or run record.
     assert not (out / "embeddings.csv").exists()
     assert not (out / "run_provenance.json").exists()
@@ -2332,7 +2333,8 @@ def test_extract_schema_rejects_the_branch_selector_misuse():
 
     with pytest.raises(ValueError, match="must be teacher or student"):
         validate_parameters("extract", {"feature_branch": "banana"})
-    with pytest.raises(ValueError, match="not both"):
+    # The legacy boolean is gone from the CLI and the schema surface.
+    with pytest.raises(ValueError, match="unknown parameter"):
         validate_parameters(
             "extract", {"feature_branch": "student", "use_student": True}
         )

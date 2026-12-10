@@ -77,7 +77,7 @@ def test_resolve_checkpoint_prefers_student_only_when_requested():
 
 
 def test_prefer_student_still_falls_back_for_ref_script_sft():
-    """``--use-student`` must have no effect on checkpoints that hold no student."""
+    """``--feature-branch student`` must have no effect on checkpoints that hold no student."""
     ref_script_sft = {"model": {"projector.0.weight": torch.zeros(512, 192)}}
 
     state_dict, source_key = resolve_checkpoint_state_dict(

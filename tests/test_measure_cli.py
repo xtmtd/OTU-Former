@@ -247,6 +247,13 @@ def test_measure_log_formats_settings_as_multiline_json(tmp_path):
     assert 'Requested settings:\n{\n  "cpus": 1,' in body
     assert 'Effective settings:\n{\n  "axes_file": null,' in body
     assert '\n  "section_interval_policy": "longest",\n' in body
+    # Canonical block form: the title owns its line, the payload starts below it.
+    assert "Requested settings: {" not in body
+    assert "Effective settings: {" not in body
+    # Final products are recorded inside the run log before it closes.
+    saved = [line for line in body.splitlines() if line.startswith("[Saved] ")]
+    assert any(line.endswith("metrics_summary.csv") for line in saved)
+    assert any(line.endswith("metric_definitions.csv") for line in saved)
 
 
 def test_measure_cli_tiny_end_to_end(tmp_path):

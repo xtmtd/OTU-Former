@@ -353,7 +353,7 @@ def validate_extract_mode_options(
             if _explicit(explicit_options, name):
                 raise ValueError(f"{_option(name)} {why}")
     if mode == MODE_CHECKPOINT and _explicit(explicit_options, "use_student"):
-        notes.append("--use-student selects the student weights of the checkpoint")
+        notes.append("--feature-branch student selects the student weights of the checkpoint")
     if mode == MODE_ONNX:
         notes.append(
             "a spatial ONNX graph fixes its layers, normalization and size; an "

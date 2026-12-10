@@ -137,8 +137,8 @@ def _reject_spatial_options_in_embedding(
         raise ValueError(
             "a true student request is not supported for embedding export: the "
             "embedding graph has always exported the teacher/default weights. Drop "
-            "--use-student, or request --output-kind spatial where the weight source "
-            "is part of the exported feature contract."
+            "--feature-branch student, or request --output-kind spatial where the "
+            "weight source is part of the exported feature contract."
         )
 
 

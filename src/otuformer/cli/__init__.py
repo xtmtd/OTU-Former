@@ -107,24 +107,22 @@ def _validate_orientation_policy(value: str | None) -> None:
         raise typer.BadParameter(str(error), param_hint="--orientation-policy") from None
 
 
-def resolve_feature_branch(
-    ctx: typer.Context, use_student: bool, feature_branch: str
-) -> bool:
-    """Map the canonical --feature-branch selector onto the legacy boolean.
+def resolve_feature_branch(ctx: typer.Context, feature_branch: str) -> bool:
+    """Map the canonical --feature-branch selector onto the weight-source flag.
 
     Validation lives in ``constraints.normalize_feature_branch`` so the CLI and
     the schema accept exactly the same inputs.
     """
     from otuformer.cli.constraints import normalize_feature_branch
 
-    explicit = {
-        name
-        for name in ("use_student", "feature_branch")
-        if source_is_commandline(ctx.get_parameter_source(name))
-    }
+    explicit = (
+        {"feature_branch"}
+        if source_is_commandline(ctx.get_parameter_source("feature_branch"))
+        else set()
+    )
     try:
         resolved, _ = normalize_feature_branch(
-            {"use_student": bool(use_student), "feature_branch": feature_branch},
+            {"use_student": False, "feature_branch": feature_branch},
             frozenset(explicit),
         )
     except ValueError as exc:

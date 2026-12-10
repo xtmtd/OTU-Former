@@ -377,3 +377,278 @@ def test_journal_rejects_missing_state_and_escaping_payload(tmp_path):
     payload.write_text("{}")
     with pytest.raises(ValueError, match="finite"):
         state.commit_unit("result", "a", {"bad": float("nan")}, files=[payload])
+
+
+def test_classify_log_is_canonical_and_appends_on_resume(tmp_path):
+    """Shared classify runner log contract: canonical request block, saved
+    artifacts, status as the final record, and a new segment on resume."""
+    import re
+
+    from typer.testing import CliRunner
+
+    from downstream_fixtures import write_downstream_fixture
+    from otuformer.cli.main import app
+
+    fx = write_downstream_fixture(tmp_path / "fx")
+    out = tmp_path / "retrieve"
+    args = [
+        "downstream", "classify", "retrieve",
+        "--embeddings", str(fx["test_features"]),
+        "--embeddings", str(fx["train_features"]),
+        "--feature-id", "fx",
+        "--gallery-data", str(fx["train"]),
+        "--query-data", str(fx["test"]),
+        "--out-dir", str(out),
+    ]
+    runner = CliRunner()
+    first = runner.invoke(app, args)
+    assert first.exit_code == 0, first.output
+
+    log_path = out / "logs" / "downstream-classify-retrieve.log"
+    log = log_path.read_text(encoding="utf-8")
+    plain = [re.sub(r"^\[[^\]]*\] ", "", line) for line in log.splitlines()]
+    assert plain.count("Parameters:") == 1
+    assert plain[plain.index("Parameters:") + 1] == "{"
+    assert "Parameters: {" not in log
+    saved = [i for i, line in enumerate(plain) if line.startswith("[Saved] ")]
+    status = [i for i, line in enumerate(plain) if line.startswith("[Stage] completed")]
+    assert saved and status and status[0] > max(saved)
+
+    second = runner.invoke(app, [*args, "--resume"])
+    assert second.exit_code == 0, second.output
+    appended = log_path.read_text(encoding="utf-8")
+    assert appended.startswith(log)
+    assert appended.count("Command: ") == 2
+
+
+def test_feature_encoding_is_one_pass_with_per_batch_journal(tmp_path, monkeypatch):
+    """Encode all missing rows in one pass, journaling each finished batch.
+
+    The encoder must run once (not once per ``--batch-size``), while a crash can
+    still lose at most one loader batch and every image is hashed exactly once.
+    """
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from otuformer.downstream.classify import context as context_mod
+    from otuformer.downstream.classify import recovery
+    from otuformer.downstream.classify.data import FeatureTable, Selection
+
+    ids = tuple(f"img{i}" for i in range(600))
+    selection = Selection(
+        path=tmp_path / "sel.csv",
+        role="test",
+        ids=ids,
+        labels={},
+        id_policy="image",
+        source_sha256="source",
+        row_count=len(ids),
+    )
+    calls = {"encode": [], "verify": 0, "verified_rows": 0, "commit": 0}
+    identity = SimpleNamespace(as_record=lambda: {"sha256": "identity"})
+
+    class FakeJournal:
+        def read_unit(self, kind, key):
+            return None
+
+    def fake_load_features(values, *, role_selection, epoch=None, on_batch=None):
+        calls["encode"].append(role_selection.row_count)
+        for start in range(0, role_selection.row_count, 32):
+            keys = list(role_selection.ids[start:start + 32])
+            on_batch(
+                keys,
+                np.zeros((len(keys), 4), dtype=np.float64),
+                {"feature_mode": "checkpoint"},
+                identity,
+            )
+        matrix = np.zeros((role_selection.row_count, 4), dtype=np.float64)
+        table = FeatureTable(
+            path=tmp_path / "features.npy",
+            ids=role_selection.ids,
+            matrix=matrix,
+            dimensions=4,
+            identity={"sha256": "identity"},
+        )
+        return table, {"feature_mode": "checkpoint"}
+
+    def fake_verify(*args, **kwargs):
+        calls["verify"] += 1
+        calls["verified_rows"] += len(kwargs.get("keys") or ())
+
+    monkeypatch.setattr(context_mod, "load_features", fake_load_features)
+    monkeypatch.setattr(recovery, "verify_sources", fake_verify)
+    monkeypatch.setattr(
+        recovery,
+        "commit_feature",
+        lambda *args, **kwargs: calls.__setitem__("commit", calls["commit"] + 1),
+    )
+
+    table, _ = recovery.load_feature_rows(
+        {"batch_size": 32, "checkpoint": str(tmp_path / "ckpt.pth")},
+        selection,
+        FakeJournal(),
+    )
+    # A re-encoded table must keep the encoder identity, not degrade to None.
+    assert table.identity == {"sha256": "identity"}
+
+    assert calls["encode"] == [len(ids)]  # one pass over the whole selection
+    assert calls["verify"] == 19  # per loader batch (600 / 32 rounded up)
+    assert calls["verified_rows"] == len(ids)  # each image hashed exactly once
+    assert calls["commit"] == len(ids)  # resume granularity stays per row
+
+
+def test_retrieval_progress_is_one_bar_per_role_not_per_query(tmp_path, monkeypatch):
+    """Per-query ranking calls must not each draw a single-row progress bar."""
+    import numpy as np
+
+    from otuformer.downstream.classify import recovery
+    from otuformer.downstream.classify.data import FeatureTable, Selection
+    from otuformer.utils import progress as progress_mod
+
+    gallery_ids = ("g1", "g2", "g3")
+    query_ids = ("q1", "q2", "q3", "q4")
+
+    def table(ids, role):
+        matrix = np.tile(np.array([1.0, 0.5]), (len(ids), 1)).astype(np.float64)
+        table_obj = FeatureTable(
+            path=tmp_path / f"{role}.csv",
+            ids=ids,
+            matrix=matrix,
+            dimensions=2,
+            sha256=role,
+        )
+        selection = Selection(
+            path=tmp_path / f"{role}.csv",
+            role=role,
+            ids=ids,
+            labels={key: "A" for key in ids},
+            id_policy="image",
+            source_sha256=role,
+            row_count=len(ids),
+        )
+        return table_obj, selection
+
+    gallery_table, gallery = table(gallery_ids, "gallery")
+    query_table, query = table(query_ids, "query")
+
+    calls = []
+
+    def spy(iterable=None, **kwargs):
+        calls.append(len(tuple(iterable)) if iterable is not None else None)
+        return iterable
+
+    monkeypatch.setattr(progress_mod, "progress", spy)
+    ranking = recovery.recovered_ranking(
+        {}, gallery_table, gallery, query_table, query, requested_k=2
+    )
+
+    assert len(ranking.queries) == len(query_ids)
+    assert calls == [len(query_ids)]
+
+
+def test_mixed_recovery_refuses_a_different_feature_identity(tmp_path, monkeypatch):
+    """Recovered rows and a fresh encode must not be silently mixed."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from otuformer.downstream.classify import context as context_mod
+    from otuformer.downstream.classify import recovery
+    from otuformer.downstream.classify.data import FeatureTable, Selection
+
+    ids = ("a", "b")
+    selection = Selection(
+        path=tmp_path / "s.csv",
+        role="test",
+        ids=ids,
+        labels={},
+        id_policy="image",
+        source_sha256="s",
+        row_count=2,
+    )
+    recovered_vector = np.array([0.5, 0.5], dtype=np.float64)
+    np.save(tmp_path / "a.npy", recovered_vector)
+    generation = recovery.feature_row_generation("test", "a", recovered_vector)
+
+    class FakeJournal:
+        def read_unit(self, kind, key):
+            if key.split(":", 1)[-1] != "a":
+                return None
+            return {
+                "path": "a.npy",
+                "width": 2,
+                "generation": generation,
+                "settings": {"feature_mode": "checkpoint"},
+                "identity": {"sha256": "old-encoder"},
+            }
+
+        def _safe_path(self, value):
+            return tmp_path / value
+
+    encoded_identity = SimpleNamespace(as_record=lambda: {"sha256": "new-encoder"})
+
+    def fake_load_features(values, *, role_selection, epoch=None, on_batch=None):
+        on_batch(
+            list(role_selection.ids),
+            np.zeros((role_selection.row_count, 2), dtype=np.float64),
+            {"feature_mode": "checkpoint"},
+            encoded_identity,
+        )
+        table = FeatureTable(
+            path=tmp_path / "f.npy",
+            ids=role_selection.ids,
+            matrix=np.zeros((role_selection.row_count, 2), dtype=np.float64),
+            dimensions=2,
+            identity={"sha256": "new-encoder"},
+        )
+        return table, {"feature_mode": "checkpoint"}
+
+    monkeypatch.setattr(context_mod, "load_features", fake_load_features)
+    monkeypatch.setattr(recovery, "verify_sources", lambda *args, **kwargs: None)
+    monkeypatch.setattr(recovery, "commit_feature", lambda *args, **kwargs: None)
+
+    commits = []
+    monkeypatch.setattr(recovery, "commit_feature", lambda *args, **kwargs: commits.append(args))
+    with pytest.raises(ValueError, match="different feature identity"):
+        recovery.load_feature_rows(
+            {"batch_size": 1, "checkpoint": str(tmp_path / "ckpt.pth")},
+            selection,
+            FakeJournal(),
+        )
+    assert commits == []
+
+
+def test_classify_unexpected_failure_keeps_traceback_in_the_run_log(tmp_path, monkeypatch):
+    """Unexpected execution exceptions must be diagnosable from the log."""
+    from typer.testing import CliRunner
+
+    from downstream_fixtures import write_downstream_fixture
+    from otuformer.cli.main import app
+    from otuformer.downstream.classify import operations
+
+    fx = write_downstream_fixture(tmp_path / "fx")
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("internal boom")
+
+    monkeypatch.setattr(operations, "execute", boom)
+    out = tmp_path / "retrieve"
+    result = CliRunner().invoke(
+        app,
+        [
+            "downstream", "classify", "retrieve",
+            "--embeddings", str(fx["test_features"]),
+            "--embeddings", str(fx["train_features"]),
+            "--feature-id", "fx",
+            "--gallery-data", str(fx["train"]),
+            "--query-data", str(fx["test"]),
+            "--out-dir", str(out),
+        ],
+    )
+    assert result.exit_code != 0
+    log = (out / "logs" / "downstream-classify-retrieve.log").read_text()
+    assert "Traceback (most recent call last)" in log
+    assert "internal boom" in log
+    # The terminal state stays the final record.
+    assert "[Stage] failed after" in log.splitlines()[-1]

@@ -284,7 +284,8 @@ def measure_command(
         outcome = run_measure(
             prepared,
             command_line=format_user_command(ctx, values, COMMAND),
-            parameter_block=_settings(ctx, values),
+            requested_settings=_requested(ctx, values),
+            effective_settings=_effective(ctx, values),
         )
     except (MeasureInputError, ValueError, OSError) as error:
         typer.echo(f"Error: {error}", err=True)
@@ -307,27 +308,24 @@ def _requested(ctx: typer.Context, values: dict[str, object]) -> dict[str, objec
         source = ctx.get_parameter_source(name)
         if source is not None and getattr(source, "name", "") in ("DEFAULT", "DEFAULT_MAP"):
             continue
-        requested[name] = str(value) if isinstance(value, Path) else value
+        requested[name] = _log_value(value)
     return requested
 
 
-def _settings(ctx: typer.Context, values: dict[str, object]) -> str:
-    """Requested and effective blocks; defaults stay visible as effective only."""
-    requested: dict[str, object] = {}
-    effective: dict[str, object] = {}
-    for name, value in values.items():
-        source = ctx.get_parameter_source(name)
-        explicit = source is not None and getattr(source, "name", "") == "COMMANDLINE"
-        rendered = str(value) if isinstance(value, Path) else value
-        effective[name] = rendered
-        if explicit:
-            requested[name] = rendered
-    return (
-        "Requested settings:\n"
-        + json.dumps(requested, sort_keys=True, default=str, ensure_ascii=False, indent=2)
-        + "\nEffective settings:\n"
-        + json.dumps(effective, sort_keys=True, default=str, ensure_ascii=False, indent=2)
-    )
+def _effective(ctx: typer.Context, values: dict[str, object]) -> dict[str, object]:
+    """Effective settings; defaults stay visible here, not in the request block."""
+    return {name: _log_value(value) for name, value in values.items()}
+
+
+def _log_value(value):
+    """JSON-compatible form so `log_block` needs no `default=str` crutch."""
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(key): _log_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_log_value(item) for item in value]
+    return value
 
 
 __all__ = ["measure_command", "COMMAND", "LOG_STEM"]

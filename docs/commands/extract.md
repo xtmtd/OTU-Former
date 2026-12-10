@@ -190,19 +190,13 @@ otuformer extract \
 
 ### `--feature-branch`
 
-- **Purpose:** Checkpoint branch to read: teacher (default) or student. Same selector as --use-student; supply only one of the two. Omit to keep the teacher branch, which gives better embeddings for downstream analysis (DINO/iBOT convention). No effect on finetune checkpoints.
+- **Purpose:** Checkpoint branch to read: teacher (default) or student. Omit to keep the teacher branch, which gives better embeddings for downstream analysis (DINO/iBOT convention). No effect on finetune checkpoints.
 
 - **Type / default / values:** `str`; default `teacher`. Values: `teacher`, `student`.
 
-### `--use-student`
-
-- **Purpose:** Load student weights instead of teacher (EMA model). Default loads teacher, which gives better embeddings for downstream analysis (DINO/iBOT convention). No effect on finetune checkpoints. Legacy boolean equivalent of `--feature-branch student`; an explicit `--feature-branch` cannot be combined with it.
-
-- **Type / default / values:** `bool`; default `false`.
-
 ### `--onnx-path`
 
-- **Purpose:** Exported ONNX graph. Embedding: CLS graph output, legacy checkpoint override. Spatial: fixed multi-layer contract; cannot combine with checkpoint/model-name/use-student/dump overrides. Not used in spatial read. Explicit embedding layer selection/structure export are rejected; spatial contract overrides must exactly match the graph.
+- **Purpose:** Exported ONNX graph. Embedding: CLS graph output, legacy checkpoint override. Spatial: fixed multi-layer contract; cannot combine with checkpoint/model-name/feature-branch/dump overrides. Not used in spatial read. Explicit embedding layer selection/structure export are rejected; spatial contract overrides must exactly match the graph.
 
 - **Type / default / values:** `Path`; default `none`.
 

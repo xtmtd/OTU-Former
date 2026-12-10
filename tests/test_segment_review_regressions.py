@@ -56,6 +56,43 @@ def test_invalid_training_settings_preserve_existing_output(tmp_path):
     assert sentinel.read_text() == "old result"
 
 
+def test_unexpected_segment_failure_keeps_traceback_in_run_log(tmp_path, monkeypatch):
+    import sys
+    import time
+
+    out = tmp_path / "segment"
+    terminal = sys.stdout
+    state = {
+        "operation": "discover",
+        "request": {},
+        "started": time.monotonic(),
+        "output": None,
+        "logger": None,
+        "terminal": terminal,
+        "command_line": "otuformer downstream segment discover",
+        "explicit": frozenset(),
+    }
+    token = runtime._ACTIVE_RUN.set(state)
+
+    def fail(request, **_kwargs):
+        runtime._prepare_out_dir(request, ())
+        raise RuntimeError("injected segment failure")
+
+    try:
+        outcome = runtime._run_lifecycle("discover")(fail)({"out_dir": out})
+    finally:
+        sys.stdout = terminal
+        runtime._ACTIVE_RUN.reset(token)
+
+    log = (out / "logs" / "downstream-segment-discover.log").read_text()
+    assert outcome.status == "failed"
+    assert "Traceback (most recent call last)" in log
+    assert "RuntimeError: injected segment failure" in log
+    assert "[Error] RuntimeError: injected segment failure" in log
+    assert "[Error] Segment discover: failed in " in log
+    assert log.splitlines()[-1].endswith("s.")
+
+
 def test_cached_source_refuses_wrong_branch_and_size(tmp_path):
     from otuformer.downstream.segment.features import prepare_source
     cache, *_ = _cache_and_truth(tmp_path)
@@ -388,8 +425,9 @@ def test_runtime_records_failures_after_output_setup(tmp_path, monkeypatch, fail
     assert "[Info] Segment evaluate: started" in content
     assert str(out) in content
     assert "[Info] evaluation entered" in content
-    assert f"[Info] Segment evaluate: {status}" in content
-    assert f"exit {code}" in content
+    assert f"[Error] Segment evaluate: {status}" in content  # failure/interruption tag
+    # The terminal record is the last line and carries no CLI exit-code plumbing.
+    assert content.splitlines()[-1].endswith(f"[Error] Segment evaluate: {status} in 0.05 s.")
     assert "[Error]" in content and type(failure).__name__ in content
     assert sys.stdout is terminal
 

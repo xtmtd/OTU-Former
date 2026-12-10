@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import re
+import shlex
 from pathlib import Path
 
 import click
@@ -89,6 +92,19 @@ def _write_cluster_like_layout(base: Path) -> tuple[Path, Path, Path, Path]:
     ).to_csv(corr_path, index=False)
 
     return raw_path, corr_path, annotate_dir / "out", emb_path
+
+
+def _log_block(text: str, title: str) -> dict:
+    """Return the JSON object of the ``title:`` block, timestamps stripped."""
+    lines = [re.sub(r"^\[[^\]]*\] ", "", line) for line in text.splitlines()]
+    start = next(i for i, line in enumerate(lines) if line == f"{title}:")
+    body, depth = [], 0
+    for line in lines[start + 1:]:
+        body.append(line)
+        depth += line.count("{") - line.count("}")
+        if depth == 0:
+            break
+    return json.loads("\n".join(body))
 
 
 def test_annotate_rejects_nonstandard_raw_assignments_path(tmp_path):
@@ -304,3 +320,114 @@ def test_annotate_summary_matches_the_cluster_product(tmp_path, save_distances):
     for column in shared:
         assert annotate_row[column] == pytest.approx(cluster_row[column]), column
     assert annotate_row["n_samples"] == cluster_row["n_samples"] == 4
+
+
+def test_cluster_log_parameters_block_is_canonical_and_request_only(tmp_path):
+    """The producer side of the annotate contract: one canonical request block.
+
+    ``local_k=0`` is the auto sentinel and stays in the log as a request value;
+    cluster's effective k is computed per run and never substituted here.
+    """
+    ids = ["1", "2", "3", "4"]
+    emb_path = tmp_path / "embeddings.csv"
+    pd.DataFrame(
+        {
+            "id": ids,
+            "dim_0": [0.1, 0.2, 0.9, 0.8],
+            "dim_1": [0.1, 0.2, 0.8, 0.9],
+        }
+    ).to_csv(emb_path, index=False)
+    labels = tmp_path / "labels.csv"
+    pd.DataFrame({"id": ids, "label": ["S"] * 4}).to_csv(labels, index=False)
+    out_dir = tmp_path / "cluster"
+    result = runner.invoke(
+        app,
+        [
+            "cluster",
+            "--embeddings", str(emb_path),
+            "--out-dir", str(out_dir),
+            "--labels", str(labels),
+            "--custom-cutoffs", "0.5",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+    log = (out_dir / "logs" / "cluster.log").read_text(encoding="utf-8")
+    plain = [re.sub(r"^\[[^\]]*\] ", "", line) for line in log.splitlines()]
+    assert plain.count("Parameters:") == 1
+    assert plain[plain.index("Parameters:") + 1] == "{"
+    params = _log_block(log, "Parameters")
+    consumed = {
+        key: params[key]
+        for key in (
+            "distance",
+            "pca_whitening",
+            "pca_components",
+            "local_scaling",
+            "local_k",
+            "local_k_strategy",
+        )
+    }
+    assert consumed == {
+        "distance": "cosine",
+        "pca_whitening": False,
+        "pca_components": 256,
+        "local_scaling": False,
+        "local_k": 0,
+        "local_k_strategy": "adaptive",
+    }
+    assert params["embeddings"] == str(emb_path)
+    tokens = shlex.split(
+        next(line for line in plain if line.startswith("Command: ")).split(
+            "Command: ", 1
+        )[1]
+    )
+    assert tokens[:2] == ["otuformer", "cluster"]
+    assert tokens[tokens.index("--embeddings") + 1] == str(emb_path)
+    assert "--local-k" not in tokens and "--local-k-strategy" not in tokens
+
+
+def test_annotate_recomputes_from_requested_values_without_the_matrix(
+    tmp_path, monkeypatch
+):
+    """Without cluster's distance matrix, annotate recomputes from request values."""
+    import numpy as np
+
+    raw, corr, out_dir, emb_path = _write_cluster_like_layout(tmp_path)
+    (
+        tmp_path / "runs" / "cluster" / "distance_statistics" / "distance_matrix.csv"
+    ).unlink()
+    captured: dict = {}
+
+    def fake_matrix(**kwargs):
+        captured.update(kwargs)
+        return np.array(
+            [
+                [0.0, 0.1, 0.8, 0.9],
+                [0.1, 0.0, 0.7, 0.8],
+                [0.8, 0.7, 0.0, 0.2],
+                [0.9, 0.8, 0.2, 0.0],
+            ]
+        )
+
+    monkeypatch.setattr(annotate_mod, "compute_distance_matrix_for_ids", fake_matrix)
+    result = runner.invoke(
+        app,
+        [
+            "annotate",
+            "--raw-assignments", str(raw),
+            "--corrections", str(corr),
+            "--embeddings", str(emb_path),
+            "--out-dir", str(out_dir),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "Distance mode: cosine" in result.output
+    # The consumer reads request semantics: 0 stays auto and is not replaced by
+    # cluster's effective k.
+    assert captured["local_k"] == 0
+    assert captured["local_k_strategy"] == "adaptive"
+    assert captured["pca_whitening"] is False
+    assert captured["pca_components"] == 256
+    assert captured["local_scaling"] is False
+    assert (out_dir / "pairwise_distance_summary_intra-class.csv").exists()

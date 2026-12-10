@@ -165,6 +165,7 @@ def rank_gallery(
     requested_k: int = 10,
     full: bool = False,
     gallery_labels: dict[str, str] | None = None,
+    show_progress: bool = True,
     _gallery_matrix=None,
 ) -> Ranking:
     """Rank the gallery for every query, deterministically."""
@@ -199,7 +200,14 @@ def rank_gallery(
     ranked_queries: list[QueryRanking] = []
     from otuformer.utils.progress import progress
 
-    for row, query_id in enumerate(progress(query.ids, desc="Retrieve", unit="query")):
+    # A caller that ranks one query at a time owns the progress display; a bar
+    # per single-row call produced one bar per image.
+    sequence = (
+        progress(query.ids, desc="Retrieve", unit="query")
+        if show_progress
+        else query.ids
+    )
+    for row, query_id in enumerate(sequence):
         scores = similarities[row]
         # Descending similarity; an exact tie falls back to the gallery id, so
         # the order never depends on the input row order.

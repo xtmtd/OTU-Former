@@ -774,6 +774,14 @@ A skipped required check is not a pass.
 
 ## 10. Decision Record
 
+- On 2026-12-10 the operator approved replacing extract/export `--use-student` with the `--feature-branch teacher|student`
+  selector instead of keeping both spellings. Both flags had coexisted as a transitional adapter; the operator judged the doubled
+  option confusing. The boolean was removed from both leaves, `resolve_feature_branch()` now takes only the selector, and the
+  internal weight-source flag, checkpoints and provenance are unchanged. This is a breaking CLI change: scripts still passing
+  `--use-student` exit with click's `No such option`. `normalize_feature_branch()` keeps its old/new conflict guard for schema
+  callers, but the schema reports the removed key as `unknown parameter`. The removal is recorded in the Task 3 groundwork list
+  of the project conventions plan.
+
 - On reconsideration, the operator approved retaining `--cpus` for main CPU
   computation parallelism and `--num-workers` for image loading/preparation.
   This supersedes the earlier three-way CPU-name split. Explain each command's

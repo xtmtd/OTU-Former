@@ -12,6 +12,7 @@ import io
 import os
 import re
 import sys
+import traceback
 import time
 import shutil
 from dataclasses import replace
@@ -31,7 +32,7 @@ from otuformer.utils.io import (
     prepare_output_dir,
     write_json_atomic,
 )
-from otuformer.utils.logging import TeeLogger
+from otuformer.utils.logging import TeeLogger, log_block
 
 from .artifacts import (
     AXES_FILE,
@@ -615,7 +616,11 @@ def _verify_sources(prepared: PreparedRun) -> None:
 
 
 def run_measure(
-    prepared: PreparedRun, *, command_line: str, parameter_block: str
+    prepared: PreparedRun,
+    *,
+    command_line: str,
+    requested_settings: dict[str, Any],
+    effective_settings: dict[str, Any],
 ) -> RunOutcome:
     """Execute the prepared run and publish ordered artifacts atomically."""
     options = prepared.options
@@ -659,7 +664,8 @@ def run_measure(
     finalization_errors = []
     try:
         print(command_line)
-        print(parameter_block)
+        log_block("Requested settings", requested_settings)
+        log_block("Effective settings", effective_settings)
         _write_record(
             prepared,
             out_dir,
@@ -682,6 +688,8 @@ def run_measure(
         finalization_errors.extend(tables.close_errors)
         if tables.close_errors:
             raise OSError('measurement output finalization failed')
+        for entry in artifacts:
+            print(f"[Saved] {out_dir / entry['path']}")
         summary_rows = summarize_metrics(
             out_dir / METRICS_FILE,
             prepared.category_inventory,
@@ -689,6 +697,8 @@ def run_measure(
         )
         _publish_final_table(out_dir / SUMMARY_FILE, write_summary, summary_rows)
         _publish_final_table(out_dir / DEFINITIONS_FILE, write_definitions)
+        for final_table in (SUMMARY_FILE, DEFINITIONS_FILE):
+            print(f"[Saved] {out_dir / final_table}")
         diagnostics = _diagnostics(prepared, aggregate)
         status, outcome, exit_code = _outcome(prepared, diagnostics)
         print(
@@ -719,6 +729,7 @@ def run_measure(
             if getattr(exc, key, None) is not None:
                 failure[key] = getattr(exc, key)
         print(f"measurement failed: {type(exc).__name__}: {exc}")
+        sys.stdout.write(traceback.format_exc())
     finally:
         try:
             if tables is not None:
@@ -788,14 +799,14 @@ def _completion_message(
         return f"measurement complete: {diagnostics.get('successful_measurement_object_count', 0)} object(s) written to {out_dir}"
     if outcome == "partial":
         message = (
-            f"measurement partial (exit 1): measurements were saved to {out_dir}, "
+            f"measurement partial: measurements were saved to {out_dir}, "
             "but some objects or requested visualisations failed"
         )
         if diagnostics.get("plot_error_count"):
             message += "; failed figures are listed in the run record"
         return message
     return (
-        f"measurement finished without measurable objects (exit 1): "
+        f"measurement finished without measurable objects: "
         f"see diagnostics in {out_dir / PROVENANCE_FILE}"
     )
 

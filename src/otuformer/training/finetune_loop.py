@@ -18,6 +18,8 @@ from torch.utils.data import DataLoader
 from pathlib import Path
 import argparse
 import json
+from otuformer.utils.logging import log_block
+from otuformer.utils.progress import progress
 from otuformer.utils.size import (
     _positive_int,
     resolve_backbone_native_size,
@@ -26,7 +28,6 @@ from otuformer.utils.size import (
 )
 import shutil
 import torch
-from tqdm import tqdm
 from .augmentation import (
     _finetune_register_plan,
     _select_augmentation_profile,
@@ -458,10 +459,7 @@ def run_finetune(
     # of the preparation block, so its cost must not land outside every phase.
     phase = _phase_start("loss, optimizer and recovery")
     loss_fn = _build_finetune_loss(loss_config, out_dim, n_classes).to(device)
-    print(
-        "[Info] Effective loss config: "
-        + json.dumps(loss_config, sort_keys=True)
-    )
+    log_block("Effective loss config", loss_config)
     optimizer_layout = _finetune_optimizer_layout(
         ckpt, resume_path is not None, str(loss_config["loss"])
     )
@@ -635,7 +633,25 @@ def run_finetune(
                 6,
             ),
         }
-        print("[Info] CB-DRW: " + json.dumps(cb_drw_record, sort_keys=True))
+        # Event line: summary scalars only. The per-class arrays stay in the
+        # checkpoint config (`cb_drw`), which resume identity compares.
+        print(
+            "[Info] CB-DRW: "
+            + json.dumps(
+                {
+                    key: cb_drw_record[key]
+                    for key in (
+                        "beta",
+                        "max_class_weight",
+                        "start_step",
+                        "ramp_steps",
+                        "total_steps",
+                        "effective_max_step0",
+                    )
+                },
+                sort_keys=True,
+            )
+        )
     start_epoch = 0
     if resume_path is not None:
         _validate_finetune_resume(ckpt, saved_class_labels, args.finetune_epochs)
@@ -747,10 +763,8 @@ def run_finetune(
         valid_anchors = 0
         counts = _empty_loss_diagnostic_counts(n_classes, _prototype_k(loss_fn))
 
-        pbar = tqdm(
-            loader,
-            desc=f"Finetune Epoch {epoch + 1}/{args.finetune_epochs}",
-            ncols=120,
+        pbar = progress(
+            loader, desc=f"Finetune Epoch {epoch + 1}/{args.finetune_epochs}"
         )
         for step, batch in enumerate(pbar):
             batches += 1
@@ -995,6 +1009,10 @@ def run_finetune(
                 force_linear_probe=True,
                 manifest=evaluation_manifest,
             )
+
+        # Console/log epoch marker: progress bars are terminal-only, so a
+        # redirected run still shows training position.
+        print(f"[Info] Epoch {epoch + 1}/{args.finetune_epochs} complete", flush=True)
 
     instant_logger.plot(
         logs_dir, epoch_logger.path if epoch_logger is not None else None

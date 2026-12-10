@@ -162,9 +162,15 @@ def _run_lifecycle(operation: str):
                     if state["output"] is None:
                         raise
                     interrupted = isinstance(exc, KeyboardInterrupt)
+                    expected = isinstance(exc, (ValueError, OSError))
+                    error = f"{type(exc).__name__}: {exc}"
+                    if not interrupted and not expected:
+                        import traceback
+
+                        error += "\n" + traceback.format_exc()
                     outcome = RunOutcome(status="interrupted" if interrupted else "failed",
                                          exit_code=130 if interrupted else EXIT_PARTIAL,
-                                         record={"error": f"{type(exc).__name__}: {exc}"})
+                                         record={"error": error})
                 if state["output"] is not None:
                     elapsed = time.monotonic() - state["started"]
                     if outcome.record.get("error"):
@@ -649,7 +655,7 @@ def _prepare_out_dir(
     state = _ACTIVE_RUN.get()
     if state is not None:
         from importlib.metadata import version
-        from ...utils.logging import TeeLogger
+        from ...utils.logging import TeeLogger, log_block
         from .snapshots import require_managed_path
         import sys
         import torch
@@ -664,14 +670,13 @@ def _prepare_out_dir(
         if state["command_line"]:
             print(f"Command: {state['command_line']}")
         requested = {key: value for key, value in state["request"].items() if key in state["explicit"]}
-        print("Requested settings:\n" + json.dumps(requested, sort_keys=True, default=str, ensure_ascii=False, indent=2))
-        print("Effective settings:\n" + json.dumps(state["request"], sort_keys=True, default=str, ensure_ascii=False, indent=2))
+        log_block("Requested settings", _log_value(requested))
+        log_block("Effective settings", _log_value(state["request"]))
         if request.get("resume"):
             print(f"[Resume] from {request['resume']}")
-        _log_run(out_dir, state["operation"], {"status": "started",
-                 "python": platform.python_version(), "platform": platform.platform(),
-                 "dependencies": {name: version(name) for name in ("torch", "numpy", "timm", "pycocotools")},
-                 "torch_threads": torch.get_num_threads()})
+        # No environment/dependency dump here: the logging contract forbids it,
+        # and this line is the segment's run marker, not a provenance record.
+        _log_run(out_dir, state["operation"], {"status": "started"})
     return out_dir
 
 
@@ -694,6 +699,17 @@ def _apply_cpu_budget(cpus: Any) -> int | None:
     return value
 
 
+def _log_value(value):
+    """JSON-compatible form so `log_block` needs no `default=str` crutch."""
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(key): _log_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_log_value(item) for item in value]
+    return value
+
+
 def _log_path(out_dir: Path, operation: str) -> Path:
     """The leaf run log lives beside sibling command logs, not in the product root."""
     return Path(out_dir) / "logs" / f"downstream-segment-{operation}.log"
@@ -703,7 +719,7 @@ def _log_run(out_dir: Path, operation: str, payload: Mapping[str, Any]) -> None:
     """Print readable stage records through the shared console/file logger."""
     from contextlib import redirect_stdout
     import json
-    from ...utils.logging import TeeLogger
+    from ...utils.logging import TeeLogger, log_block
     from .snapshots import require_managed_path
 
     def report() -> None:
@@ -716,9 +732,15 @@ def _log_run(out_dir: Path, operation: str, payload: Mapping[str, Any]) -> None:
         if "status" in payload:
             print(f"[Info] Segment {operation}: {payload['status']}")
         for key, value in payload.items():
-            if key != "status":
-                rendered = json.dumps(value, sort_keys=True, default=str, ensure_ascii=False) if isinstance(value, (Mapping, list, tuple)) else str(value)
-                print(f"[Info] {key}: {rendered}")
+            if key == "status":
+                continue
+            if isinstance(value, Mapping):
+                # Structured values are blocks, never a one-line JSON dump.
+                log_block(key.replace("_", " ").capitalize(), value)
+            elif isinstance(value, (list, tuple)):
+                print(f"[Info] {key}: {len(value)} item(s)")
+            else:
+                print(f"[Info] {key}: {value}")
 
     state = _ACTIVE_RUN.get()
     from tqdm import tqdm
@@ -777,10 +799,14 @@ def _report_outputs(out_dir: Path, operation: str, outcome: RunOutcome, elapsed:
         message = (f"[Info] Head: best_epoch={outcome.record['best_epoch']}, "
                    f"best_score={outcome.record.get('best_score')}, updates={outcome.record.get('updates')}.")
         print(message)
-    print(f"[Info] Segment {operation}: {outcome.status} in {elapsed:.2f} s (exit {outcome.exit_code}).")
     for relative in artifacts:
         message = f"[Saved] {out_dir / relative}"
         print(message)
+    # Exactly one terminal record, last, without CLI exit-code plumbing.
+    if outcome.status in ("failed", "interrupted"):
+        print(f"[Error] Segment {operation}: {outcome.status} in {elapsed:.2f} s.")
+    else:
+        print(f"[Info] Segment {operation}: {outcome.status} in {elapsed:.2f} s.")
     return artifacts
 
 
@@ -1110,13 +1136,18 @@ def run_discover(
         if evaluation["status"] != "complete":
             status = "partial"
     recovery.publish(journal, product_dir, complete=status == "complete")
+    discover_payload = {
+        "status": status,
+        "product": str(product_dir),
+        "failures": list(failures),
+    }
+    if failures:
+        discover_payload["failure detail"] = str(product_dir / "prediction_manifest.json")
     _log_run(
         out,
         "discover",
         {
-            "status": status,
-            "product": str(product_dir),
-            "failures": list(failures),
+            **discover_payload,
             "cpus": cpus,
         },
     )
@@ -1666,13 +1697,18 @@ def run_predict(
         recovery.publish(journal, out, complete=status == "complete")
     for other in extra:
         other.close()
+    predict_payload = {
+        "status": status,
+        "product": str(out),
+        "failures": list(failures),
+    }
+    if failures:
+        predict_payload["failure detail"] = str(out / "prediction_manifest.json")
     _log_run(
         out,
         "predict",
         {
-            "status": status,
-            "product": str(out),
-            "failures": list(failures),
+            **predict_payload,
             "cpus": cpus,
         },
     )

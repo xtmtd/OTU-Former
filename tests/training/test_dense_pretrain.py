@@ -3,7 +3,26 @@
 from __future__ import annotations
 
 import argparse
+import json
+import re
 from pathlib import Path
+def _logged_block(text: str, title: str) -> dict:
+    """Return the JSON object of the ``title:`` block, timestamps stripped."""
+    lines = [re.sub(r"^\[[^\]]*\] ", "", line) for line in text.splitlines()]
+    start = next((i for i, line in enumerate(lines) if line == f"{title}:"), None)
+    assert start is not None, f"missing {title!r} block title"
+    content = lines[start + 1:]
+    first = next((line for line in content if line.strip()), "")
+    assert first.strip() == "{", f"{title!r} block must start with '{{'"
+    body, depth = [], 0
+    for line in content:
+        body.append(line)
+        depth += line.count("{") - line.count("}")
+        if depth == 0:
+            break
+    assert body and depth == 0, f"{title!r} block is missing its closing brace"
+    return json.loads("\n".join(body))
+
 
 import pandas as pd
 import pytest
@@ -146,16 +165,23 @@ def test_joint_run_keeps_both_objectives(tmp_path):
     ]
 
 
+def test_logged_block_reports_missing_title_and_closing_brace():
+    with pytest.raises(AssertionError, match="missing 'Absent' block title"):
+        _logged_block("Parameters:\n{}", "Absent")
+    with pytest.raises(AssertionError, match="missing its closing brace"):
+        _logged_block("Present:\n{\n  \"value\": 1", "Present")
+    with pytest.raises(AssertionError, match="must start with '{'"):
+        _logged_block("Present:\nnot-json", "Present")
+
+
 def test_dense_resolved_config_is_printed_once_with_sources(tmp_path, capsys):
     import json
     args = _args(tmp_path, "resolved", coordinate_weight=0.4,
                  coordinate_weight_explicit=True, batch_size=4)
     pretrain_loop_module.run_pretrain(args)
-    prefix = "Resolved dense config: "
-    lines = [line[len(prefix):] for line in capsys.readouterr().out.splitlines()
-             if line.startswith(prefix)]
-    assert len(lines) == 1
-    record = json.loads(lines[0])
+    out = capsys.readouterr().out
+    assert out.count("Resolved dense config:") == 1
+    record = _logged_block(out, "Resolved dense config")
     assert record["coordinate_weight"] == {
         "requested": 0.4, "effective": 0.4, "source": "requested", "applicable": True}
     assert record["dense_query_points"]["source"] == "default"
@@ -164,10 +190,11 @@ def test_dense_resolved_config_is_printed_once_with_sources(tmp_path, capsys):
     latest = Path(args.out_dir) / "SSL_latest.pth"
     resumed = _args(tmp_path, "resolved", resume=str(latest), max_epochs=2, batch_size=4)
     pretrain_loop_module.run_pretrain(resumed)
-    lines = [line[len(prefix):] for line in capsys.readouterr().out.splitlines()
-             if line.startswith(prefix)]
-    assert len(lines) == 1
-    assert json.loads(lines[0])["coordinate_weight"]["source"] == "inherited"
+    out = capsys.readouterr().out
+    assert out.count("Resolved dense config:") == 1
+    assert _logged_block(out, "Resolved dense config")["coordinate_weight"][
+        "source"
+    ] == "inherited"
 
 
 def test_coordinate_only_run_has_no_ranking_state(tmp_path):

@@ -31,14 +31,14 @@ def test_tee_logger_writes_to_file(tmp_path):
     lines = content.splitlines()
     assert lines[0].startswith("[") and "otuformer" in lines[0]
     assert re.match(
-        r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\] hello world$", lines[-1]
+        r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\] hello world$", lines[-1]
     )
 
 
-UTC_PREFIX = re.compile(r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\] ")
+LOCAL_PREFIX = re.compile(r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\] ")
 
 
-def test_tee_logger_prefixes_every_line_with_utc_iso8601(tmp_path):
+def test_tee_logger_prefixes_every_line_with_local_iso8601_offset(tmp_path):
     log_file = tmp_path / "utc.log"
     logger = TeeLogger(log_file)
     original_stdout = sys.stdout
@@ -50,12 +50,49 @@ def test_tee_logger_prefixes_every_line_with_utc_iso8601(tmp_path):
         sys.stdout = original_stdout
         logger.close()
     lines = [line for line in log_file.read_text(encoding="utf-8").splitlines() if line]
-    assert all(UTC_PREFIX.match(line) for line in lines)
-    plain = [UTC_PREFIX.sub("", line) for line in lines]
+    assert all(LOCAL_PREFIX.match(line) for line in lines)
+    plain = [LOCAL_PREFIX.sub("", line) for line in lines]
     assert '  "local_k": 0' in plain
-    stamp = UTC_PREFIX.match(lines[-1]).group(0)[1:-2]
-    parsed = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    assert abs((datetime.now(timezone.utc) - parsed).total_seconds()) < 120
+    stamp = LOCAL_PREFIX.match(lines[-1]).group(0)[1:-2]
+    parsed = datetime.fromisoformat(stamp)
+    assert parsed.utcoffset() is not None
+    assert abs((datetime.now().astimezone() - parsed).total_seconds()) < 120
+
+
+def test_progress_allows_callers_to_override_dynamic_ncols(monkeypatch):
+    from types import SimpleNamespace
+
+    from otuformer.utils import progress as progress_mod
+
+    seen = {}
+
+    def fake_tqdm(iterable=None, **kwargs):
+        seen.update(kwargs)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(progress_mod, "tqdm", fake_tqdm)
+    progress_mod.progress(total=2, dynamic_ncols=False)
+    assert seen["dynamic_ncols"] is False
+
+
+def test_progress_sizes_to_the_terminal_and_is_disabled_without_one(monkeypatch):
+    from types import SimpleNamespace
+
+    from otuformer.utils import progress as progress_mod
+
+    seen = {}
+
+    def fake_tqdm(iterable=None, **kwargs):
+        seen.update(kwargs, iterable=iterable)
+        return SimpleNamespace(close=lambda: None)
+
+    monkeypatch.setattr(progress_mod, "tqdm", fake_tqdm)
+    progress_mod.progress(total=2)
+    # Long postfixes follow the terminal instead of a fixed column count.
+    assert seen["dynamic_ncols"] is True and "ncols" not in seen
+    assert seen["file"] is sys.stderr
+    # Redirected output and the run log stay clean under pytest's capture.
+    assert seen["disable"] is True
 
 
 def test_tee_logger_append_writes_a_new_run_boundary(tmp_path):

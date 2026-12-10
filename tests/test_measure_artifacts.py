@@ -127,7 +127,7 @@ def test_interval_policy_is_auditable_in_metrics_sections_and_provenance(tmp_pat
         mask_dir=masks, mask_kind="binary", out_dir=out, cpus=1,
         section_interval_policy=policy, save_sections=True, pixel_size_um=2.0,
     ))
-    outcome = run_measure(prepared, command_line="measure", parameter_block="{}")
+    outcome = run_measure(prepared, command_line="measure", requested_settings={}, effective_settings={})
     assert outcome.exit_code == 0
     row = read_csv(out / METRICS_FILE)[0]
     assert row["section_interval_policy"] == policy

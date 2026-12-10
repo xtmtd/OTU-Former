@@ -206,7 +206,7 @@ def cam(
         device=device,
     )
 
-    from otuformer.utils.logging import TeeLogger
+    from otuformer.utils.logging import TeeLogger, log_block
     from otuformer.utils.io import prepare_output_dir
 
     try:
@@ -258,8 +258,7 @@ def cam(
             "eval_transform": eval_transform,
         }
         print(f"Command: {format_user_command(ctx, params, 'cam')}")
-        print("Parameters:")
-        print(json.dumps(params, ensure_ascii=False, indent=2, sort_keys=True))
+        log_block("Parameters", params)
         print("-" * 80)
 
         from otuformer.vision.cam import run_cam
@@ -283,6 +282,24 @@ def cam(
             eval_transform=eval_transform,
             selection=(selection_rows, selection_paths),
         )
+        # cam_summary.csv is written only when at least one image succeeded.
+        produced = [
+            path
+            for path in (
+                out_dir / "figures",
+                out_dir / "arrays",
+                out_dir / "cam_summary.csv",
+                out_dir / "model_layers.txt",
+            )
+            if (path.is_dir() and any(path.iterdir())) or path.is_file()
+        ]
+        for path in produced:
+            typer.echo(f"[Saved] {path}{'/' if path.is_dir() else ''}")
+        if not produced:
+            typer.echo(
+                "[Warning] CAM produced no artifacts: every selected image failed "
+                "or none was readable; per-image errors are in the log above"
+            )
     except Exception:
         traceback.print_exc(file=tee)
         raise
@@ -297,5 +314,3 @@ def cam(
         sys.stdout = tee.terminal
         sys.stderr = original_stderr
         tee.close()
-    typer.echo(f"CAM heatmaps written to: {out_dir / 'figures'}")
-    typer.echo(f"Summary: {out_dir / 'cam_summary.csv'}")

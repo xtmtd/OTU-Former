@@ -68,17 +68,9 @@ otuformer export \
 
 ### `--feature-branch`
 
-- **Purpose:** Checkpoint branch to read: teacher (default) or student. Same selector as --use-student; supply only one of the two. Spatial export only: export the student weights; the graph records the weight source it actually used. Rejected for embedding export, whose graph has always exported the teacher/default weights.
+- **Purpose:** Checkpoint branch to read: teacher (default) or student. Spatial export only: export the student weights; the graph records the weight source it actually used. Rejected for embedding export, whose graph has always exported the teacher/default weights.
 
 - **Type / default / values:** `str`; default `teacher`. Values: `teacher`, `student`.
-
-### `--use-student`
-
-- **Purpose:** Spatial export only. Export the student weights; the graph records the weight source it actually used. Rejected for embedding export, whose graph has always exported the teacher/default weights. Legacy boolean equivalent of `--feature-branch student`; an explicit `--feature-branch` cannot be combined with it.
-
-- **Type / default / values:** `bool`; default `false`.
-
-#### Export contract
 
 ### `--imgsz`
 

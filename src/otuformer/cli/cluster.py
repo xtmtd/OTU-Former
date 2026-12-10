@@ -961,7 +961,7 @@ def cluster(
     )
     from otuformer.utils.io import read_csv
     from otuformer.utils.io import prepare_output_dir
-    from otuformer.utils.logging import TeeLogger
+    from otuformer.utils.logging import TeeLogger, log_block
 
     pca_whitening_enabled = _parse_bool_option("pca-whitening", pca_whitening)
     local_scaling_enabled = _parse_bool_option("local-scaling", local_scaling)
@@ -1033,8 +1033,7 @@ def cluster(
             "random_state": random_state,
         }
         print(f"Command: {format_user_command(ctx, params, 'cluster')}")
-        print("Parameters:")
-        print(json.dumps(params, ensure_ascii=False, indent=2, sort_keys=True))
+        log_block("Parameters", params)
         print("-" * 80)
 
         print("[1/7] Loaded embeddings")

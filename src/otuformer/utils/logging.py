@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -75,6 +76,17 @@ def run_provenance() -> str:
     return f"otuformer {__version__} (commit {_git_commit()})"
 
 
+def log_block(title: str, payload) -> None:
+    """Print a structured record: bare title line, then deterministic JSON.
+
+    The canonical block form for run logs: ``Title:`` on its own line followed by
+    multi-line JSON. Every structured record uses this so the parse shape is
+    uniform; scalars and ``[Tag]`` events stay single-line instead.
+    """
+    print(f"{title}:")
+    print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
+
+
 class TeeLogger:
     """Redirect stdout to both console and file, skipping progress-like writes."""
 
@@ -94,9 +106,11 @@ class TeeLogger:
 
     @staticmethod
     def _timestamp_prefix() -> str:
-        # Contract: bracket-wrapped UTC ISO 8601, whole seconds, one space after
-        # ``]``. Consumers strip up to the first "] ", never the digits.
-        return f"[{datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}] "
+        # Contract: bracket-wrapped ISO 8601 in the machine's local time with an
+        # explicit offset, whole seconds, one space after ``]``. Wall-clock time
+        # stays readable and the offset keeps it unambiguous. Consumers strip up
+        # to the first "] ", never the digits.
+        return f"[{datetime.now().astimezone().isoformat(timespec='seconds')}] "
 
     def _write_with_timestamp(self, message: str) -> None:
         if not message:

@@ -7,9 +7,28 @@ forward, patch objectives, named EMA, resume/RNG handling, and diagnostics.
 from __future__ import annotations
 
 import argparse
+import json
+import re
 
 import pytest
 import torch
+
+def _logged_block(text: str, title: str) -> dict:
+    """Return the JSON object of the ``title:`` block, timestamps stripped."""
+    lines = [re.sub(r"^\[[^\]]*\] ", "", line) for line in text.splitlines()]
+    start = next((i for i, line in enumerate(lines) if line == f"{title}:"), None)
+    assert start is not None, f"missing {title!r} block title"
+    content = lines[start + 1:]
+    first = next((line for line in content if line.strip()), "")
+    assert first.strip() == "{", f"{title!r} block must start with '{{'"
+    body, depth = [], 0
+    for line in content:
+        body.append(line)
+        depth += line.count("{") - line.count("}")
+        if depth == 0:
+            break
+    assert body and depth == 0, f"{title!r} block is missing its closing brace"
+    return json.loads("\n".join(body))
 import torch.nn as nn
 
 import otuformer.training.finetune_loop as finetune_loop_module
@@ -3453,6 +3472,15 @@ def test_fifo_without_local_views_leaves_the_local_teacher_cells_blank(
             assert row[f"relational_student_{name}_local"] == "", name
 
 
+def test_logged_block_reports_missing_title_and_closing_brace():
+    with pytest.raises(AssertionError, match="missing 'Absent' block title"):
+        _logged_block("Parameters:\n{}", "Absent")
+    with pytest.raises(AssertionError, match="missing its closing brace"):
+        _logged_block("Present:\n{\n  \"value\": 1", "Present")
+    with pytest.raises(AssertionError, match="must start with '{'"):
+        _logged_block("Present:\nnot-json", "Present")
+
+
 def test_fifo_resolved_log_separates_requested_and_effective(
     tmp_path, monkeypatch, capsys
 ):
@@ -3461,12 +3489,9 @@ def test_fifo_resolved_log_separates_requested_and_effective(
 
     def records():
         captured = capsys.readouterr().out
-        found = [
-            json.loads(line.split("Relational queue config:", 1)[1])
-            for line in captured.splitlines()
-            if "Relational queue config:" in line
-        ]
-        return found
+        if "Relational queue config:" not in captured:
+            return []
+        return [_logged_block(captured, "Relational queue config")]
 
     fresh = _run_tiny_pretrain(
         tmp_path,

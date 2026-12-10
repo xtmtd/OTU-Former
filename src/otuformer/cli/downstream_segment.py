@@ -79,9 +79,9 @@ def _run(operation: str, values: dict, ctx: typer.Context) -> None:
         # Input-dependent preflight still runs before any output mutation.
         typer.echo(f"segment {operation} rejected: {exc}", err=True)
         raise typer.Exit(EXIT_INVALID) from None
-    typer.echo(
-        f"segment {operation}: {outcome.status} (exit {outcome.exit_code})"
-    )
+    # Terminal mirror of the log's terminal record; the exit code stays in the
+    # process status, not in user-facing text.
+    typer.echo(f"segment {operation}: {outcome.status}")
     raise typer.Exit(outcome.exit_code)
 
 

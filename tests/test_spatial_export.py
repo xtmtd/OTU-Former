@@ -316,7 +316,8 @@ def test_export_cli_rejects_conflicts_before_clearing_output(tmp_path):
             "--out-dir",
             str(out),
             "--overwrite",
-            "--use-student",
+            "--feature-branch",
+            "student",
         ],
     )
     assert result.exit_code != 0

@@ -421,7 +421,7 @@ def test_cli_rejects_graph_overrides_before_writing(tmp_path, graph):
     out = tmp_path / "out"
     for extra, match in (
         (["--model-name", "vit_small_patch16_224"], "cannot relabel a graph"),
-        (["--use-student"], "cannot choose weights in a graph"),
+        (["--feature-branch", "student"], "cannot choose weights in a graph"),
         (["--dump-model-structure"], "already declares its exported layers"),
     ):
         result = runner.invoke(

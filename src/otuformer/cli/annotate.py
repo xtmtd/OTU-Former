@@ -139,7 +139,7 @@ def annotate(
         prepare_output_dir(out_dir, overwrite=overwrite, protected_paths=protected)
     except (ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
-    from otuformer.utils.logging import TeeLogger
+    from otuformer.utils.logging import TeeLogger, log_block
 
     tee = TeeLogger(out_dir / "logs" / "annotate.log")
     original_stderr = sys.stderr
@@ -159,8 +159,7 @@ def annotate(
             "overwrite": overwrite,
         }
         print(f"Command: {format_user_command(ctx, params, 'annotate')}")
-        print("Parameters:")
-        print(json.dumps(params, ensure_ascii=False, indent=2, sort_keys=True))
+        log_block("Parameters", params)
         print("-" * 80)
 
         cluster_log = Path(context["cluster_log"])

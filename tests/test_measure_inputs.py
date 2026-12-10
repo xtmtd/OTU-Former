@@ -83,7 +83,7 @@ def test_calibration_snapshot_matches_consumed_bytes(tmp_path, monkeypatch):
     assert snapshot.sha256 == hashlib.sha256(original).hexdigest()
     from otuformer.downstream.measure.runtime import run_measure
     with pytest.raises(MeasureInputError, match="input changed after preflight"):
-        run_measure(prepared, command_line="measure", parameter_block="{}")
+        run_measure(prepared, command_line="measure", requested_settings={}, effective_settings={})
     assert not (tmp_path / "out").exists()
 
 

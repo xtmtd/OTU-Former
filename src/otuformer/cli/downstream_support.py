@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sys
 import time
+import traceback
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -17,7 +18,7 @@ import typer
 from otuformer.cli import format_user_command
 from otuformer.cli.constraints import validate_downstream
 from otuformer.utils import io as io_utils
-from otuformer.utils.logging import TeeLogger
+from otuformer.utils.logging import TeeLogger, log_block
 
 #: Options whose value is a filesystem path an output must never overwrite.
 PROTECTED_INPUTS = (
@@ -104,7 +105,7 @@ def run_leaf(
         if prepared.get("_resume"):
             tee.write(f"[Resume] from {values['resume']}\n")
         tee.write(f"Command: {format_user_command(ctx, dict(values), command)}\n")
-        tee.write("Parameters: " + _parameters(ctx, values) + "\n")
+        log_block("Parameters", _parameters(ctx, values))
         tee.write("[Stage] execution started\n")
         if values.get("checkpoint"):
             from otuformer.utils.device import resolve_device
@@ -118,12 +119,22 @@ def run_leaf(
                 + f"; batch_size={effective['batch_size']}; num_workers={effective['num_workers']}\n"
             )
         record = execute(operation, command, dict(values), out_dir, prepared)
-        tee.write(f"[Stage] completed in {time.monotonic() - started:.2f}s\n")
         for artifact in record.get("artifacts", []):
             tee.write(f"[Saved] {out_dir / artifact['path']}\n")
+        # Final record for the run segment.
+        tee.write(f"[Stage] completed in {time.monotonic() - started:.2f}s\n")
     except (Exception, KeyboardInterrupt) as error:
-        tee.write(f"[Stage] failed after {time.monotonic() - started:.2f}s\n")
-        tee.write(f"Error: {error or type(error).__name__}\n")
+        if isinstance(error, KeyboardInterrupt):
+            tee.write("[Error] interrupted\n")
+        elif isinstance(error, (ValueError, OSError)):
+            # Expected input/validation failure stays concise.
+            tee.write(f"[Error] {error or type(error).__name__}\n")
+        else:
+            # Unexpected execution exception: keep the stack in the run log.
+            tee.write(f"[Error] {type(error).__name__}: {error}\n")
+            tee.write(traceback.format_exc())
+        status = "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"
+        tee.write(f"[Stage] {status} after {time.monotonic() - started:.2f}s\n")
         if isinstance(error, (ValueError, OSError)):
             raise typer.Exit(code=2) from error
         raise
@@ -160,18 +171,21 @@ def _explicit(ctx: typer.Context, values: Mapping[str, Any]) -> list[str]:
     return explicit
 
 
-def _parameters(ctx: typer.Context, values: Mapping[str, Any]) -> str:
-    import json
-
+def _parameters(ctx: typer.Context, values: Mapping[str, Any]) -> dict[str, Any]:
+    """Requested values only: parser defaults are omitted, not rendered."""
     requested = {}
     for name, value in values.items():
         source = ctx.get_parameter_source(name)
         if source is not None and getattr(source, "name", "") in ("DEFAULT", "DEFAULT_MAP"):
             continue
-        if isinstance(value, Path):
-            requested[name] = str(value)
-        elif value in (None,):
-            requested[name] = None
-        else:
-            requested[name] = value
-    return json.dumps(requested, sort_keys=True, default=str, indent=2)
+        requested[name] = _log_value(value)
+    return requested
+
+
+def _log_value(value: Any) -> Any:
+    """JSON-compatible form: paths become strings, also inside repeatable lists."""
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, (list, tuple)):
+        return [_log_value(item) for item in value]
+    return value

@@ -431,7 +431,7 @@ def extract(
         help=(
             "Exported ONNX graph. Embedding: CLS graph output, legacy checkpoint "
             "override. Spatial: fixed multi-layer contract; cannot combine with "
-            "checkpoint/model-name/use-student/dump overrides. Not used in spatial read."
+            "checkpoint/model-name/feature-branch/dump overrides. Not used in spatial read."
         ),
         rich_help_panel="Model and feature source",
     ),
@@ -439,22 +439,11 @@ def extract(
         "vit_tiny_patch16_224", "--model-name", help="timm backbone.",
         rich_help_panel="Model and feature source",
     ),
-    use_student: bool = typer.Option(
-        False,
-        "--use-student",
-        help=(
-            "Load student weights instead of teacher (EMA model). "
-            "Default loads teacher, which gives better embeddings for downstream "
-            "analysis (DINO/iBOT convention). No effect on finetune checkpoints."
-        ),
-        rich_help_panel="Model and feature source",
-    ),
     feature_branch: str = typer.Option(
         "teacher",
         "--feature-branch",
         help=(
-            "Checkpoint branch to read: teacher (default) or student. "
-            "Same selector as --use-student; supply only one of the two."
+            "Checkpoint branch to read: teacher (default) or student."
         ),
         rich_help_panel="Model and feature source",
     ),
@@ -780,7 +769,7 @@ def extract(
     if ctx.invoked_subcommand is not None:
         return
 
-    use_student = resolve_feature_branch(ctx, use_student, feature_branch)
+    use_student = resolve_feature_branch(ctx, feature_branch)
 
     # A checkpoint plus --dump-model-structure and no image/data input is a
     # structure-only report: no images, no inference, no extraction products.
@@ -1370,7 +1359,9 @@ def _run_model_structure_dump(
             checkpoint, model_name, torch.device("cpu"), use_student=use_student
         )
         path = write_model_layers(out_dir / "model_layers.txt", model.backbone)
-        print("Resolved: mode=model_structure device=cpu; no images or inference")
+        from otuformer.utils.logging import log_block
+
+        log_block("Resolved", {"mode": "model_structure", "device": "cpu"})
         print(f"Model layers written to: {path}")
     except BaseException:
         traceback.print_exc(file=tee)

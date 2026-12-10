@@ -48,7 +48,8 @@ import math
 import torch.nn as nn
 import shutil
 import torch
-from tqdm import tqdm
+from otuformer.utils.logging import log_block
+from otuformer.utils.progress import progress
 from otuformer.utils.size import (
     _positive_int,
     resolve_backbone_native_size,
@@ -647,7 +648,7 @@ def run_pretrain(
                     "inherited" if resume_ckpt is not None else "default"
                 ),
             }
-        print("Resolved dense config: " + json.dumps(resolved_dense, sort_keys=True))
+        log_block("Resolved dense config", resolved_dense)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -675,8 +676,8 @@ def run_pretrain(
     patch_mode = settings.patch_mode
     patch_strategy = settings.masking_strategy
     patch_ratio = patch_config["mask_ratio_resolved"]
-    print("Patch config: " + json.dumps(patch_config, sort_keys=True))
-    print("SSL config: " + json.dumps(_ssl_display_config(ssl_config), sort_keys=True))
+    log_block("Patch config", patch_config)
+    log_block("SSL config", _ssl_display_config(ssl_config))
 
     # One source of truth: the recipe already resolved, validated and (on a
     # resume) drift-checked the ordinary augmentation config.
@@ -704,28 +705,17 @@ def run_pretrain(
     )
     for warning in pretrain_recipe.warnings:
         print(f"[Warning] {warning}")
-    print(
-        "Relational target config: "
-        + json.dumps(pretrain_recipe.relational_target_config, sort_keys=True)
-    )
+    log_block("Relational target config", pretrain_recipe.relational_target_config)
     # Display-only: requested, effective and inactive values stay separate from
     # the raw ``Parameters:`` request record.
-    print(
-        "Relational queue config: "
-        + json.dumps(preparation.resolved_log(), sort_keys=True)
-    )
-    print(
-        "Teacher temperature schedule: "
-        + json.dumps(
-            {
-                "start": pretrain_recipe.relational_target_config[
-                    "teacher_temp_start"
-                ],
-                "end": pretrain_recipe.relational_target_config["teacher_temp_end"],
-                "warmup_ratio": pretrain_recipe.teacher_temp_warmup_ratio,
-            },
-            sort_keys=True,
-        )
+    log_block("Relational queue config", preparation.resolved_log())
+    log_block(
+        "Teacher temperature schedule",
+        {
+            "start": pretrain_recipe.relational_target_config["teacher_temp_start"],
+            "end": pretrain_recipe.relational_target_config["teacher_temp_end"],
+            "warmup_ratio": pretrain_recipe.teacher_temp_warmup_ratio,
+        },
     )
     # The schedules and the saved checkpoint read effective values, while the
     # CLI already logged the raw requests.
@@ -1276,7 +1266,7 @@ def run_pretrain(
             pending_rng_restore = None
         cosine_sim = 0.0
         student.train()
-        pbar = tqdm(loader, desc=f"Epoch {epoch + 1}/{args.max_epochs}", ncols=150)
+        pbar = progress(loader, desc=f"Epoch {epoch + 1}/{args.max_epochs}")
         for step, batch in enumerate(pbar):
             views, batch_keys, batch_geometry = _unpack_pretrain_batch(
                 batch,
@@ -2136,6 +2126,10 @@ def run_pretrain(
                     for old_ckpt in ckpts[:-keep]:
                         old_ckpt.unlink(missing_ok=True)
                         print(f"[Info] Deleted old checkpoint {old_ckpt.name}")
+
+        # Console/log epoch marker: progress bars are terminal-only, so a
+        # redirected run still shows training position.
+        print(f"[Info] Epoch {epoch + 1}/{args.max_epochs} complete", flush=True)
 
     instant_logger.plot(
         logs_dir, epoch_logger.path if epoch_logger is not None else None

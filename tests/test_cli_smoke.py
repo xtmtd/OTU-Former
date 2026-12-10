@@ -5,6 +5,18 @@ import json
 import re
 import pytest
 import pandas as pd
+
+def _logged_block(text: str, title: str) -> dict:
+    """Return the JSON object of the ``title:`` block, timestamps stripped."""
+    lines = [re.sub(r"^\[[^\]]*\] ", "", line) for line in text.splitlines()]
+    start = next(i for i, line in enumerate(lines) if line == f"{title}:")
+    body, depth = [], 0
+    for line in lines[start + 1:]:
+        body.append(line)
+        depth += line.count("{") - line.count("}")
+        if depth == 0:
+            break
+    return json.loads("\n".join(body))
 from PIL import Image
 import torch
 import os
@@ -1882,6 +1894,11 @@ def test_diversity_log_command_uses_flag_style_for_bools(tmp_path):
     )
     assert "--phylo" in command_line
     assert "--save-nj-tree" in command_line
+    plain = [re.sub(r"^\[[^\]]*\] ", "", line) for line in log_text.splitlines()]
+    assert plain.count("Parameters:") == 1
+    assert plain[plain.index("Parameters:") + 1] == "{"
+    saved = [line for line in plain if line.startswith("[Saved] ")]
+    assert any(line.endswith("diversity_indices.csv") for line in saved)
     assert "--phylo true" not in command_line
     assert "--save-nj-tree true" not in command_line
     centroids = pd.read_csv(out_dir / "NJ_OTU_centroids.csv").set_index("cluster")
@@ -2003,6 +2020,18 @@ def test_cam_command_does_not_leave_closed_logging_stream(monkeypatch, tmp_path)
     for handler in logging.getLogger().handlers:
         stream = getattr(handler, "stream", None)
         assert not isinstance(stream, TeeLogger)
+    log = (tmp_path / "cam_out_cleanup" / "logs" / "cam.log").read_text(
+        encoding="utf-8"
+    )
+    plain = [re.sub(r"^\[[^\]]*\] ", "", line) for line in log.splitlines()]
+    assert plain.count("Parameters:") == 1
+    # Regression: these lines used to be printed after the log closed.
+    assert any(
+        line.startswith("[Saved] ") and line.endswith("cam_summary.csv")
+        for line in plain
+    )
+    # run_cam created no figures directory here: it must not be claimed.
+    assert not any("figures" in line for line in plain if line.startswith("[Saved] "))
 
 
 def test_pretrain_default_model_name_and_device_auto(tmp_path, monkeypatch):
@@ -2340,7 +2369,9 @@ def test_pretrain_save_every_epochs_and_console_progress(tmp_path):
         ],
     )
     assert result.exit_code == 0
-    assert "Epoch 1/2" in result.output
+    assert "[Info] Epoch 1/2 complete" in result.output
+    # Progress bars are terminal-only: nothing may reach the run log.
+    assert "\r" not in (out_dir / "logs" / "pretrain.log").read_text(encoding="utf-8")
     assert (out_dir / "SSL_epoch_0001.pth").exists()
     assert (out_dir / "SSL_epoch_0002.pth").exists()
     assert (out_dir / "SSL_latest.pth").exists()
@@ -5843,17 +5874,18 @@ def test_pretrain_relational_saved_recipe_matches_preflight_and_log(tmp_path, mo
     assert saved["config"][pretrain_loop_module.RELATIONAL_TARGET_CONFIG_KEY] == bundle
 
     log = (out_dir / "logs" / "pretrain.log").read_text(encoding="utf-8")
-    lines = [line for line in log.splitlines() if "Relational target config: " in line]
-    assert len(lines) == 1
-    payload = lines[0].split("Relational target config: ", 1)[1]
-    assert json.loads(payload) == bundle
-    schedule_lines = [
-        line for line in log.splitlines() if "Teacher temperature schedule: " in line
-    ]
-    assert len(schedule_lines) == 1
-    schedule = json.loads(
-        schedule_lines[0].split("Teacher temperature schedule: ", 1)[1]
-    )
+    assert _logged_block(log, "Relational target config") == bundle
+    schedule = _logged_block(log, "Teacher temperature schedule")
+    # Canonical block form: structured records never keep payload on the title line.
+    for title in (
+        "Resolved dense config",
+        "Patch config",
+        "SSL config",
+        "Relational target config",
+        "Relational queue config",
+        "Teacher temperature schedule",
+    ):
+        assert f"{title}: {{" not in log
     assert schedule == {
         "start": bundle["teacher_temp_start"],
         "end": bundle["teacher_temp_end"],
@@ -6887,3 +6919,40 @@ def test_cluster_accepts_purely_numeric_ids(tmp_path, ids):
     metrics = pd.read_csv(tmp_path / "cluster_numeric" / "UPGMA" / "metrics.csv")
     assert metrics["n_true_species"].iloc[0] == 2
     assert metrics["monophyly_proportion"].nunique() == 1
+
+
+def test_cam_with_no_successful_images_claims_no_artifact(monkeypatch, tmp_path):
+    """A run that produces nothing must not log an empty figures directory."""
+    from otuformer.utils.logging import TeeLogger
+
+    def fail_image(**_kwargs):
+        raise RuntimeError("injected image failure")
+
+    monkeypatch.setattr("otuformer.vision.cam.process_image", fail_image)
+    ckpt = _make_ckpt(tmp_path)
+    img_dir = tmp_path / "images"
+    img_dir.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (224, 224)).save(img_dir / "test.jpg")
+    out_dir = tmp_path / "cam_empty"
+
+    result = runner.invoke(
+        app,
+        [
+            "cam",
+            "--checkpoint", str(ckpt),
+            "--images-dir", str(img_dir),
+            "--out-dir", str(out_dir),
+            "--cam-method", "eigencam",
+            "--max-images", "1",
+            "--cam-batch-size", "1",
+            "--device", "cpu",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    log = (out_dir / "logs" / "cam.log").read_text(encoding="utf-8")
+    plain = [re.sub(r"^\[[^\]]*\] ", "", line) for line in log.splitlines()]
+    assert not [line for line in plain if line.startswith("[Saved] ")]
+    assert (out_dir / "figures").is_dir()  # run_cam eagerly creates this empty directory
+    assert any("produced no artifacts" in line for line in plain)
+    for handler in logging.getLogger().handlers:
+        assert not isinstance(getattr(handler, "stream", None), TeeLogger)

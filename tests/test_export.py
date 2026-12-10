@@ -754,3 +754,42 @@ def test_export_cli_rejects_an_invalid_embedding_size_before_overwrite(tmp_path:
 
     assert result.exit_code != 0
     assert prior.read_text(encoding="utf-8") == "previous"
+
+
+def test_export_cli_log_is_canonical_and_records_the_artifact(tmp_path, monkeypatch):
+    """The run log keeps the request block and one saved-artifact record."""
+    import re
+
+    from typer.testing import CliRunner
+
+    from otuformer.cli.main import app
+
+    ckpt = make_checkpoint(tmp_path)
+    out_dir = tmp_path / "out"
+    def fake_export(**kwargs):
+        Path(kwargs["out_path"]).write_bytes(b"onnx")
+        return {
+            "model_name": "vit_tiny_patch16_224",
+            "out_dim": 64,
+            "output_kind": "embedding",
+            "validated": False,
+        }
+
+    monkeypatch.setattr("otuformer.vision.export.export_to_onnx", fake_export)
+    result = CliRunner().invoke(
+        app,
+        [
+            "export",
+            "--checkpoint", str(ckpt),
+            "--out-dir", str(out_dir),
+            "--imgsz", "224",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    log = (out_dir / "logs" / "export.log").read_text(encoding="utf-8")
+    plain = [re.sub(r"^\[[^\]]*\] ", "", line) for line in log.splitlines()]
+    assert plain.count("Parameters:") == 1
+    assert plain[plain.index("Parameters:") + 1] == "{"
+    assert "Parameters: {" not in log
+    saved = [line for line in plain if line.startswith("[Saved] ")]
+    assert any(line.endswith("encoder.onnx") for line in saved)
