@@ -119,6 +119,18 @@ def test_otu_table_with_and_without_sample():
     assert otu_no_sample.loc[0, "sample"] == "all_samples"
 
 
+def test_otu_table_orders_clusters_naturally():
+    assignments = pd.DataFrame(
+        {
+            "id": ["a", "b", "c"],
+            "cluster": ["OTU_10", "OTU_2", "OTU_1"],
+            "sample": ["S1", "S1", "S1"],
+        }
+    )
+    otu = build_otu_table(assignments)
+    assert list(otu.columns) == ["sample", "OTU_1", "OTU_2", "OTU_10"]
+
+
 def test_parse_bootstrap_support_from_newick(tmp_path):
     nwk = "((a:0.1,b:0.1)87.0:0.2,c:0.3)100.0;"
     path = tmp_path / "tree.nwk"

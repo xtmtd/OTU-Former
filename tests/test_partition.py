@@ -44,6 +44,31 @@ def test_export_creates_files(tmp_path):
     assert len(files) >= 2
 
 
+def test_partition_tags_keep_cutoff_precision(tmp_path):
+    z, ids = simple_linkage()
+    parts = build_partitions_from_linkage(z, [0.3, 0.00001, 0.00004])
+    export_partition_tables(ids, parts, tmp_path, prefix="OTU")
+    assert sorted(p.name for p in tmp_path.glob("*_assignments.csv")) == [
+        "partition_0.00001_assignments.csv",
+        "partition_0.00004_assignments.csv",
+        "partition_0.3_assignments.csv",
+    ]
+
+
+def test_assignment_table_header_and_row_order(tmp_path):
+    z, ids = simple_linkage()
+    parts = build_partitions_from_linkage(z, [0.5])
+    export_partition_tables(ids, parts, tmp_path, prefix="OTU", id_to_sample={"A": "S1", "B": "S1", "C": "S2", "D": "S2"})
+    assignments = pd.read_csv(tmp_path / "partition_0.5_assignments.csv")
+    assert list(assignments.columns) == ["id", "cluster", "sample"]
+    # Clusters descend by size, ties by first member; members keep embedding order.
+    assert assignments["cluster"].tolist() == ["OTU_1", "OTU_1", "OTU_2", "OTU_2"]
+    assert assignments["id"].tolist() == ["A", "B", "C", "D"]
+    summary = pd.read_csv(tmp_path / "partition_0.5_summary.csv")
+    assert list(summary.columns) == ["cluster", "sample", "size", "members"]
+    assert summary["size"].tolist() == [2, 2]
+
+
 def test_partition_prefix_applied(tmp_path):
     z, ids = simple_linkage()
     parts = build_partitions_from_linkage(z, [0.5])
@@ -59,8 +84,11 @@ def test_partition_metrics_keys():
     metrics = compute_partition_metrics(parts, labels_true)
     assert 0.5 in metrics
     row = metrics[0.5]
-    for k in ["NMI", "ARI", "AMI", "BCubed_F", "V_measure"]:
+    for k in ["NMI", "ARI", "AMI", "BCubed_fscore", "v_measure"]:
         assert k in row
+    # The snake_case spellings are the only names; the legacy duplicates are gone.
+    for k in ["BCubed_F", "V_measure"]:
+        assert k not in row
 
 
 def test_two_stage_threshold_scan_shapes():

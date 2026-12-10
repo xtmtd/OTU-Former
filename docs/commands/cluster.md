@@ -220,10 +220,63 @@ otuformer cluster \
 - `UPGMA/UPGMA_Cosine.nwk` — Newick format phylogenetic tree
 - `UPGMA/partitions/partition_scan.csv` — Threshold scan results
 - `UPGMA/partitions/tables/partition_<cutoff>_assignments.csv` — OTU assignments at each cutoff
+- `UPGMA/partitions/tables/partition_<cutoff>_summary.csv` — Cluster membership per cutoff
 - `UPGMA/partitions/UPGMA_tree_partitions.pdf` — Tree and partition visualization
 - `UPGMA/metrics.csv` — Partition quality metrics (when `--label-csv` is provided)
 - `UPGMA/metrics_dashboard.pdf` — Metrics dashboard (when `--label-csv` is provided)
-- `distance_statistics/` — Distance statistics and distribution plots
+- `distance_statistics/distance_stats.csv` — Distance distribution statistics
+- `distance_statistics/distance_matrix.csv` — Pairwise distance matrix (with `--save-distances`)
+- `distance_statistics/pairwise_distance_summary_intra-class_raw.csv` — Within-class distance summary (when `--label-csv` is provided)
+- `distance_statistics/` — Distribution plots
+
+### `<cutoff>` in file names
+
+Cutoffs are written with up to six decimals, trailing zeros removed: `0.30` is
+named `0.3`, `0.05` stays `0.05`. Distinct cutoffs below `1e-6` would share a
+name, so keep custom cutoffs at or above that spacing. Consumers (`annotate`,
+`diversity`) read the number back from the name, so any cutoff whose tag is
+unique works as an input.
+
+### Assignment and summary tables
+
+`partition_<cutoff>_assignments.csv` has one row per individual:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Individual identity from the embeddings table. |
+| `cluster` | OTU label, `<prefix>_<n>` numbered by descending cluster size. |
+| `sample` | Sample of the individual, present only when `--embeddings` carried a `sample` column. |
+
+Rows follow the cluster order (largest first, ties by first member) and keep the
+embeddings row order inside each cluster, so the OTU numbering is reproducible
+for the same input but is not an identity across runs with different data.
+
+`partition_<cutoff>_summary.csv` holds `cluster`, `size`, `members` and, when the
+embeddings carry samples, `sample` between them. With a sample column there is
+one row per cluster and sample, and `size` counts that sample's members only;
+`members` lists them separated by `;`.
+
+`partition_scan.csv` holds `threshold` and `clusters` for every scanned cutoff,
+sorted by ascending threshold.
+
+### Distance tables
+
+`distance_stats.csv` has one row: `name`, `n_samples`, and `min`, `max`, `mean`,
+`std`, `median`, `p01`, `p05`, `p10`, `p25`, `p50`, `p75`, `p90`, `p95`, `p99`
+of the upper-triangle pairwise distances. Distances use the selected
+`--distance` metric (default cosine): cosine distances are dimensionless and
+bounded by `[0, 2]`; euclidean distances are in the embedding space units and
+bounded only below by zero. The `name` field carries the metric, for example
+`raw_cosine` or `raw_euclidean`.
+
+`distance_matrix.csv` is a square matrix whose row and column labels are the
+individual IDs in embeddings order; the leading header cell is empty. The first
+column repeats the row labels.
+
+The intra-class summary has one row per label class: `class`, `n_samples`,
+`n_pairs`, `mean`, `median`, `std`, `min`, `max`, `q25`, `q75`, sorted by class
+label. A class with fewer than two samples is still listed, and its statistics
+are empty cells because the values are undefined rather than zero.
 
 ### `metrics.csv` fields
 
@@ -235,7 +288,22 @@ rows.
 
 | Field | Definition |
 | --- | --- |
-| `monophyly_proportion` | Share of labeled species whose labeled tips are exactly the labeled descendants of one clade of the fixed output tree. Under partial coverage only labeled tips are scored: an unlabeled tip neither joins nor breaks a species, and a represented singleton species counts as monophyletic. The denominator is the number of species represented by a matched label. Independent of `--metrics-sample-size`, the sampling seed and the cutoff. |
+| `cutoff` | Distance cutoff of the row. |
+| `NMI`, `ARI`, `AMI` | Normalized mutual information, adjusted Rand index and adjusted mutual information against the true labels. |
+| `v_measure`, `homogeneity`, `completeness` | V-measure and its homogeneity/completeness components against the true labels. |
+| `BCubed_precision`, `BCubed_recall`, `BCubed_fscore` | BCubed precision, recall and their harmonic mean. |
+| `purity` | Share of each predicted cluster taken by its majority true species, averaged over individuals. |
+| `n_OTUs`, `n_true_species` | Predicted cluster count and true species count. |
+| `OTU_species_ratio` | `n_OTUs / n_true_species`. |
+| `splitting_index`, `lumping_index` | Mean OTUs per true species and mean true species per OTU. |
+| `silhouette_cluster` | Silhouette of the predicted partition in L2-normalised embedding space with cosine distance; sampled from cluster-stratified subsets only when there are more than 5000 individuals and more than 5 clusters. |
+| `WSS` | Within-cluster sum of squares in embedding space. |
+| `silhouette_species` | Silhouette of the true labels, identical on every row; the column is absent when fewer than two species or one individual is available. |
+| `monophyly_proportion` | Share of labeled species whose labeled tips are exactly the labeled descendants of one clade of the fixed output tree. Under partial coverage only labeled tips are scored: an unlabeled tip neither joins nor breaks a species, and a represented singleton species counts as monophyletic. The denominator is the number of species represented by a matched label. Independent of `--metrics-sample-size`, the sampling seed and the cutoff. Empty when no labeled tip is present in the tree. |
+
+A metric that cannot be computed is an empty cell, not a missing column, except
+for `silhouette_species` as noted. Precision is the full float value pandas
+writes; the dashboard, not the CSV, does any rounding.
 
 This value is a property of the fixed output topology and the labels, not of the
 sampled partition tree; see the [workflow execution efficiency design](../superpowers/specs/2026-11-18-workflow-execution-efficiency-design.md)

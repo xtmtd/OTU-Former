@@ -10,7 +10,7 @@
 
 ```bash
 otuformer annotate \
-    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.3_assignments.csv \
     --corrections corrections.csv \
     --out-dir runs/annotate
 ```
@@ -18,13 +18,13 @@ otuformer annotate \
 ```bash
 # 基本用法
 otuformer annotate \
-    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.3_assignments.csv \
     --corrections corrections.csv \
     --out-dir runs/annotate
 
 # 带嵌入向量（重新计算类内距离与标注 UPGMA 树）
 otuformer annotate \
-    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.3_assignments.csv \
     --corrections corrections.csv \
     --embeddings runs/extract/embeddings.csv \
     --show-annotation-bar \
@@ -106,9 +106,11 @@ otuformer annotate \
 
 ## 输出
 
-- `partition_<cutoff>_assignments.csv` — 校正后的分配
-- `partition_<cutoff>_assignments_changed_only.csv` — 仅变更行
-- `otu_table.csv` — OTU 表
-- `pairwise_distance_summary_intra-class.csv` — 类内距离摘要（提供 `--embeddings` 时）
+- `partition_<cutoff>_assignments.csv` — 校正后的分配：`id`、`cluster`，输入带 `sample` 时还包含 `sample`；行序保持输入顺序。
+- `partition_<cutoff>_assignments_changed_only.csv` — 仅变更行：`id`[, `sample`]、`old_cluster`、`new_cluster`。
+- `otu_table.csv` — OTU 计数表：`sample` 加每个 OTU 一列，列序为 `OTU_1`、`OTU_2`、…、`OTU_10`（数字自然序），样本按排序后的顺序作为行。
+- `pairwise_distance_summary_intra-class.csv` — 类内距离摘要（提供 `--embeddings` 时）：`class`、`n_samples`、`n_pairs`、`mean`、`median`、`std`、`min`、`max`、`q25`、`q75`；单成员的类仍会列出，统计量为空。
 - `UPGMA_tree_partitions_annotated.pdf` — 标注 UPGMA 树（提供 `--embeddings` 时）
 - `annotation_summary.json` — 校正摘要
+
+`<cutoff>` 与 `cluster` 写出的一致：最多六位小数并去掉末尾的零，因此 `0.30` 表现为 `0.3`。输入没有 `sample` 列时，`otu_table.csv` 把唯一的样本行标为 `all_samples`，类内摘要的 `class` 使用簇名。

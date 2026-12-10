@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from .distance import within_group_summary
+from .label_order import natural_label_key
 
 
 _RAW_NAME_RE = re.compile(r"^partition_(?P<cutoff>.+)_assignments\.csv$")
@@ -186,12 +187,9 @@ def build_otu_table(assignments: pd.DataFrame) -> pd.DataFrame:
     df = assignments.copy()
     if "sample" not in df.columns:
         df["sample"] = "all_samples"
-    otu = (
-        df.groupby(["sample", "cluster"])
-        .size()
-        .unstack(fill_value=0)
-        .sort_index(axis=1)
-    )
+    otu = df.groupby(["sample", "cluster"]).size().unstack(fill_value=0)
+    # Shortest column order wins: OTU_2 sorts before OTU_10, not after it.
+    otu = otu.loc[:, sorted(otu.columns, key=natural_label_key)]
     otu = otu.reset_index()
     return otu
 

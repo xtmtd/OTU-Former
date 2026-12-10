@@ -10,7 +10,7 @@ Apply expert corrections to a partition produced by `cluster` and write them bac
 
 ```bash
 otuformer annotate \
-    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.3_assignments.csv \
     --corrections corrections.csv \
     --out-dir runs/annotate
 ```
@@ -18,13 +18,13 @@ otuformer annotate \
 ```bash
 # Basic usage
 otuformer annotate \
-    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.3_assignments.csv \
     --corrections corrections.csv \
     --out-dir runs/annotate
 
 # With embeddings (recompute intra-class distances and annotated UPGMA tree)
 otuformer annotate \
-    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --raw-assignments runs/cluster/UPGMA/partitions/tables/partition_0.3_assignments.csv \
     --corrections corrections.csv \
     --embeddings runs/extract/embeddings.csv \
     --show-annotation-bar \
@@ -106,9 +106,14 @@ otuformer annotate \
 
 ## Outputs
 
-- `partition_<cutoff>_assignments.csv` — Corrected assignments
-- `partition_<cutoff>_assignments_changed_only.csv` — Changed rows only
-- `otu_table.csv` — OTU table
-- `pairwise_distance_summary_intra-class.csv` — Intra-class distance summary (with `--embeddings`)
+- `partition_<cutoff>_assignments.csv` — Corrected assignments: `id`, `cluster` and, when the input carried it, `sample`; rows keep the input order.
+- `partition_<cutoff>_assignments_changed_only.csv` — Changed rows only: `id`[, `sample`], `old_cluster`, `new_cluster`.
+- `otu_table.csv` — OTU count table: `sample` plus one column per OTU, ordered `OTU_1`, `OTU_2`, …, `OTU_10` (natural number order), with samples as rows in sorted order.
+- `pairwise_distance_summary_intra-class.csv` — Intra-class distance summary (with `--embeddings`): `class`, `n_samples`, `n_pairs`, `mean`, `median`, `std`, `min`, `max`, `q25`, `q75`; a singleton class is listed with empty statistics.
 - `UPGMA_tree_partitions_annotated.pdf` — Annotated UPGMA tree (with `--embeddings`)
 - `annotation_summary.json` — Correction summary
+
+The `<cutoff>` tag is the cutoff as written by `cluster`: up to six decimals
+with trailing zeros removed, so `0.30` appears as `0.3`. When the input has no
+`sample` column, `otu_table.csv` labels its single sample row `all_samples` and
+the per-class summary uses the cluster name as `class`.

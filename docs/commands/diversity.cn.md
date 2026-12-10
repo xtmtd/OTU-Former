@@ -10,19 +10,19 @@
 
 ```bash
 otuformer diversity \
-    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.3_assignments.csv \
     --out-dir runs/diversity
 ```
 
 ```bash
 # 从分区分配计算
 otuformer diversity \
-    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.3_assignments.csv \
     --out-dir runs/diversity
 
 # 启用 Faith's PD（推荐：内部构建 OTU 质心 NJ 树）
 otuformer diversity \
-    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.3_assignments.csv \
     --phylo \
     --embeddings runs/extract/embeddings.csv \
     --save-nj-tree \
@@ -31,7 +31,7 @@ otuformer diversity \
 
 # 旧方式：基于现有 Newick 树计算 Faith's PD
 otuformer diversity \
-    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.3_assignments.csv \
     --phylo \
     --tree runs/cluster/UPGMA/UPGMA_Cosine.nwk \
     --out-dir runs/diversity
@@ -150,7 +150,7 @@ otuformer diversity \
 
 ## 输入
 
-必须二选一提供输入：`--assignments`（划分分配 CSV）或 `--otu-table-csv`（样本列加 OTU ID 列）。`--phylo` 可搭配 `--embeddings`；`--tree` 是无嵌入时的旧 Faith's PD 路径。
+必须二选一提供输入：`--assignments`（划分分配 CSV）或 `--otu-table-csv`（样本列加 OTU ID 列）。`--phylo` 可搭配 `--embeddings`；`--tree` 是无嵌入时的旧 Faith's PD 路径。OTU 表中的非数字单元格会被读作计数 0 而非报错，因此其他工具生成的表请先自行校验。
 
 ## 输出
 
@@ -158,7 +158,9 @@ otuformer diversity \
 - `per-sample/` — 按样本输出的多样性文件（存在有效 sample 列时）。
 - `NJ_OTU.nwk` — OTU 质心 NJ 树（配合 `--embeddings --save-nj-tree`）。
 - `NJ_OTU_bootstrap.nwk` — 带自举支持度标注的 NJ 树（配合 `--support-replicates > 0`）。
-- `NJ_OTU_centroids.csv` — OTU 质心嵌入（配合 `--save-nj-centroids`）。
+- `NJ_OTU_centroids.csv` — OTU 质心嵌入（配合 `--save-nj-centroids`）：`cluster`、`dim_0`、`dim_1`、…；行序为 OTU 标签的自然序（`OTU_2` 在 `OTU_10` 之前），这也是 NJ 树尖端的顺序。
+
+`diversity_indices.csv` 与每个 `per-sample/` 文件布局一致：一个 `metric` 列，加每个阈值一列 `min_abundance_<n>`，列序即命令行给出的阈值顺序（不重新排序），行序即下文指标的计顺序。精度为 pandas 写出的完整浮点值；无法计算的指数写为空单元格而非缺行。
 
 各指标的定义见下方**说明**。
 

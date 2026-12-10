@@ -439,6 +439,21 @@ def test_compute_otu_centroids_shape():
     assert set(otu_ids) == {"OTU_1", "OTU_2"}
 
 
+def test_compute_otu_centroids_orders_labels_naturally():
+    from otuformer.delineation.diversity import compute_otu_centroids
+
+    assignments = pd.DataFrame({
+        "id": ["i1", "i2", "i3"],
+        "cluster": ["OTU_10", "OTU_2", "OTU_1"],
+    })
+    embeddings = pd.DataFrame({
+        "id": ["i1", "i2", "i3"],
+        "dim_0": [1.0, 1.0, 1.0],
+    })
+    _, otu_ids = compute_otu_centroids(assignments, embeddings)
+    assert otu_ids == ["OTU_1", "OTU_2", "OTU_10"]
+
+
 def test_compute_otu_centroids_l2_normalised():
     from otuformer.delineation.diversity import compute_otu_centroids
     assignments = pd.DataFrame({

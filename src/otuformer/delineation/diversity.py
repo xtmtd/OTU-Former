@@ -10,6 +10,8 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from .label_order import natural_label_key
+
 
 def compute_otu_centroids(
     assignments: pd.DataFrame,
@@ -38,7 +40,8 @@ def compute_otu_centroids(
     merged = assignments[["id", "cluster"]].merge(
         embeddings[["id"] + dim_cols], on="id", how="inner"
     )
-    grouped = merged.groupby("cluster", sort=True)[dim_cols].mean()
+    grouped = merged.groupby("cluster", sort=False)[dim_cols].mean()
+    grouped = grouped.loc[sorted(grouped.index, key=natural_label_key)]
     otu_ids: list[str] = list(grouped.index)
     raw = grouped.values.astype(np.float64)
 

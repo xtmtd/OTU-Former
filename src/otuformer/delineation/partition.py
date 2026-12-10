@@ -117,7 +117,9 @@ def export_partition_tables(
                     row["sample"] = id_to_sample.get(tip, "")
                 rows_assign.append(row)
 
-        th_tag = f"{th:.4f}".rstrip("0").rstrip(".")
+        # shortcut: six decimals still collide for cutoffs below 1e-6; widen the
+        # tag when sub-micro cutoffs become a supported input.
+        th_tag = f"{th:.6f}".rstrip("0").rstrip(".")
         pd.DataFrame(rows_summary).to_csv(
             out_dir / f"partition_{th_tag}_summary.csv", index=False
         )
@@ -196,8 +198,8 @@ def compute_partition_metrics(
     """Compute full set of partition quality metrics matching ref/embeddings_tree*.py.
 
     Metrics computed (all per cutoff):
-    - NMI, ARI, AMI, V_measure (homogeneity/completeness/v)
-    - BCubed_F, BCubed_precision, BCubed_recall
+    - NMI, ARI, AMI, v_measure (homogeneity/completeness/v)
+    - BCubed_fscore, BCubed_precision, BCubed_recall
     - purity, n_OTUs, OTU_species_ratio
     - splitting_index, lumping_index
     - silhouette_cluster (if *x* provided)
@@ -240,11 +242,9 @@ def compute_partition_metrics(
             "NMI": float(normalized_mutual_info_score(labels_true, pred)),
             "ARI": float(adjusted_rand_score(labels_true, pred)),
             "AMI": float(adjusted_mutual_info_score(labels_true, pred)),
-            "V_measure": float(v),
             "v_measure": float(v),
             "homogeneity": float(h),
             "completeness": float(c),
-            "BCubed_F": float(bcubed_f),
             "BCubed_precision": float(bcubed_p),
             "BCubed_recall": float(bcubed_r),
             "BCubed_fscore": float(bcubed_f),
@@ -306,7 +306,7 @@ def two_stage_threshold_scan(
     parts_coarse = build_partitions_from_linkage(z, coarse.tolist())
     metrics = compute_partition_metrics(parts_coarse, labels_true)
 
-    metric_keys = ["NMI", "ARI", "AMI", "BCubed_F", "V_measure"]
+    metric_keys = ["NMI", "ARI", "AMI", "BCubed_fscore", "v_measure"]
     optima = []
     for key in metric_keys:
         best_th = max(metrics.keys(), key=lambda t: metrics[t].get(key, 0.0))

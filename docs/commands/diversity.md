@@ -10,19 +10,19 @@ Compute community alpha diversity from a partition assignment CSV or an OTU tabl
 
 ```bash
 otuformer diversity \
-    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.3_assignments.csv \
     --out-dir runs/diversity
 ```
 
 ```bash
 # From partition assignments
 otuformer diversity \
-    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.3_assignments.csv \
     --out-dir runs/diversity
 
 # With Faith's PD from OTU-centroid NJ (recommended)
 otuformer diversity \
-    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.3_assignments.csv \
     --phylo \
     --embeddings runs/extract/embeddings.csv \
     --save-nj-tree \
@@ -31,7 +31,7 @@ otuformer diversity \
 
 # Legacy Faith's PD path from an existing Newick tree
 otuformer diversity \
-    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.30_assignments.csv \
+    --assignments runs/cluster/UPGMA/partitions/tables/partition_0.3_assignments.csv \
     --phylo \
     --tree runs/cluster/UPGMA/UPGMA_Cosine.nwk \
     --out-dir runs/diversity
@@ -150,7 +150,7 @@ otuformer diversity \
 
 ## Inputs
 
-Exactly one input mode is required: `--assignments` (partition assignment CSV) or `--otu-table-csv` (sample column plus OTU ID columns). `--phylo` takes optional `--embeddings`; `--tree` is the legacy Faith's PD path used when embeddings are absent.
+Exactly one input mode is required: `--assignments` (partition assignment CSV) or `--otu-table-csv` (sample column plus OTU ID columns). `--phylo` takes optional `--embeddings`; `--tree` is the legacy Faith's PD path used when embeddings are absent. An OTU table cell that is not a number is read as a zero count rather than rejected, so validate a table from another tool before relying on its indices.
 
 ## Outputs
 
@@ -158,7 +158,13 @@ Exactly one input mode is required: `--assignments` (partition assignment CSV) o
 - `per-sample/` — Per-sample diversity files (when a valid sample column exists).
 - `NJ_OTU.nwk` — OTU-centroid NJ tree (with `--embeddings --save-nj-tree`).
 - `NJ_OTU_bootstrap.nwk` — NJ tree with bootstrap support labels (with `--support-replicates > 0`).
-- `NJ_OTU_centroids.csv` — OTU centroid embeddings (with `--save-nj-centroids`).
+- `NJ_OTU_centroids.csv` — OTU centroid embeddings (with `--save-nj-centroids`): `cluster`, `dim_0`, `dim_1`, …; rows follow natural OTU order (`OTU_2` before `OTU_10`), which is also the NJ tip order.
+
+`diversity_indices.csv` and every `per-sample/` file share one layout: a `metric`
+column plus one `min_abundance_<n>` column per threshold, in the order the
+thresholds were given on the command line (not sorted), and rows in the order the
+indices are computed below. Precision is the full float value pandas writes; an
+index that cannot be computed is an empty cell, not a missing row.
 
 The definitions of the computed indices are in **Notes** below.
 
