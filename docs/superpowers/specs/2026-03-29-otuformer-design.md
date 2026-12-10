@@ -66,95 +66,48 @@ material, not an installable package layer or a destination for new supported
 runtime code; include it in migration only when an approved supported workflow
 consumes a specific artifact or behavior.
 
-### 2.3 Run log contract
+### 2.3 CLI output and run logging
 
-Every command records its invocation and its effective settings in
-`<out_dir>/logs/<command>.log` before doing any work, and the record has two
-separate jobs:
+**Task 4 proposal pending approval:** the detailed [CLI output and run logging
+design](2026-12-10-cli-output-and-run-logging-design.md) is a draft, not yet the
+normative owner. Until operator approval, existing accepted command-specific
+contracts remain in force.
 
-- `Command:` replays the options the user actually typed, so the line can be
-  copied and rerun. Different CLI options that feed one core argument are
-  replayed as the CLI option (`--disable-embedding-metrics`, not the derived
-  `compute_embedding_metrics`), and values are POSIX-shell quoted so a path
-  containing spaces survives the copy.
-- `Parameters:` records the **requested** values. A keyword option keeps the
-  word that was used — `--global-crop-size auto`, `--extract-size auto`, and
-  `--register-tokens none` read `"auto"` / `"none"` — and `null` is reserved
-  for an option the user did not supply. An internal `None` placeholder that
-  means "auto" must never leak into the block, and an option with a keyword
-  default is never rendered as `null`.
-- A size is recorded in the form the command holds at print time: `pretrain`
-  and `finetune` log the parsed integer, while `extract` and `export` log the
-  option text as typed (`"224"` stays a string). Both satisfy the contract; only
-  the keyword word and the meaning of `null` are normative.
-- `finetune` echoes resolved values beyond the request: its loss settings
-  (`loss`, `subcenters`, `compact_weight`, `supcon_temperature`) and, on a
-  resume or pseudo round, the experiment settings inherited from the source
-  configuration (`model_name`, `metric_embed_dim`, `finetune_epochs`,
-  `finetune_lr`, `metric_head_lr`, `weight_decay`, `freeze_ratio`,
-  `augmentation`, `orientation_policy`, `batch_size`, `seed`). Those rows are
-  resolved or inherited rather than requested, so an inherited setting cannot
-  be misread as the CLI default; an explicit option always wins.
+Project invariants remain: run logs for commands with an output directory are
+stored at `<out_dir>/logs/<command>.log`, preserving each established filename
+(and command-specific naming exceptions); `Command:` is a POSIX-shell-replayable
+rendering of the CLI invocation, preserves CLI option spelling, and quotes values
+containing spaces; keyword values such as `auto` and `none` stay in their
+CLI-facing form. Values retain the form held by the command when logged:
+`pretrain`/`finetune` record parsed integer sizes, while `extract`/`export`
+record option text (so `"224"` remains a string).
+Requested settings stay distinct from resolved/inherited values; records are
+display-only and never run inputs; and `null` semantics are record-specific
+(e.g. not supplied in a request block versus not applicable in `Patch config:`).
+Existing resolved records include `Patch config:` (requested/resolved mask ratio),
+`SSL config:`, `Resolved dense config:`, `Relational target config:`,
+`Teacher temperature schedule:` (including its schedule-only warmup ratio),
+`Resolved device:`, and augmentation profile/configuration records. The ONNX
+extraction path records `cpu (onnxruntime CPUExecutionProvider)` rather than a
+torch device. Existing checkpoint serialization is command-specific: pretrain
+writes resolved `global_crop_size`, `local_crop_size`, `local_crops`,
+`augmentation`, and `orientation_policy` back to checkpoint args while keyword
+options retain normalized checkpoint forms; an auto periodic-evaluation
+`extract_size` remains `None` in args and its resolved size is logged. Finetune's
+`Parameters:` block is not request-only: it echoes effective `loss`, `subcenters`,
+`compact_weight`, and `supcon_temperature`, and on resume/pseudo rounds includes
+inherited experiment settings. The checkpoint saves no top-level `args`; its
+`config` carries the resolved model, loss, optimizer and register settings,
+including the identity keys a resume compares. Exact config key names belong to
+the checkpoint contract (X-07), not to this summary.
 
-Values inferred at run time are recorded **after** they are resolved, never
-substituted back into `Parameters:`, because a later reader must be able to tell
-which settings were requested from which were derived from a checkpoint, a
-backbone, or the local machine. The resolved records are `Patch config:`
-(`mask_ratio_requested` / `mask_ratio_resolved`), `Augmentation profile:` plus
-`Augmentation config:` (resolved sizes, crops, and orientation policy),
-`Relational target config:` (the canonical relational bundle, display-only and
-never parsed as a training input), `Teacher temperature schedule:` (effective
-start, end and warmup ratio — the ratio is schedule provenance and not a bundle
-key), `[Info] Auto ... size ...` lines, and `Resolved device:` for the compute
-device actually used. The ONNX extraction path has no torch device, so it records the
-provider it runs on: `cpu (onnxruntime CPUExecutionProvider)`.
-
-A `Patch config:` line reports every patch option the selected `patch_loss` does
-not use as `null` — `masking_strategy` and `ibot_prototypes` under
-`consistency`, for example. That `null` means "not applicable to this mode", not
-"not supplied", and it is not a `Parameters:` value.
-
-**Optional DINO extension (implemented on branch `OTU-Former-dense`, commit `ae6bde5`; formal acceptance/release not recorded):** the [CLS distillation
-design](2026-10-31-otuformer-cls-distillation-design.md) adds a resolved
-`SSL config:` record. DINO-only fields are `null` when inactive under relational;
-this does not redefine requested `Parameters:` values. Method-dependent resume
-inheritance must also be reflected as conditional rules in the static CLI schema
-and generated parameter cards, with effective values resolved at runtime.
-Requested arguments remain separate from effective SSL config. The proposal
-keeps relational `teacher_center_norm` separate from DINO EMA `cls_center_norm`
-and adds method/target/KoLeo-weight columns to instant metrics; see it for CSV migration and
-missing-value plotting requirements. Unlike persisted patch nulls, inactive
-DINO config fields are deliberately omitted from relational checkpoints.
-
-The block is display-only: the argument object handed to the core layer keeps
-the normalized form (`None` for `auto`) that resolution and `--resume`
-comparisons depend on, and the log never becomes an input to a run. What the
-checkpoints store differs per command:
-
-- `pretrain` saves a top-level `args` (the namespace) plus `config`. `args`
-  keeps the normalized form for the keyword options (`mask_ratio`,
-  `register_tokens`) and for the periodic-evaluation `extract_size`, but the
-  trainer writes resolved values back before saving — `global_crop_size`,
-  `local_crop_size`, `local_crops`, `augmentation`, and `orientation_policy` — so
-  a pretrain checkpoint records what actually ran. An `auto` periodic-evaluation
-  size stays `None` in `args`; what it resolved to is recorded only by the
-  `[Info] Auto eval crop size from model img_size` log line.
-- `finetune` saves no top-level `args`; its `config` carries the resolved model,
-  loss, optimizer, and register settings instead.
-
-For a nested CLI path, the log filename replaces the spaces with hyphens:
-`otuformer downstream classify predict` logs to
-`logs/downstream-classify-predict.log`. The flattened stem is a filename, never a
-CLI path, and the space-separated leaf path remains the command identity.
-Downstream classification validates inputs before altering the output directory,
-then writes logs and artifacts in place. A failure after execution starts may
-leave partial output without a success record; it does not roll back overwrite.
-The parameter block shows requested values; checkpoint encoding logs requested
-and resolved device (including fallback) separately from CPU head optimization.
-
-Nothing outside `cluster` parses the log block, so neither form is a
-compatibility surface there; `cluster` is the exception: its `Parameters:` block
-is parsed by `annotate`, so its keys and value spelling must stay stable.
+Run logs remain evidence for an invocation, not analysis inputs or replacements
+for structured artifacts. The established `cluster` → `annotate` dependency on
+request-semantic values in `cluster.log` remains a compatibility constraint;
+format changes must preserve the values needed to reproduce distance
+computation and migrate/test producer and consumer together. Output safety and
+resume behavior remain owned by their feature designs and must not be silently
+changed by presentation standardization.
 
 ---
 
