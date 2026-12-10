@@ -315,7 +315,7 @@ def fit_linear_head(
     schedule_fractions = tuple(Fraction(str(value)) for value in fractions)
     monitor = str(requested.get("monitor", "accuracy"))
     if monitor not in ("accuracy", "balanced-accuracy"):
-        raise ValueError("--monitor must be accuracy or balanced-accuracy")
+        raise ValueError("--select-by must be accuracy or balanced-accuracy")
     patience = requested.get("early_stopping_patience")
     if patience is not None and patience < 1:
         raise ValueError("--early-stopping-patience must be positive")

@@ -2096,7 +2096,11 @@ def test_embedding_log_covers_every_applicable_option(tmp_path):
         parameter.name
         for parameter in command.params
         if getattr(parameter, "name", None) not in ("ctx", "context")
-    } - set(SPATIAL_ONLY_OPTIONS)
+    } - set(SPATIAL_ONLY_OPTIONS) - {
+        # --feature-branch is the canonical spelling of the logged
+        # use_student switch; the log keeps the persisted field name.
+        "feature_branch",
+    }
     assert applicable - set(logged) == set()
 
 
@@ -2303,3 +2307,42 @@ def test_negative_similarity_bound_is_rejected(tmp_path):
 
     assert result.exit_code != 0
     assert not out.exists()
+
+
+def test_extract_logs_the_explicit_branch_selector(tmp_path):
+    """The logged command must stay copy-runnable after the branch conversion."""
+    images, selector = fixture(tmp_path, rows=2)
+    checkpoint = tiny_checkpoint(tmp_path)
+    out = tmp_path / "out"
+    args = _similarity_args(images, out, checkpoint, selector) + [
+        "--feature-branch",
+        "student",
+    ]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    log = (out / "logs" / "extract.log").read_text()
+    command = re.search(r"Command: (.+)$", log, flags=re.M).group(1)
+    assert "--feature-branch student" in command
+    assert "--use-student" not in command
+
+
+def test_extract_schema_rejects_the_branch_selector_misuse():
+    """Schema and CLI share the branch rules (Section 5.1)."""
+    from otuformer.cli_schema import validate_parameters
+
+    with pytest.raises(ValueError, match="must be teacher or student"):
+        validate_parameters("extract", {"feature_branch": "banana"})
+    with pytest.raises(ValueError, match="not both"):
+        validate_parameters(
+            "extract", {"feature_branch": "student", "use_student": True}
+        )
+    with pytest.raises(ValueError, match="cannot choose weights in a graph"):
+        validate_parameters(
+            "extract",
+            {
+                "feature_branch": "student",
+                "output_kind": "spatial",
+                "onnx_path": "graph.onnx",
+                "input_images_dir": "images",
+            },
+        )

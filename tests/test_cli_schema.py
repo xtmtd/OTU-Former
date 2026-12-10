@@ -2099,7 +2099,7 @@ def test_extract_help_places_new_options_in_their_panels() -> None:
     ):
         assert flag in sections["Spatial output and diagnostics"], flag
     runtime = sections["Runtime and reproducibility"]
-    assert "--cpus" in runtime and "default: 12" in runtime
+    assert "--cpus" in runtime and "default: 8" in runtime
     assert "--cpus" not in sections["Spatial output and diagnostics"]
 
 
@@ -2115,7 +2115,7 @@ def test_extract_visualization_schema_contract() -> None:
     schema = cli_schema()
     entries = schema.parameter_index("extract")
     expected = {
-        "cpus": ("integer", 12),
+        "cpus": ("integer", 8),
         "spatial_pca_map": ("boolean", False),
         "spatial_attention_map": ("boolean", False),
         "spatial_masks": ("boolean", False),

@@ -10,7 +10,13 @@ from pathlib import Path
 
 import typer
 
-from otuformer.cli import SIZE_EXAMPLES, _parse_size, docs_url, format_user_command
+from otuformer.cli import (
+    SIZE_EXAMPLES,
+    _parse_size,
+    docs_url,
+    format_user_command,
+    resolve_feature_branch,
+)
 from otuformer.cli.constraints import (
     validate_eval_transform,
     validate_extract_data_options,
@@ -125,11 +131,16 @@ def _cli_explicit_options(ctx: typer.Context, values: dict) -> frozenset[str]:
     """Option names the user actually typed, never parser defaults."""
     from otuformer.cli import source_is_commandline
 
-    return frozenset(
+    explicit = {
         name
         for name in values
         if source_is_commandline(ctx.get_parameter_source(name))
-    )
+    }
+    # --feature-branch is the canonical spelling of the legacy --use-student
+    # selector, so downstream mode rules must see the same explicit signal.
+    if "feature_branch" in explicit:
+        explicit.add("use_student")
+    return frozenset(explicit)
 
 
 def _spatial_log_values(values: dict) -> dict:
@@ -222,7 +233,11 @@ def _run_spatial(ctx: typer.Context, values: dict) -> None:
     explicit = _cli_explicit_options(ctx, ctx.params)
     log_values = _spatial_log_values(values)
     requested_params = dict(log_values)
-    cli_command = format_user_command(ctx, requested_params, "extract")
+    cli_command = format_user_command(
+        ctx,
+        {**requested_params, "feature_branch": values.get("feature_branch", "teacher")},
+        "extract",
+    )
     out_dir = Path(values.get("out_dir") or "runs/extract").expanduser()
 
     # Resolve the request before anything is written: a rejected mode/applicability
@@ -350,6 +365,7 @@ def extract(
     ),
     label_csv: Path | None = typer.Option(
         None,
+        "--input-data",
         "--label-csv",
         help=(
             "CSV with a required 'image' column plus optional 'label' and any other "
@@ -430,6 +446,15 @@ def extract(
             "Load student weights instead of teacher (EMA model). "
             "Default loads teacher, which gives better embeddings for downstream "
             "analysis (DINO/iBOT convention). No effect on finetune checkpoints."
+        ),
+        rich_help_panel="Model and feature source",
+    ),
+    feature_branch: str = typer.Option(
+        "teacher",
+        "--feature-branch",
+        help=(
+            "Checkpoint branch to read: teacher (default) or student. "
+            "Same selector as --use-student; supply only one of the two."
         ),
         rich_help_panel="Model and feature source",
     ),
@@ -537,7 +562,13 @@ def extract(
     attention_pooling_type: str = typer.Option(
         "lightweight",
         "--attention-pooling-type",
-        help="Attention pooling type. Choices: lightweight | multihead | gated.",
+        help=(
+            "Attention pooling type: lightweight uses one attention query per "
+            "class over patch tokens and needs the fewest labelled rows; "
+            "multihead runs several attention heads for more capacity and needs "
+            "more rows; gated learns a gate between pooled patch evidence and "
+            "the CLS token."
+        ),
         rich_help_panel="Embedding output",
     ),
     attention_pooling_epochs: int = typer.Option(
@@ -576,7 +607,7 @@ def extract(
     disable_umap: bool = typer.Option(
         False,
         "--disable-umap",
-        help="Skip UMAP generation even when --label-csv is provided.",
+        help="Skip UMAP generation even when --input-data is provided.",
         rich_help_panel="Embedding evaluation and visualization",
     ),
     similarity_max_images: int = typer.Option(
@@ -635,7 +666,7 @@ def extract(
         "--spatial-eval-sample-size",
         help=(
             "Spatial evaluation only. Maximum number of deterministically selected "
-            "images for correspondence. Rejected in read mode; use --label-csv there."
+            "images for correspondence. Rejected in read mode; use --input-data there."
         ),
         rich_help_panel="Spatial output and diagnostics",
     ),
@@ -724,7 +755,7 @@ def extract(
         rich_help_panel="Runtime and reproducibility",
     ),
     cpus: int = typer.Option(
-        12,
+        8,
         "--cpus",
         help=(
             "CPU threads for PyTorch/MKL in every extraction mode; for spatial "
@@ -748,6 +779,8 @@ def extract(
 ) -> None:
     if ctx.invoked_subcommand is not None:
         return
+
+    use_student = resolve_feature_branch(ctx, use_student, feature_branch)
 
     # A checkpoint plus --dump-model-structure and no image/data input is a
     # structure-only report: no images, no inference, no extraction products.
@@ -939,7 +972,9 @@ def extract(
         settings["checkpoint"] = checkpoint
         settings["onnx_path"] = onnx_path
         settings["extract_size"] = _parse_size(extract_size, stage="--extract-size")
-        settings["cli_command"] = format_user_command(ctx, new_params, "extract")
+        settings["cli_command"] = format_user_command(
+            ctx, {**new_params, "feature_branch": feature_branch}, "extract"
+        )
         _run_new_data_path(
             settings=settings, inputs=reader_inputs, params=new_params
         )

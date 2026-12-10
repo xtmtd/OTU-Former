@@ -28,9 +28,9 @@ app = typer.Typer(
         "Eigen-CAM, Ablation-CAM) for both CNN and ViT architectures. Outputs overlay\n"
         "images showing which image regions the model focuses on.\n\n"
         "Quick example:\n\n"
-        "  otuformer cam --checkpoint runs/finetune/best.pt --images-dir ./images\n"
-        "  otuformer cam --checkpoint best.pt --images-dir ./images --cam-method gradcampp --save-npy raw\n"
-        "  otuformer cam --checkpoint best.pt --images-dir ./images --dump-model-structure  # list layers first\n"
+        "  otuformer cam --checkpoint runs/finetune/best.pt --input-images-dir ./images\n"
+        "  otuformer cam --checkpoint best.pt --input-images-dir ./images --cam-method gradcampp --save-npy raw\n"
+        "  otuformer cam --checkpoint best.pt --input-images-dir ./images --dump-model-structure  # list layers first\n"
         "\nDocs:\n"
         f"  {docs_url('cam')}\n"
     ),
@@ -77,70 +77,58 @@ def _validate_cam_options(
 def cam(
     ctx: typer.Context,
     checkpoint: Path = typer.Option(
-        ..., "--checkpoint", help="Path to the OTU-Former checkpoint (.ckpt or .pth)."
+        ..., "--checkpoint", help="Path to the OTU-Former checkpoint (.ckpt or .pth).",
+        rich_help_panel="Input and identity",
     ),
     images_dir: Path = typer.Option(
         ...,
+        "--input-images-dir",
         "--images-dir",
         help="Directory containing images to generate CAM heatmaps for.",
+        rich_help_panel="Input and identity",
     ),
     label_csv: Path | None = typer.Option(
         None,
+        "--input-data",
         "--label-csv",
-        help="Optional CSV with 'image' and 'label' columns. If omitted, all images in --images-dir are used.",
-    ),
-    out_dir: Path = typer.Option(
-        Path("runs/cam"),
-        "--out-dir",
-        help="Directory to write CAM visualizations and artifacts.",
+        help="Optional CSV with 'image' and 'label' columns. If omitted, all images in --input-images-dir are used.",
+        rich_help_panel="Input and identity",
     ),
     cam_method: str = typer.Option(
         "gradcam",
         "--cam-method",
         help="CAM algorithm: gradcam, gradcampp, layercam, scorecam, eigencam, ablationcam",
+        rich_help_panel="CAM generation",
     ),
     arch: str | None = typer.Option(
         None,
         "--arch",
         help="Force architecture type (cnn, vit; auto-detected from model name if not set).",
+        rich_help_panel="CAM generation",
     ),
     target_layer_name: str | None = typer.Option(
         None,
         "--target-layer-name",
         help="Specific model layer for CAM (auto-selected when omitted).",
+        rich_help_panel="CAM generation",
     ),
     image_weight: float = typer.Option(
         0.5,
         "--image-weight",
         help="Blend weight of original image in CAM overlay (0-1).",
-    ),
-    fig_format: str = typer.Option(
-        "png",
-        "--fig-format",
-        help="Output format for CAM figures: png, jpg, pdf.",
-    ),
-    save_npy: str = typer.Option(
-        "none",
-        "--save-npy",
-        help=(
-            "Save CAM arrays: none (default), raw (positive unnormalized CAM), "
-            "or normalized (per-image min-max [0, 1])."
-        ),
-    ),
-    dump_model_structure: bool = typer.Option(
-        False,
-        "--dump-model-structure",
-        help="Write model layer names to out-dir/model_layers.txt for --target-layer-name reference.",
+        rich_help_panel="CAM generation",
     ),
     max_images: int | None = typer.Option(
         None,
         "--max-images",
         help="Maximum number of images to process (None = all).",
+        rich_help_panel="CAM generation",
     ),
     cam_batch_size: int = typer.Option(
         32,
         "--cam-batch-size",
         help="Batch size for CAM inference.",
+        rich_help_panel="CAM generation",
     ),
     eval_transform: str = typer.Option(
         "center-crop",
@@ -151,11 +139,13 @@ def cam(
             "(aspect-preserving square padding; heatmap covers the whole specimen). "
             "Default: center-crop."
         ),
+        rich_help_panel="CAM generation",
     ),
     num_workers: int = typer.Option(
         4,
         "--num-workers",
         help="Number of dataloader worker processes (reserved).",
+        rich_help_panel="CAM generation",
     ),
     model_name: str = typer.Option(
         "vit_tiny_patch16_224",
@@ -164,14 +154,44 @@ def cam(
             "Fallback timm backbone for checkpoints that record no model name "
             "(ref-script fine-tune checkpoints store neither config nor args)."
         ),
+        rich_help_panel="CAM generation",
     ),
     device: str = typer.Option(
         "auto",
         "--device",
         help="Compute device for CAM generation: auto, cpu, cuda, mps.",
+        rich_help_panel="Runtime and reproducibility",
+    ),
+    out_dir: Path = typer.Option(
+        Path("runs/cam"),
+        "--out-dir",
+        help="Directory to write CAM visualizations and artifacts.",
+        rich_help_panel="Output and safety",
+    ),
+    fig_format: str = typer.Option(
+        "png",
+        "--fig-format",
+        help="Output format for CAM figures: png, jpg, pdf.",
+        rich_help_panel="Output and safety",
+    ),
+    save_npy: str = typer.Option(
+        "none",
+        "--save-npy",
+        help=(
+            "Save CAM arrays: none (default), raw (positive unnormalized CAM), "
+            "or normalized (per-image min-max [0, 1])."
+        ),
+        rich_help_panel="Output and safety",
+    ),
+    dump_model_structure: bool = typer.Option(
+        False,
+        "--dump-model-structure",
+        help="Write model layer names to out-dir/model_layers.txt for --target-layer-name reference.",
+        rich_help_panel="Output and safety",
     ),
     overwrite: bool = typer.Option(
-        False, "--overwrite", help="Clear an existing non-empty output directory."
+        False, "--overwrite", help="Clear an existing non-empty output directory.",
+        rich_help_panel="Output and safety",
     ),
 ) -> None:
     if ctx.invoked_subcommand is not None:

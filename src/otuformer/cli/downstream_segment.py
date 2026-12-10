@@ -24,7 +24,11 @@ app = typer.Typer(
     context_settings={"help_option_names": ["-h", "--help"]},
 )
 semantic_app = typer.Typer(
-    help="One frozen-backbone linear head: train, predict, evaluate.",
+    help=(
+        "One frozen-backbone linear head: train, predict, evaluate.\n\n"
+        "Docs:\n"
+        f"  {docs_url('downstream-segment')}"
+    ),
     no_args_is_help=True,
     context_settings={"help_option_names": ["-h", "--help"]},
 )
@@ -93,13 +97,6 @@ _SOURCE_OPTIONS = dict(
 
 def discover_command(
     ctx: typer.Context,
-    checkpoint: Path | None = _SOURCE_OPTIONS["checkpoint"],
-    spatial_input: Path | None = _SOURCE_OPTIONS["spatial_input"],
-    feature_branch: str = _SOURCE_OPTIONS["feature_branch"],
-    feature_layers: str | None = _SOURCE_OPTIONS["feature_layers"],
-    feature_norm: str = _SOURCE_OPTIONS["feature_norm"],
-    extract_size: str = _SOURCE_OPTIONS["extract_size"],
-    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", path_type=Path, help="Root of original images. Required with --checkpoint and for RGB exports from a cache.", rich_help_panel="Feature source"),
     input_data: Path | None = typer.Option(None, "--input-data", path_type=Path, help="Selection CSV with an image column. Omitted: truth images when --truth-data is given, otherwise all source images.", rich_help_panel="Input data"),
     predictions: Path | None = typer.Option(None, "--predictions", path_type=Path, help="Saved prediction product for offline evaluation, with no checkpoint or spatial input. Keep --out-dir separate from this product.", rich_help_panel="Input data"),
     truth_data: Path | None = typer.Option(None, "--truth-data", path_type=Path, help="CSV selecting the exact truth images to evaluate. Discover uses it to enable joint evaluation; failures cannot silently reduce this truth set.", rich_help_panel="Input data"),
@@ -107,6 +104,13 @@ def discover_command(
     categories: list[str] | None = typer.Option(None, "--categories", help="Exact reference category name. Discovery uses one class; required for multi-category COCO input.", rich_help_panel="Input data"),
     annotations_complete: bool = typer.Option(False, "--assume-annotations-complete", help="Confirm no selected-category annotations are missing. CSV annotation_status=complete is read automatically; annotation presence alone cannot prove completeness.", rich_help_panel="Input data"),
     input_bbox_format: str = typer.Option("xywh", "--input-bbox-format", help="COCO box format: xywh (default), xyxy or auto.", rich_help_panel="Input data"),
+    checkpoint: Path | None = _SOURCE_OPTIONS["checkpoint"],
+    spatial_input: Path | None = _SOURCE_OPTIONS["spatial_input"],
+    feature_branch: str = _SOURCE_OPTIONS["feature_branch"],
+    feature_layers: str | None = _SOURCE_OPTIONS["feature_layers"],
+    feature_norm: str = _SOURCE_OPTIONS["feature_norm"],
+    extract_size: str = _SOURCE_OPTIONS["extract_size"],
+    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", path_type=Path, help="Root of original images. Required with --checkpoint and for RGB exports from a cache.", rich_help_panel="Feature source"),
     boundary_tolerance_px: int | None = typer.Option(None, "--boundary-tolerance-px", help="Positive boundary tolerance in original pixels. Omitted: max(1, floor(0.0025 * image diagonal + 0.5)).", rich_help_panel="Evaluation and reporting"),
     counts_reference: str | None = typer.Option(None, "--counts-reference", help="Truth CSV count column with matching object semantics, e.g. placed_count. Compares retained candidates, not union components.", rich_help_panel="Evaluation and reporting"),
     feature_source: str = typer.Option("block-grid", "--feature-source", help="Descriptor source: block-grid (default) or attention-k.", rich_help_panel="Discovery"),
@@ -179,13 +183,6 @@ def discover_command(
 
 def semantic_train_command(
     ctx: typer.Context,
-    checkpoint: Path | None = _SOURCE_OPTIONS["checkpoint"],
-    spatial_input: Path | None = _SOURCE_OPTIONS["spatial_input"],
-    feature_branch: str = _SOURCE_OPTIONS["feature_branch"],
-    feature_layers: str | None = _SOURCE_OPTIONS["feature_layers"],
-    feature_norm: str = _SOURCE_OPTIONS["feature_norm"],
-    extract_size: str = _SOURCE_OPTIONS["extract_size"],
-    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", path_type=Path, help="Root of original images. Required with --checkpoint and for RGB exports from a cache.", rich_help_panel="Feature source"),
     train_data: Path = typer.Option(..., "--train-data", path_type=Path, help="CSV of supervised training rows.", rich_help_panel="Input data"),
     val_data: Path = typer.Option(..., "--val-data", path_type=Path, help="CSV of disjoint validation rows.", rich_help_panel="Input data"),
     coco_instances: Path = typer.Option(..., "--coco-instances", path_type=Path, help="COCO JSON supplying instance masks and named categories for the selected truth rows.", rich_help_panel="Input data"),
@@ -193,6 +190,13 @@ def semantic_train_command(
     annotations_complete: bool = typer.Option(False, "--assume-annotations-complete", help="Confirm no selected-category annotations are missing. CSV annotation_status=complete is read automatically; annotation presence alone cannot prove completeness.", rich_help_panel="Input data"),
     input_bbox_format: str = typer.Option("xywh", "--input-bbox-format", help="COCO box format: xywh (default), xyxy or auto.", rich_help_panel="Input data"),
     group_column: str | None = typer.Option(None, "--group-column", help="Non-empty specimen/group CSV column. Train checks group-disjoint splits; evaluate records group identity only.", rich_help_panel="Input data"),
+    checkpoint: Path | None = _SOURCE_OPTIONS["checkpoint"],
+    spatial_input: Path | None = _SOURCE_OPTIONS["spatial_input"],
+    feature_branch: str = _SOURCE_OPTIONS["feature_branch"],
+    feature_layers: str | None = _SOURCE_OPTIONS["feature_layers"],
+    feature_norm: str = _SOURCE_OPTIONS["feature_norm"],
+    extract_size: str = _SOURCE_OPTIONS["extract_size"],
+    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", path_type=Path, help="Root of original images. Required with --checkpoint and for RGB exports from a cache.", rich_help_panel="Feature source"),
     learning_rate: float = typer.Option(1e-3, "--learning-rate", help="AdamW learning rate for the head; the encoder stays frozen unless --trainable-blocks is positive.", rich_help_panel="Optimization"),
     weight_decay: float = typer.Option(1e-4, "--weight-decay", help="AdamW weight decay for the linear head.", rich_help_panel="Optimization"),
     arch: str = typer.Option("decoder", "--head-arch", help="Pixel head: decoder (sub-patch convolutional decoder, default) | linear (1x1 probe).", rich_help_panel="Optimization"),
@@ -207,9 +211,9 @@ def semantic_train_command(
     long_tail: str = typer.Option("none", "--long-tail", help="Long-tail weighting: none | ce. ce weights cross-entropy by eligible pixel area; Dice remains unweighted.", rich_help_panel="Optimization"),
     boundary_weight: float = typer.Option(0.0, "--boundary-weight", help="Extra cross-entropy weight on the one-cell inner boundary of the augmented truth: 0 disables. Dice and selection are unchanged.", rich_help_panel="Optimization"),
     augmentation: str = typer.Option("none", "--augmentation", help="Training views: none | conservative | native (experimental). conservative adds photometric jitter and flips; native also crops at the inference tile scale. Both require checkpoint encoding and original RGB; a cache supports none only.", rich_help_panel="Augmentation"),
-    seed: int = typer.Option(42, "--seed", help="Random seed. Must be nonnegative.", rich_help_panel="Runtime and reproducibility"),
     save_every_epochs: int = typer.Option(10, "--save-every-epochs", help="Save a recovery snapshot every N epochs.", rich_help_panel="Validation and checkpoints"),
     resume: Path | None = typer.Option(None, "--resume", path_type=Path, help="Training snapshot. Resupply matching inputs. Only the same run's head_latest.pth can resume in place. Incompatible with --overwrite.", rich_help_panel="Validation and checkpoints"),
+    seed: int = typer.Option(42, "--seed", help="Random seed. Must be nonnegative.", rich_help_panel="Runtime and reproducibility"),
     device: str = typer.Option("auto", "--device", help="Device: auto | cpu | cuda | mps. Used for checkpoint encoding. The linear head trains on CPU; a cache needs no encoder.", rich_help_panel="Runtime and reproducibility"),
     batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for head updates and checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading and image preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
@@ -282,6 +286,8 @@ def semantic_train_command(
 def semantic_predict_command(
     ctx: typer.Context,
     head: Path = typer.Option(..., "--head", path_type=Path, help="Fitted inference head (head.pth).", rich_help_panel="Input data"),
+    input_data: Path | None = typer.Option(None, "--input-data", path_type=Path, help="Selection CSV with an image column. Omitted: all source images.", rich_help_panel="Input data"),
+    categories: list[str] | None = typer.Option(None, "--categories", help="Repeatable exact trained category name. Omitted: all classes. Filters final outputs after full-model prediction; keeps original IDs and class map.", rich_help_panel="Input data"),
     checkpoint: Path | None = _SOURCE_OPTIONS["checkpoint"],
     spatial_input: Path | None = _SOURCE_OPTIONS["spatial_input"],
     feature_branch: str = _SOURCE_OPTIONS["feature_branch"],
@@ -291,8 +297,6 @@ def semantic_predict_command(
     # any explicit use is rejected instead of silently matching the head.
     extract_size: str = typer.Option("auto", "--extract-size", hidden=True, help="Prediction uses the fitted head size; an explicit value must match it, so removing the option is required.", rich_help_panel="Feature source"),
     input_images_dir: Path | None = typer.Option(None, "--input-images-dir", path_type=Path, help="Root of original images. Required with --checkpoint and for RGB exports from a cache.", rich_help_panel="Feature source"),
-    input_data: Path | None = typer.Option(None, "--input-data", path_type=Path, help="Selection CSV with an image column. Omitted: all source images.", rich_help_panel="Input data"),
-    categories: list[str] | None = typer.Option(None, "--categories", help="Repeatable exact trained category name. Omitted: all classes. Filters final outputs after full-model prediction; keeps original IDs and class map.", rich_help_panel="Input data"),
     inference_mode: str = typer.Option("whole", "--inference-mode", help="Inference: whole | sliding. Sliding requires checkpoint encoding, original RGB and --tile-size; a cache supports whole only.", rich_help_panel="Inference"),
     tile_size: int | None = typer.Option(None, "--tile-size", help="Square tile side in original-image pixels; required for sliding. Network input size stays fixed by the fitted head.", rich_help_panel="Inference"),
     tile_overlap: float = typer.Option(0.25, "--tile-overlap", help="Sliding-window overlap in [0,1); overlapping logits are averaged. Do not set explicitly in whole mode.", rich_help_panel="Inference"),

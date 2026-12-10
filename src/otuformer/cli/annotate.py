@@ -37,6 +37,7 @@ def annotate(
             "Raw partition assignment CSV from cluster output: "
             ".../UPGMA/partitions/tables/partition_<cutoff>_assignments.csv"
         ),
+        rich_help_panel="Input and identity",
     ),
     corrections: Path = typer.Option(
         ...,
@@ -45,6 +46,7 @@ def annotate(
             "Corrections CSV. Recommended: edit from raw assignments. "
             "Minimum required columns: id (or image), cluster."
         ),
+        rich_help_panel="Input and identity",
     ),
     embeddings: Path | None = typer.Option(
         None,
@@ -54,6 +56,7 @@ def annotate(
             "If omitted, both pairwise_distance_summary_intra-class.csv and "
             "UPGMA_tree_partitions_annotated.pdf are skipped."
         ),
+        rich_help_panel="Input and identity",
     ),
     support_display_cutoff: float = typer.Option(
         50.0,
@@ -61,6 +64,7 @@ def annotate(
         help=(
             "Only display bootstrap support labels >= this value in annotated UPGMA PDF."
         ),
+        rich_help_panel="Annotation display",
     ),
     figure_width: float | None = typer.Option(
         None,
@@ -69,27 +73,33 @@ def annotate(
             "Optional width (inches) for annotated UPGMA PDF. "
             "Height is still driven by tip count."
         ),
+        rich_help_panel="Annotation display",
     ),
     annotate_bar_width: float = typer.Option(
         0.08,
         "--annotate-bar-width",
         help="Relative width of corrected OTU color bars in annotated UPGMA PDF.",
+        rich_help_panel="Annotation display",
     ),
     show_annotation_bar: bool = typer.Option(
         False,
         "--show-annotation-bar",
         help="Show corrected OTU annotation bars in annotated UPGMA PDF.",
+        rich_help_panel="Annotation display",
     ),
     show_partitioning_bars: bool = typer.Option(
         False,
         "--show-partitioning-bars",
         help="Show partitioning bars in annotated UPGMA PDF.",
+        rich_help_panel="Annotation display",
     ),
     out_dir: Path = typer.Option(
-        Path("runs/annotate"), "--out-dir", help="Output directory."
+        Path("runs/annotate"), "--out-dir", help="Output directory.",
+        rich_help_panel="Output and safety",
     ),
     overwrite: bool = typer.Option(
-        False, "--overwrite", help="Clear an existing non-empty output directory."
+        False, "--overwrite", help="Clear an existing non-empty output directory.",
+        rich_help_panel="Output and safety",
     ),
 ) -> None:
     if ctx.invoked_subcommand is not None:

@@ -248,7 +248,7 @@ app = typer.Typer(
         "  # ordinary fine-tune\n"
         "  otuformer finetune --checkpoint runs/pretrain/SSL_latest.pth \\\n"
         "      --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \\\n"
-        "      --out-dir RUN_ROOT/finetune1 --finetune-epochs 50\n"
+        "      --out-dir RUN_ROOT/finetune1 --max-epochs 50\n"
         "\n"
         "  # two-round sparse-label feedback: round 1 is the pseudo source, round 2\n"
         "  # adds one automatic known-class pseudo-label round and still starts from\n"
@@ -256,10 +256,10 @@ app = typer.Typer(
         "  # --input-images-dir that are not in labels.csv.\n"
         "  otuformer finetune --checkpoint runs/pretrain/SSL_latest.pth \\\n"
         "      --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \\\n"
-        "      --out-dir RUN_ROOT/finetune1 --finetune-epochs 50\n"
+        "      --out-dir RUN_ROOT/finetune1 --max-epochs 50\n"
         "  otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \\\n"
         "      --pseudo-label-from RUN_ROOT/finetune1/finetune_latest.pth \\\n"
-        "      --out-dir RUN_ROOT/finetune2 --finetune-epochs 50\n"
+        "      --out-dir RUN_ROOT/finetune2 --max-epochs 50\n"
         "\nDocs:\n"
         f"  {docs_url('finetune')}\n"
         f"  {docs_url('training-augmentation')}\n"
@@ -313,9 +313,14 @@ def finetune(
         "arcface",
         "--loss",
         help=(
-            "Metric loss: arcface (default), supcon, subcenter-arcface, or "
-            "subcenter-arcface-compact. Unknown names fail before output setup. "
-            "On --resume, omit to inherit; explicit conflicts fail."
+            "Metric loss: arcface adds an angular margin over class prototypes "
+            "and is the default for well-separated classes; supcon is supervised "
+            "contrastive learning over positive/negative pairs, useful when "
+            "classes overlap; subcenter-arcface keeps several centers per class "
+            "for high intra-class variance; subcenter-arcface-compact uses a "
+            "compact center set to cut memory when classes are numerous. Unknown "
+            "names fail before output setup. On --resume, omit to inherit; "
+            "explicit conflicts fail."
         ),
         rich_help_panel="Metric objective",
     ),
@@ -454,21 +459,23 @@ def finetune(
         rich_help_panel="Views and augmentation",
     ),
     finetune_epochs: int = typer.Option(
-        20, "--finetune-epochs", help="Total fine-tuning epochs.",
+        20, "--max-epochs", "--finetune-epochs", help="Total fine-tuning epochs.",
         rich_help_panel="Optimization",
     ),
     finetune_lr: float = typer.Option(
         1e-4,
+        "--backbone-learning-rate",
         "--finetune-lr",
         help="Learning rate for the fine-tuned backbone.",
         rich_help_panel="Optimization",
     ),
     metric_head_lr: float | None = typer.Option(
         None,
+        "--head-learning-rate",
         "--metric-head-lr",
         help=(
             "Learning rate for the embedding head and, for prototype losses, the "
-            "classifier; defaults to --finetune-lr."
+            "classifier; defaults to --backbone-learning-rate."
         ),
         rich_help_panel="Optimization",
     ),
@@ -488,7 +495,7 @@ def finetune(
         rich_help_panel="Optimization",
     ),
     log_every_n_steps: int = typer.Option(
-        50, "--log-every-n-steps", help="Log metrics every N iterations.",
+        5, "--log-every-n-steps", help="Log metrics every N iterations.",
         rich_help_panel="Evaluation and reporting",
     ),
     save_every_epochs: int = typer.Option(
@@ -556,7 +563,7 @@ def finetune(
         rich_help_panel="Runtime and reproducibility",),
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers.",
         rich_help_panel="Runtime and reproducibility",),
-    cpus: int = typer.Option(12, "--cpus", help="CPU threads for PyTorch/MKL.",
+    cpus: int = typer.Option(8, "--cpus", help="CPU threads for PyTorch/MKL.",
         rich_help_panel="Runtime and reproducibility",),
     device: str = typer.Option(
         "auto", "--device", help="Device: auto | cpu | cuda | mps.",

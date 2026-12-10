@@ -620,7 +620,7 @@ def test_extract_attention_pool_requires_training_csv_without_finetuned_pool(
     img_dir = tmp_path / "images"
     make_images(img_dir, n=2)
 
-    with pytest.raises(ValueError, match="label-csv"):
+    with pytest.raises(ValueError, match="input-data"):
         extract_embeddings(
             checkpoint_path=ckpt,
             images_dir=img_dir,

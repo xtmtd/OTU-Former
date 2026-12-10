@@ -789,7 +789,7 @@ def validate_downstream(
         if given("resume") and given("overwrite"):
             raise ValueError("--resume and --overwrite cannot be used together")
         if values.get("monitor", "accuracy") not in ("accuracy", "balanced-accuracy"):
-            raise ValueError("--monitor must be accuracy or balanced-accuracy")
+            raise ValueError("--select-by must be accuracy or balanced-accuracy")
         if int(values.get("save_every_epochs", 10)) < 1:
             raise ValueError("--save-every-epochs must be positive")
         if given("early_stopping_patience") and int(values["early_stopping_patience"]) < 1:
@@ -1275,6 +1275,37 @@ def validate_extract_data_options(
         )
 
 
+FEATURE_BRANCH_CHOICES = ("teacher", "student")
+
+
+def normalize_feature_branch(
+    values: Mapping[str, object], explicit_options: frozenset[str]
+) -> tuple[dict[str, object], frozenset[str]]:
+    """Resolve the canonical ``--feature-branch`` onto the legacy boolean.
+
+    Shared by the CLI and the schema so both accept and reject exactly the same
+    inputs: an unknown branch value, an explicit pair of selectors, and the mode
+    restrictions that read the resolved ``use_student`` flag.
+    """
+    explicit = set(explicit_options)
+    if "feature_branch" not in values and "use_student" not in values:
+        return dict(values), frozenset(explicit)
+    branch = values.get("feature_branch", "teacher")
+    if branch not in FEATURE_BRANCH_CHOICES:
+        raise ValueError("--feature-branch must be teacher or student")
+    branch_explicit = "feature_branch" in explicit
+    legacy_explicit = "use_student" in explicit
+    if branch_explicit and legacy_explicit:
+        raise ValueError("use either --feature-branch or --use-student, not both")
+    resolved = dict(values)
+    resolved["use_student"] = (
+        branch == "student" if branch_explicit else bool(values.get("use_student"))
+    )
+    if branch_explicit:
+        explicit.add("use_student")
+    return resolved, frozenset(explicit)
+
+
 def validate_constraints(
     command: str,
     values: Mapping[str, object],
@@ -1296,6 +1327,8 @@ def validate_constraints(
         raise ValueError(f"unknown parameters for {command}: {', '.join(unknown)}")
 
     unresolved: list[str] = []
+    if command in ("extract", "export"):
+        values, explicit_options = normalize_feature_branch(values, explicit_options)
 
     if command in _SEGMENT_LEAVES:
         from otuformer.downstream.segment.runtime import validate_request

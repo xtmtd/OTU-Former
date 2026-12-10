@@ -104,11 +104,15 @@ def test_training_help_renders_every_declared_option_exactly_once():
     from typer.main import get_command
 
     for command_name in ("pretrain", "finetune"):
-        result = runner.invoke(app, [command_name, "--help"], terminal_width=200)
+        result = runner.invoke(app, [command_name, "--help"], terminal_width=400)
         assert result.exit_code == 0
-        declared = []
-        for parameter in get_command(app).commands[command_name].params:
-            declared.extend(parameter.opts)
+        # Canonical spellings only: retained aliases are documented in the
+        # manual's alias line and a long list can be truncated in --help.
+        declared = [
+            parameter.opts[0]
+            for parameter in get_command(app).commands[command_name].params
+            if parameter.opts
+        ]
         assert declared, command_name
         # Count declarations, not every mention: help prose and the usage
         # example also name flags. A declaration line starts a cell with the
@@ -136,15 +140,19 @@ def _help_declaration_column(text: str) -> str:
     plain = ANSI_RE.sub("", text)
     flags = []
     for line in plain.splitlines():
-        cell = line.lstrip("\u2502\u2500\u256d\u256e\u2570\u256f ").strip()
+        cell = line.lstrip("\u2502\u2500\u256d\u256e\u2570\u256f ").rstrip("\u2502 ").strip()
         # A declaration puts the flag in its own column, followed by the
         # metavar or description after a gap. Wrapped prose that happens to
         # begin with a flag continues with a single space, so it is skipped;
         # a required option is prefixed by the panel's "*" marker.
         cell = cell.lstrip("* ")
-        match = re.match(r"(-[\w-]+)\s{2,}\S", cell)
-        if match:
-            flags.append(match.group(1))
+        first = cell.split()[0] if cell.split() else ""
+        match = re.match(r"-[\w-]+(?:,-[\w-]+)*", first)
+        if not match:
+            continue
+        if not re.search(r"\s{2,}\S", cell[len(first):]):
+            continue
+        flags.extend(match.group(0).split(","))
     return "\n".join(flags)
 
 
@@ -157,6 +165,16 @@ def test_help():
     assert "otu-former" in result.output.lower() or "otuformer" in result.output.lower()
     # Documentation conventions 5.1: the root help links the README.
     assert README_URL in "".join(result.output.split())
+
+
+def _declaration_index(text: str, option: str) -> int:
+    """Position of the option's declaration row, ignoring prose mentions.
+
+    Help text may cross-reference another option ("cannot be combined with
+    --resume"), so a plain ``rfind`` would report the prose position.
+    """
+    match = re.search(r"(?m)^[\u2502|]?\s*" + re.escape(option) + r"(?:,|\s{2,})", text)
+    return match.start() if match else -1
 
 
 @pytest.mark.parametrize(
@@ -176,11 +194,13 @@ def test_help_lists_safety_options_after_out_dir(command, options):
     result = runner.invoke(app, [command, "--help"])
 
     assert result.exit_code == 0
-    rendered = flat_help(result.output)
-    positions = [rendered.rfind(option) for option in options]
+    # Raw rows keep the option column, so a declaration is distinguishable from
+    # prose that mentions the same flag.
+    rendered = ANSI_RE.sub("", result.output)
+    positions = [_declaration_index(rendered, option) for option in options]
     assert all(position >= 0 for position in positions)
     assert positions == sorted(positions)
-    assert positions[-1] > rendered.rfind("--out-dir")
+    assert positions[-1] > _declaration_index(rendered, "--out-dir")
 
 
 def test_doctor():
@@ -236,7 +256,7 @@ def test_subcommand_help(cmd):
             ],
         ),
         ("diversity", ["--assignments", "--min-abundance", "--phylo"]),
-        ("cam", ["--checkpoint", "--images-dir", "--cam-method"]),
+        ("cam", ["--checkpoint", "--input-images-dir", "--cam-method"]),
         ("export", ["--checkpoint", "--imgsz", "--opset"]),
     ],
 )
@@ -251,7 +271,7 @@ def test_cluster_help_includes_save_bootstrap_trees_and_detailed_text():
     result = runner.invoke(app, ["cluster", "--help"])
     assert result.exit_code == 0
     assert "save-bootstrap" in result.output
-    assert "--num-replicates" in result.output
+    assert "--support-replicates" in result.output
     assert "--support-mode" in result.output
     assert "subsample" in result.output
     assert "bootstrap" in result.output
@@ -4942,7 +4962,7 @@ def _pretrain_run_namespace(tmp_path, **overrides):
     """Namespace for a direct run_pretrain call with the CLI's defaults."""
     fields = {
         "seed": 42,
-        "cpus": 1,
+        "cpus": 8,
         "device": "cpu",
         "out_dir": str(tmp_path / "direct_out"),
         "register_tokens": None,

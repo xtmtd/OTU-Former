@@ -118,7 +118,7 @@ class LabelCSVImageDataset(Dataset):
         self.transform = build_eval_transform(eval_transform, extract_size)
         label_df = pd.read_csv(label_csv)
         if "image" not in label_df.columns or "label" not in label_df.columns:
-            raise ValueError("--label-csv must contain 'image' and 'label' columns")
+            raise ValueError("--input-data must contain 'image' and 'label' columns")
 
         image_paths = [
             p
@@ -147,7 +147,7 @@ class LabelCSVImageDataset(Dataset):
 
         if not samples:
             raise ValueError(
-                "No image rows from --label-csv matched files under --input-images-dir"
+                "No image rows from --input-data matched files under --input-images-dir"
             )
         self.samples = samples
 
@@ -884,7 +884,7 @@ def _extract_one_dir(
                 patch_tokens = _patch_features(model.backbone, feats)
                 if not hasattr(model, "attention_pool"):
                     raise ValueError(
-                        "attention-pool is not initialized; provide --label-csv so query can be trained"
+                        "attention-pool is not initialized; provide --input-data so query can be trained"
                     )
                 pooled, _ = model.attention_pool(patch_tokens)
                 embs = pooled
@@ -1807,13 +1807,13 @@ def _extract_embeddings_result(
                     f"{policy['num_prefix_tokens']}, register_tokens="
                     f"{policy['register_tokens']}, attention_pooling_type="
                     f"{policy['attention_pooling_type']} at {save_ckpt_path}; "
-                    "provide --label-csv or a labelled manifest to train one."
+                    "provide --input-data or a labelled manifest to train one."
                 )
             if records is None:
                 columns = set(pd.read_csv(attention_train_csv, nrows=0).columns)
                 if "image" not in columns or "label" not in columns:
                     raise ValueError(
-                        "attention-pool query training requires --label-csv with 'image' and 'label' columns"
+                        "attention-pool query training requires --input-data with 'image' and 'label' columns"
                     )
             print(
                 f"[Info] No finetuned attention pooling checkpoint found: {save_ckpt_path}. "

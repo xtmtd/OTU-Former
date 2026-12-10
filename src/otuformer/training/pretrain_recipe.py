@@ -3574,7 +3574,7 @@ def _validate_queue_schedule_endpoint(value: object, name: str) -> None:
 
     ``_build_pretrain_schedules`` builds float32 arrays, so a Python-finite
     ``1e100`` becomes ``Inf``/``NaN`` there and produces non-finite parameters
-    while the loss and gradient checks still pass. Zero is legitimate: ``--lr 0``
+    while the loss and gradient checks still pass. Zero is legitimate: ``--learning-rate 0``
     is accepted by the CLI and by AdamW, and the cosine schedule then yields a
     finite all-zero array.
     """
@@ -3613,7 +3613,7 @@ def _validate_queue_lr_precision(requested_lr: object) -> None:
     """
     if requested_lr is None:
         return
-    _validate_queue_schedule_endpoint(requested_lr, "--lr")
+    _validate_queue_schedule_endpoint(requested_lr, "--learning-rate")
 
 
 def _validate_queue_schedule_coverage(

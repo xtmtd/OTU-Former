@@ -69,7 +69,8 @@ def test_measure_help_defaults_panels_and_docs():
         "Sections and filtering",
         "Axes and calibration",
         "Skeleton",
-        "Runtime and output",
+        "Runtime and reproducibility",
+        "Output and safety",
     ):
         assert panel in text
     assert "[default: alpha]" in text
@@ -222,7 +223,8 @@ def test_measure_schema_and_copyable_argv():
     assert argv[:3] == ["otuformer", "downstream", "measure"]
     assert "--checkpoint" not in argv
     assert argv.count("--categories") == 2
-    assert "--visualise" in argv
+    # build_argv emits the canonical spelling; --visualise stays accepted.
+    assert "--visualize" in argv
 
     card = render_parameter_card(
         LEAF, {"mask_dir": "masks", "out_dir": "out"}

@@ -21,7 +21,7 @@ app = typer.Typer(
         "local scaling, and bootstrap support estimation.\n\n"
         "Quick example:\n\n"
         "  otuformer cluster --embeddings runs/extract/embeddings.csv\n"
-        "  otuformer cluster --embeddings embeddings.csv --pca-whitening true --local-scaling true --num-replicates 100\n"
+        "  otuformer cluster --embeddings embeddings.csv --pca-whitening true --local-scaling true --support-replicates 100\n"
         "\nDocs:\n"
         f"  {docs_url('cluster')}\n"
     )
@@ -806,99 +806,131 @@ def _l2_normalize_rows(x):
 @app.callback(invoke_without_command=True)
 def cluster(
     ctx: typer.Context,
-    embeddings: Path = typer.Option(..., "--embeddings", help="Embeddings CSV."),
-    out_dir: Path = typer.Option(
-        Path("runs/cluster"),
-        "--out-dir",
-        help="Output directory.",
-    ),
-    distance: str = typer.Option(
-        "cosine",
-        "--distance",
-        help="Distance metric for pairwise matrix: cosine or euclidean.",
-    ),
-    prefix: str = typer.Option(
-        "OTU", "--prefix", help="Cluster prefix used in partition table labels."
-    ),
-    pca_whitening: str = typer.Option(
-        "false",
-        "--pca-whitening",
-        help="Enable PCA whitening before distance computation (true|false).",
-    ),
-    pca_components: int = typer.Option(256, "--pca-components", help="PCA components."),
-    local_scaling: str = typer.Option(
-        "false",
-        "--local-scaling",
-        help="Enable Mutual-Proximity style local scaling on distance matrix (true|false).",
-    ),
-    local_k: int = typer.Option(
-        0, "--local-k", help="Fixed k for local scaling (0=auto)."
-    ),
-    local_k_strategy: Literal["adaptive", "sqrt", "log", "fixed"] = typer.Option(
-        "adaptive",
-        "--local-k-strategy",
-        help="Auto-k strategy when --local-k=0: adaptive | sqrt | log | fixed.",
-    ),
-    cutoff_min: float = typer.Option(0.05, "--cutoff-min", help="Minimum cutoff."),
-    cutoff_max: float = typer.Option(
-        1.0, "--cutoff-max", help="Maximum cutoff (inclusive)."
-    ),
-    cutoff_step: float = typer.Option(
-        0.05,
-        "--cutoff-step",
-        help="Cutoff step for linear scan when --custom-cutoffs is not provided.",
-    ),
-    custom_cutoffs: str | None = typer.Option(
-        None,
-        "--custom-cutoffs",
-        help="Comma-separated cutoffs (overrides min/max/step scan).",
-    ),
-    support_mode: Literal["subsample", "bootstrap"] = typer.Option(
-        "subsample",
-        "--support-mode",
-        help="Support estimation mode: subsample (without replacement) or bootstrap (with replacement).",
-    ),
-    num_replicates: int = typer.Option(
-        0,
-        "--num-replicates",
-        help="Number of support estimation replicates (0 disables).",
-    ),
-    subsample_ratio: float = typer.Option(
-        0.8,
-        "--subsample-ratio",
-        help="Feature fraction for subsample mode (ignored in bootstrap mode).",
-    ),
-    support_display_cutoff: float = typer.Option(
-        50.0,
-        "--support-display-cutoff",
-        help="Display threshold for support labels on tree visualizations.",
-    ),
-    save_bootstrap_trees: str = typer.Option(
-        "false",
-        "--save-bootstrap-trees",
-        help="Save all bootstrap replicate trees to UPGMA/bootstrap_trees.nwk (true|false).",
-    ),
-    save_distances: str = typer.Option(
-        "false",
-        "--save-distances",
-        help="Save full pairwise distance matrix to distance_statistics/distance_matrix.csv (true|false).",
-    ),
-    max_distance_pairs: int = typer.Option(
-        1000000, "--max-distance-pairs", help="Max pairs to store."
-    ),
+    embeddings: Path = typer.Option(..., "--embeddings", help="Embeddings CSV.", rich_help_panel="Input and identity"),
     label_csv: Path | None = typer.Option(
         None,
         "--label-csv",
         "--labels",
         help="Optional label CSV for partition metrics (supports id/label or image/label).",
+        rich_help_panel="Input and identity",
+    ),
+    distance: str = typer.Option(
+        "cosine",
+        "--distance",
+        help="Distance metric for pairwise matrix: cosine or euclidean.",
+        rich_help_panel="Clustering",
+    ),
+    prefix: str = typer.Option(
+        "OTU", "--prefix", help="Cluster prefix used in partition table labels.",
+        rich_help_panel="Clustering",
+    ),
+    pca_whitening: str = typer.Option(
+        "false",
+        "--pca-whitening",
+        help="Enable PCA whitening before distance computation (true|false).",
+        rich_help_panel="Clustering",
+    ),
+    pca_components: int = typer.Option(256, "--pca-components", help="PCA components.", rich_help_panel="Clustering"),
+    local_scaling: str = typer.Option(
+        "false",
+        "--local-scaling",
+        help="Enable Mutual-Proximity style local scaling on distance matrix (true|false).",
+        rich_help_panel="Clustering",
+    ),
+    local_k: int = typer.Option(
+        0, "--local-k", help="Fixed k for local scaling (0=auto).",
+        rich_help_panel="Clustering",
+    ),
+    local_k_strategy: Literal["adaptive", "sqrt", "log", "fixed"] = typer.Option(
+        "adaptive",
+        "--local-k-strategy",
+        help="Auto-k strategy when --local-k=0: adaptive | sqrt | log | fixed.",
+        rich_help_panel="Clustering",
+    ),
+    cutoff_min: float = typer.Option(0.05, "--cutoff-min", help="Minimum cutoff.", rich_help_panel="Clustering"),
+    cutoff_max: float = typer.Option(
+        1.0, "--cutoff-max", help="Maximum cutoff (inclusive).",
+        rich_help_panel="Clustering",
+    ),
+    cutoff_step: float = typer.Option(
+        0.05,
+        "--cutoff-step",
+        help="Cutoff step for linear scan when --custom-cutoffs is not provided.",
+        rich_help_panel="Clustering",
+    ),
+    custom_cutoffs: str | None = typer.Option(
+        None,
+        "--custom-cutoffs",
+        help="Comma-separated cutoffs (overrides min/max/step scan).",
+        rich_help_panel="Clustering",
+    ),
+    support_mode: Literal["subsample", "bootstrap"] = typer.Option(
+        "subsample",
+        "--support-mode",
+        help="Support estimation mode: subsample (without replacement) or bootstrap (with replacement).",
+        rich_help_panel="Support estimation",
+    ),
+    num_replicates: int = typer.Option(
+        0,
+        "--support-replicates",
+        "--num-replicates",
+        help="Number of support estimation replicates (0 disables).",
+        rich_help_panel="Support estimation",
+    ),
+    subsample_ratio: float = typer.Option(
+        0.8,
+        "--subsample-ratio",
+        help="Feature fraction for subsample mode (ignored in bootstrap mode).",
+        rich_help_panel="Support estimation",
+    ),
+    support_display_cutoff: float = typer.Option(
+        50.0,
+        "--support-display-cutoff",
+        help="Display threshold for support labels on tree visualizations.",
+        rich_help_panel="Support estimation",
+    ),
+    max_distance_pairs: int = typer.Option(
+        1000000, "--max-distance-pairs", help="Max pairs to store.",
+        rich_help_panel="Support estimation",
     ),
     metrics_sample_size: int = typer.Option(
-        10000, "--metrics-sample-size", help="Max samples for metrics."
+        10000, "--metrics-sample-size", help="Max samples for metrics.",
+        rich_help_panel="Support estimation",
     ),
-    cpus: int = typer.Option(8, "--cpus", help="CPU threads."),
-    random_state: int = typer.Option(42, "--random-state", help="Random seed."),
+    cpus: int = typer.Option(
+        8,
+        "--cpus",
+        help="Thread-pool workers for support estimation; 1 runs serially.",
+        rich_help_panel="Runtime and reproducibility",
+    ),
+    random_state: int = typer.Option(
+        42,
+        "--seed",
+        "--random-state",
+        help="Random seed.",
+        rich_help_panel="Runtime and reproducibility",
+    ),
+    out_dir: Path = typer.Option(
+        Path("runs/cluster"),
+        "--out-dir",
+        help="Output directory.",
+        rich_help_panel="Output and safety",
+    ),
+    save_bootstrap_trees: str = typer.Option(
+        "false",
+        "--save-bootstrap-trees",
+        help="Save all bootstrap replicate trees to UPGMA/bootstrap_trees.nwk (true|false).",
+        rich_help_panel="Output and safety",
+    ),
+    save_distances: str = typer.Option(
+        "false",
+        "--save-distances",
+        help="Save full pairwise distance matrix to distance_statistics/distance_matrix.csv (true|false).",
+        rich_help_panel="Output and safety",
+    ),
     overwrite: bool = typer.Option(
-        False, "--overwrite", help="Clear an existing non-empty output directory."
+        False, "--overwrite", help="Clear an existing non-empty output directory.",
+        rich_help_panel="Output and safety",
     ),
 ) -> None:
     if ctx.invoked_subcommand is not None:

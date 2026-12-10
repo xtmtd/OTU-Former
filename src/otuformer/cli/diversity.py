@@ -46,29 +46,17 @@ def diversity(
         None,
         "--assignments",
         help="Partition assignment CSV (id/image, cluster, optional sample).",
+        rich_help_panel="Input and identity",
     ),
     otu_table_csv: Path | None = typer.Option(
-        None, "--otu-table-csv", help="OTU table CSV (sample column + OTU ID headers)."
+        None, "--otu-table-csv", help="OTU table CSV (sample column + OTU ID headers).",
+        rich_help_panel="Input and identity",
     ),
     otu_table_has_header: bool = typer.Option(
         False,
         "--otu-table-has-header",
         help="Force first row of OTU table as header (required if OTU IDs are numeric).",
-    ),
-    out_dir: Path = typer.Option(
-        Path("runs/diversity"), "--out-dir", help="Output directory."
-    ),
-    min_abundance: str = typer.Option(
-        "0,2,5", "--min-abundance", help="Comma-separated min abundance thresholds."
-    ),
-    phylo: bool = typer.Option(
-        False,
-        "--phylo",
-        help=(
-            "Compute phylogenetic diversity (Faith's PD). "
-            "Provide --embeddings (recommended, NJ tree built from OTU centroids) "
-            "or --tree (legacy UPGMA Newick)."
-        ),
+        rich_help_panel="Input and identity",
     ),
     embeddings: Path | None = typer.Option(
         None,
@@ -78,47 +66,77 @@ def diversity(
             "an OTU-centroid NJ tree is built automatically for Faith's PD. "
             "Recommended over --tree."
         ),
+        rich_help_panel="Input and identity",
     ),
     tree: Path | None = typer.Option(
         None,
         "--tree",
         help="Legacy: Newick tree path for Faith's PD (used when --embeddings is absent).",
+        rich_help_panel="Input and identity",
     ),
-    save_nj_tree: bool = typer.Option(
+    min_abundance: str = typer.Option(
+        "0,2,5", "--min-abundance", help="Comma-separated min abundance thresholds.",
+        rich_help_panel="Diversity metrics",
+    ),
+    phylo: bool = typer.Option(
         False,
-        "--save-nj-tree",
-        help="Save the OTU-centroid NJ Newick to <out-dir>/NJ_OTU.nwk.",
+        "--phylo",
+        help=(
+            "Compute phylogenetic diversity (Faith's PD). "
+            "Provide --embeddings (recommended, NJ tree built from OTU centroids) "
+            "or --tree (legacy UPGMA Newick)."
+        ),
+        rich_help_panel="Diversity metrics",
     ),
     nj_bootstrap: int = typer.Option(
         0,
+        "--support-replicates",
         "--nj-bootstrap",
         help=(
             "Number of bootstrap replicates for the NJ tree (0 = disabled). "
             "Writes annotated consensus Newick to <out-dir>/NJ_OTU_bootstrap.nwk."
         ),
+        rich_help_panel="Support estimation",
     ),
     nj_bootstrap_mode: str = typer.Option(
         "subsample",
+        "--support-mode",
         "--nj-bootstrap-mode",
         help="Bootstrap mode: 'subsample' (default) or 'bootstrap'.",
+        rich_help_panel="Support estimation",
     ),
     nj_subsample_ratio: float = typer.Option(
         0.8,
+        "--subsample-ratio",
         "--nj-subsample-ratio",
         help="Fraction of embedding dims per bootstrap replicate (subsample mode).",
+        rich_help_panel="Support estimation",
     ),
     cpus: int = typer.Option(
-        1,
+        8,
         "--cpus",
-        help="Parallel workers for NJ bootstrap.",
+        help="Thread-pool workers for NJ bootstrap support estimation; 1 runs serially.",
+        rich_help_panel="Runtime and reproducibility",
+    ),
+    out_dir: Path = typer.Option(
+        Path("runs/diversity"), "--out-dir", help="Output directory.",
+        rich_help_panel="Output and safety",
+    ),
+    save_nj_tree: bool = typer.Option(
+        False,
+        "--save-nj-tree",
+        help="Save the OTU-centroid NJ Newick to <out-dir>/NJ_OTU.nwk.",
+        rich_help_panel="Output and safety",
     ),
     save_nj_centroids: bool = typer.Option(
         False,
         "--save-nj-centroids",
         help="Save OTU centroid embeddings to <out-dir>/NJ_OTU_centroids.csv.",
+        rich_help_panel="Output and safety",
     ),
     overwrite: bool = typer.Option(
-        False, "--overwrite", help="Clear an existing non-empty output directory."
+        False, "--overwrite", help="Clear an existing non-empty output directory.",
+        rich_help_panel="Output and safety",
     ),
 ) -> None:
     if ctx.invoked_subcommand is not None:

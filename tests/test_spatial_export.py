@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -431,3 +432,30 @@ def test_prepare_spatial_export_writes_nothing(tmp_path):
     assert prepared["size"] == 32
     assert prepared["model"] is not None
     assert sorted(path.name for path in tmp_path.iterdir()) == ["model.pt"]
+
+
+def test_export_logs_the_explicit_branch_selector(tmp_path):
+    """The logged command keeps the explicit selector, not just the resolved bool."""
+    checkpoint = tiny_checkpoint(tmp_path)
+    out = tmp_path / "branch-out"
+    result = runner.invoke(
+        app,
+        [
+            "export",
+            "--checkpoint",
+            str(checkpoint),
+            "--out-dir",
+            str(out),
+            "--imgsz",
+            "32",
+            "--output-kind",
+            "spatial",
+            "--feature-branch",
+            "student",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    log = (out / "logs" / "export.log").read_text(encoding="utf-8")
+    command = re.search(r"Command: (.+)$", log, flags=re.M).group(1)
+    assert "--feature-branch student" in command
+    assert "--use-student" not in command

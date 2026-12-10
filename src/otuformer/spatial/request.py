@@ -279,7 +279,7 @@ def validate_extract_mode_options(
         if _explicit(explicit_options, "spatial_eval_sample_size"):
             raise ValueError(
                 "--spatial-eval-sample-size cannot be used in read mode; select a "
-                "subset with --label-csv instead, which cannot expand the stored "
+                "subset with --input-data instead, which cannot expand the stored "
                 "evaluation plan"
             )
         notes.append(

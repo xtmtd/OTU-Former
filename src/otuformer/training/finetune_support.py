@@ -173,7 +173,7 @@ def _validate_finetune_resume(
 ) -> None:
     completed_epochs = int(checkpoint.get("epoch", -1)) + 1
     if finetune_epochs <= completed_epochs:
-        raise ValueError("--finetune-epochs must exceed the completed checkpoint epoch.")
+        raise ValueError("--max-epochs must exceed the completed checkpoint epoch.")
     saved_labels = checkpoint.get("class_labels")
     if saved_labels is not None and list(saved_labels) != current_class_labels:
         raise ValueError("Cannot resume: training class labels differ from checkpoint.")
@@ -599,7 +599,7 @@ def _assert_pseudo_source_identity(
 
     Omitted options are inherited before this check, so a difference here is a
     genuine mismatch (or an explicit conflict), never a default. ``ignore``
-    covers keys governed by another check (for example ``--finetune-epochs``,
+    covers keys governed by another check (for example ``--max-epochs``,
     which legitimately grows on resume).
     """
     for key, value in resolved.items():

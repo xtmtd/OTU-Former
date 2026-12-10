@@ -445,6 +445,7 @@ def pretrain(
     ),
     lr: float = typer.Option(
         5e-4,
+        "--learning-rate",
         "--lr",
         help="Base learning rate before warmup/cosine scheduling.",
         rich_help_panel="Optimization and teacher",
@@ -514,7 +515,7 @@ def pretrain(
         rich_help_panel="Optimization and teacher",
     ),
     log_every_n_steps: int = typer.Option(
-        50, "--log-every-n-steps", help="Log metrics every N iterations.",
+        5, "--log-every-n-steps", help="Log metrics every N iterations.",
         rich_help_panel="Evaluation and reporting",
     ),
     save_every_epochs: int = typer.Option(
@@ -583,7 +584,7 @@ def pretrain(
         rich_help_panel="Runtime and reproducibility",),
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers.",
         rich_help_panel="Runtime and reproducibility",),
-    cpus: int = typer.Option(12, "--cpus", help="CPU threads for PyTorch/MKL.",
+    cpus: int = typer.Option(8, "--cpus", help="CPU threads for PyTorch/MKL.",
         rich_help_panel="Runtime and reproducibility",),
     device: str = typer.Option(
         "auto", "--device", help="Device: auto | cpu | cuda | mps.",
@@ -614,11 +615,20 @@ def pretrain(
     resume: str = typer.Option(
         "",
         "--resume",
-        help="Checkpoint path for resuming interrupted pretraining.",
+        help=(
+            "Checkpoint path for resuming interrupted pretraining. The same "
+            "output directory and the recorded data/settings are required: a "
+            "changed or missing snapshot is rejected instead of partially "
+            "restored, and omitted settings inherit the saved values."
+        ),
         rich_help_panel="Recovery and safety",
     ),
     overwrite: bool = typer.Option(
-        False, "--overwrite", help="Clear an existing non-empty output directory.",
+        False, "--overwrite", help=(
+            "Clear an existing non-empty output directory after preflight. "
+            "Execution failures leave partial output in place; it cannot be "
+            "combined with --resume."
+        ),
         rich_help_panel="Recovery and safety",
     ),
 ) -> None:

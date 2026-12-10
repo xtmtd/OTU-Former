@@ -165,14 +165,15 @@ def measure_command(
         "--cpus",
         help="Image-level worker processes, capped by the selected image count. "
         "1 runs serially.",
-        rich_help_panel="Runtime and output",
+        rich_help_panel="Runtime and reproducibility",
     ),
     visualise: bool = typer.Option(
         False,
+        "--visualize",
         "--visualise",
         help="Write mask/section overlays plus unfiltered position profiles and "
         "span histograms.",
-        rich_help_panel="Runtime and output",
+        rich_help_panel="Output and safety",
     ),
     save_sections: bool = typer.Option(
         False,
@@ -180,21 +181,21 @@ def measure_command(
         help="Write the long per-section table (sections.csv) and the interval JSONL. "
         "Off by default: they are the largest outputs and are only needed for "
         "interval-level review.",
-        rich_help_panel="Runtime and output",
+        rich_help_panel="Output and safety",
     ),
     out_dir: Path = typer.Option(
         ...,
         "--out-dir",
         help="New run directory. Never overlaps an input directory.",
         path_type=Path,
-        rich_help_panel="Runtime and output",
+        rich_help_panel="Output and safety",
     ),
     overwrite: bool = typer.Option(
         False,
         "--overwrite",
         help="Clear an existing non-empty output directory after preflight. "
         "Execution failures leave partial output.",
-        rich_help_panel="Runtime and output",
+        rich_help_panel="Output and safety",
     ),
 ) -> None:
     """Measure existing masks without a backbone, checkpoint or GPU.
@@ -210,7 +211,7 @@ def measure_command(
 
       otuformer downstream measure --coco-instances ann/instances.json \
           --input-images-dir images --categories Head --categories Elytron \
-          --pixel-size-um 0.5 --visualise --out-dir runs/measure
+          --pixel-size-um 0.5 --visualize --out-dir runs/measure
 
     """
     from otuformer.downstream.measure.inputs import MeasureInputError, prepare_measure

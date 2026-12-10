@@ -9,7 +9,13 @@ from pathlib import Path
 
 import typer
 
-from otuformer.cli import SIZE_EXAMPLES, _parse_size, docs_url, format_user_command
+from otuformer.cli import (
+    SIZE_EXAMPLES,
+    _parse_size,
+    docs_url,
+    format_user_command,
+    resolve_feature_branch,
+)
 
 app = typer.Typer(
     help=(
@@ -29,31 +35,7 @@ app = typer.Typer(
 @app.callback(invoke_without_command=True)
 def export(
     ctx: typer.Context,
-    checkpoint: Path = typer.Option(..., "--checkpoint", help="Checkpoint path."),
-    out_dir: Path = typer.Option(
-        Path("runs/export"), "--out-dir", help="Output directory."
-    ),
-    imgsz: str = typer.Option(
-        "auto",
-        "--imgsz",
-        help=(
-            "Input image size for ONNX export. 'auto' uses the checkpoint's "
-            "recorded training size. "
-            f"{SIZE_EXAMPLES}"
-        ),
-    ),
-    opset: int = typer.Option(18, "--opset", help="ONNX opset version."),
-    model_name: str = typer.Option(
-        "vit_tiny_patch16_224",
-        "--model-name",
-        help=(
-            "Fallback timm backbone for checkpoints that record no model name "
-            "(ref-script fine-tune checkpoints store neither config nor args)."
-        ),
-    ),
-    overwrite: bool = typer.Option(
-        False, "--overwrite", help="Clear an existing non-empty output directory."
-    ),
+    checkpoint: Path = typer.Option(..., "--checkpoint", help="Checkpoint path.", rich_help_panel="Input and identity"),
     output_kind: str = typer.Option(
         "embedding",
         "--output-kind",
@@ -101,9 +83,48 @@ def export(
         ),
         rich_help_panel="Model and feature source",
     ),
+    feature_branch: str = typer.Option(
+        "teacher",
+        "--feature-branch",
+        help=(
+            "Checkpoint branch to read: teacher (default) or student. "
+            "Same selector as --use-student; supply only one of the two."
+        ),
+        rich_help_panel="Model and feature source",
+    ),
+    imgsz: str = typer.Option(
+        "auto",
+        "--imgsz",
+        help=(
+            "Input image size for ONNX export. 'auto' uses the checkpoint's "
+            "recorded training size. "
+            f"{SIZE_EXAMPLES}"
+        ),
+        rich_help_panel="Export contract",
+    ),
+    opset: int = typer.Option(18, "--opset", help="ONNX opset version.", rich_help_panel="Export contract"),
+    model_name: str = typer.Option(
+        "vit_tiny_patch16_224",
+        "--model-name",
+        help=(
+            "Fallback timm backbone for checkpoints that record no model name "
+            "(ref-script fine-tune checkpoints store neither config nor args)."
+        ),
+        rich_help_panel="Export contract",
+    ),
+    out_dir: Path = typer.Option(
+        Path("runs/export"), "--out-dir", help="Output directory.",
+        rich_help_panel="Output and safety",
+    ),
+    overwrite: bool = typer.Option(
+        False, "--overwrite", help="Clear an existing non-empty output directory.",
+        rich_help_panel="Output and safety",
+    ),
 ) -> None:
     if ctx.invoked_subcommand is not None:
         return
+
+    use_student = resolve_feature_branch(ctx, use_student, feature_branch)
 
     from otuformer.vision.export import export_to_onnx
     from otuformer.utils.io import prepare_output_dir
@@ -114,9 +135,17 @@ def export(
     # option even when the value equals the declared default.
     explicit = {
         name
-        for name in ("feature_layers", "feature_norm", "feature_l2_normalize", "use_student")
+        for name in (
+            "feature_layers",
+            "feature_norm",
+            "feature_l2_normalize",
+            "use_student",
+            "feature_branch",
+        )
         if source_is_commandline(ctx.get_parameter_source(name))
     }
+    if "feature_branch" in explicit:
+        explicit.add("use_student")
     try:
         from otuformer.spatial.request import validate_export_mode_options
 
@@ -191,7 +220,10 @@ def export(
             "feature_l2_normalize": feature_l2_normalize,
             "use_student": use_student,
         }
-        print(f"Command: {format_user_command(ctx, params, 'export')}")
+        # The logged line must stay copy-runnable: the explicit branch selector
+        # is echoed even though the persisted field is the resolved boolean.
+        command_params = {**params, "feature_branch": feature_branch}
+        print(f"Command: {format_user_command(ctx, command_params, 'export')}")
         print("Parameters:")
         print(json.dumps(params, ensure_ascii=False, indent=2, sort_keys=True))
         print("-" * 80)
