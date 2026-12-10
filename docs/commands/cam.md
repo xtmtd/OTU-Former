@@ -11,7 +11,7 @@ Generate CAM heatmaps showing which image regions the model uses. Six algorithms
 ```bash
 otuformer cam \
     --checkpoint runs/finetune/finetune_latest.pth \
-    --images-dir ./images \
+    --input-images-dir ./images \
     --out-dir runs/cam
 ```
 
@@ -19,13 +19,13 @@ otuformer cam \
 # Basic usage
 otuformer cam \
     --checkpoint runs/finetune/finetune_latest.pth \
-    --images-dir ./images \
+    --input-images-dir ./images \
     --out-dir runs/cam
 
 # Use Grad-CAM++ and save raw arrays
 otuformer cam \
     --checkpoint runs/finetune/finetune_latest.pth \
-    --images-dir ./images \
+    --input-images-dir ./images \
     --cam-method gradcampp \
     --save-npy raw \
     --out-dir runs/cam
@@ -33,124 +33,135 @@ otuformer cam \
 # Inspect model layer structure first
 otuformer cam \
     --checkpoint runs/finetune/finetune_latest.pth \
-    --images-dir ./images \
+    --input-images-dir ./images \
     --dump-model-structure \
     --out-dir runs/cam
 ```
 
 ## Parameters
 
+#### Input and identity
+
 ### `--checkpoint`
 
-**Default:** `Required`
+- **Purpose:** Path to the OTU-Former checkpoint (.ckpt or .pth).
 
-Path to the OTU-Former checkpoint (.ckpt or .pth).
+- **Type / default / values:** `Path`; required.
 
-### `--images-dir`
+### `--input-images-dir`
 
-**Default:** `Required`
+- **Purpose:** Directory containing images to generate CAM heatmaps for.
+- **Aliases:** `--images-dir`
 
-Directory containing images to generate CAM heatmaps for.
+- **Type / default / values:** `Path`; required.
 
-### `--label-csv`
+### `--input-data`
 
-**Default:** `None`
+- **Purpose:** Optional CSV with 'image' and 'label' columns. If omitted, all images in --input-images-dir are used.
+- **Aliases:** `--label-csv`
 
-Optional CSV with 'image' and 'label' columns. If omitted, all images in --images-dir are used.
+- **Type / default / values:** `Path`; default `none`.
 
-### `--out-dir`
-
-**Default:** `runs/cam`
-
-Directory to write CAM visualizations and artifacts.
+#### CAM generation
 
 ### `--cam-method`
 
-**Default:** `gradcam` · **Allowed:** gradcam / gradcampp / layercam / scorecam / eigencam / ablationcam
+- **Purpose:** CAM algorithm: gradcam, gradcampp, layercam, scorecam, eigencam, ablationcam
 
-CAM algorithm: gradcam, gradcampp, layercam, scorecam, eigencam, ablationcam
+- **Type / default / values:** `str`; default `gradcam`. Values: gradcam / gradcampp / layercam / scorecam / eigencam / ablationcam.
 
 ### `--arch`
 
-**Default:** `None` · **Allowed:** cnn / vit (auto-detected when omitted)
+- **Purpose:** Force architecture type (cnn, vit; auto-detected from model name if not set).
 
-Force architecture type (cnn, vit; auto-detected from model name if not set).
+- **Type / default / values:** `str`; default `none`. Values: cnn / vit (auto-detected when omitted).
 
 ### `--target-layer-name`
 
-**Default:** `None`
+- **Purpose:** Specific model layer for CAM (auto-selected when omitted).
 
-Specific model layer for CAM (auto-selected when omitted).
+- **Type / default / values:** `str`; default `none`.
 
 ### `--image-weight`
 
-**Default:** `0.5`
+- **Purpose:** Blend weight of original image in CAM overlay (0-1).
 
-Blend weight of original image in CAM overlay (0-1).
-
-### `--fig-format`
-
-**Default:** `png` · **Allowed:** png / jpg / pdf
-
-Output format for CAM figures: png, jpg, pdf.
-
-### `--save-npy`
-
-**Default:** `none` · **Allowed:** none / raw / normalized
-
-Save CAM arrays: none (default), raw (positive unnormalized CAM), or normalized (per-image min-max [0, 1]).
-
-### `--dump-model-structure`
-
-**Default:** `No`
-
-Write model layer names to out-dir/model_layers.txt for --target-layer-name reference.
+- **Type / default / values:** `float`; default `0.5`.
 
 ### `--max-images`
 
-**Default:** `None`
+- **Purpose:** Maximum number of images to process (None = all).
 
-Maximum number of images to process (None = all).
+- **Type / default / values:** `int`; default `none`.
 
 ### `--cam-batch-size`
 
-**Default:** `32`
+- **Purpose:** Batch size for CAM inference.
 
-Batch size for CAM inference.
+- **Type / default / values:** `int`; default `32`.
 
 ### `--eval-transform`
 
-**Default:** `center-crop` · **Allowed:** center-crop / whole-specimen-pad
+- **Purpose:** Evaluation preprocessing protocol: center-crop (Resize + CenterCrop; heatmap confined to the model's field of view) or whole-specimen-pad (aspect-preserving square padding; heatmap covers the whole specimen). Default: center-crop.
 
-Evaluation preprocessing protocol: center-crop (Resize + CenterCrop; heatmap confined to the model's field of view) or whole-specimen-pad (aspect-preserving square padding; heatmap covers the whole specimen). Default: center-crop.
+- **Type / default / values:** `str`; default `center-crop`. Values: center-crop / whole-specimen-pad.
 
 ### `--num-workers`
 
-**Default:** `4`
+- **Purpose:** Number of dataloader worker processes (reserved).
 
-Number of dataloader worker processes (reserved).
+- **Type / default / values:** `int`; default `4`.
 
 ### `--model-name`
 
-**Default:** `vit_tiny_patch16_224`
+- **Purpose:** Fallback timm backbone for checkpoints that record no model name (ref-script fine-tune checkpoints store neither config nor args).
 
-Fallback timm backbone for checkpoints that record no model name (ref-script fine-tune checkpoints store neither config nor args).
+- **Type / default / values:** `str`; default `vit_tiny_patch16_224`.
+
+#### Runtime and reproducibility
 
 ### `--device`
 
-**Default:** `auto` · **Allowed:** auto / cpu / cuda / mps
+- **Purpose:** Compute device for CAM generation: auto, cpu, cuda, mps.
 
-Compute device for CAM generation: auto, cpu, cuda, mps.
+- **Type / default / values:** `str`; default `auto`. Values: auto / cpu / cuda / mps.
+
+#### Output and safety
+
+### `--out-dir`
+
+- **Purpose:** Directory to write CAM visualizations and artifacts.
+
+- **Type / default / values:** `Path`; default `runs/cam`.
+
+### `--fig-format`
+
+- **Purpose:** Output format for CAM figures: png, jpg, pdf.
+
+- **Type / default / values:** `str`; default `png`. Values: png / jpg / pdf.
+
+### `--save-npy`
+
+- **Purpose:** Save CAM arrays: none (default), raw (positive unnormalized CAM), or normalized (per-image min-max [0, 1]).
+
+- **Type / default / values:** `str`; default `none`. Values: none / raw / normalized.
+
+### `--dump-model-structure`
+
+- **Purpose:** Write model layer names to out-dir/model_layers.txt for --target-layer-name reference.
+
+- **Type / default / values:** `bool`; default `false`.
 
 ### `--overwrite`
 
-**Default:** `No`
+- **Purpose:** Clear an existing non-empty output directory.
 
-Clear an existing non-empty output directory.
+- **Type / default / values:** `bool`; default `false`.
+- **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
 
 ## Inputs
 
-`--images-dir` holds the images to visualize. Optional `--label-csv` with `image` and `label` columns restricts the run; without it every image in the directory is used.
+`--input-images-dir` holds the images to visualize. Optional `--input-data` with `image` and `label` columns restricts the run; without it every image in the directory is used.
 
 ## Outputs
 

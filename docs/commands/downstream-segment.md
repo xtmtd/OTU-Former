@@ -49,137 +49,151 @@ Common options appear once with their applicable leaves; leaf-specific options f
 
 ### `--out-dir`
 
-**Applies to:** all. **Default:** required.
-
-Output directory for masks, records and the run log. Joint discovery writes predictions/ and evaluation/ children; offline evaluation requires a separate directory.
+- **Purpose:** Output directory for masks, records and the run log. Joint discovery writes predictions/ and evaluation/ children; offline evaluation requires a separate directory.
 
 Choose a new run directory. Training writes heads and recovery state; prediction writes the product; offline evaluation writes reports only.
 
+- **Applies to:** all
+- **Type / default / values:** `Path`; required.
+
 ### `--overwrite`
 
-**Applies to:** all. **Default:** false.
-
-Clear an existing non-empty output directory after preflight. Inputs are protected; execution failures leave partial output.
+- **Purpose:** Clear an existing non-empty output directory after preflight. Inputs are protected; execution failures leave partial output.
 
 Does not bypass input protection or permit evaluation inside its input product. Cannot accompany in-place resume.
+
+- **Applies to:** all
+- **Type / default / values:** `bool`; default `false`.
+- **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
 
 ### Feature source (discover, train, predict)
 
 ### `--checkpoint`
 
-**Applies to:** discover, train, predict. **Default:** unset.
-
-OTU-Former SSL checkpoint. Requires --input-images-dir and excludes --spatial-input; offline evaluation takes no model.
+- **Purpose:** OTU-Former SSL checkpoint. Requires --input-images-dir and excludes --spatial-input; offline evaluation takes no model.
 
 Use the SSL teacher/student branch requested below. Pure offline evaluation neither loads nor needs a checkpoint.
 
+- **Applies to:** `discover`, `train`, `predict`
+- **Type / default / values:** `Path`; default `none` (unset).
+
 ### `--spatial-input`
 
-**Applies to:** discover, train, predict. **Default:** unset.
-
-Completed verified spatial block-grid product; excludes --checkpoint. Fixed views support whole-image inference and augmentation none only.
+- **Purpose:** Completed verified spatial block-grid product; excludes --checkpoint. Fixed views support whole-image inference and augmentation none only.
 
 The verified numerical contract must match layer, norm, branch, geometry and positional policy. Storage provenance alone is not a numerical mismatch.
 
+- **Applies to:** `discover`, `train`, `predict`
+- **Type / default / values:** `Path`; default `none`
+
 ### `--feature-branch`
 
-**Applies to:** discover, train, predict. **Default:** teacher. **Allowed values:** `teacher | student`.
-
-Checkpoint branch: teacher (EMA teacher) | student. A cache must match; predict inherits the fitted head setting when omitted.
+- **Purpose:** Checkpoint branch: teacher (EMA teacher) | student. A cache must match; predict inherits the fitted head setting when omitted.
 
 For prediction an omitted parser default is resolved from the fitted head; explicitly supplying a conflicting branch is rejected.
 
+- **Applies to:** `discover`, `train`, `predict`
+- **Type / default / values:** `str`; default `teacher` Values: `teacher | student`.
+
 ### `--feature-layers`
 
-**Applies to:** discover, train, predict. **Default:** unset: last complete block; predict inherits head. **Allowed values:** `one complete blocks.N`.
-
-Exactly one complete transformer block, e.g. blocks.0 or blocks.11; multiple layers and CLS/head outputs are unsupported. Omitted: last block, or fitted head setting for predict.
+- **Purpose:** Exactly one complete transformer block, e.g. blocks.0 or blocks.11; multiple layers and CLS/head outputs are unsupported. Omitted: last block, or fitted head setting for predict.
 
 Layer numbering follows the selected architecture. A same-width descriptor from a different block is not interchangeable.
 
+- **Applies to:** `discover`, `train`, `predict`
+- **Type / default / values:** `str`; default `none`: last complete block; predict inherits head. Values: `one complete blocks.N`. Values: one complete blocks.N.
+
 ### `--feature-norm`
 
-**Applies to:** discover, train, predict. **Default:** backbone. **Allowed values:** `backbone | none`.
-
-Feature normalization: backbone | none. backbone applies the checkpoint final norm to block descriptors, never to attention K. Predict inherits the fitted head setting when omitted.
+- **Purpose:** Feature normalization: backbone | none. backbone applies the checkpoint final norm to block descriptors, never to attention K. Predict inherits the fitted head setting when omitted.
 
 The norm is part of the fitted numerical feature contract, not a display preference.
 
+- **Applies to:** `discover`, `train`, `predict`
+- **Type / default / values:** `str`; default `backbone` Values: `backbone | none`.
+
 ### `--extract-size`
 
-**Applies to:** discover, train. **Default:** auto. **Allowed values:** `auto | positive patch-compatible integer`.
-
-Network side length: auto (checkpoint training size) or a positive patch-compatible integer. A cache must match the stored size.
+- **Purpose:** Network side length: auto (checkpoint training size) or a positive patch-compatible integer. A cache must match the stored size.
 
 Prediction always uses the fitted head size, so `predict` hides this option and rejects an explicit value instead of silently matching it. This is separate from source-space tile size.
 
 For example, fitting at 448 with native-224 weights records position resampling; prediction must reproduce that contract. This is separate from source-space tile size.
 
+- **Applies to:** `discover`, `predict`, `train`
+- **Type / default / values:** `str`; default `auto` Values: `auto | positive patch-compatible integer`.
+
 ### `--input-images-dir`
 
-**Applies to:** discover, train, predict. **Default:** unset.
-
-Root image directory. Required with --checkpoint. CSV image paths are root-relative without basename fallback; with a cache, originals are used only for requested RGB exports.
+- **Purpose:** Root image directory. Required with --checkpoint. CSV image paths are root-relative without basename fallback; with a cache, originals are used only for requested RGB exports.
 
 Do not place output inside this root, even if the selected CSV uses only some images. Offline evaluation uses product identities without RGB decoding.
+
+- **Applies to:** `discover`, `train`, `predict`
+- **Type / default / values:** `Path`; default `none`
 
 ### Runtime and reproducibility
 
 ### `--seed`
 
-**Applies to:** discover, train. **Default:** 42.
-
-Random seed (nonnegative integer) for ordering and seeded views. Discovery uses deterministic dense-solver orientation and ties.
+- **Purpose:** Random seed (nonnegative integer) for ordering and seeded views. Discovery uses deterministic dense-solver orientation and ties.
 
 Training initializes the linear head from the run seed and restores saved RNG state on resume.
 
+- **Applies to:** `discover`, `train`
+- **Type / default / values:** `int`; default `42`
+
 ### `--device`
 
-**Applies to:** discover, train, predict. **Default:** auto. **Allowed values:** `auto | cpu | cuda | mps`.
-
-Device: auto | cpu | cuda | mps. Used for the frozen encoder; the linear head and source-space scoring run on CPU. Inactive on pure offline paths.
+- **Purpose:** Device: auto | cpu | cuda | mps. Used for the frozen encoder; the linear head and source-space scoring run on CPU. Inactive on pure offline paths.
 
 auto follows the project device-selection policy. Choosing an accelerator does not constitute evidence that its numerical/replay behavior has been accepted. The run log reports `encoder_device` and `head_device` separately: the linear head always trains on CPU, and a spatial cache reports `none (spatial cache)` because no encoder runs.
 
+- **Applies to:** `discover`, `train`, `predict`
+- **Type / default / values:** `str`; default `auto` Values: `auto | cpu | cuda | mps`.
+
 ### `--batch-size`
 
-**Applies to:** discover, train, predict. **Default:** 32.
-
-Positive checkpoint encoding batch size. Training uses rows per optimizer update and retains the last incomplete batch; predict batches prepared windows.
+- **Purpose:** Positive checkpoint encoding batch size. Training uses rows per optimizer update and retains the last incomplete batch; predict batches prepared windows.
 
 It is not an object count or a sliding-window limit. Changing training batch size changes the update schedule and cannot silently reuse an incompatible recovery trajectory.
 
+- **Applies to:** `discover`, `train`, `predict`
+- **Type / default / values:** `int`; default `32`
+
 ### `--num-workers`
 
-**Applies to:** discover, train, predict. **Default:** 4.
-
-Image/view loader workers (nonnegative); 0 loads synchronously on the caller. Results retain request order; inactive for cached numeric reads and pure offline evaluation.
+- **Purpose:** Image/view loader workers (nonnegative); 0 loads synchronously on the caller. Results retain request order; inactive for cached numeric reads and pure offline evaluation.
 
 Workers prepare image views; model encoding stays on the caller. Separate from the numerical thread budget below.
 
+- **Applies to:** `discover`, `train`, `predict`
+- **Type / default / values:** `int`; default `4`
+
 ### `--cpus`
 
-**Applies to:** all. **Default:** 8.
-
-Per-stage CPU threads for PyTorch/BLAS and numerical postprocessing. Default 8; <=0 keeps library defaults. Separate from image-loading --num-workers.
+- **Purpose:** Per-stage CPU threads for PyTorch/BLAS and numerical postprocessing. Default 8; <=0 keeps library defaults. Separate from image-loading --num-workers.
 
 A numerical stage budget does not cap the entire process tree or convert model work into image-worker processes.
+
+- **Applies to:** all
+- **Type / default / values:** `int`; default `8`
 
 ### Shared truth and evaluation options
 
 ### `--coco-instances`
 
-**Applies to:** discover, train, evaluate. **Default:** required for train/evaluate and discover truth evaluation.
-
-COCO JSON with original-image instance masks and category names. Required for training and truth evaluation; boxes alone are not pixel supervision.
+- **Purpose:** COCO JSON with original-image instance masks and category names. Required for training and truth evaluation; boxes alone are not pixel supervision.
 
 Selected-category overlap/crowd affects pixel eligibility; formal instance AP retains the original instance protocol.
 
+- **Applies to:** `discover`, `train`, `evaluate`
+- **Type / default / values:** `Path` in `discover` (default `none`); `Path` in `evaluate`, `train` (required).
+
 ### `--categories`
 
-**Applies to:** discover, train, predict, evaluate. **Default:** unset: mode-dependent.
-
-Repeatable exact category name. Training defaults to all named COCO categories; selecting names defines the model's foreground channels. Discovery accepts exactly one reference class, required for a multi-category source.
+- **Purpose:** Repeatable exact category name. Training defaults to all named COCO categories; selecting names defines the model's foreground channels. Discovery accepts exactly one reference class, required for a multi-category source.
 
 Predict defaults to all trained classes. `--categories Head` filters final predictions after full-model competition, sets other class pixels to background and removes their objects; it does not rerun argmax on fewer channels or reduce encoder work. Multiple names are deduplicated in saved schema order. Original class IDs, full class map and support are retained; selected names are recorded in provenance and diagnostics. All exports, region counts and distance groups follow the filtered result. Unknown names fail before output cleanup.
 
@@ -192,287 +206,326 @@ otuformer downstream segment semantic predict --head parts-fit/head.pth --checkp
 otuformer downstream segment semantic evaluate --predictions head-only --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --categories Head --out-dir head-eval
 ```
 
+- **Applies to:** `discover`, `train`, `predict`, `evaluate`
+- **Type / default / values:** `str`; default `none`: mode-dependent.
+
 ### `--assume-annotations-complete`
 
-**Applies to:** discover, train, evaluate. **Default:** false.
-
-Confirm no selected-category annotations are missing in supervised rows without an explicit status. CSV `annotation_status=complete` is read automatically; explicit partial/unknown status still fails. Empty rows also need `confirmed_empty=true`.
+- **Purpose:** Confirm no selected-category annotations are missing in supervised rows without an explicit status. CSV `annotation_status=complete` is read automatically; explicit partial/unknown status still fails. Empty rows also need `confirmed_empty=true`.
 
 The reader automatically validates image/annotation presence, shape and categories, but cannot infer whether a visible object was missed by an annotator. This flag declares completeness rather than filling missing labels. Training needs completeness for both train and validation; pure prediction does not.
 
+- **Applies to:** `discover`, `train`, `evaluate`
+- **Type / default / values:** `bool`; default `false`.
+
 ### `--input-bbox-format`
 
-**Applies to:** discover, train, evaluate. **Default:** xywh. **Allowed values:** `xywh | xyxy | auto`.
-
-Input COCO box convention: xywh | xyxy | auto. auto requires one uniquely valid interpretation across selected boxes; ambiguous boxes are rejected.
+- **Purpose:** Input COCO box convention: xywh | xyxy | auto. auto requires one uniquely valid interpretation across selected boxes; ambiguous boxes are rejected.
 
 For xywh, values are x, y, width, height; for xyxy they are x0, y0, x1, y1. Converted boxes remain tied to original-image geometry.
 
+- **Applies to:** `discover`, `train`, `evaluate`
+- **Type / default / values:** `str`; default `xywh` Values: `xywh | xyxy | auto`.
+- **Constraints / effects:** xywh is the COCO default, xyxy uses corner coordinates, auto detects from the file.
+
 ### `--predictions`
 
-**Applies to:** discover, evaluate. **Default:** required for evaluate and offline discover.
-
-Finalized prediction product directory, including partial products, for offline evaluation. No model is loaded; output must be separate from this product.
+- **Purpose:** Finalized prediction product directory, including partial products, for offline evaluation. No model is loaded; output must be separate from this product.
 
 For joint discovery use <run>/predictions; for standalone discovery use the run root itself. Edited artifacts with stale or contradictory contents are rejected.
 
+- **Applies to:** `discover`, `evaluate`
+- **Type / default / values:** `Path` in `discover` (default `none`); `Path` in `evaluate` (required).
+
 ### `--truth-data`
 
-**Applies to:** discover, evaluate. **Default:** required for evaluate/offline discover; otherwise unset.
-
-Explicit truth CSV with an image column and complete selected-category annotations. For discovery this enables joint evaluation or selects offline evaluation rows.
+- **Purpose:** Explicit truth CSV with an image column and complete selected-category annotations. For discovery this enables joint evaluation or selects offline evaluation rows.
 
 A truth row without a successful prediction produces incomplete coverage and exit 1, not a reduced-subset aggregate.
 
+- **Applies to:** `discover`, `evaluate`
+- **Type / default / values:** `Path` in `discover` (default `none`); `Path` in `evaluate` (required).
+
 ### `--group-column`
 
-**Applies to:** train, evaluate. **Default:** unset.
-
-Specimen/group CSV column. Every row needs a non-empty value; train checks group-disjoint splits, while evaluate records group identity only.
+- **Purpose:** Specimen/group CSV column. Every row needs a non-empty value; train checks group-disjoint splits, while evaluate records group identity only.
 
 Image/content disjointness checks remain mandatory even without this optional group declaration.
 
+- **Applies to:** `train`, `evaluate`
+- **Type / default / values:** `str`; default `none`
+
 ### `--boundary-tolerance-px`
 
-**Applies to:** discover, evaluate. **Default:** unset: max(1, floor(0.0025 * hypot(W,H) + 0.5)).
-
-Positive boundary distance in original pixels for the matched-boundary diagnostics (`boundary_precision`/`recall`/`f1` and `per_image_boundaries.csv`). Omitted: max(1, round-half-up(0.0025 * image diagonal)); local diagnostic independent of COCO mask IoU.
+- **Purpose:** Positive boundary distance in original pixels for the matched-boundary diagnostics (`boundary_precision`/`recall`/`f1` and `per_image_boundaries.csv`). Omitted: max(1, round-half-up(0.0025 * image diagonal)); local diagnostic independent of COCO mask IoU.
 
 The automatic tolerance varies by image diagonal. A supplied value fixes the same pixel distance for every evaluated image. This tolerance is separate from Boundary IoU, which always uses its own 2%-of-diagonal band (see the metrics note).
 
+- **Applies to:** `discover`, `evaluate`
+- **Type / default / values:** `int`; default `none`: max(1, floor(0.0025 * hypot(W,H) + 0.5)).
+
 ### `--connectivity`
 
-**Applies to:** predict, evaluate. **Default:** predict: 8; evaluate: inherit saved value (fallback 8). **Allowed values:** `4 | 8`.
-
-Same-class region connectivity: 4 | 8. Predict uses it when extracting counts and scored regions from the final class PNG. Evaluate inherits the saved setting unless overridden; an override recomputes counts only, while AP still uses the saved scored regions. Neither mode changes class PNGs or pixel metrics.
+- **Purpose:** Same-class region connectivity: 4 | 8. Predict uses it when extracting counts and scored regions from the final class PNG. Evaluate inherits the saved setting unless overridden; an override recomputes counts only, while AP still uses the saved scored regions. Neither mode changes class PNGs or pixel metrics.
 
 Offline count recomputation cannot invent probability scores. Pixel metrics and discovery proposal connectivity are independent of this option.
+
+- **Applies to:** `predict`, `evaluate`
+- **Type / default / values:** `int` in `predict` (default `8`); `int` in `evaluate` (default `none`).
 
 ### Shared selection and RGB exports (discover, predict)
 
 ### `--input-data`
 
-**Applies to:** discover, predict. **Default:** unset.
-
-Selection CSV with an image column. Discovery defaults to the truth list when supplied, otherwise all source images; predict defaults to all source images.
+- **Purpose:** Selection CSV with an image column. Discovery defaults to the truth list when supplied, otherwise all source images; predict defaults to all source images.
 
 An explicit prediction selection may be larger than the truth list. Evaluation still uses exactly the explicit truth rows, never a silently reduced subset.
 
+- **Applies to:** `discover`, `predict`
+- **Type / default / values:** `Path`; default `none`
+
 ### `--save-object-crops`
 
-**Applies to:** discover, predict. **Default:** none. **Allowed values:** `none | separate | sheet | megacrops`.
-
-Pass an explicit value: `--save-object-crops separate` saves one tight RGBA PNG per discovery candidate or semantic region; `--save-object-crops sheet` restores all regions to their original relative positions and crops the collective tight bounding box; `--save-object-crops megacrops --megaregion-distance-px 5` does this separately for each spatial distance group. Omission or `none` disables exports. The former bare flag is rejected. All enabled modes require original RGB; cached sources need --input-images-dir and matching image hashes.
+- **Purpose:** Pass an explicit value: `--save-object-crops separate` saves one tight RGBA PNG per discovery candidate or semantic region; `--save-object-crops sheet` restores all regions to their original relative positions and crops the collective tight bounding box; `--save-object-crops megacrops --megaregion-distance-px 5` does this separately for each spatial distance group. Omission or `none` disables exports. The former bare flag is rejected. All enabled modes require original RGB; cached sources need --input-images-dir and matching image hashes.
 
 Sheet and megacrops preserve source positions, native RGB and union alpha; they do not rearrange parts, rescale, fill gaps or add labels. A single crop is unchanged; zero regions write no crop. For `group/a.jpg`, sheet writes `crops/group/a.png`, megacrops writes `crops/group/a-megaregion-0001.png` etc., and separate retains `crops/group/a-<object_id>.png`. Each merged export entry retains source offsets and adds `sheet_bbox_xywh` relative to its merged crop; megacrops also records `megaregion_id`. objects.csv retains source offsets and the shared crop path.
 
+- **Applies to:** `discover`, `predict`
+- **Type / default / values:** `str`; default `none`. Values: `none | separate | sheet | megacrops`.
+
 ### `--megaregion-distance-px`
 
-**Applies to:** discover, predict. **Default:** 5.0. **Allowed values:** finite nonnegative float in original-image pixels. This option follows `--save-object-crops` in help/examples but also controls counting when crop export is none.
-
-Merge regions across classes if their nearest foreground pixel centres are within the threshold (inclusive), transitively: A near B and B near C forms one group even if A is far from C. A distance of 2 can bridge a one-background-pixel straight gap; 0 only joins overlapping masks. Numerical masks, RLEs, alpha, scores and original counts remain unchanged. Groups may join nearby specimens through intermediate fragments and are not guaranteed insect counts.
+- **Purpose:** Merge regions across classes if their nearest foreground pixel centres are within the threshold (inclusive), transitively: A near B and B near C forms one group even if A is far from C. A distance of 2 can bridge a one-background-pixel straight gap; 0 only joins overlapping masks. Numerical masks, RLEs, alpha, scores and original counts remain unchanged. Groups may join nearby specimens through intermediate fragments and are not guaranteed insect counts.
 
 Prediction/evaluation `per_image.csv` adds `megaregion_count` and `megaregion_distance_px` next to region/candidate counts. regions JSON records the distance and each group's ID, object IDs and source bbox. Evaluation uses the saved distance (legacy products default to 5.0) and its resolved connectivity; count-reference metrics retain region/candidate counts. Metric CSVs group attributes as identity/coverage, pixel overlap, foreground errors, boundary/distance, counts/empty cases. Names and existing values stay unchanged; confusion axes retain class order.
 
 Candidate overlaps are preserved. Semantic parts are cropped as regions, without treating their sum as a specimen count. Crop mode is recorded in provenance and does not change numerical masks, RLEs, scores or counts. Sheets are inspection exports, not source-coordinate masks or measurement inputs.
 
+- **Applies to:** `discover`, `predict`
+- **Type / default / values:** `float`; default `5.0` Values: finite nonnegative float in original-image pixels. This option follows `--save-object-crops` in help/examples but also controls counting when crop export is none. Values: values:** finite nonnegative float in original-image pixels. This option follows `--save-object-crops` in help/examples but also controls counting when crop export is none.
+
 ### `--save-masked-image`
 
-**Applies to:** discover, predict. **Default:** none. **Allowed values:** `none | black | binary`.
-
-`none` saves no masked-image export. `black` preserves the original RGB background and paints supported predicted foreground solid black. `binary` shows foreground white and background black without requiring original RGB. Unsupported pixels use a gray checkerboard.
+- **Purpose:** `none` saves no masked-image export. `black` preserves the original RGB background and paints supported predicted foreground solid black. `binary` shows foreground white and background black without requiring original RGB. Unsupported pixels use a gray checkerboard.
 
 Pass the value directly, for example `--save-masked-image black`. This display does not replace the lossless class PNG plus support required for evaluation. Only black requires original RGB and cache image identity checks.
 
+- **Applies to:** `discover`, `predict`
+- **Type / default / values:** `str`; default `none`. Values: `none | black | binary`.
+
 ### `--save-overlay`
 
-**Applies to:** discover, predict. **Default:** none. **Allowed values:** `none | color | monochrome`.
-
-`none` saves no overlay. `color` draws class-colored boundaries and object IDs on original RGB. `monochrome` draws black boundaries with a white outer line and black/white ID labels on the same RGB background.
+- **Purpose:** `none` saves no overlay. `color` draws class-colored boundaries and object IDs on original RGB. `monochrome` draws black boundaries with a white outer line and black/white ID labels on the same RGB background.
 
 Pass the value directly, for example `--save-overlay color`. Both rendered choices require original RGB; cached sources need `--input-images-dir` and matching image bytes. Use class PNG/support for arithmetic; overlays are not calibrated probabilities.
 
+- **Applies to:** `discover`, `predict`
+- **Type / default / values:** `str`; default `none`. Values: `none | color | monochrome`.
+
 ### `--output-bbox-format`
 
-**Applies to:** discover, predict. **Default:** xywh. **Allowed values:** `xywh | xyxy`.
-
-Object CSV box columns: xywh | xyxy. Only the CSV representation changes; stored region RLE and COCO boxes keep the product convention.
+- **Purpose:** Object CSV box columns: xywh | xyxy. Only the CSV representation changes; stored region RLE and COCO boxes keep the product convention.
 
 xywh writes origin and extent; xyxy writes half-open source-coordinate corners.
+
+- **Applies to:** `discover`, `predict`
+- **Type / default / values:** `str`; default `xywh` Values: `xywh | xyxy`.
 
 ### discover
 
 ### `--feature-source`
 
-**Applies to:** discover. **Default:** block-grid. **Allowed values:** `block-grid | attention-k`.
-
-Discovery descriptors: block-grid (selected block output) | attention-k (real attention keys before final norm). attention-k requires a checkpoint and excludes cached grids.
+- **Purpose:** Discovery descriptors: block-grid (selected block output) | attention-k (real attention keys before final norm). attention-k requires a checkpoint and excludes cached grids.
 
 Both modes feed the same bounded source-space proposal acceptance path. Defaults remain provisional pending real-data development evidence.
 
+- **Applies to:** `discover`
+- **Type / default / values:** `str`; default `block-grid` Values: `block-grid | attention-k`.
+
 ### `--max-candidates`
 
-**Applies to:** discover. **Default:** unset: uncapped.
-
-Positive retained-candidate cap per image; omitted means uncapped. A cap never forces a detection: zero candidates is valid.
+- **Purpose:** Positive retained-candidate cap per image; omitted means uncapped. A cap never forces a detection: zero candidates is valid.
 
 A retained candidate is not necessarily one insect. Resource refusal and solver failure are failures, not valid zero detections.
 
+- **Applies to:** `discover`
+- **Type / default / values:** `int`; default `none`: uncapped.
+
 ### `--graph-threshold`
 
-**Applies to:** discover (prediction only). **Default:** 0.2. **Allowed values:** finite `[0,1)`.
-
-Cosine similarity must exceed this value to connect graph nodes. Changing it can merge or fragment groups; it is not an object-confidence threshold. Discovery stops when all remaining distinct pairs exceed it, rather than forcing a partition of one homogeneous group.
+- **Purpose:** Cosine similarity must exceed this value to connect graph nodes. Changing it can merge or fragment groups; it is not an object-confidence threshold. Discovery stops when all remaining distinct pairs exceed it, rather than forcing a partition of one homogeneous group.
 
 Explicit use is rejected with `--predictions` offline evaluation. The effective value is saved in per-image policy diagnostics. Textured background can still yield false candidates.
 
+- **Applies to:** `discover` (prediction only)
+- **Type / default / values:** `float`; default `0.2` Values: finite `[0,1)`.
+
 ### `--min-candidate-area-fraction`
 
-**Applies to:** discover (prediction only). **Default:** 0. **Allowed values:** finite `[0,1]`.
-
-Reject a candidate when its supported foreground pixel count divided by the full original image pixel count is strictly below this value. Equality is accepted; 0 disables size filtering.
+- **Purpose:** Reject a candidate when its supported foreground pixel count divided by the full original image pixel count is strictly below this value. Equality is accepted; 0 disables size filtering.
 
 Rejected candidates consume no ID/cap and suppress no patches; other components can still be tried. This can remove small insects and cannot reject large background regions. Explicit use is inactive for offline evaluation; effective values and rejections are recorded.
+
+- **Applies to:** `discover` (prediction only)
+- **Type / default / values:** `float`; default `0` Values: finite `[0,1]`.
 
 ### train
 
 ### `--train-data`
 
-**Applies to:** train. **Default:** required.
-
-Training CSV with an image column and complete selected-category supervision. Optional void_mask paths are relative to this CSV.
+- **Purpose:** Training CSV with an image column and complete selected-category supervision. Optional void_mask paths are relative to this CSV.
 
 Each selected foreground class must retain an eligible training pixel; otherwise fitting is rejected before replacing output.
 
+- **Applies to:** `train`
+- **Type / default / values:** `Path`; required.
+
 ### `--val-data`
 
-**Applies to:** train. **Default:** required.
-
-Validation CSV with an image column and complete supervision; image identity/content and optional groups must be disjoint from training.
+- **Purpose:** Validation CSV with an image column and complete supervision; image identity/content and optional groups must be disjoint from training.
 
 Model selection uses foreground mIoU, with deterministic tie handling. No configurable monitor or automatic split is introduced.
 
+- **Applies to:** `train`
+- **Type / default / values:** `Path`; required.
+
 ### `--learning-rate`
 
-**Applies to:** train. **Default:** 0.001.
-
-Positive finite AdamW base learning rate. constant uses it directly; warmup-cosine warms from 0.1x and decays to 0.01x over the recorded update horizon.
+- **Purpose:** Positive finite AdamW base learning rate. constant uses it directly; warmup-cosine warms from 0.1x and decays to 0.01x over the recorded update horizon.
 
 The schedule is indexed by actual optimizer updates, not by the number of raw CSV rows.
 
+- **Applies to:** `train`
+- **Type / default / values:** `float`; default `0.001`
+
 ### `--weight-decay`
 
-**Applies to:** train. **Default:** 0.0001.
-
-Nonnegative finite AdamW weight decay for the linear head; backbone weights stay frozen.
+- **Purpose:** Nonnegative finite AdamW weight decay for the linear head; backbone weights stay frozen.
 
 No encoder fine-tuning or additional regularizer is implied.
 
+- **Applies to:** `train`
+- **Type / default / values:** `float`; default `0.0001`
+
 ### `--head-arch`
 
-**Applies to:** train. **Default:** decoder. **Allowed values:** `linear | decoder`.
-
-Pixel head: `linear` is the 1x1 probe used so far, `decoder` adds a small convolutional decoder that predicts logits at a finer cell than the token grid. The head artifact records the architecture, and a v1 artifact is refused outright — that format break is unconditional. Decoder defaults to upsample 4; select `--head-arch linear` explicitly for a 1x1 probe. Saved head architecture remains authoritative at prediction time.
+- **Purpose:** Pixel head: `linear` is the 1x1 probe used so far, `decoder` adds a small convolutional decoder that predicts logits at a finer cell than the token grid. The head artifact records the architecture, and a v1 artifact is refused outright — that format break is unconditional. Decoder defaults to upsample 4; select `--head-arch linear` explicitly for a 1x1 probe. Saved head architecture remains authoritative at prediction time.
 
 The decoder is `1x1 -> 64` then bilinear upsampling, two `3x3` layers with GELU and a `1x1` classifier; published masks stay at full source resolution because reconstruction uses `patch / upsample` cells. Cell coverage is recomputed per cell from the realized trace, so a token straddling content and padding gets per-cell fractions rather than a uniform share.
 
+- **Applies to:** `train`
+- **Type / default / values:** `str`; default `decoder` Values: `linear | decoder`.
+
 ### `--head-upsample`
 
-**Applies to:** train. **Default:** 4 for a decoder, forced 1 for a linear head. **Allowed values:** `1 | 2 | 4`.
-
-Sub-patch factor: how many cells each token is split into. The patch size must be divisible by the factor. A 4x decoder gives a 2 px cell for patch 8, which is the point of the option; a linear head keeps 1.
+- **Purpose:** Sub-patch factor: how many cells each token is split into. The patch size must be divisible by the factor. A 4x decoder gives a 2 px cell for patch 8, which is the point of the option; a linear head keeps 1.
 
 A finer cell is a network-input cell: the source-space cell is `patch / upsample` scaled by the image-to-network trace factor, so the effective gain depends on tile size.
 
+- **Applies to:** `train`
+- **Type / default / values:** `int`; default `none` (resolved to `4` for a decoder, forced `1` for a linear head). Values: `1`, `2`, `4`.
+
 ### `--trainable-blocks`
 
-**Applies to:** train. **Default:** 0.
-
-Unfreeze the last N transformer blocks of the selected backbone. Requires `--head-arch decoder` and the last block as the read layer: unfreezing blocks after an intermediate read layer would never reach the loss. Patch embedding, positional embedding, prefix/register tokens and the final norm stay frozen, and online encoding is required because a cache stores features of the unfrozen checkpoint.
+- **Purpose:** Unfreeze the last N transformer blocks of the selected backbone. Requires `--head-arch decoder` and the last block as the read layer: unfreezing blocks after an intermediate read layer would never reach the loss. Patch embedding, positional embedding, prefix/register tokens and the final norm stay frozen, and online encoding is required because a cache stores features of the unfrozen checkpoint.
 
 Tuned weights are stored in `head.pth` and injected at prediction time, guarded by a tensor digest; resume restores the decoder, the tuned blocks and both optimizer groups.
 
+- **Applies to:** `train`
+- **Type / default / values:** `int`; default `0`
+
 ### `--backbone-learning-rate`
 
-**Applies to:** train. **Default:** 0.1 x `--learning-rate` when blocks are tuned. **Allowed values:** finite, positive.
-
-Second AdamW learning rate for the unfrozen blocks, kept lower than the head's rate because a 148-image run overfits quickly. Passing it while `--trainable-blocks` is 0 is rejected rather than silently ignored.
+- **Purpose:** Second AdamW learning rate for the unfrozen blocks, kept lower than the head's rate because a 148-image run overfits quickly. Passing it while `--trainable-blocks` is 0 is rejected rather than silently ignored.
 
 Both rates are recorded in the artifact and the run log alongside the tuned block names, so a resume cannot silently change the split between head and backbone learning.
 
+- **Applies to:** `train`
+- **Type / default / values:** `float`; default `none` (0.1 × `--learning-rate` when blocks are tuned). Values: finite, positive.
+
 ### `--max-epochs`
 
-**Applies to:** train. **Default:** 50.
-
-Positive cumulative epoch target including completed epochs on resume. Increasing it extends the recorded LR trajectory; shortening a saved target is rejected.
+- **Purpose:** Positive cumulative epoch target including completed epochs on resume. Increasing it extends the recorded LR trajectory; shortening a saved target is rejected.
 
 Eligibility filtering and batch size determine updates per epoch. A later interruption during an extension must preserve the next absolute update.
 
+- **Applies to:** `train`
+- **Type / default / values:** `int`; default `50`
+
 ### `--early-stopping-patience`
 
-**Applies to:** train. **Default:** unset: disabled.
-
-Positive epochs without improved foreground validation mIoU before stopping. Omitted: disabled; model selection always uses foreground mIoU.
+- **Purpose:** Positive epochs without improved foreground validation mIoU before stopping. Omitted: disabled; model selection always uses foreground mIoU.
 
 Stopping state is saved and restored; resuming does not reset the accumulated non-improvement count.
 
+- **Applies to:** `train`
+- **Type / default / values:** `int`; default `none`: disabled.
+
 ### `--select-by`
 
-**Applies to:** train. **Default:** miou. **Allowed values:** `miou | boundary-iou`.
-
-Best-epoch metric: foreground validation mIoU, or pooled validation Boundary IoU. Validation always computes both, so `logs/epoch_metrics.segment.csv` and the curves PDF carry `foreground_boundary_iou` either way.
+- **Purpose:** Best-epoch metric: foreground validation mIoU, or pooled validation Boundary IoU. Validation always computes both, so `logs/epoch_metrics.segment.csv` and the curves PDF carry `foreground_boundary_iou` either way.
 
 The choice is part of the resume identity, so a resumed run keeps the metric it started with. Boundary-IoU selection is the right choice when the boundary is the deliverable; mIoU remains the default for comparability with earlier runs.
 
+- **Applies to:** `train`
+- **Type / default / values:** `str`; default `miou` Values: `miou | boundary-iou`.
+
 ### `--lr-schedule`
 
-**Applies to:** train. **Default:** constant. **Allowed values:** `constant | warmup-cosine`.
-
-Learning-rate schedule: constant | warmup-cosine. Updates are optimizer steps including the final incomplete batch; resume preserves the recorded trajectory.
+- **Purpose:** Learning-rate schedule: constant | warmup-cosine. Updates are optimizer steps including the final incomplete batch; resume preserves the recorded trajectory.
 
 Recovery stores the absolute update ledger rather than reconstructing a shorter cosine suffix.
 
+- **Applies to:** `train`
+- **Type / default / values:** `str`; default `constant` Values: `constant | warmup-cosine`.
+- **Constraints / effects:** constant keeps one learning rate; warmup-cosine ramps up then decays.
+
 ### `--warmup-epochs`
 
-**Applies to:** train. **Default:** 0.0.
-
-Nonnegative fractional warmup epochs; warmup-cosine only. Uses floor(updates-per-epoch * warmup-epochs), clipped to the original horizon.
+- **Purpose:** Nonnegative fractional warmup epochs; warmup-cosine only. Uses floor(updates-per-epoch * warmup-epochs), clipped to the original horizon.
 
 U is the retained-row update count per epoch, not a pixel count or worker count.
 
+- **Applies to:** `train`
+- **Type / default / values:** `float`; default `0.0`
+
 ### `--long-tail`
 
-**Applies to:** train. **Default:** none. **Allowed values:** `none | ce`.
-
-Class weighting: none | ce. ce uses inverse-square-root eligible pixel-area weights normalized to mean one; only cross-entropy is weighted, never Dice.
+- **Purpose:** Class weighting: none | ce. ce uses inverse-square-root eligible pixel-area weights normalized to mean one; only cross-entropy is weighted, never Dice.
 
 Counts include eligible background where present. A selected foreground class with zero eligible pixels is a preflight error.
 
+- **Applies to:** `train`
+- **Type / default / values:** `str`; default `none`. Values: `none | ce`.
+
 ### `--boundary-weight`
 
-**Applies to:** train. **Default:** 0 (disabled).
-
-Extra cross-entropy weight on the one-cell inner boundary of the augmented truth view: per-pixel weight `1 + value * band`. Dice, long-tail weighting and the selection metric are unchanged because the loss stays per pixel; the band is one output cell wide, so a 4x decoder gets a four-times narrower band than a linear head.
+- **Purpose:** Extra cross-entropy weight on the one-cell inner boundary of the augmented truth view: per-pixel weight `1 + value * band`. Dice, long-tail weighting and the selection metric are unchanged because the loss stays per pixel; the band is one output cell wide, so a 4x decoder gets a four-times narrower band than a linear head.
 
 Weighted cross-entropy is normalized by the summed weights, so class weights and the boundary weight compose instead of double-scaling. The value joins the resume identity; a boundary-weighted run must be resumed with the same weight.
 
+- **Applies to:** `train`
+- **Type / default / values:** `float`; default `0` (disabled).
+
 ### `--augmentation`
 
-**Applies to:** train. **Default:** none. **Allowed values:** `none | conservative | native`.
-
-Training views: none | conservative | native. conservative uses seeded flips and mild RGB photometric changes with shared target geometry; native additionally samples a square crop with side between 0.6x and 1.0x the network input, resizes it to the network size and then applies the same flips, which puts the training scale range around the tile scales used by sliding and TTA. Both augmented modes require fresh RGB and a checkpoint, not a cache.
+- **Purpose:** Training views: none | conservative | native. conservative uses seeded flips and mild RGB photometric changes with shared target geometry; native additionally samples a square crop with side between 0.6x and 1.0x the network input, resizes it to the network size and then applies the same flips, which puts the training scale range around the tile scales used by sliding and TTA. Both augmented modes require fresh RGB and a checkpoint, not a cache.
 
 native clamps the crop to the image's short axis (it never pads), and a view that keeps no eligible supervision falls back to the deterministic base view. Each epoch logs the augmented-foreground rate and the fallback rate, because background-only crops are legal supervision that can still starve foreground updates.
 
 If an augmented view loses all eligible supervision, training falls back to its deterministic base view; this is part of the recorded update contract.
 
+- **Applies to:** `train`
+- **Type / default / values:** `str`; default `none`. Values: `none | conservative | native`.
+
 ### `--save-every-epochs`
 
-**Applies to:** train. **Default:** 10.
-
-Positive interval for head_epoch_NNNN.pth recovery snapshots. Latest is saved every completed epoch; final and early-stop epochs also get a numbered snapshot.
+- **Purpose:** Positive interval for head_epoch_NNNN.pth recovery snapshots. Latest is saved every completed epoch; final and early-stop epochs also get a numbered snapshot.
 
 Managed files and temporary paths are checked before in-place append/overwrite; numbered recovery state retains optimizer, LR and RNG information.
+
+- **Applies to:** `train`
+- **Type / default / values:** `int`; default `10`
 
 ### Automatic training features and recovery
 
@@ -486,85 +539,96 @@ Every `semantic train` route holds the same sibling OS lock `.<out-dir-name>.seg
 
 ### `--resume`
 
-**Applies to:** train. **Default:** unset.
-
-Verified training snapshot, not inference head.pth. Matching head_latest.pth may resume in place without --overwrite; an older numbered snapshot requires a new output directory.
+- **Purpose:** Verified training snapshot, not inference head.pth. Matching head_latest.pth may resume in place without --overwrite; an older numbered snapshot requires a new output directory.
 
 Run marker run_id, latest epoch and snapshot hash bind in-place recovery. Missing identity fields, changed data and a renamed old snapshot are rejected.
+
+- **Applies to:** `discover`, `predict`, `train`
+- **Type / default / values:** `Path` in `train` (default `none`); `bool` in `discover`, `predict` (default `false`).
+- **Constraints / effects:** Recovery is rejected when the snapshot identity, the required inputs or the immutable fit settings do not match; a larger epoch target, a changed save interval, or branching into a new output directory remain allowed.
 
 ### predict
 
 ### `--head`
 
-**Applies to:** predict. **Default:** required.
-
-Inference head.pth from semantic train. Feature identity, class schema and network size must match the source; not a resumable snapshot.
+- **Purpose:** Inference head.pth from semantic train. Feature identity, class schema and network size must match the source; not a resumable snapshot.
 
 Transport may differ (online versus cache) only when the numerical feature contract remains equivalent.
 
+- **Applies to:** `predict`
+- **Type / default / values:** `Path`; required.
+
 ### `--inference-mode`
 
-**Applies to:** predict. **Default:** whole. **Allowed values:** `whole | sliding`.
-
-Prediction geometry: whole (one padded whole-image view) | sliding (source-space windows with averaged logits). sliding needs a checkpoint, original RGB and --tile-size.
+- **Purpose:** Prediction geometry: whole (one padded whole-image view) | sliding (source-space windows with averaged logits). sliding needs a checkpoint, original RGB and --tile-size.
 
 Neither mode changes the network size stored in the head. Sliding requires checkpoint plus original RGB and a tile size.
 
+- **Applies to:** `predict`
+- **Type / default / values:** `str`; default `whole` Values: `whole | sliding`.
+
 ### `--tile-size`
 
-**Applies to:** predict. **Default:** unset; required for sliding.
-
-Positive square window side in original pixels; required only for sliding. Independent of fitted network size; at most 4096 planned windows per image.
+- **Purpose:** Positive square window side in original pixels; required only for sliding. Independent of fitted network size; at most 4096 planned windows per image.
 
 Edge windows are anchored to cover the image boundary; support-aware accumulation averages logits, not already discretized labels.
 
+- **Applies to:** `predict`
+- **Type / default / values:** `int`; default `none`; required for sliding.
+
 ### `--tile-overlap`
 
-**Applies to:** predict. **Default:** 0.25. **Allowed values:** `0 <= value < 1`.
-
-Sliding window overlap in [0,1); explicitly passing it in whole mode is rejected. Logits are averaged before deriving labels and regions.
+- **Purpose:** Sliding window overlap in [0,1); explicitly passing it in whole mode is rejected. Logits are averaged before deriving labels and regions.
 
 The default is inactive in whole mode. An explicit sliding setting is not a region-connectivity control.
 
+- **Applies to:** `predict`
+- **Type / default / values:** `float`; default `0.25` Values: `0 <= value < 1`.
+
 ### `--refine-boundaries`
 
-**Applies to:** predict. **Default:** guided. **Allowed values:** `none | guided`.
-
-Boundary refinement is enabled by default before the argmax; use `--refine-boundaries none` to disable it: `guided` filters every class probability channel with a guided filter whose guide is the original RGB luma in `[0, 1]`, radius `max(1, round(0.01 * diagonal))` and `eps = 1e-3`, then clips to `[0, 1]`, renormalizes and takes the argmax inside the prediction support. The filter normalizes over supported, in-frame samples only, so unsupported holes and the canvas frame never leak into valid neighbours.
+- **Purpose:** Boundary refinement is enabled by default before the argmax; use `--refine-boundaries none` to disable it: `guided` filters every class probability channel with a guided filter whose guide is the original RGB luma in `[0, 1]`, radius `max(1, round(0.01 * diagonal))` and `eps = 1e-3`, then clips to `[0, 1]`, renormalizes and takes the argmax inside the prediction support. The filter normalizes over supported, in-frame samples only, so unsupported holes and the canvas frame never leak into valid neighbours.
 
 Because the published labels change, regions, counts, scores, crops and measurement inputs follow the refined mask, and provenance records `refinement = {mode, radius_rule, eps}`. Truth never enters prediction: `void_mask` is supervision input and does not affect the result. Guided refinement needs original pixels: cache prediction must provide `--input-images-dir` with verified originals, or explicitly use `--refine-boundaries none` for cache-only prediction. It is a post-hoc edge prior, not new evidence: on the strongest recorded configuration it moved Boundary IoU from `0.664` to `0.710` and left a weak 224 run almost unchanged.
 
+- **Applies to:** `predict`
+- **Type / default / values:** `str`; default `guided` Values: `none | guided`.
+
 ### `--tta-scales`
 
-**Applies to:** predict. **Default:** unset.
-
-Extra network sizes for multi-scale test-time augmentation; the fitted head size is always included and duplicates are refused. Order is fixed: per-scale logits, per-scale softmax, then a probability average over the scales that support each pixel, then refinement, argmax and region filtering. Logits are never averaged across scales because their magnitudes differ.
+- **Purpose:** Extra network sizes for multi-scale test-time augmentation; the fitted head size is always included and duplicates are refused. Order is fixed: per-scale logits, per-scale softmax, then a probability average over the scales that support each pixel, then refinement, argmax and region filtering. Logits are never averaged across scales because their magnitudes differ.
 
 Every extra scale must reproduce the fitted contract except size-derived geometry (`input_hw`, `grid_hw`, target positional fields): same checkpoint digest, model, branch, read layer, norm, patch size and interpolation policy. A cache stores one size, so TTA needs online encoding. Sliding TTA budgets 4096 windows per scale and 8192 across all scales per image, checked before any output cleanup, and the refusal names the smallest tile that fits.
 
+- **Applies to:** `predict`
+- **Type / default / values:** `int`; default `none` (no test-time augmentation). Values: comma-separated integer scale factors.
+
 ### `--min-region-score`
 
-**Applies to:** predict. **Default:** 0.5. **Allowed values:** finite `0 <= value <= 1`.
-
-Drop predicted same-class regions whose mean class probability is strictly below this value. The score is the mean probability of the region's own class over its pixels, the same value written to `objects.csv`.
+- **Purpose:** Drop predicted same-class regions whose mean class probability is strictly below this value. The score is the mean probability of the region's own class over its pixels, the same value written to `objects.csv`.
 
 Zero keeps every region. A rejected region's pixels become background, so `labels/`, `objects.csv`, counts and crops stay consistent; kept regions are unchanged and renumbered without gaps. This is a post-argmax region filter, not calibrated instance confidence, and it is recorded in `run_provenance.json` and the per-image region diagnostics. Rejected pixels still count as prediction support.
 
+- **Applies to:** `predict`
+- **Type / default / values:** `float`; default `0.5` Values: finite `0 <= value <= 1`.
+
 ### `--min-region-area-fraction`
 
-**Applies to:** predict. **Default:** 0 (disabled). **Allowed values:** finite `0 <= value <= 1`.
-
-Drop predicted regions whose area is strictly smaller than this fraction of every source-canvas pixel. Equality is kept.
+- **Purpose:** Drop predicted regions whose area is strictly smaller than this fraction of every source-canvas pixel. Equality is kept.
 
 Zero keeps every region. The fraction replaces the absolute pixel area on purpose: the same value means roughly the same thing across image sizes. Rejected pixels become background exactly as for --min-region-score, and both filters are recorded together.
 
+- **Applies to:** `predict`
+- **Type / default / values:** `float`; default `0` (disabled). Values: finite `0 <= value <= 1`.
+
 ### `--counts-reference`
 
-**Applies to:** discover with truth, semantic evaluate. **Default:** unset.
-
-Name a truth CSV column containing finite nonnegative counts with matching semantics, for example `placed_count` on synthetic whole-insect controls.
+- **Purpose:** Name a truth CSV column containing finite nonnegative counts with matching semantics, for example `placed_count` on synthetic whole-insect controls.
 
 Discovery compares the **retained candidate count**, even when touching candidates form one union component. Semantic evaluation compares final same-class regions under the selected connectivity; arbitrary part regions must not be interpreted as specimen counts. Missing reference cells are excluded from count metrics and the sample count is reported.
+
+- **Applies to:** `discover`, `semantic evaluate`
+- **Type / default / values:** `str`; default `none`
 
 ### evaluate
 
@@ -642,5 +706,3 @@ Numeric masks/support/regions and display exports have separate completion recor
 - **AP / AP50**: instance semantics (`coco_metrics.csv`), answering whether detection and ranking hold; the pixel metrics answer how accurate the mask is. AP50 is saturated on this data, so the discrimination comes from AP(0.5:0.95).
 - **per_image.csv**: per-image values, for finding the worst images and checking whether an improvement is concentrated; pooled values can be dominated by a few images, so report per-image deltas too.
 - **Scope reminders**: `per_object_coverage.csv` is "how much of a truth object is covered" (a recall view), not per-candidate precision; discovery Boundary IoU/HD95 describe the **candidate union**, not individual candidates.
-
-

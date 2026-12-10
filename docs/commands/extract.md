@@ -53,7 +53,7 @@ otuformer extract \
 otuformer extract \
     --checkpoint runs/finetune/finetune_latest.pth \
     --input-images-dir ./images \
-    --label-csv labels.csv \
+    --input-data labels.csv \
     --token-mode attention-pool \
     --out-dir runs/extract
 ```
@@ -63,7 +63,7 @@ otuformer extract \
 otuformer extract \
     --checkpoint runs/finetune/finetune_latest.pth \
     --input-images-dir ./images \
-    --label-csv labels.csv \
+    --input-data labels.csv \
     --similarity-max-images 2000 \
     --out-dir runs/vectors
 
@@ -72,7 +72,7 @@ otuformer extract \
     --output-kind spatial \
     --checkpoint runs/finetune/finetune_latest.pth \
     --input-images-dir ./images \
-    --label-csv labels.csv \
+    --input-data labels.csv \
     --coco-instances images/coco_instances.json \
     --spatial-pca-map \
     --spatial-query-csv queries.csv \
@@ -93,309 +93,330 @@ otuformer extract \
 
 ## Parameters
 
-### `--checkpoint`
-
-**Default:** `None`
-
-Pretrain/finetune checkpoint. Image extraction requires a checkpoint or ONNX; spatial read needs neither.
+#### Input and output
 
 ### `--input-images-dir`
 
-**Default:** `Required` (except spatial artifact read mode)
+- **Purpose:** Image directory or parent directory. Required for embedding and spatial image extraction; optional in spatial artifact read mode, where it only supplies images for report overlays.
 
-Image directory or parent directory. Required for embedding and spatial image extraction; optional in spatial artifact read mode, where it only supplies images for report overlays.
+- **Type / default / values:** `Path`; default `none`.
 
 ### `--output-kind`
 
-**Default:** `embedding` · **Allowed:** embedding / spatial
+- **Purpose:** Product to write: 'embedding' keeps the existing vector output; 'spatial' writes complete backbone-block feature grids with geometry and diagnostics. No option switches it implicitly.
 
-Product to write: 'embedding' keeps the existing vector output; 'spatial' writes complete backbone-block feature grids with geometry and diagnostics. No option switches it implicitly.
-
-### `--spatial-input`
-
-**Default:** `None`
-
-Existing completed spatial product to read. Requires `--output-kind spatial`; no model or images are needed for numeric diagnostics, and the source product is never modified.
-
-### `--feature-layers`
-
-**Default:** `None` (spatial: last complete block; embedding: existing output path)
-
-Complete backbone blocks. Spatial: ordered comma-separated paths, omitted means last block. Checkpoint embedding: exactly one block, final backbone norm then CLS; no projector/pooling. Omitted keeps legacy embedding behavior. No multi-layer embedding fusion. Use `blocks.5,blocks.11` for spatial or one `blocks.<index>` for embedding. Embedding requires `--token-mode cls`, rejects ONNX/patch-topk/attention-pool, and reads token zero before removing any prefixes. `--feature-norm`/`--feature-l2-normalize` remain spatial-only; selection adds no embedding L2.
-
-### `--feature-norm`
-
-**Default:** `backbone` · **Allowed:** backbone / none
-
-Spatial only. Apply the backbone's final norm to each selected block ('backbone') or export the raw block output ('none').
-
-### `--feature-l2-normalize`
-
-**Default:** `No`
-
-Spatial only. L2-normalize each token channel vector after the backbone norm. Independent of CAM heatmap min-max scaling.
-
-### `--spatial-layout`
-
-**Default:** `per-image` · **Allowed:** per-image / sharded
-
-Spatial extraction only. 'per-image' writes one uncompressed NPZ per sample; 'sharded' writes bounded NPY shards. Both share one reader.
-
-### `--spatial-eval`
-
-**Default:** `No`
-
-Spatial only: evaluate frozen same-image cross-view correspondence (spatial-geometry-v1). Image mode saves paired views; read mode reuses the saved plan without model inference. A product without paired views cannot be evaluated by inventing missing views.
-
-### `--spatial-eval-sample-size`
-
-**Default:** `100`
-
-Spatial evaluation only. Maximum number of deterministically selected images for correspondence. Rejected in read mode; use --label-csv there.
-
-### `--spatial-pca-map`
-
-**Default:** `No`
-
-Spatial only. Per-image, per-selected-layer PCA RGB map of that image's patch features; each component is scaled independently to [0,1].
-
-### `--spatial-query-csv`
-
-**Default:** `None`
-
-Spatial only. Coordinate CSV with image,x,y rows (at most one per selected image, integer original-image pixel indices: (0,0) is the center of the upper-left pixel). Requests a query-patch cosine similarity map per image and layer.
-
-### `--spatial-attention-map`
-
-**Default:** `No`
-
-Spatial only. CLS-to-patch attention map averaged over heads for each selected layer. Available for checkpoint extraction; ONNX graphs and stored-product reads report it unavailable, and no substitute signal is rendered.
-
-### `--spatial-map-space`
-
-**Default:** `source` · **Allowed:** source / view / both
-
-Spatial only. Coordinate frame of rendered maps: source renders on the original image canvas through the recorded geometry (outside the view support stays transparent), view renders the preprocessed square view, both writes each figure twice.
-
-### `--spatial-masks`
-
-**Default:** `No`
-
-Spatial only. Overlay or filter rendered maps with stored COCO annotation masks (union of all valid instances unless categories are selected). Requires an annotation source.
-
-### `--spatial-mask-geometry`
-
-**Default:** `segmentation` · **Allowed:** segmentation / bbox
-
-Spatial mask source: segmentation (polygon/RLE, default) or bbox. Bbox is never used as a fallback for missing or invalid segmentation.
-
-### `--spatial-mask-categories`
-
-**Default:** `None`
-
-Optional comma-separated category ids or names; annotations are filtered before the union mask is built.
-
-### `--spatial-mask-display`
-
-**Default:** `overlay` · **Allowed:** overlay / filter
-
-Spatial mask display: overlay outlines the mapped support, filter neutralizes unsupported patches. Neither changes feature values.
-
-### `--dump-model-structure`
-
-**Default:** `No`
-
-Checkpoint structure discovery: write module paths and block eligibility to model_layers.txt. With images it continues extraction; with no image or data input it stops after the report (CPU, no inference). Rejected for ONNX/read. Spatial and embedding-CLS eligibility are listed separately. The selected embedding layer is recorded in effective provenance for CSV/COCO runs.
+- **Type / default / values:** `str`; default `embedding`. Values: embedding / spatial.
 
 ### `--out-dir`
 
-**Default:** `runs/extract`
+- **Purpose:** Output directory.
 
-Output directory.
+- **Type / default / values:** `Path`; default `runs/extract`.
 
-### `--model-name`
+### `--input-data`
 
-**Default:** `vit_tiny_patch16_224`
+- **Purpose:** CSV with a required 'image' column plus optional 'label' and any other metadata. Supplying it selects the shared, strictly validated data path; it is the selector, the metadata source, and the metrics/UMAP label source. In attention-pool mode it must include labels when cached pooling weights are missing.
+- **Aliases:** `--label-csv`
 
-timm backbone name
-
-### `--extract-size`
-
-**Default:** `auto` · **Allowed:** auto, or an integer (common: 224 / 384 / 448; 518 patch-14 only)
-
-Resize/crop size for extraction. 'auto' uses the checkpoint's recorded training size. Common examples: 224, 384, 448 (e.g. 518 for patch-14 models). An explicit non-native size for `--output-kind spatial` now adapts the checkpoint's absolute positional lattice once (bicubic, float32) and records the native/target grids and policy in the feature contract; native/auto output and fixed ONNX graphs are unchanged, and unaligned or unverified layouts are still refused.
-
-### `--eval-transform`
-
-**Default:** `center-crop` for embedding output, `whole-specimen-pad` for spatial output · **Allowed:** center-crop / whole-specimen-pad
-
-Evaluation preprocessing protocol: center-crop (Resize + CenterCrop) or whole-specimen-pad (aspect-preserving square padding). Default: center-crop for embedding output, whole-specimen-pad for spatial output; an explicit value wins in both modes.
-
-### `--use-projector-output`
-
-**Default:** `No`
-
-Use SSL projector output for SSL checkpoints, or the ArcFace embedding for fine-tune checkpoints; useful for fine-tuned-class retrieval and closed-set clustering.
-
-For a DINO SSL checkpoint this option returns the normalized D-dimensional bottleneck; the K-dimensional prototype logits are training-only and are never an extraction output. The default remains the backbone CLS token for both SSL methods, and a fine-tuned checkpoint keeps its metric head width.
-
-### `--use-student`
-
-**Default:** `No`
-
-Load student weights instead of teacher (EMA model). Default loads teacher, which gives better embeddings for downstream analysis (DINO/iBOT convention). No effect on finetune checkpoints.
-
-### `--token-mode`
-
-**Default:** `cls` · **Allowed:** cls / patch-topk / attention-pool
-
-Embedding token mode. cls=raw CLS token (the comparison baseline for unseen classes, cross-dataset transfer, and general morphology); patch-topk=top-K patch tokens + PCA; attention-pool=learned query pooling over patch tokens.
-
-### `--topk-patches`
-
-**Default:** `20`
-
-Top-K patch tokens for patch-topk mode (common: 10/20/30).
-
-### `--attention-pooling-type`
-
-**Default:** `lightweight` · **Allowed:** lightweight / multihead / gated
-
-Attention pooling type. Choices: lightweight / multihead / gated.
-
-### `--attention-pooling-epochs`
-
-**Default:** `20`
-
-Epochs to finetune attention query when no cached pooling checkpoint is found.
-
-### `--label-csv`
-
-**Default:** `None`
-
-CSV with a required 'image' column plus optional 'label' and any other metadata. Supplying it selects the shared, strictly validated data path; it is the selector, the metadata source, and the metrics/UMAP label source. In attention-pool mode it must include labels when cached pooling weights are missing.
+- **Type / default / values:** `Path`; default `none`.
 
 ### `--coco-instances`
 
-**Default:** `None`
+- **Purpose:** COCO instance annotations (boxes, polygons, RLE).
 
-COCO instance annotations (boxes, polygons, RLE).
+- **Type / default / values:** `Path`; default `none`.
 
 ### `--coco-keypoints`
 
-**Default:** `None`
+- **Purpose:** COCO keypoint annotations.
 
-COCO keypoint annotations.
+- **Type / default / values:** `Path`; default `none`.
 
 ### `--coco-panoptic`
 
-**Default:** `None`
+- **Purpose:** COCO panoptic JSON. Requires --panoptic-masks-dir.
 
-COCO panoptic JSON. Requires --panoptic-masks-dir.
+- **Type / default / values:** `Path`; default `none`.
 
 ### `--panoptic-masks-dir`
 
-**Default:** `None`
+- **Purpose:** Root for panoptic segment-ID PNGs, resolved from each annotation's file_name as written. Requires --coco-panoptic.
 
-Root for panoptic segment-ID PNGs, resolved from each annotation's file_name as written. Requires --coco-panoptic.
+- **Type / default / values:** `Path`; default `none`.
 
-### `--metrics-sample-size`
+#### Model and feature source
 
-**Default:** `10000`
+### `--checkpoint`
 
-Max samples for metrics and UMAP evaluation (<=0 means no cap).
+- **Purpose:** Pretrain/finetune checkpoint. Image extraction requires a checkpoint or ONNX; spatial read needs neither.
 
-### `--umap-n-neighbors`
+- **Type / default / values:** `Path`; default `none`.
 
-**Default:** `15`
+### `--spatial-input`
 
-UMAP n_neighbors.
+- **Purpose:** Existing completed spatial product to read. Requires `--output-kind spatial`; no model or images are needed for numeric diagnostics, and the source product is never modified.
 
-### `--umap-min-dist`
+- **Type / default / values:** `Path`; default `none`.
 
-**Default:** `0.1`
+### `--feature-layers`
 
-UMAP min_dist.
+- **Purpose:** Complete backbone blocks. Spatial: ordered comma-separated paths, omitted means last block. Checkpoint embedding: exactly one block, final backbone norm then CLS; no projector/pooling. Omitted keeps legacy embedding behavior. No multi-layer embedding fusion. Use `blocks.5,blocks.11` for spatial or one `blocks.<index>` for embedding. Embedding requires `--token-mode cls`, rejects ONNX/patch-topk/attention-pool, and reads token zero before removing any prefixes. `--feature-norm`/`--feature-l2-normalize` remain spatial-only; selection adds no embedding L2.
 
-### `--umap-metric`
+- **Type / default / values:** `str`; default `none` (spatial: last complete block; embedding: existing output path).
 
-**Default:** `cosine` · **Allowed:** cosine / euclidean
+### `--feature-norm`
 
-Distance metric for UMAP projection. Common choices: cosine, euclidean.
+- **Purpose:** Spatial only. Apply the backbone's final norm to each selected block ('backbone') or export the raw block output ('none').
 
-### `--visualize-class-number`
+- **Type / default / values:** `str`; default `backbone`. Values: backbone / none.
 
-**Default:** `20`
+### `--feature-l2-normalize`
 
-Max classes to show in UMAP plot.
+- **Purpose:** Spatial only. L2-normalize each token channel vector after the backbone norm. Independent of CAM heatmap min-max scaling.
 
-### `--disable-umap`
+- **Type / default / values:** `bool`; default `false`.
 
-**Default:** `No`
+### `--dump-model-structure`
 
-Skip UMAP generation even when --label-csv is provided.
+- **Purpose:** Checkpoint structure discovery: write module paths and block eligibility to model_layers.txt. With images it continues extraction; with no image or data input it stops after the report (CPU, no inference). Rejected for ONNX/read. Spatial and embedding-CLS eligibility are listed separately. The selected embedding layer is recorded in effective provenance for CSV/COCO runs.
 
-### `--similarity-max-images`
+- **Type / default / values:** `bool`; default `false`.
 
-**Default:** `0`
+### `--model-name`
 
-Embedding only. 0 (default) disables the all-pairs cosine matrix and heatmap; a positive value enables them and bounds the selected image count, checked before allocation. Above the bound both products are unavailable and embeddings.csv is kept.
+- **Purpose:** timm backbone name
 
-### `--similarity-heatmap-order`
+- **Type / default / values:** `str`; default `vit_tiny_patch16_224`.
 
-**Default:** `input` · **Allowed:** input / hierarchical
+### `--feature-branch`
 
-Embedding only; requires a positive --similarity-max-images. Heatmap display order: input (embeddings.csv row order) or hierarchical (average-linkage cosine distance). Display only; the matrix values and stored order are unchanged.
+- **Purpose:** Checkpoint branch to read: teacher (default) or student. Same selector as --use-student; supply only one of the two. Omit to keep the teacher branch, which gives better embeddings for downstream analysis (DINO/iBOT convention). No effect on finetune checkpoints.
 
-### `--similarity-heatmap-max-images`
+- **Type / default / values:** `str`; default `teacher`. Values: `teacher`, `student`.
 
-**Default:** `200`
+### `--use-student`
 
-Embedding only; requires a positive --similarity-max-images. Skip the heatmap above this selected image count; the complete matrix is still written. No subset is ever displayed.
+- **Purpose:** Load student weights instead of teacher (EMA model). Default loads teacher, which gives better embeddings for downstream analysis (DINO/iBOT convention). No effect on finetune checkpoints. Legacy boolean equivalent of `--feature-branch student`; an explicit `--feature-branch` cannot be combined with it.
 
-### `--batch-size`
-
-**Default:** `32`
-
-Batch size.
-
-### `--num-workers`
-
-**Default:** `4`
-
-DataLoader workers.
-
-### `--cpus`
-
-**Default:** `12`
-
-CPU threads for PyTorch/MKL in every extraction mode; for spatial output it also bounds the per-image/layer visualization workers. <=0 leaves PyTorch's thread count unchanged and uses one visualization worker.
-
-### `--device`
-
-**Default:** `auto` · **Allowed:** auto / cpu / cuda / mps
-
-Device: auto / cpu / cuda / mps.
+- **Type / default / values:** `bool`; default `false`.
 
 ### `--onnx-path`
 
-**Default:** `None`
+- **Purpose:** Exported ONNX graph. Embedding: CLS graph output, legacy checkpoint override. Spatial: fixed multi-layer contract; cannot combine with checkpoint/model-name/use-student/dump overrides. Not used in spatial read. Explicit embedding layer selection/structure export are rejected; spatial contract overrides must exactly match the graph.
 
-Exported ONNX graph. Embedding: CLS graph output, legacy checkpoint override. Spatial: fixed multi-layer contract; cannot combine with checkpoint/model-name/use-student/dump overrides. Not used in spatial read. Explicit embedding layer selection/structure export are rejected; spatial contract overrides must exactly match the graph.
+- **Type / default / values:** `Path`; default `none`.
+
+#### Spatial output and diagnostics
+
+### `--spatial-layout`
+
+- **Purpose:** Spatial extraction only. 'per-image' writes one uncompressed NPZ per sample; 'sharded' writes bounded NPY shards. Both share one reader.
+
+- **Type / default / values:** `str`; default `per-image`. Values: per-image / sharded.
+
+### `--spatial-eval`
+
+- **Purpose:** Spatial only: evaluate frozen same-image cross-view correspondence (spatial-geometry-v1). Image mode saves paired views; read mode reuses the saved plan without model inference. A product without paired views cannot be evaluated by inventing missing views.
+
+- **Type / default / values:** `bool`; default `false`.
+
+### `--spatial-eval-sample-size`
+
+- **Purpose:** Spatial evaluation only. Maximum number of deterministically selected images for correspondence. Rejected in read mode; use --input-data there.
+
+- **Type / default / values:** `int`; default `100`.
+
+### `--spatial-pca-map`
+
+- **Purpose:** Spatial only. Per-image, per-selected-layer PCA RGB map of that image's patch features; each component is scaled independently to [0,1].
+
+- **Type / default / values:** `bool`; default `false`.
+
+### `--spatial-query-csv`
+
+- **Purpose:** Spatial only. Coordinate CSV with image,x,y rows (at most one per selected image, integer original-image pixel indices: (0,0) is the center of the upper-left pixel). Requests a query-patch cosine similarity map per image and layer.
+
+- **Type / default / values:** `Path`; default `none`.
+
+### `--spatial-attention-map`
+
+- **Purpose:** Spatial only. CLS-to-patch attention map averaged over heads for each selected layer. Available for checkpoint extraction; ONNX graphs and stored-product reads report it unavailable, and no substitute signal is rendered.
+
+- **Type / default / values:** `bool`; default `false`.
+
+### `--spatial-map-space`
+
+- **Purpose:** Spatial only. Coordinate frame of rendered maps: source renders on the original image canvas through the recorded geometry (outside the view support stays transparent), view renders the preprocessed square view, both writes each figure twice.
+
+- **Type / default / values:** `str`; default `source`. Values: source / view / both.
+
+### `--spatial-masks`
+
+- **Purpose:** Spatial only. Overlay or filter rendered maps with stored COCO annotation masks (union of all valid instances unless categories are selected). Requires an annotation source.
+
+- **Type / default / values:** `bool`; default `false`.
+
+### `--spatial-mask-geometry`
+
+- **Purpose:** Spatial mask source: segmentation (polygon/RLE, default) or bbox. Bbox is never used as a fallback for missing or invalid segmentation.
+
+- **Type / default / values:** `str`; default `segmentation`. Values: segmentation / bbox.
+
+### `--spatial-mask-categories`
+
+- **Purpose:** Optional comma-separated category ids or names; annotations are filtered before the union mask is built.
+
+- **Type / default / values:** `str`; default `none`.
+
+### `--spatial-mask-display`
+
+- **Purpose:** Spatial mask display: overlay outlines the mapped support, filter neutralizes unsupported patches. Neither changes feature values.
+
+- **Type / default / values:** `str`; default `overlay`. Values: overlay / filter.
+
+#### Preprocessing and geometry
+
+### `--extract-size`
+
+- **Purpose:** Resize/crop size for extraction. 'auto' uses the checkpoint's recorded training size. Common examples: 224, 384, 448 (e.g. 518 for patch-14 models). An explicit non-native size for `--output-kind spatial` now adapts the checkpoint's absolute positional lattice once (bicubic, float32) and records the native/target grids and policy in the feature contract; native/auto output and fixed ONNX graphs are unchanged, and unaligned or unverified layouts are still refused.
+
+- **Type / default / values:** `str`; default `auto`. Values: auto, or an integer (common: 224 / 384 / 448; 518 patch-14 only).
+
+### `--eval-transform`
+
+- **Purpose:** Evaluation preprocessing protocol: center-crop (Resize + CenterCrop) or whole-specimen-pad (aspect-preserving square padding). Default: center-crop for embedding output, whole-specimen-pad for spatial output; an explicit value wins in both modes.
+
+- **Type / default / values:** `str`; default `center-crop` for embedding output, `whole-specimen-pad` for spatial output. Values: center-crop / whole-specimen-pad.
+
+#### Embedding output
+
+### `--use-projector-output`
+
+- **Purpose:** Use SSL projector output for SSL checkpoints, or the ArcFace embedding for fine-tune checkpoints; useful for fine-tuned-class retrieval and closed-set clustering.
+
+For a DINO SSL checkpoint this option returns the normalized D-dimensional bottleneck; the K-dimensional prototype logits are training-only and are never an extraction output. The default remains the backbone CLS token for both SSL methods, and a fine-tuned checkpoint keeps its metric head width.
+
+- **Type / default / values:** `bool`; default `false`.
+
+### `--token-mode`
+
+- **Purpose:** Embedding token mode. cls=raw CLS token (the comparison baseline for unseen classes, cross-dataset transfer, and general morphology); patch-topk=top-K patch tokens + PCA; attention-pool=learned query pooling over patch tokens.
+
+- **Type / default / values:** `str`; default `cls`. Values: cls / patch-topk / attention-pool.
+
+### `--topk-patches`
+
+- **Purpose:** Top-K patch tokens for patch-topk mode (common: 10/20/30).
+
+- **Type / default / values:** `int`; default `20`.
+
+### `--attention-pooling-type`
+
+- **Purpose:** Attention pooling type: lightweight uses one attention query per class over patch tokens and needs the fewest labelled rows; multihead runs several attention heads for more capacity and needs more rows; gated learns a gate between pooled patch evidence and the CLS token.
+
+- **Type / default / values:** `str`; default `lightweight`. Values: lightweight / multihead / gated.
+
+### `--attention-pooling-epochs`
+
+- **Purpose:** Epochs to finetune attention query when no cached pooling checkpoint is found.
+
+- **Type / default / values:** `int`; default `20`.
+
+#### Embedding evaluation and visualization
+
+### `--metrics-sample-size`
+
+- **Purpose:** Max samples for metrics and UMAP evaluation (<=0 means no cap).
+
+- **Type / default / values:** `int`; default `10000`.
+
+### `--umap-n-neighbors`
+
+- **Purpose:** UMAP n_neighbors.
+
+- **Type / default / values:** `int`; default `15`.
+
+### `--umap-min-dist`
+
+- **Purpose:** UMAP min_dist.
+
+- **Type / default / values:** `float`; default `0.1`.
+
+### `--umap-metric`
+
+- **Purpose:** Distance metric for UMAP projection. Common choices: cosine, euclidean.
+
+- **Type / default / values:** `str`; default `cosine`. Values: cosine / euclidean.
+
+### `--visualize-class-number`
+
+- **Purpose:** Max classes to show in UMAP plot.
+
+- **Type / default / values:** `int`; default `20`.
+
+### `--disable-umap`
+
+- **Purpose:** Skip UMAP generation even when --input-data is provided.
+
+- **Type / default / values:** `bool`; default `false`.
+
+### `--similarity-max-images`
+
+- **Purpose:** Embedding only. 0 (default) disables the all-pairs cosine matrix and heatmap; a positive value enables them and bounds the selected image count, checked before allocation. Above the bound both products are unavailable and embeddings.csv is kept.
+
+- **Type / default / values:** `int`; default `0`.
+
+### `--similarity-heatmap-order`
+
+- **Purpose:** Embedding only; requires a positive --similarity-max-images. Heatmap display order: input (embeddings.csv row order) or hierarchical (average-linkage cosine distance). Display only; the matrix values and stored order are unchanged.
+
+- **Type / default / values:** `str`; default `input`. Values: input / hierarchical.
+
+### `--similarity-heatmap-max-images`
+
+- **Purpose:** Embedding only; requires a positive --similarity-max-images. Skip the heatmap above this selected image count; the complete matrix is still written. No subset is ever displayed.
+
+- **Type / default / values:** `int`; default `200`.
+
+#### Runtime and reproducibility
+
+### `--batch-size`
+
+- **Purpose:** Batch size.
+
+- **Type / default / values:** `int`; default `32`.
+
+### `--num-workers`
+
+- **Purpose:** DataLoader workers.
+
+- **Type / default / values:** `int`; default `4`.
+
+### `--cpus`
+
+- **Purpose:** CPU threads for PyTorch/MKL in every extraction mode; for spatial output it also bounds the per-image/layer visualization workers. <=0 leaves PyTorch's thread count unchanged and uses one visualization worker.
+
+- **Type / default / values:** `int`; default `8`.
+
+### `--device`
+
+- **Purpose:** Device: auto / cpu / cuda / mps.
+
+- **Type / default / values:** `str`; default `auto`. Values: auto / cpu / cuda / mps.
 
 ### `--seed`
 
-**Default:** `42`
+- **Purpose:** Random seed.
 
-Random seed.
+- **Type / default / values:** `int`; default `42`.
+
+#### Safety
 
 ### `--overwrite`
 
-**Default:** `No`
+- **Purpose:** Clear an existing non-empty output directory.
 
-Clear an existing non-empty output directory.
-
-Every input this run reads -- the image root, `--label-csv`, checkpoint, ONNX graph
+Every input this run reads -- the image root, `--input-data`, checkpoint, ONNX graph
 and its external tensor files, reusable pooling checkpoints -- is collected before
 anything is cleared, and an output directory that would delete one of them is
 refused. An ONNX graph whose external-data pointers are ambiguous (duplicate
@@ -406,7 +427,7 @@ file itself lives elsewhere.
 
 The two data paths differ in one place, on purpose:
 
-- **Shared path** (`--label-csv` or any `--coco-*` option): an output directory that
+- **Shared path** (`--input-data` or any `--coco-*` option): an output directory that
   contains an input, or that sits inside one, is refused outright.
 - **Legacy path** (no CSV, no `--coco-*` option): only deletion is refused. Writing
   `--out-dir` *inside* the image root stays supported, because the run only creates
@@ -420,15 +441,18 @@ detection -- after clearing, each protected input must still resolve to the same
 path, and if it does not, the run stops immediately naming that input instead of
 continuing on a path that is no longer the checked one.
 
+- **Type / default / values:** `bool`; default `false`.
+- **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
+
 ## Inputs
 
-`--input-images-dir` is an image directory, or a parent directory of per-class subdirectories (batch mode). Optional `--label-csv` needs an `image` column and accepts an optional `label` column.
+`--input-images-dir` is an image directory, or a parent directory of per-class subdirectories (batch mode). Optional `--input-data` needs an `image` column and accepts an optional `label` column.
 
 ## Outputs
 
 - `embeddings.csv` — Embedding vectors (`id`, `dim_0`, `dim_1`, ...)
-- `metrics.csv` — Quality metrics (when `--label-csv` provides at least two classes)
-- `umap.pdf` — UMAP visualization (when `--label-csv` is provided and not disabled)
+- `metrics.csv` — Quality metrics (when `--input-data` provides at least two classes)
+- `umap.pdf` — UMAP visualization (when `--input-data` is provided and not disabled)
 - `similarity_matrix.csv` — All-pairs cosine similarity over exactly the published `embeddings.csv` vectors (only when `--similarity-max-images` is positive); the `id` column and the column headers are the stable axes, in `embeddings.csv` row order
 - `similarity_matrix.npy` — The same matrix as float64, with rows/columns in `similarity_matrix.csv` order (only when enabled)
 - `similarity_heatmap.pdf` — Heatmap of that matrix when enabled, at least two images are selected and the count is at or below the display cap
@@ -452,7 +476,7 @@ The matrix is opt-in: pass a positive `--similarity-max-images` value to enable 
 
 The matrix is carried by two files with identical row/column order: `similarity_matrix.csv` (an `id` column plus one column per image) and `similarity_matrix.npy` (float64). There is no separate ids file - the CSV is the axis record - and `run_provenance.json` records both paths, the shape and the observed minimum, maximum and mean.
 
-When the option is absent or `0`, the extraction records `not_requested` and writes no similarity files. `--label-csv` already selects the image subset and order; there is no second selector. `--similarity-max-images` is checked before allocating the dense matrix: above the bound, the run keeps `embeddings.csv` and records both similarity products as unavailable with the count, bound and reason. It never downsamples rows. `--similarity-heatmap-order hierarchical` only reorders the display using average-linkage cosine distance (`1 - cosine similarity`); ties keep input-ID order, and the saved order file reproduces the figure.
+When the option is absent or `0`, the extraction records `not_requested` and writes no similarity files. `--input-data` already selects the image subset and order; there is no second selector. `--similarity-max-images` is checked before allocating the dense matrix: above the bound, the run keeps `embeddings.csv` and records both similarity products as unavailable with the count, bound and reason. It never downsamples rows. `--similarity-heatmap-order hierarchical` only reorders the display using average-linkage cosine distance (`1 - cosine similarity`); ties keep input-ID order, and the saved order file reproduces the figure.
 
 The heatmap is skipped above `--similarity-heatmap-max-images` (default 200) and for fewer than two images, with the count, cap and reason recorded; the full matrix is still written and no subset is shown. If any published vector is unavailable, non-finite or zero-norm, the extraction still succeeds: `embeddings.csv` is kept and both similarity products are marked unavailable instead of being published partially.
 
@@ -533,7 +557,7 @@ of three spatial modes, resolved from the request only:
 | Spatial ONNX | exported spatial graph + images | Read only the graph-declared layers and contract; the graph fixes model, layers, normalization and size |
 | Spatial read | `--spatial-input` | Validate and reopen stored samples; diagnostics or compatible re-evaluation, written to a separate run directory |
 
-- **Selection.** With `--label-csv`, exactly its rows in CSV order select images.
+- **Selection.** With `--input-data`, exactly its rows in CSV order select images.
   Without it, every supported image under the root is scanned recursively, so
   root-level and nested images are both included. COCO sources attach annotations
   and never expand or narrow the set. This is a spatial-only deviation from the
@@ -552,7 +576,7 @@ of three spatial modes, resolved from the request only:
 - **Spatial ONNX.** `--onnx-path` with a spatial graph reads only the outputs and
   contract the graph declares: layers, feature norm, L2 and input size are fixed at
   export, so an explicit conflicting value fails instead of being re-derived, and
-  `--model-name`, `--use-student` and `--dump-model-structure` are rejected because a
+  `--model-name`, `--feature-branch` and `--dump-model-structure` are rejected because a
   graph cannot be relabelled, re-weighted or listed. Geometry, coverage and
   diagnostics are produced by the same shared preprocessor, so a graph and a
   checkpoint yield the same logical product for the same images.
@@ -596,7 +620,7 @@ of three spatial modes, resolved from the request only:
 
 Accepts OTU checkpoints and ref-script checkpoints (`ref/ibot20260115.py`). The embedding head is rebuilt from `config.embedding_head`, falling back to the projector shapes in the weights.
 
-`--label-csv` requires an `image` column and accepts an optional `label` column. Image-only input generates UMAP without supervised metrics; attention-pool query training still requires labels.
+`--input-data` requires an `image` column and accepts an optional `label` column. Image-only input generates UMAP without supervised metrics; attention-pool query training still requires labels.
 
 Embedding-quality metrics use the shared [embedding metrics](embedding-metrics.md) definitions and field names.
 
@@ -604,7 +628,7 @@ Embedding-quality metrics use the shared [embedding metrics](embedding-metrics.m
 
 **Shared data path (v2).** The options below together select a strictly validated data path that stays compatible with legacy extraction.
 
-Supplying `--label-csv` or any `--coco-*` option selects the shared, strictly
+Supplying `--input-data` or any `--coco-*` option selects the shared, strictly
 validated data path. Supplying none of them keeps the legacy behaviour described
 above, including its pandas CSV parsing.
 

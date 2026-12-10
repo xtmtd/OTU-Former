@@ -37,316 +37,329 @@ otuformer pretrain \
     --input-images-dir ./images \
     --model-name vit_small_patch16_224 \
     --max-epochs 100 \
-    --lr 1e-3 \
+    --learning-rate 1e-3 \
     --batch-size 64 \
     --out-dir runs/pretrain
 ```
 
 ## Parameters
 
+#### Input and output
+
 ### `--train-data`
 
-**Default:** `None`
+- **Purpose:** Optional CSV with an 'image' column (paths relative to --input-images-dir). If omitted, all images under --input-images-dir are used recursively.
 
-Optional CSV with an 'image' column (paths relative to --input-images-dir). If omitted, all images under --input-images-dir are used recursively.
+- **Type / default / values:** `Path`; default `none`.
 
 ### `--input-images-dir`
 
-**Default:** `Required`
+- **Purpose:** Root image directory.
 
-Root image directory.
+- **Type / default / values:** `Path`; required.
 
 ### `--out-dir`
 
-**Default:** `runs/pretrain`
+- **Purpose:** Output directory.
 
-Output directory.
+- **Type / default / values:** `Path`; default `runs/pretrain`.
+
+#### Model
 
 ### `--model-name`
 
-**Default:** `vit_tiny_patch16_224`
+- **Purpose:** timm backbone name used for student/teacher encoders.
 
-timm backbone name used for student/teacher encoders.
+- **Type / default / values:** `str`; default `vit_tiny_patch16_224`.
 
 ### `--register-tokens`
 
-**Default:** `none` · **Allowed:** none / 0 / 4
+- **Purpose:** Register tokens for an eligible single-CLS timm VisionTransformer: 'none' (default), '0' or '4'. 'none' keeps the backbone's own architecture (no registers on a plain ViT, or a native-register model's own count) and is recorded as null in the saved args. An explicit '0' is not the same as 'none': it is rejected on a CLS-free backbone. Explicit values are rejected on native-register backbones.
 
-Register tokens for an eligible single-CLS timm VisionTransformer: 'none' (default), '0' or '4'. 'none' keeps the backbone's own architecture (no registers on a plain ViT, or a native-register model's own count) and is recorded as null in the saved args. An explicit '0' is not the same as 'none': it is rejected on a CLS-free backbone. Explicit values are rejected on native-register backbones.
+- **Type / default / values:** `str`; default `none`. Values: none / 0 / 4.
 
 ### `--out-dim`
 
-**Default:** `256`
-
-SSL projector output dimension D. In relational it is the projection width; in DINO it is the bottleneck width that `--use-projector-output` extracts, never the prototype count K.
+- **Purpose:** SSL projector output dimension D. In relational it is the projection width; in DINO it is the bottleneck width that `--use-projector-output` extracts, never the prototype count K.
 
 The DINO prototype layer is training-only: `--use-projector-output` returns the normalized D-dimensional bottleneck, and the K-dimensional logits are never an extraction output.
 
 Key, target mechanism and KoLeo weight are recorded effective settings. On `--resume` they are inherited when omitted and must match when supplied explicitly; switching EMA/Sinkhorn-Knopp or the KoLeo weight mid-run is rejected, and relational resume keeps the requested dimension instead of inheriting the saved one.
 
+- **Type / default / values:** `int`; default `256`.
+
+#### CLS objective
+
 ### `--ssl-method`
 
-**Default:** `relational` · **Allowed:** relational / dino
+- **Purpose:** CLS objective for global-to-global and local-to-global pairs: relational (default; weak teacher targets, cross/full pairing) or dino (prototype distillation). Not a complete training recipe. Select --patch-loss independently; both share the encoder and teacher temperature (ibot). On --resume, omit to inherit; switching methods is rejected. The methods are mutually exclusive: a DINO run keeps the two global views and no relational center update, and the `--relational-teacher-views`, `--relational-center-source` and `--relational-pairing` selectors are rejected under `--ssl-method dino`.
 
-CLS objective for global-to-global and local-to-global pairs: relational (default; weak teacher targets, cross/full pairing) or dino (prototype distillation). Not a complete training recipe. Select --patch-loss independently; both share the encoder and teacher temperature (ibot). On --resume, omit to inherit; switching methods is rejected. The methods are mutually exclusive: a DINO run keeps the two global views and no relational center update, and the `--relational-teacher-views`, `--relational-center-source` and `--relational-pairing` selectors are rejected under `--ssl-method dino`.
+- **Type / default / values:** `str`; default `relational`. Values: relational / dino.
+
+#### DINO targets
 
 ### `--dino-prototypes`
 
-**Default:** `64` · **Allowed:** integer >= 2
-
-Prototype dictionary size K for --ssl-method dino: any integer >= 2, default 64. Independent of --ibot-prototypes (default 512) and never inferred from image, species or OTU counts; prototype indices are not OTUs. DINO-only: rejected under relational. Not applicable to other methods.
+- **Purpose:** Prototype dictionary size K for --ssl-method dino: any integer >= 2, default 64. Independent of --ibot-prototypes (default 512) and never inferred from image, species or OTU counts; prototype indices are not OTUs. DINO-only: rejected under relational. Not applicable to other methods.
 
 K much larger than 2B is valid, but assignment memory grows with K x 2B and prototype storage with K x D; no automatic memory budget exists. A prototype index is not a species, an anatomical part or an OTU. Explicit use under relational is rejected, including an explicit default value, while an omitted value has no effect there.
 
+- **Type / default / values:** `int`; default `64`. Values: integer >= 2.
+
 ### `--dino-centering`
 
-**Default:** `ema` · **Allowed:** ema / sinkhorn-knopp
-
-DINO teacher-target mechanism: 'ema' (default; exponential moving average center) or 'sinkhorn-knopp' (three fixed iterations of balanced assignment over both teacher global crops, no EMA CLS center). These are alternatives, never two stacked operations. DINO-only and not switchable on resume.
+- **Purpose:** DINO teacher-target mechanism: 'ema' (default; exponential moving average center) or 'sinkhorn-knopp' (three fixed iterations of balanced assignment over both teacher global crops, no EMA CLS center). These are alternatives, never two stacked operations. DINO-only and not switchable on resume.
 
 Sinkhorn-Knopp balances soft prototype usage, not species frequencies, and small or homogeneous batches provide limited assignment evidence: uniform identical predictions can look balanced. This option never changes the independent iBOT patch target.
 
+- **Type / default / values:** `str`; default `ema`. Values: ema / sinkhorn-knopp.
+
+#### Shared regularization
+
 ### `--koleo-weight`
 
-**Default:** `0.0` · **Allowed:** finite value >= 0
-
-Shared relational/DINO KoLeo weight on normalized backbone CLS; finite and >= 0. Default 0 skips neighbor search; batches < 2 skip KoLeo. Experimental: also repels same-species/near-duplicate samples; repeats can dominate. On --resume, omit to inherit; changing the weight requires a new run.
+- **Purpose:** Shared relational/DINO KoLeo weight on normalized backbone CLS; finite and >= 0. Default 0 skips neighbor search; batches < 2 skip KoLeo. Experimental: also repels same-species/near-duplicate samples; repeats can dominate. On --resume, omit to inherit; changing the weight requires a new run.
 
 The regularizer applies to both pretrain methods and is chosen independently of `--ssl-method` and `--patch-loss`; it is not a fine-tune feature. It retires the `patch_loss_fraction_of_total` column for the whole run once it is positive, because a signed contribution does not have an ordinary positive loss fraction. A checkpoint records the weight and the three epsilon constants as one four-key bundle: relational writes none of them at weight 0 (absence is its canonical "disabled" encoding, so older readers still accept the file) and all four at a positive weight, while DINO always records all four. Resuming a relational checkpoint that carries no bundle cannot enable KoLeo; start a new run.
 
+- **Type / default / values:** `float`; default `0.0`. Values: finite value >= 0.
+
+#### Optimization and teacher
+
 ### `--max-epochs`
 
-**Default:** `50`
+- **Purpose:** Total SSL pretraining epochs.
 
-Total SSL pretraining epochs.
+- **Type / default / values:** `int`; default `50`.
 
-### `--lr`
+### `--learning-rate`
 
-**Default:** `0.0005`
+- **Purpose:** Base learning rate before warmup/cosine scheduling.
+- **Aliases:** `--lr`
 
-Base learning rate before warmup/cosine scheduling.
+- **Type / default / values:** `float`; default `0.0005`.
 
 ### `--weight-decay`
 
-**Default:** `0.05`
+- **Purpose:** AdamW weight decay coefficient.
 
-AdamW weight decay coefficient.
+- **Type / default / values:** `float`; default `0.05`.
 
 ### `--no-norm-bias-weight-decay`
 
-**Default:** `No`
-
-Skip weight decay for biases and normalization affine parameters. Omitted keeps the historical uniform `--weight-decay` on every trainable parameter. Applies to both SSL methods and keeps one joint gradient-norm clipping. Omit to inherit the saved policy on `--resume`; a different requested `--weight-decay` is not applied, and a changed policy is rejected.
+- **Purpose:** Skip weight decay for biases and normalization affine parameters. Omitted keeps the historical uniform `--weight-decay` on every trainable parameter. Applies to both SSL methods and keeps one joint gradient-norm clipping. Omit to inherit the saved policy on `--resume`; a different requested `--weight-decay` is not applied, and a changed policy is rejected.
 
 Recognized normalization modules are LayerNorm, GroupNorm, BatchNorm, InstanceNorm and RMSNorm where available. Tokens, generic scales and the DINO prototype direction keep decay; the coefficient, the LR and EMA schedules and the clipping threshold are unchanged.
 
+- **Type / default / values:** `bool`; default `false`.
+
 ### `--warmup-epochs`
 
-**Default:** `3`
+- **Purpose:** Warmup epochs before cosine LR decay.
 
-Warmup epochs before cosine LR decay.
+- **Type / default / values:** `int`; default `3`.
+
+#### Views and augmentation
 
 ### `--augmentation`
 
-**Default:** `None` · **Allowed:** global-barcode / color-robust / legacy
+- **Purpose:** Augmentation profile: global-barcode, color-robust, or legacy. Default for a new run: global-barcode. Omit to inherit the saved profile on --resume. color-robust may suppress diagnostic color, pattern, or metallic sheen; legacy reproduces 0.2.1 and keeps its historical transforms.
 
-Augmentation profile: global-barcode, color-robust, or legacy. Default for a new run: global-barcode. Omit to inherit the saved profile on --resume. color-robust may suppress diagnostic color, pattern, or metallic sheen; legacy reproduces 0.2.1 and keeps its historical transforms.
+- **Type / default / values:** `str`; default `none`. Values: global-barcode / color-robust / legacy.
 
 ### `--orientation-policy`
 
-**Default:** `None` · **Allowed:** invariant / sensitive
+- **Purpose:** Orientation policy for every global and local view: invariant or sensitive. Default for a new run: sensitive. Omit to inherit the saved policy on --resume. Orientation policy for every global and local view (no transform effect for `legacy`): `sensitive` (new-run default; rotation `[-15°, 15°]`, no horizontal reflection) or `invariant` (opt-in broad rotation and reflection); omit to inherit the saved policy on `--resume`
 
-Orientation policy for every global and local view: invariant or sensitive. Default for a new run: sensitive. Omit to inherit the saved policy on --resume. Orientation policy for every global and local view (no transform effect for `legacy`): `sensitive` (new-run default; rotation `[-15°, 15°]`, no horizontal reflection) or `invariant` (opt-in broad rotation and reflection); omit to inherit the saved policy on `--resume`
+- **Type / default / values:** `str`; default `none`. Values: invariant / sensitive.
 
 ### `--global-crop-size`
 
-**Default:** `auto` · **Allowed:** auto, or an integer (common: 224 / 384 / 448; 518 patch-14 only)
+- **Purpose:** Global crop resolution. 'auto' resolves to the backbone's native input size on a new run, or the checkpoint's recorded size on --resume. Common examples: 224, 384, 448 (e.g. 518 for patch-14 models).
 
-Global crop resolution. 'auto' resolves to the backbone's native input size on a new run, or the checkpoint's recorded size on --resume. Common examples: 224, 384, 448 (e.g. 518 for patch-14 models).
+- **Type / default / values:** `str`; default `auto`. Values: auto, or an integer (common: 224 / 384 / 448; 518 patch-14 only).
 
 ### `--local-crop-size`
 
-**Default:** `None` · **Allowed:** an integer divisible by the patch size
+- **Purpose:** Local crop resolution. Omit to use 96 for a new run or inherit the checkpoint value on --resume. Must be divisible by the backbone patch size (e.g. 98 or 112 for patch-14 models).
 
-Local crop resolution. Omit to use 96 for a new run or inherit the checkpoint value on --resume. Must be divisible by the backbone patch size (e.g. 98 or 112 for patch-14 models).
+- **Type / default / values:** `int`; default `none`. Values: an integer divisible by the patch size.
 
 ### `--local-crops`
 
-**Default:** `None`
+- **Purpose:** Number of local crops. Omit to use 6 for a new run or inherit the checkpoint value on --resume.
 
-Number of local crops. Omit to use 6 for a new run or inherit the checkpoint value on --resume.
+- **Type / default / values:** `int`; default `none`.
 
-### `--init-checkpoint`
-
-**Default:** `""` (omitted)
-
-Start a NEW run from a recognized OTU SSL checkpoint, transferring only the selected backbone branch. Mutually exclusive with --resume; heads, optimizer, schedules and history all start fresh, and the source file is hashed but never modified.
-
-### `--init-source`
-
-**Default:** `teacher` · **Allowed:** teacher / student
-
-Branch to transfer from --init-checkpoint: teacher (EMA) or student. The selected branch must exist; the other is never substituted. The chosen branch, file digest and source identity are recorded in `config.pretrain_initialization` and persist on later resumes without reopening the file.
+#### Patch objectives
 
 ### `--coordinate-weight`
 
-**Default:** `0.0`
+- **Purpose:** Weight for the cross-view Coordinate consistency term. 0 (default) disables it. Finite and non-negative; fixed for the whole run. A positive weight enables the dense objectives, which add to (never replace) the selected --patch-loss mode. Under the hood it is an ordinary unmasked patch-to-patch `1 - cos` term between mapped view positions plus the dense geometry handoff. Changing the weight on `--resume` is rejected because the recipe identity includes it. Calibrate it against gradient pressure rather than loss magnitude — see "Choosing weights for the dense objectives" under Notes.
 
-Weight for the cross-view Coordinate consistency term. 0 (default) disables it. Finite and non-negative; fixed for the whole run. A positive weight enables the dense objectives, which add to (never replace) the selected --patch-loss mode. Under the hood it is an ordinary unmasked patch-to-patch `1 - cos` term between mapped view positions plus the dense geometry handoff. Changing the weight on `--resume` is rejected because the recipe identity includes it. Calibrate it against gradient pressure rather than loss magnitude — see "Choosing weights for the dense objectives" under Notes.
+- **Type / default / values:** `float`; default `0.0`.
 
 ### `--dense-query-points`
 
-**Default:** `49` · **Allowed:** 1..49
+- **Purpose:** Upper bound on correspondence query points per image and ordered view pair (1..49). A view with fewer eligible centres uses all of them and consumes no sampling draw, so this is a cap rather than a fixed count. Applies when either `--coordinate-weight` or `--ranking-weight` is positive, including ranking-only runs; an explicit value when both weights are zero is rejected.
 
-Upper bound on correspondence query points per image and ordered view pair (1..49). A view with fewer eligible centres uses all of them and consumes no sampling draw, so this is a cap rather than a fixed count. Applies when either `--coordinate-weight` or `--ranking-weight` is positive, including ranking-only runs; an explicit value when both weights are zero is rejected.
+- **Type / default / values:** `int`; default `49`. Values: 1.49.
 
 ### `--ranking-weight`
 
-**Default:** `0.0`
+- **Purpose:** Weight for the NeCo-style neighbour-ranking term. 0 (default) disables it and imports no optional package. A positive weight enables the ranking objective, which adds to (never replaces) the selected --patch-loss mode and needs the qualified 'ranking' extra. The sorter, its source digests and the reference cap are recorded in the checkpoint, so resume fails if the installed implementation no longer matches. Its measured gradient pressure is much larger than its loss ratio suggests; see "Choosing weights for the dense objectives" under Notes.
 
-Weight for the NeCo-style neighbour-ranking term. 0 (default) disables it and imports no optional package. A positive weight enables the ranking objective, which adds to (never replaces) the selected --patch-loss mode and needs the qualified 'ranking' extra. The sorter, its source digests and the reference cap are recorded in the checkpoint, so resume fails if the installed implementation no longer matches. Its measured gradient pressure is much larger than its loss ratio suggests; see "Choosing weights for the dense objectives" under Notes.
+- **Type / default / values:** `float`; default `0.0`.
 
 ### `--ranking-reference-points`
 
-**Default:** `16` · **Allowed:** 2..49
+- **Purpose:** Reference-list size per sample for the ranking objective (2..49). Part of the saved recipe identity, so changing it requires a new run. A sample whose valid pool is smaller than this uses the whole pool and consumes no draw; a pool below two entries makes ranking unavailable for that sample without affecting Coordinate.
 
-Reference-list size per sample for the ranking objective (2..49). Part of the saved recipe identity, so changing it requires a new run. A sample whose valid pool is smaller than this uses the whole pool and consumes no draw; a pool below two entries makes ranking unavailable for that sample without affecting Coordinate.
+- **Type / default / values:** `int`; default `16`. Values: 2.49.
 
 ### `--patch-loss`
 
-**Default:** `consistency` · **Allowed:** none / consistency / masked-feature / ibot
+- **Purpose:** Patch objective: none; consistency (default; visible same-position cosine regression, no input masking); masked-feature (masked input, teacher final-four-block feature targets); or ibot (experimental prototype prediction). Select --ssl-method independently; both share the encoder and teacher temperature (ibot).
 
-Patch objective: none; consistency (default; visible same-position cosine regression, no input masking); masked-feature (masked input, teacher final-four-block feature targets); or ibot (experimental prototype prediction). Select --ssl-method independently; both share the encoder and teacher temperature (ibot).
+- **Type / default / values:** `str`; default `consistency`. Values: none / consistency / masked-feature / ibot.
 
 ### `--masking-strategy`
 
-**Default:** `random` · **Allowed:** random / blockwise / hybrid
+- **Purpose:** Masking geometry for masked-feature/ibot only. 'random' samples independent patch positions; 'blockwise' merges bounded rectangular regions; 'hybrid' takes half blockwise and half random positions. Not applicable to none/consistency; the exact geometry limits are documented in this document.
 
-Masking geometry for masked-feature/ibot only. 'random' samples independent patch positions; 'blockwise' merges bounded rectangular regions; 'hybrid' takes half blockwise and half random positions. Not applicable to none/consistency; the exact geometry limits are documented in this document.
+- **Type / default / values:** `str`; default `random`. Values: random / blockwise / hybrid.
 
 ### `--mask-ratio`
 
-**Default:** `auto` · **Allowed:** auto, or a float in (0, 1)
+- **Purpose:** 'auto' or a float in (0, 1). Fraction of patch positions used by the selected patch objective. A new run resolves 'auto' to 0.30 (v0.6.x used a 0.50 default). Used as the visible same-position share for consistency and as the masked student-input fraction for masked-feature/ibot. `auto` or a float in (0, 1). `auto` resolves to 0.30 for a new run (v0.6.x used 0.50); a legacy resume keeps its recorded value (0.50 when absent)
 
-'auto' or a float in (0, 1). Fraction of patch positions used by the selected patch objective. A new run resolves 'auto' to 0.30 (v0.6.x used a 0.50 default). Used as the visible same-position share for consistency and as the masked student-input fraction for masked-feature/ibot. `auto` or a float in (0, 1). `auto` resolves to 0.30 for a new run (v0.6.x used 0.50); a legacy resume keeps its recorded value (0.50 when absent)
+- **Type / default / values:** `str`; default `auto`. Values: auto, or a float in (0, 1).
 
 ### `--ibot-prototypes`
 
-**Default:** `512`
+- **Purpose:** Prototype dictionary size for the experimental ibot mode: any integer >= 2, default 512. Larger dictionaries suit larger datasets (for example 4096 or 16384); powers of two are a convenient habit, not a requirement. Not applicable to other patch modes.
 
-Prototype dictionary size for the experimental ibot mode: any integer >= 2, default 512. Larger dictionaries suit larger datasets (for example 4096 or 16384); powers of two are a convenient habit, not a requirement. Not applicable to other patch modes.
+- **Type / default / values:** `int`; default `512`.
+
+#### Views and augmentation
 
 ### `--lambda-local`
 
-**Default:** `1.5`
+- **Purpose:** Weight for local-crop SSL loss term.
 
-Weight for local-crop SSL loss term.
+- **Type / default / values:** `float`; default `1.5`.
+
+#### Patch objectives
 
 ### `--lambda-mask`
 
-**Default:** `1.0`
+- **Purpose:** Weight for the patch-loss term. ibot's cross-entropy is on a different scale from the cosine patch losses, so lower it (for example 0.25-0.5) when using --patch-loss ibot.
 
-Weight for the patch-loss term. ibot's cross-entropy is on a different scale from the cosine patch losses, so lower it (for example 0.25-0.5) when using --patch-loss ibot.
+- **Type / default / values:** `float`; default `1.0`.
+
+#### Optimization and teacher
 
 ### `--teacher-momentum`
 
-**Default:** `0.995`
+- **Purpose:** Initial EMA momentum.
 
-Initial EMA momentum.
+- **Type / default / values:** `float`; default `0.995`.
 
 ### `--teacher-momentum-end`
 
-**Default:** `0.999`
+- **Purpose:** Final EMA momentum.
 
-Final EMA momentum.
+- **Type / default / values:** `float`; default `0.999`.
 
 ### `--student-temp`
 
-**Default:** `0.1`
+- **Purpose:** Student temperature.
 
-Student temperature.
+- **Type / default / values:** `float`; default `0.1`.
 
 ### `--teacher-temp-start`
 
-**Default:** unset (`null`); effective new-run default `0.08`
+- **Purpose:** Initial teacher temperature. Effective default for a new run: 0.08. Omit to inherit the saved value on --resume. Shared by the global and local relational losses and by ibot target sharpening.
 
-Initial teacher temperature. Effective default for a new run: 0.08. Omit to inherit the saved value on --resume. Shared by the global and local relational losses and by ibot target sharpening.
+- **Type / default / values:** `float`; default `none` (`null`); effective new-run default `0.08`.
 
 ### `--teacher-temp-end`
 
-**Default:** unset (`null`); effective new-run default `0.11`
+- **Purpose:** Final teacher temperature. Effective default for a new run: 0.11. Omit to inherit the saved value on --resume.
 
-Final teacher temperature. Effective default for a new run: 0.11. Omit to inherit the saved value on --resume.
+- **Type / default / values:** `float`; default `none` (`null`); effective new-run default `0.11`.
 
 ### `--teacher-temp-warmup-ratio`
 
-**Default:** `0.7`
+- **Purpose:** Fraction of the planned steps spent ramping the teacher temperature from start to end, in the closed range [0, 1]. 0 disables the ramp and 1 leaves no plateau. Omit to inherit the saved value on --resume.
 
-Fraction of the planned steps spent ramping the teacher temperature from start to end, in the closed range [0, 1]. 0 disables the ramp and 1 leaves no plateau. Omit to inherit the saved value on --resume.
+- **Type / default / values:** `float`; default `0.7`.
+
+#### Relational targets
 
 ### `--relational-teacher-views`
 
-**Default:** unset (`null`); effective new-run default `weak`
+- **Purpose:** Teacher images used for relational target features: weak or ordinary. Effective default for a new run: weak. Omit to inherit the saved value on --resume.
 
-Teacher images used for relational target features: weak or ordinary. Effective default for a new run: weak. Omit to inherit the saved value on --resume.
+- **Type / default / values:** `str`; default `none` (`null`); effective new-run default `weak`.
 
 ### `--relational-center-source`
 
-**Default:** unset (`null`); effective new-run default: the teacher-view source
+- **Purpose:** Teacher feature population that updates the running CLS center: weak or ordinary. Omit to inherit the saved value on --resume; a new run defaults to the teacher-view source, and ordinary teacher views require an ordinary center.
 
-Teacher feature population that updates the running CLS center: weak or ordinary. Omit to inherit the saved value on --resume; a new run defaults to the teacher-view source, and ordinary teacher views require an ordinary center.
+- **Type / default / values:** `str`; default `none` (`null`); effective new-run default: the teacher-view source.
 
 ### `--relational-pairing`
 
-**Default:** unset (`null`); effective new-run default `cross`
+- **Purpose:** Relational global pairs: cross (A-to-B and B-to-A; new-run default) or full (all four). On --resume, omit to inherit. Replaces the removed disable-cross-view-loss switch.
 
-Relational global pairs: cross (A-to-B and B-to-A; new-run default) or full (all four). On --resume, omit to inherit. Replaces the removed disable-cross-view-loss switch.
+- **Type / default / values:** `str`; default `none` (`null`); effective new-run default `cross`.
 
 ### `--relational-queue-size`
 
-**Default:** unset (`null`); effective new-run default `0` (disabled)
-
-Optional relational FIFO capacity, a count of image records (minimum 0). Omit for a new run to keep the batch-only loss; a positive integer keeps the current batch candidates and adds that many recent teacher observations. On --resume, omit to inherit the saved capacity (a checkpoint without queue state stays disabled), and pass the recorded value to confirm it; any other value is rejected. Relational-only: rejected with --ssl-method dino. Enabled runs hash the whole selected dataset before any probe, require one CSV row per in-root image identity, and need a queue-capable version for training resume.
+- **Purpose:** Optional relational FIFO capacity, a count of image records (minimum 0). Omit for a new run to keep the batch-only loss; a positive integer keeps the current batch candidates and adds that many recent teacher observations. On --resume, omit to inherit the saved capacity (a checkpoint without queue state stays disabled), and pass the recorded value to confirm it; any other value is rejected. Relational-only: rejected with --ssl-method dino. Enabled runs hash the whole selected dataset before any probe, require one CSV row per in-root image identity, and need a queue-capable version for training resume.
 
 The capacity is fixed for the run: no `auto` mode, no dataset-derived default, no resizing, no age cutoff and no confidence weighting. The current batch, including the aligned-image candidate, always stays first, and every relation has `B + E` candidate columns instead of `B`.
 
 The selection is identity-checked with a SHA-256 manifest digest, so renaming, reordering, adding or removing rows, or changing image bytes invalidates an enabled resume while relocating the image root does not. History is kept across epochs, and paired slot storage is about `2 * M * D * 4` bytes at occupancy `M`.
 
+- **Type / default / values:** `int`; default `none` (`null`); effective new-run default `0` (disabled).
+
+#### Evaluation and reporting
+
 ### `--log-every-n-steps`
 
-**Default:** `50`
+- **Purpose:** Log metrics every N iterations.
 
-Log metrics every N iterations.
+- **Type / default / values:** `int`; default `5`.
 
 ### `--save-every-epochs`
 
-**Default:** `10`
+- **Purpose:** Save checkpoint every N epochs.
 
-Save checkpoint every N epochs.
+- **Type / default / values:** `int`; default `10`.
 
 ### `--keep-last-checkpoints`
 
-**Default:** `10`
+- **Purpose:** Keep only last N checkpoints.
 
-Keep only last N checkpoints.
+- **Type / default / values:** `int`; default `10`.
 
 ### `--visualize-data`
 
-**Default:** `None`
+- **Purpose:** CSV with an 'image' column and optional 'label' for periodic embedding metrics/UMAP. Without labels, only UMAP is generated. If omitted, --train-data is reused when available.
 
-CSV with an 'image' column and optional 'label' for periodic embedding metrics/UMAP. Without labels, only UMAP is generated. If omitted, --train-data is reused when available.
+- **Type / default / values:** `Path`; default `none`.
 
 ### `--extract-size`
 
-**Default:** `auto` · **Allowed:** auto, or an integer (common: 224 / 384 / 448; 518 patch-14 only)
+- **Purpose:** Image size for periodic metrics/UMAP embedding extraction. 'auto' uses the model's img_size. Common examples: 224, 384, 448 (e.g. 518 for patch-14 models).
 
-Image size for periodic metrics/UMAP embedding extraction. 'auto' uses the model's img_size. Common examples: 224, 384, 448 (e.g. 518 for patch-14 models).
+- **Type / default / values:** `str`; default `auto`. Values: auto, or an integer (common: 224 / 384 / 448; 518 patch-14 only).
 
 ### `--metrics-sample-size`
 
-**Default:** `10000`
-
-Max samples for periodic metrics and UMAP (<=0 means no cap).
+- **Purpose:** Max samples for periodic metrics and UMAP (<=0 means no cap).
 
 Selection happens before any image is decoded: at startup the run snapshots the
 ordered evaluation rows, their resolved paths and labels, then keeps the same
@@ -363,80 +376,100 @@ and passed to the training-curves plot, so a run whose evaluation never succeeds
 keeps a header-only `metrics.pretrain.csv`; `--disable-embedding-metrics` is the
 separate explicit switch that omits the logger and bypasses manifest work.
 
+- **Type / default / values:** `int`; default `10000`.
+
 ### `--umap-n-neighbors`
 
-**Default:** `15`
+- **Purpose:** UMAP n_neighbors.
 
-UMAP n_neighbors.
+- **Type / default / values:** `int`; default `15`.
 
 ### `--umap-min-dist`
 
-**Default:** `0.1`
+- **Purpose:** UMAP min_dist.
 
-UMAP min_dist.
+- **Type / default / values:** `float`; default `0.1`.
 
 ### `--umap-metric`
 
-**Default:** `cosine` · **Allowed:** cosine / euclidean
+- **Purpose:** Distance metric for UMAP projection. Common choices: cosine, euclidean.
 
-Distance metric for UMAP projection. Common choices: cosine, euclidean.
+- **Type / default / values:** `str`; default `cosine`. Values: cosine / euclidean.
 
 ### `--visualize-class-number`
 
-**Default:** `20`
+- **Purpose:** Max classes to show in UMAP plot.
 
-Max classes to show in UMAP plot.
+- **Type / default / values:** `int`; default `20`.
 
 ### `--disable-embedding-metrics`
 
-**Default:** `No`
+- **Purpose:** Disable periodic embedding metrics + UMAP generation during pretraining to reduce runtime overhead.
 
-Disable periodic embedding metrics + UMAP generation during pretraining to reduce runtime overhead.
+- **Type / default / values:** `bool`; default `false`.
+
+#### Runtime and reproducibility
 
 ### `--batch-size`
 
-**Default:** `32`
+- **Purpose:** Batch size.
 
-Batch size.
+- **Type / default / values:** `int`; default `32`.
 
 ### `--num-workers`
 
-**Default:** `4`
-
-Training DataLoader workers. Periodic evaluation and UMAP extraction are serial
+- **Purpose:** Training DataLoader workers. Periodic evaluation and UMAP extraction are serial
 and ignore this value; the evaluation images are opened in the main process.
+
+- **Type / default / values:** `int`; default `4`.
 
 ### `--cpus`
 
-**Default:** `12`
+- **Purpose:** CPU threads for PyTorch/MKL.
 
-CPU threads for PyTorch/MKL.
+- **Type / default / values:** `int`; default `8`.
 
 ### `--device`
 
-**Default:** `auto` · **Allowed:** auto / cpu / cuda / mps
-
-Device: auto / cpu / cuda / mps.
+- **Purpose:** Device: auto / cpu / cuda / mps.
 
 On Apple GPUs some antialiased resampling backward kernels are unimplemented in PyTorch. Importing the `otuformer` package sets `PYTORCH_ENABLE_MPS_FALLBACK=1` before PyTorch initialises, which lets those kernels run on the CPU. The switch is latched when the MPS backend starts, so when it takes effect depends on the process: the package can only arm it before that point, and a host that imports `torch` first is too late for the package to help. If such a host exports the variable itself before launching, the fallback does work; the package cannot see that, so it reports the state as unknown rather than claiming protection is missing. A run on MPS warns once when the state is not `ARMED`: `DISABLED` says the variable was switched off explicitly, and `UNKNOWN` says this process cannot confirm that the switch took effect, without claiming the operator failed to set it.
 
+- **Type / default / values:** `str`; default `auto`. Values: auto / cpu / cuda / mps.
+
 ### `--seed`
 
-**Default:** `42`
+- **Purpose:** Random seed.
 
-Random seed.
+- **Type / default / values:** `int`; default `42`.
+
+#### Recovery and safety
+
+### `--init-checkpoint`
+
+- **Purpose:** Start a NEW run from a recognized OTU SSL checkpoint, transferring only the selected backbone branch. Mutually exclusive with --resume; heads, optimizer, schedules and history all start fresh, and the source file is hashed but never modified.
+
+- **Type / default / values:** `str`; default `none` (omitted).
+
+### `--init-source`
+
+- **Purpose:** Branch to transfer from --init-checkpoint: teacher (EMA) or student. The selected branch must exist; the other is never substituted. The chosen branch, file digest and source identity are recorded in `config.pretrain_initialization` and persist on later resumes without reopening the file.
+
+- **Type / default / values:** `str`; default `teacher`. Values: teacher / student.
 
 ### `--resume`
 
-**Default:** `None`
+- **Purpose:** Checkpoint path for resuming interrupted pretraining. The same output directory and the recorded data/settings are required: a changed or missing snapshot is rejected instead of partially restored, and omitted settings inherit the saved values.
 
-Checkpoint path for resuming interrupted pretraining.
+- **Type / default / values:** `str`; default `none`.
+- **Constraints / effects:** Recovery is rejected when the snapshot identity, the required inputs or the immutable fit settings do not match; a larger epoch target, a changed save interval, or branching into a new output directory remain allowed.
 
 ### `--overwrite`
 
-**Default:** `No`
+- **Purpose:** Clear an existing non-empty output directory after preflight. Execution failures leave partial output in place; it cannot be combined with --resume.
 
-Clear an existing non-empty output directory.
+- **Type / default / values:** `bool`; default `false`.
+- **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
 
 ## Inputs
 

@@ -33,65 +33,72 @@ otuformer annotate \
 
 ## 参数
 
+#### 输入与标识
+
 ### `--raw-assignments`
 
-**默认值：** `Required`
+- **用途:** 来自 cluster 输出的原始分区分配 CSV：.../UPGMA/partitions/tables/partition_<cutoff>_assignments.csv
 
-来自 cluster 输出的原始分区分配 CSV：.../UPGMA/partitions/tables/partition_<cutoff>_assignments.csv
+- **类型/默认值/取值:** `Path`; 必填。
 
 ### `--corrections`
 
-**默认值：** `Required`
+- **用途:** 校正 CSV。推荐从原始分配文件开始编辑。最少需要 id（或 image）与 cluster 列。
 
-校正 CSV。推荐从原始分配文件开始编辑。最少需要 id（或 image）与 cluster 列。
+- **类型/默认值/取值:** `Path`; 必填。
 
 ### `--embeddings`
 
-**默认值：** `None`
+- **用途:** 用于重新计算距离的可选嵌入 CSV。省略时会跳过 pairwise_distance_summary_intra-class.csv 与 UPGMA_tree_partitions_annotated.pdf。
 
-用于重新计算距离的可选嵌入 CSV。省略时会跳过 pairwise_distance_summary_intra-class.csv 与 UPGMA_tree_partitions_annotated.pdf。
+- **类型/默认值/取值:** `Path`; 默认 `none`。
+
+#### 注释显示
 
 ### `--support-display-cutoff`
 
-**默认值：** `50.0`
+- **用途:** 只在带标注的 UPGMA PDF 中显示 >= 该值的自举支持度标签。
 
-只在带标注的 UPGMA PDF 中显示 >= 该值的自举支持度标签。
+- **类型/默认值/取值:** `float`; 默认 `50.0`。
 
 ### `--figure-width`
 
-**默认值：** `None`
+- **用途:** 带标注 UPGMA PDF 的可选宽度（英寸）。高度仍由末端数量决定。
 
-带标注 UPGMA PDF 的可选宽度（英寸）。高度仍由末端数量决定。
+- **类型/默认值/取值:** `float`; 默认 `none`。
 
 ### `--annotate-bar-width`
 
-**默认值：** `0.08`
+- **用途:** 带标注 UPGMA PDF 中修正后 OTU 色条的相对宽度。
 
-带标注 UPGMA PDF 中修正后 OTU 色条的相对宽度。
+- **类型/默认值/取值:** `float`; 默认 `0.08`。
 
 ### `--show-annotation-bar`
 
-**默认值：** `No`
+- **用途:** 在带标注的 UPGMA PDF 中显示修正后的 OTU 标注条。
 
-在带标注的 UPGMA PDF 中显示修正后的 OTU 标注条。
+- **类型/默认值/取值:** `bool`; 默认 `false`。
 
 ### `--show-partitioning-bars`
 
-**默认值：** `No`
+- **用途:** 在带标注的 UPGMA PDF 中显示分区条。
 
-在带标注的 UPGMA PDF 中显示分区条。
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+#### 输出与安全
 
 ### `--out-dir`
 
-**默认值：** `runs/annotate`
+- **用途:** 输出目录。
 
-输出目录。
+- **类型/默认值/取值:** `Path`; 默认 `runs/annotate`。
 
 ### `--overwrite`
 
-**默认值：** `No`
+- **用途:** 清空已存在的非空输出目录。
 
-清空已存在的非空输出目录。
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+- **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
 
 ## 输入
 

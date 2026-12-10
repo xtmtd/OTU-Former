@@ -102,329 +102,384 @@ recorded as unverified rather than assumed.
 
 ### `--checkpoint`
 
-**Default:** `None`
+- **Purpose:** Path to an OTU-Former SSL or fine-tune checkpoint whose encoder can provide normalized CLS features. Requires `--input-images-dir`; mutually exclusive with `--embeddings`. Do not pass `--feature-id` in checkpoint mode.
 
-Path to an OTU-Former SSL or fine-tune checkpoint whose encoder can provide normalized CLS features. Requires `--input-images-dir`; mutually exclusive with `--embeddings`. Do not pass `--feature-id` in checkpoint mode.
+- **Applies to:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **Type / default / values:** `Path`; default `none`.
 
 ### `--embeddings`
 
-**Default:** `None`
+- **Purpose:** One or more UTF-8 feature CSVs with an `id` column and finite numeric `dim_0`, `dim_1`, … columns in ascending, gap-free order. Repeat `--embeddings` if needed to cover all selected IDs. Tables must have the same width and IDs must be unique across all tables. Supply `--feature-id` and use `--embeddings` without `--checkpoint` or `--input-images-dir`.
 
-One or more UTF-8 feature CSVs with an `id` column and finite numeric `dim_0`, `dim_1`, … columns in ascending, gap-free order. Repeat `--embeddings` if needed to cover all selected IDs. Tables must have the same width and IDs must be unique across all tables. Supply `--feature-id` and use `--embeddings` without `--checkpoint` or `--input-images-dir`.
+- **Applies to:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **Type / default / values:** `Path`; default `none`.
 
 ### `--feature-id`
 
-**Default:** `None`
+- **Purpose:** Non-empty name of the feature space used by every table in the run. Use only with `--embeddings`. For `predict` or `calibrate`, it must match the name used to fit the head. Equal dimensions alone do not establish compatibility.
 
-Non-empty name of the feature space used by every table in the run. Use only with `--embeddings`. For `predict` or `calibrate`, it must match the name used to fit the head. Equal dimensions alone do not establish compatibility.
+- **Applies to:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **Type / default / values:** `str`; default `none`.
 
 ### `--input-images-dir`
 
-**Default:** `None`
+- **Purpose:** Root image directory. Required with `--checkpoint` and unavailable with `--embeddings`. In checkpoint mode every selection CSV needs an `image` column, even when `id` is present. The image references must resolve under the root.
 
-Root image directory. Required with `--checkpoint` and unavailable with `--embeddings`. In checkpoint mode every selection CSV needs an `image` column, even when `id` is present. The image references must resolve under the root.
+- **Applies to:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **Type / default / values:** `Path`; default `none`.
 
 ### `--feature-branch`
 
-**Default:** `teacher` · **Allowed:** teacher / student
+- **Purpose:** Checkpoint branch to read: the EMA teacher (default) or the student.
 
-Checkpoint branch to read: the EMA teacher (default) or the student.
+- **Applies to:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **Type / default / values:** `str`; default `teacher`. Values: teacher / student.
 
 ### `--eval-transform`
 
-**Default:** `center-crop` · **Allowed:** center-crop / whole-specimen-pad
+- **Purpose:** Evaluation preprocessing protocol: `center-crop` (Resize + CenterCrop) or `whole-specimen-pad` (aspect-preserving square padding). Applies only to checkpoint mode. Use the same transform when reusing a head trained with checkpoint features.
 
-Evaluation preprocessing protocol: `center-crop` (Resize + CenterCrop) or `whole-specimen-pad` (aspect-preserving square padding). Applies only to checkpoint mode. Use the same transform when reusing a head trained with checkpoint features.
+- **Applies to:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **Type / default / values:** `str`; default `center-crop`. Values: center-crop / whole-specimen-pad.
 
 ### Runtime options, shared where they apply
 
 ### `--batch-size`
 
-**Default:** `32`
+- **Purpose:** Positive integer. Batch size for checkpoint-mode encoding and `train` head updates; in feature-table mode it applies only to `train`.
 
-Positive integer. Batch size for checkpoint-mode encoding and `train` head updates; in feature-table mode it applies only to `train`.
+- **Applies to:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **Type / default / values:** `int`; default `32`.
 
 ### `--num-workers`
 
-**Default:** `4`
+- **Purpose:** Non-negative integer number of DataLoader workers used for checkpoint-image loading. Inapplicable to feature-table CSV mode.
 
-Non-negative integer number of DataLoader workers used for checkpoint-image loading. Inapplicable to feature-table CSV mode.
+- **Applies to:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **Type / default / values:** `int`; default `4`.
 
 ### `--device`
 
-**Default:** `auto`
+- **Purpose:** Checkpoint image-encoding device: `auto`, `cpu`, `cuda`, or `mps`. `auto` tries CUDA, then MPS, then CPU. Unavailable requested accelerators fall back to CPU and are logged. Head optimization runs on CPU.
 
-Checkpoint image-encoding device: `auto`, `cpu`, `cuda`, or `mps`. `auto` tries CUDA, then MPS, then CPU. Unavailable requested accelerators fall back to CPU and are logged. Head optimization runs on CPU.
+- **Applies to:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **Type / default / values:** `str`; default `auto`.
 
 ### `--seed`
 
-**Default:** `42`
+- **Purpose:** Random seed, recorded with the run. For `train`, use a non-negative integer.
 
-Random seed, recorded with the run. For `train`, use a non-negative integer.
+- **Applies to:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`, `train`
+- **Type / default / values:** `int`; default `42`.
 
 ### `--group-column`
 
-**Default:** `None`
+- **Purpose:** Name of a column present and non-empty in every participating selection CSV. It is used to check group overlap in addition to exact sample-ID overlap. If omitted, group disjointness is recorded as unverified.
 
-Name of a column present and non-empty in every participating selection CSV. It is used to check group overlap in addition to exact sample-ID overlap. If omitted, group disjointness is recorded as unverified.
+- **Applies to:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`, `train`
+- **Type / default / values:** `str`; default `none`.
 
 ### `--out-dir`
 
-**Default:** `Required`
+- **Purpose:** Output directory for this operation. A non-empty directory requires `--overwrite` or verified in-place `train --resume`. Overwrite never clears a directory containing this run’s inputs.
 
-Output directory for this operation. A non-empty directory requires `--overwrite` or verified in-place `train --resume`. Overwrite never clears a directory containing this run’s inputs.
+- **Applies to:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`, `train`
+- **Type / default / values:** `Path`; required.
 
 ### `--overwrite`
 
-**Default:** `false`
+- **Purpose:** Replace an existing output directory only after safety and semantic preflight. Once execution starts, artifacts and logs go directly to the final directory. A later failure leaves partial output and no success provenance; it does not restore the old run. Archive old results first if needed.
 
-Replace an existing output directory only after safety and semantic preflight. Once execution starts, artifacts and logs go directly to the final directory. A later failure leaves partial output and no success provenance; it does not restore the old run. Archive old results first if needed.
+- **Applies to:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`, `train`
+- **Type / default / values:** `bool`; default `false`.
+- **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
 
 ### `train`
 
 ### `--train-data`
 
-**Default:** `Required`
+- **Purpose:** Training selection CSV with `image` (or `id` in feature CSV mode) and non-empty `label` values. Supply at least two classes. Labels define the head's classes in first-appearance order. Training and validation must be disjoint by ID and, when supplied, by group.
 
-Training selection CSV with `image` (or `id` in feature CSV mode) and non-empty `label` values. Supply at least two classes. Labels define the head's classes in first-appearance order. Training and validation must be disjoint by ID and, when supplied, by group.
+- **Applies to:** `train`
+- **Type / default / values:** `Path`; required.
 
 ### `--val-data`
 
-**Default:** `Required`
+- **Purpose:** Validation selection CSV with `image` (or `id` in feature CSV mode) and non-empty `label` values. It must contain exactly the training classes. Validation selects the best head and supplies the early-stopping metric.
 
-Validation selection CSV with `image` (or `id` in feature CSV mode) and non-empty `label` values. It must contain exactly the training classes. Validation selects the best head and supplies the early-stopping metric.
+- **Applies to:** `train`
+- **Type / default / values:** `Path`; required.
 
 ### `--max-epochs`
 
-**Default:** `50`
+- **Purpose:** Positive cumulative target for head-training epochs, counting any epochs already completed on resume. The CPU head uses PyTorch `Linear` with bias, cross-entropy and AdamW without extra feature normalization.
 
-Positive cumulative target for head-training epochs, counting any epochs already completed on resume. The CPU head uses PyTorch `Linear` with bias, cross-entropy and AdamW without extra feature normalization.
+- **Applies to:** `train`
+- **Type / default / values:** `int`; default `50`.
 
-### `--monitor`
+### `--select-by`
 
-**Default:** `accuracy`
+- **Purpose:** Best-head and early-stopping metric: `accuracy` (Top-1) or `balanced-accuracy` (mean class recall). Both are recorded; exact ties keep the earlier epoch.
+- **Aliases:** `--monitor`
 
-Best-head and early-stopping metric: `accuracy` (Top-1) or `balanced-accuracy` (mean class recall). Both are recorded; exact ties keep the earlier epoch.
+- **Applies to:** `train`
+- **Type / default / values:** `str`; default `accuracy`.
 
 ### `--early-stopping-patience`
 
-**Default:** `None`
+- **Purpose:** Positive number of epochs without improvement before stopping. Omit on a fresh run to disable. After a patience stop, resume requires an explicitly different patience. The new window preserves the best head and training history.
 
-Positive number of epochs without improvement before stopping. Omit on a fresh run to disable. After a patience stop, resume requires an explicitly different patience. The new window preserves the best head and training history.
+- **Applies to:** `train`
+- **Type / default / values:** `int`; default `none`.
 
 ### `--save-every-epochs`
 
-**Default:** `10`
+- **Purpose:** Save a training snapshot every N epochs. N must be positive. The final epoch is also saved, including on early stop.
 
-Save a training snapshot every N epochs. N must be positive. The final epoch is also saved, including on early stop.
+- **Applies to:** `train`
+- **Type / default / values:** `int`; default `10`.
 
 ### `--resume`
 
-**Default:** `None`
+- **Purpose:** Resume from a training snapshot, not the inference head. Use only `head_latest.pth` in the same directory, or branch a saved epoch into a new directory. Re-supply matching feature and split inputs. Head-fit settings are inherited. Except for a larger `--max-epochs`, a changed `--save-every-epochs`, or a different patience after patience-stop, fit settings are immutable: do not change the monitor, learning rate, weight decay, seed, batch size, device, long-tail mode, augmentation profile, or CB-DRW fractions. The inherited epoch target can be resumed without `--max-epochs` only while it is still ahead of the saved epoch; after the target is reached, specify a larger target.
 
-Resume from a training snapshot, not the inference head. Use only `head_latest.pth` in the same directory, or branch a saved epoch into a new directory. Re-supply matching feature and split inputs. Head-fit settings are inherited. Except for a larger `--max-epochs`, a changed `--save-every-epochs`, or a different patience after patience-stop, fit settings are immutable: do not change the monitor, learning rate, weight decay, seed, batch size, device, long-tail mode, augmentation profile, or CB-DRW fractions. The inherited epoch target can be resumed without `--max-epochs` only while it is still ahead of the saved epoch; after the target is reached, specify a larger target.
+- **Applies to:** `knn`, `predict`, `retrieve`, `train`
+- **Type / default / values:** `Path` in `train` (default `none`); `bool` in `knn`, `predict`, `retrieve` (default `false`).
+- **Constraints / effects:** Recovery is rejected when the snapshot identity, the required inputs or the immutable fit settings do not match; a larger epoch target, a changed save interval, or branching into a new output directory remain allowed.
 
 ### `--augmentation`
 
-**Default:** `none`
+- **Purpose:** Checkpoint-image training only: `conservative` or `global-barcode` re-encodes training images with fresh seeded views every epoch (extra backbone work). `none` reuses one deterministic training encode. Validation and inference always use deterministic preprocessing; embedding mode only supports `none`.
 
-Checkpoint-image training only: `conservative` or `global-barcode` re-encodes training images with fresh seeded views every epoch (extra backbone work). `none` reuses one deterministic training encode. Validation and inference always use deterministic preprocessing; embedding mode only supports `none`.
+- **Applies to:** `train`
+- **Type / default / values:** `str`; default `none`.
 
 ### `--drw-start-fraction`
 
-**Default:** `0.2`
+- **Purpose:** Start of the CB-DRW ramp as a fraction of planned optimizer updates. Both fractions must be in `[0,1]` and sum to at most 1. Explicit overrides on a fresh run require `--long-tail cb-drw`.
 
-Start of the CB-DRW ramp as a fraction of planned optimizer updates. Both fractions must be in `[0,1]` and sum to at most 1. Explicit overrides on a fresh run require `--long-tail cb-drw`.
+- **Applies to:** `train`
+- **Type / default / values:** `float`; default `0.2`.
 
 ### `--drw-ramp-fraction`
 
-**Default:** `0.1`
+- **Purpose:** Length of the CB-DRW ramp as a fraction of planned optimizer updates. Zero applies full weights at the start. Extending a run preserves the original CB-DRW schedule.
 
-Length of the CB-DRW ramp as a fraction of planned optimizer updates. Zero applies full weights at the start. Extending a run preserves the original CB-DRW schedule.
+- **Applies to:** `train`
+- **Type / default / values:** `float`; default `0.1`.
 
 ### `--learning-rate`
 
-**Default:** `0.001`
+- **Purpose:** AdamW learning rate for the linear head. Must be finite and positive.
 
-AdamW learning rate for the linear head. Must be finite and positive.
+- **Applies to:** `train`
+- **Type / default / values:** `float`; default `0.001`.
 
 ### `--weight-decay`
 
-**Default:** `0.0001`
+- **Purpose:** AdamW weight decay for the linear head. Must be finite and non-negative.
 
-AdamW weight decay for the linear head. Must be finite and non-negative.
+- **Applies to:** `train`
+- **Type / default / values:** `float`; default `0.0001`.
 
 ### `--long-tail`
 
-**Default:** `none` · **Allowed:** none / cb-drw
+- **Purpose:** Loss option: ordinary cross-entropy (`none`) or opt-in class-balanced deferred reweighting (`cb-drw`). `cb-drw` reuses the existing effective-number weights, cap and ramp, and records whether the selected checkpoint actually received non-uniform weights (a positive λ with equal class weights is not reweighting), whether any update in the run did, and whether the training counts gave every class the same weight.
 
-Loss option: ordinary cross-entropy (`none`) or opt-in class-balanced deferred reweighting (`cb-drw`). `cb-drw` reuses the existing effective-number weights, cap and ramp, and records whether the selected checkpoint actually received non-uniform weights (a positive λ with equal class weights is not reweighting), whether any update in the run did, and whether the training counts gave every class the same weight.
+- **Applies to:** `train`
+- **Type / default / values:** `str`; default `none`. Values: none / cb-drw.
 
 ### `predict`
 
 ### `--head`
 
-**Default:** `Required`
+- **Purpose:** Linear-head checkpoint from `train`.
 
-Linear-head checkpoint from `train`.
+- **Applies to:** `calibrate`, `predict`
+- **Type / default / values:** `Path`; required.
 
 ### `--input-data`
 
-**Default:** `Required`
+- **Purpose:** Prediction selection CSV. It must contain an `image` or explicit `id` column; `label` is optional. IDs must exactly match the supplied feature-table IDs. Without labels, evaluate against a separate truth selection.
 
-Prediction selection CSV. It must contain an `image` or explicit `id` column; `label` is optional. IDs must exactly match the supplied feature-table IDs. Without labels, evaluate against a separate truth selection.
+- **Applies to:** `predict`
+- **Type / default / values:** `Path`; required.
 
 ### `--gallery-data`
 
-**Default:** `None`
+- **Purpose:** Labeled gallery selection CSV (each row needs an `image` or explicit `id` and non-empty `label`), required for gallery-cosine scoring or a calibration artifact that uses it.
 
-Labeled gallery selection CSV (each row needs an `image` or explicit `id` and non-empty `label`), required for gallery-cosine scoring or a calibration artifact that uses it.
+- **Applies to:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`
+- **Type / default / values:** `Path` in `calibrate`, `evaluate`, `predict` (default `none`); `Path` in `knn`, `retrieve` (required).
 
 ### `--include-input-column`
 
-**Default:** `None`
+- **Purpose:** Repeatable names of columns to copy from the `predict` input or `knn` query selection CSV. Values are joined by exact sample ID and stored with the `input_` prefix. `label` is copied automatically when present; it is not evaluation truth. Each named column must exist, and duplicate or reserved output names are rejected.
 
-Repeatable names of columns to copy from the `predict` input or `knn` query selection CSV. Values are joined by exact sample ID and stored with the `input_` prefix. `label` is copied automatically when present; it is not evaluation truth. Each named column must exist, and duplicate or reserved output names are rejected.
+- **Applies to:** `knn`, `predict`
+- **Type / default / values:** `str`; default `none`.
 
 ### `--save-probabilities`
 
-**Default:** `false`
+- **Purpose:** `predict` only. Save pre-rejection full softmax vectors in `probabilities.csv`, including rejected samples. `summary.json` maps modeled labels to columns; they appear in head order. Export size scales with samples × classes.
 
-`predict` only. Save pre-rejection full softmax vectors in `probabilities.csv`, including rejected samples. `summary.json` maps modeled labels to columns; they appear in head order. Export size scales with samples × classes.
+- **Applies to:** `predict`
+- **Type / default / values:** `bool`; default `false`.
 
 ### `--reject-max-softmax-threshold`
 
-**Default:** `None`
+- **Purpose:** Finite manual max-softmax threshold in `[0,1]`. A score equal to the threshold passes. Incompatible with `--calibration`.
 
-Finite manual max-softmax threshold in `[0,1]`. A score equal to the threshold passes. Incompatible with `--calibration`.
+- **Applies to:** `predict`
+- **Type / default / values:** `float`; default `none`.
 
 ### `--reject-gallery-cosine-threshold`
 
-**Default:** `None`
+- **Purpose:** Finite manual gallery-cosine threshold in `[-1,1]`. Requires a labeled `--gallery-data` and is incompatible with `--calibration`. When both manual thresholds are supplied, both scores must pass.
 
-Finite manual gallery-cosine threshold in `[-1,1]`. Requires a labeled `--gallery-data` and is incompatible with `--calibration`. When both manual thresholds are supplied, both scores must pass.
+- **Applies to:** `predict`
+- **Type / default / values:** `float`; default `none`.
 
 ### `--calibration`
 
-**Default:** `None`
+- **Purpose:** Path to `calibration.json` from `calibrate`. It cannot be combined with manual thresholds and must match the feature space; a softmax artifact must also match the head, while cosine scoring must match the gallery.
 
-Path to `calibration.json` from `calibrate`. It cannot be combined with manual thresholds and must match the feature space; a softmax artifact must also match the head, while cosine scoring must match the gallery.
+- **Applies to:** `predict`
+- **Type / default / values:** `Path`; default `none`.
 
 ### `retrieve`
 
 ### `--gallery-data`
 
-**Default:** `Required`
+- **Purpose:** Gallery selection CSV with `image` or explicit `id`. Gallery and query must be disjoint by sample ID and, when supplied, by group. Labels are optional for ranking. Supply labels in both selections if you plan to score retrieval.
 
-Gallery selection CSV with `image` or explicit `id`. Gallery and query must be disjoint by sample ID and, when supplied, by group. Labels are optional for ranking. Supply labels in both selections if you plan to score retrieval.
+- **Applies to:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`
+- **Type / default / values:** `Path` in `calibrate`, `evaluate`, `predict` (default `none`); `Path` in `knn`, `retrieve` (required).
 
 ### `--query-data`
 
-**Default:** `Required`
+- **Purpose:** Query selection CSV with `image` or explicit `id`. Labels are optional for ranking and can name classes outside the gallery. Supply labels for retrieval evaluation.
 
-Query selection CSV with `image` or explicit `id`. Labels are optional for ranking and can name classes outside the gallery. Supply labels for retrieval evaluation.
+- **Applies to:** `evaluate`, `knn`, `retrieve`
+- **Type / default / values:** `Path` in `evaluate` (default `none`); `Path` in `knn`, `retrieve` (required).
 
 ### `--top-k`
 
-**Default:** `10`
+- **Purpose:** Positive ranking depth, capped to the gallery size. Requested and effective values are recorded.
 
-Positive ranking depth, capped to the gallery size. Requested and effective values are recorded.
+- **Applies to:** `retrieve`
+- **Type / default / values:** `int`; default `10`.
 
 ### `--full-ranking`
 
-**Default:** `false`
+- **Purpose:** Save the complete ranking instead of a bounded depth. Mutually exclusive with an explicit `--top-k`.
 
-Save the complete ranking instead of a bounded depth. Mutually exclusive with an explicit `--top-k`.
+- **Applies to:** `retrieve`
+- **Type / default / values:** `bool`; default `false`.
 
 ### `knn`
 
 ### `--gallery-data`
 
-**Default:** `Required`
+- **Purpose:** Labeled gallery selection CSV; each row needs an `image` or explicit `id` and a non-empty `label` for voting.
 
-Labeled gallery selection CSV; each row needs an `image` or explicit `id` and a non-empty `label` for voting.
+- **Applies to:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`
+- **Type / default / values:** `Path` in `calibrate`, `evaluate`, `predict` (default `none`); `Path` in `knn`, `retrieve` (required).
 
 ### `--query-data`
 
-**Default:** `Required`
+- **Purpose:** Query selection CSV with `image` or explicit `id`, disjoint from the gallery. Labels are optional unless evaluating kNN results.
 
-Query selection CSV with `image` or explicit `id`, disjoint from the gallery. Labels are optional unless evaluating kNN results.
+- **Applies to:** `evaluate`, `knn`, `retrieve`
+- **Type / default / values:** `Path` in `evaluate` (default `none`); `Path` in `knn`, `retrieve` (required).
 
 ### `--k`
 
-**Default:** `Required`
+- **Purpose:** Positive neighbor count, capped to the gallery size. Classes rank by vote count, then by the similarity of the closest voting neighbor, then by stable class order. Only classes receiving votes are returned.
 
-Positive neighbor count, capped to the gallery size. Classes rank by vote count, then by the similarity of the closest voting neighbor, then by stable class order. Only classes receiving votes are returned.
+- **Applies to:** `knn`
+- **Type / default / values:** `int`; required.
 
 ### `calibrate`
 
 ### `--head`
 
-**Default:** `Required`
+- **Purpose:** Linear-head checkpoint; a softmax score comes from this head, so a later head change invalidates a softmax threshold.
 
-Linear-head checkpoint; a softmax score comes from this head, so a later head change invalidates a softmax threshold.
+- **Applies to:** `calibrate`, `predict`
+- **Type / default / values:** `Path`; required.
 
 ### `--known-data`
 
-**Default:** `Required`
+- **Purpose:** Known-calibration selection CSV; each row needs an `image` or explicit `id` and a non-empty `label` belonging to a class in the head.
 
-Known-calibration selection CSV; each row needs an `image` or explicit `id` and a non-empty `label` belonging to a class in the head.
+- **Applies to:** `calibrate`
+- **Type / default / values:** `Path`; required.
 
 ### `--unknown-data`
 
-**Default:** `None`
+- **Purpose:** Optional unknown-calibration selection CSV; it must contain an `image` or explicit `id` column and a non-empty `label` for every row. Its labels must be absent from the head's known classes, and it must be class-disjoint from known calibration data.
 
-Optional unknown-calibration selection CSV; it must contain an `image` or explicit `id` column and a non-empty `label` for every row. Its labels must be absent from the head's known classes, and it must be class-disjoint from known calibration data.
+- **Applies to:** `calibrate`
+- **Type / default / values:** `Path`; default `none`.
 
 ### `--score-method`
 
-**Default:** `Required` · **Allowed:** max-softmax / gallery-cosine / both
+- **Purpose:** Score to calibrate. `both` jointly searches a threshold pair and accepts only when both scores pass. `gallery-cosine` and `both` require `--gallery-data`. With any method, supply exactly one of `--max-known-frr` and `--max-unknown-far`.
 
-Score to calibrate. `both` jointly searches a threshold pair and accepts only when both scores pass. `gallery-cosine` and `both` require `--gallery-data`. With any method, supply exactly one of `--max-known-frr` and `--max-unknown-far`.
+- **Applies to:** `calibrate`
+- **Type / default / values:** `str`; required. Values: max-softmax / gallery-cosine / both.
 
 ### `--max-known-frr`
 
-**Default:** `None`
+- **Purpose:** Finite known-only cap on empirical known false rejection in `[0,1]`. Exactly one calibration cap is required; with this option, `--unknown-data` must be absent.
 
-Finite known-only cap on empirical known false rejection in `[0,1]`. Exactly one calibration cap is required; with this option, `--unknown-data` must be absent.
+- **Applies to:** `calibrate`
+- **Type / default / values:** `float`; default `none`.
 
 ### `--max-unknown-far`
 
-**Default:** `None`
+- **Purpose:** Finite known+unknown cap on empirical unknown false acceptance in `[0,1]`. Exactly one calibration cap is required; this option requires `--unknown-data`.
 
-Finite known+unknown cap on empirical unknown false acceptance in `[0,1]`. Exactly one calibration cap is required; this option requires `--unknown-data`.
+- **Applies to:** `calibrate`
+- **Type / default / values:** `float`; default `none`.
 
 ### `--gallery-data`
 
-**Default:** `None`
+- **Purpose:** Labeled gallery selection CSV required when `--score-method` includes `gallery-cosine`; each row needs an `image` or explicit `id` and non-empty `label`. Its identity is pinned into the artifact.
 
-Labeled gallery selection CSV required when `--score-method` includes `gallery-cosine`; each row needs an `image` or explicit `id` and non-empty `label`. Its identity is pinned into the artifact.
+- **Applies to:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`
+- **Type / default / values:** `Path` in `calibrate`, `evaluate`, `predict` (default `none`); `Path` in `knn`, `retrieve` (required).
 
 ### `evaluate`
 
 ### `--predictions`
 
-**Default:** `Required`
+- **Purpose:** Saved `predictions.csv` or `ranking.csv`, or a run directory containing one. For kNN, pass its `predictions.csv` or its run directory. Keep `evidence.csv` alongside the predictions for compatibility with older kNN artifacts that lack candidate lists.
 
-Saved `predictions.csv` or `ranking.csv`, or a run directory containing one. For kNN, pass its `predictions.csv` or its run directory. Keep `evidence.csv` alongside the predictions for compatibility with older kNN artifacts that lack candidate lists.
+- **Applies to:** `evaluate`
+- **Type / default / values:** `Path`; required.
 
 ### `--truth-data`
 
-**Default:** `None`
+- **Purpose:** Truth selection CSV with `image` or explicit `id` and a non-empty `label` for each row. Required for classification and rejection evaluation. Truth and saved predictions must have exactly the same sample IDs.
 
-Truth selection CSV with `image` or explicit `id` and a non-empty `label` for each row. Required for classification and rejection evaluation. Truth and saved predictions must have exactly the same sample IDs.
+- **Applies to:** `evaluate`
+- **Type / default / values:** `Path`; default `none`.
 
 ### `--query-data`
 
-**Default:** `None`
+- **Purpose:** Original query selection CSV with `image` or explicit `id` and ground-truth labels. Required together with `--gallery-data` for retrieval and kNN evaluation. Query IDs must match the saved results.
 
-Original query selection CSV with `image` or explicit `id` and ground-truth labels. Required together with `--gallery-data` for retrieval and kNN evaluation. Query IDs must match the saved results.
+- **Applies to:** `evaluate`, `knn`, `retrieve`
+- **Type / default / values:** `Path` in `evaluate` (default `none`); `Path` in `knn`, `retrieve` (required).
 
 ### `--gallery-data`
 
-**Default:** `None`
+- **Purpose:** Original gallery selection CSV with `image` or explicit `id` and labels for scoring. Required together with `--query-data` for retrieval and kNN evaluation. Retrieval denominators and the kNN class vocabulary come from the full gallery.
 
-Original gallery selection CSV with `image` or explicit `id` and labels for scoring. Required together with `--query-data` for retrieval and kNN evaluation. Retrieval denominators and the kNN class vocabulary come from the full gallery.
+- **Applies to:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`
+- **Type / default / values:** `Path` in `calibrate`, `evaluate`, `predict` (default `none`); `Path` in `knn`, `retrieve` (required).
 
 ## Inputs
 
@@ -479,6 +534,7 @@ per-species and free-form diagnostics are not emitted as rows.
 ## Notes
 
 ### Metrics and interpretation
+
 `evaluate` never runs inference and never reselects a model, method or threshold.
 
 ### Classification
@@ -556,8 +612,6 @@ sentinel number. The lowest observed threshold accepts every *observed*
 calibration row but stays a numeric boundary; unconditional accept-all is never
 substituted for it. If the requested cap is finer than `1/n`, the run warns: that
 is the empirical resolution, not a sample-size requirement.
-
-
 
 - New prediction artifacts encode `top5` / `candidate_labels` as JSON string lists with `candidate_encoding=json`, preserving labels containing `|`. Candidate and Top-5 ordering use the same logits, before softmax rounding. Evaluation requires the first listed label to match `candidate`/`predicted`, rejects duplicate/out-of-vocabulary labels, and reconstructs unique candidate ranks when reading legacy kNN neighbor evidence. Missing encoding explicitly means the historical pipe-separated format, which cannot recover embedded delimiters; regenerate such historical predictions.
 - Rejection artifacts include complete JSON `threshold_policy` on every row. Offline evaluation requires one method and operating point, valid booleans and finite in-range enabled scores, and verifies decisions and any `final_label` against that policy. Prediction preflight uses the same strict policy parser. Evaluation parses every distinct raw policy text before comparing normalized policies; boolean thresholds are invalid. Legacy rejection CSVs without threshold identity must be regenerated before computing rejection rates. Only enabled scores receive AUROC; an auxiliary softmax column in a cosine-only run is not an enabled score.

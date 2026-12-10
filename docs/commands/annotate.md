@@ -33,65 +33,72 @@ otuformer annotate \
 
 ## Parameters
 
+#### Input and identity
+
 ### `--raw-assignments`
 
-**Default:** `Required`
+- **Purpose:** Raw partition assignment CSV from cluster output: .../UPGMA/partitions/tables/partition_<cutoff>_assignments.csv
 
-Raw partition assignment CSV from cluster output: .../UPGMA/partitions/tables/partition_<cutoff>_assignments.csv
+- **Type / default / values:** `Path`; required.
 
 ### `--corrections`
 
-**Default:** `Required`
+- **Purpose:** Corrections CSV. Recommended: edit from raw assignments. Minimum required columns: id (or image), cluster.
 
-Corrections CSV. Recommended: edit from raw assignments. Minimum required columns: id (or image), cluster.
+- **Type / default / values:** `Path`; required.
 
 ### `--embeddings`
 
-**Default:** `None`
+- **Purpose:** Optional embeddings CSV for distance recomputation. If omitted, both pairwise_distance_summary_intra-class.csv and UPGMA_tree_partitions_annotated.pdf are skipped.
 
-Optional embeddings CSV for distance recomputation. If omitted, both pairwise_distance_summary_intra-class.csv and UPGMA_tree_partitions_annotated.pdf are skipped.
+- **Type / default / values:** `Path`; default `none`.
+
+#### Annotation display
 
 ### `--support-display-cutoff`
 
-**Default:** `50.0`
+- **Purpose:** Only display bootstrap support labels >= this value in annotated UPGMA PDF.
 
-Only display bootstrap support labels >= this value in annotated UPGMA PDF.
+- **Type / default / values:** `float`; default `50.0`.
 
 ### `--figure-width`
 
-**Default:** `None`
+- **Purpose:** Optional width (inches) for annotated UPGMA PDF. Height is still driven by tip count.
 
-Optional width (inches) for annotated UPGMA PDF. Height is still driven by tip count.
+- **Type / default / values:** `float`; default `none`.
 
 ### `--annotate-bar-width`
 
-**Default:** `0.08`
+- **Purpose:** Relative width of corrected OTU color bars in annotated UPGMA PDF.
 
-Relative width of corrected OTU color bars in annotated UPGMA PDF.
+- **Type / default / values:** `float`; default `0.08`.
 
 ### `--show-annotation-bar`
 
-**Default:** `No`
+- **Purpose:** Show corrected OTU annotation bars in annotated UPGMA PDF.
 
-Show corrected OTU annotation bars in annotated UPGMA PDF.
+- **Type / default / values:** `bool`; default `false`.
 
 ### `--show-partitioning-bars`
 
-**Default:** `No`
+- **Purpose:** Show partitioning bars in annotated UPGMA PDF.
 
-Show partitioning bars in annotated UPGMA PDF.
+- **Type / default / values:** `bool`; default `false`.
+
+#### Output and safety
 
 ### `--out-dir`
 
-**Default:** `runs/annotate`
+- **Purpose:** Output directory.
 
-Output directory.
+- **Type / default / values:** `Path`; default `runs/annotate`.
 
 ### `--overwrite`
 
-**Default:** `No`
+- **Purpose:** Clear an existing non-empty output directory.
 
-Clear an existing non-empty output directory.
+- **Type / default / values:** `bool`; default `false`.
+- **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
 
 ## Inputs
 

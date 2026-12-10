@@ -88,329 +88,384 @@ otuformer downstream classify predict \
 
 ### `--checkpoint`
 
-**默认值：** `无`
+- **用途:** OTU-Former SSL 或微调 checkpoint 路径，用于提取归一化 CLS 特征。需要 `--input-images-dir`，与 `--embeddings` 互斥。checkpoint 模式不要传 `--feature-id`。
 
-OTU-Former SSL 或微调 checkpoint 路径，用于提取归一化 CLS 特征。需要 `--input-images-dir`，与 `--embeddings` 互斥。checkpoint 模式不要传 `--feature-id`。
+- **适用:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
 ### `--embeddings`
 
-**默认值：** `无`
+- **用途:** 一个或多个 UTF-8 特征 CSV。每份必须有 `id` 列和按升序连续排列的有限数值列 `dim_0`、`dim_1` 等。需要多个文件覆盖所有选中 ID 时，重复传入 `--embeddings`。各表维数必须一致，ID 在所有表中必须唯一。须提供 `--feature-id`，不能同时传入 `--checkpoint` 或 `--input-images-dir`。
 
-一个或多个 UTF-8 特征 CSV。每份必须有 `id` 列和按升序连续排列的有限数值列 `dim_0`、`dim_1` 等。需要多个文件覆盖所有选中 ID 时，重复传入 `--embeddings`。各表维数必须一致，ID 在所有表中必须唯一。须提供 `--feature-id`，不能同时传入 `--checkpoint` 或 `--input-images-dir`。
+- **适用:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
 ### `--feature-id`
 
-**默认值：** `无`
+- **用途:** 本次运行所有表共用的非空特征空间名称。仅用于 `--embeddings` 模式。`predict` 和 `calibrate` 须使用训练线性头时声明的名称。维数相同不足以证明特征兼容。
 
-本次运行所有表共用的非空特征空间名称。仅用于 `--embeddings` 模式。`predict` 和 `calibrate` 须使用训练线性头时声明的名称。维数相同不足以证明特征兼容。
+- **适用:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **类型/默认值/取值:** `str`; 默认 `none`。
 
 ### `--input-images-dir`
 
-**默认值：** `无`
+- **用途:** 图像根目录。使用 `--checkpoint` 时必填，使用 `--embeddings` 时不接受此参数。checkpoint 模式下，每份选择 CSV 都必须有 `image` 列，即使已经包含 `id` 列。图像引用必须能在该目录下解析。
 
-图像根目录。使用 `--checkpoint` 时必填，使用 `--embeddings` 时不接受此参数。checkpoint 模式下，每份选择 CSV 都必须有 `image` 列，即使已经包含 `id` 列。图像引用必须能在该目录下解析。
+- **适用:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
 ### `--feature-branch`
 
-**Default:** `teacher` · **允许值：** teacher / student
+- **用途:** 读取的 checkpoint 分支：EMA 教师（默认）或学生。
 
-读取的 checkpoint 分支：EMA 教师（默认）或学生。
+- **适用:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **类型/默认值/取值:** `str`; 默认 `teacher` · 取值： teacher / student。
 
 ### `--eval-transform`
 
-**Default:** `center-crop` · **允许值：** center-crop / whole-specimen-pad
+- **用途:** 评估预处理方式。`center-crop` 先缩放再中心裁剪，`whole-specimen-pad` 保持宽高比并填充为正方形。仅适用于 checkpoint 模式。复用以 checkpoint 特征训练的线性头时，使用训练时相同的预处理方式。
 
-评估预处理方式。`center-crop` 先缩放再中心裁剪，`whole-specimen-pad` 保持宽高比并填充为正方形。仅适用于 checkpoint 模式。复用以 checkpoint 特征训练的线性头时，使用训练时相同的预处理方式。
+- **适用:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **类型/默认值/取值:** `str`; 默认 `center-crop` · 取值： center-crop / whole-specimen-pad。
 
 ### 运行时参数（适用的叶子共享）
 
 ### `--batch-size`
 
-**Default:** `32`
+- **用途:** 正整数。用于 checkpoint 模式编码和 `train` 线性头更新；特征表模式只用于训练更新。
 
-正整数。用于 checkpoint 模式编码和 `train` 线性头更新；特征表模式只用于训练更新。
+- **适用:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **类型/默认值/取值:** `int`; 默认 `32`。
 
 ### `--num-workers`
 
-**Default:** `4`
+- **用途:** 非负整数，checkpoint 图像加载所用的 DataLoader worker 数；特征表 CSV 模式不适用。
 
-非负整数，checkpoint 图像加载所用的 DataLoader worker 数；特征表 CSV 模式不适用。
+- **适用:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **类型/默认值/取值:** `int`; 默认 `4`。
 
 ### `--device`
 
-**Default:** `auto`
+- **用途:** checkpoint 图像编码设备：`auto`、`cpu`、`cuda` 或 `mps`。`auto` 依次尝试 CUDA、MPS 和 CPU；请求的加速设备不可用时回退到 CPU 并记录。线性头始终在 CPU 优化。
 
-checkpoint 图像编码设备：`auto`、`cpu`、`cuda` 或 `mps`。`auto` 依次尝试 CUDA、MPS 和 CPU；请求的加速设备不可用时回退到 CPU 并记录。线性头始终在 CPU 优化。
+- **适用:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
+- **类型/默认值/取值:** `str`; 默认 `auto`。
 
 ### `--seed`
 
-**Default:** `42`
+- **用途:** 随机种子，随运行记录。`train` 要求使用非负整数。
 
-随机种子，随运行记录。`train` 要求使用非负整数。
+- **适用:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`, `train`
+- **类型/默认值/取值:** `int`; 默认 `42`。
 
 ### `--group-column`
 
-**默认值：** `无`
+- **用途:** 参与的每份选择 CSV 中都必须存在且每行非空的标本/分组列名。用于检查分组重叠；未提供时，分组互斥记录为未验证。
 
-参与的每份选择 CSV 中都必须存在且每行非空的标本/分组列名。用于检查分组重叠；未提供时，分组互斥记录为未验证。
+- **适用:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`, `train`
+- **类型/默认值/取值:** `str`; 默认 `none`。
 
 ### `--out-dir`
 
-**默认值：** `必填`
+- **用途:** 本操作的输出目录。非空目录需要 `--overwrite` 或通过核验的原地 `train --resume`。覆盖不会清空包含本次输入的目录。
 
-本操作的输出目录。非空目录需要 `--overwrite` 或通过核验的原地 `train --resume`。覆盖不会清空包含本次输入的目录。
+- **适用:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`, `train`
+- **类型/默认值/取值:** `Path`; 默认 `必填`。
 
 ### `--overwrite`
 
-**默认值：** `false`
+- **用途:** 安全和语义预检通过后才替换已有输出目录。一旦开始执行，日志和产物直接写入正式目录。执行期失败会保留部分产物、不写成功 provenance，也不会恢复旧运行；如需保留旧结果请先归档。
 
-安全和语义预检通过后才替换已有输出目录。一旦开始执行，日志和产物直接写入正式目录。执行期失败会保留部分产物、不写成功 provenance，也不会恢复旧运行；如需保留旧结果请先归档。
+- **适用:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`, `train`
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+- **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
 
 ### `train`
 
 ### `--train-data`
 
-**默认值：** `必填`
+- **用途:** 训练选择 CSV，必须有 `image` 列（特征 CSV 模式可用 `id`）和非空 `label`。至少提供两个类别。类别按照标签首次出现的顺序确定。训练和验证的样本 ID 必须互斥，指定分组时分组也必须互斥。
 
-训练选择 CSV，必须有 `image` 列（特征 CSV 模式可用 `id`）和非空 `label`。至少提供两个类别。类别按照标签首次出现的顺序确定。训练和验证的样本 ID 必须互斥，指定分组时分组也必须互斥。
+- **适用:** `train`
+- **类型/默认值/取值:** `Path`; 默认 `必填`。
 
 ### `--val-data`
 
-**默认值：** `必填`
+- **用途:** 验证选择 CSV，必须有 `image` 列（特征 CSV 模式可用 `id`）和非空 `label`。验证集的类别必须与训练集完全一致。验证集用于选出最佳线性头，并计算早停指标。
 
-验证选择 CSV，必须有 `image` 列（特征 CSV 模式可用 `id`）和非空 `label`。验证集的类别必须与训练集完全一致。验证集用于选出最佳线性头，并计算早停指标。
+- **适用:** `train`
+- **类型/默认值/取值:** `Path`; 默认 `必填`。
 
 ### `--max-epochs`
 
-**Default:** `50`
+- **用途:** 线性头训练的累计目标轮数，须为正整数，续训时包含已完成轮数。训练在 CPU 上使用带偏置的 PyTorch `Linear`、交叉熵和 AdamW，不额外归一化特征。
 
-线性头训练的累计目标轮数，须为正整数，续训时包含已完成轮数。训练在 CPU 上使用带偏置的 PyTorch `Linear`、交叉熵和 AdamW，不额外归一化特征。
+- **适用:** `train`
+- **类型/默认值/取值:** `int`; 默认 `50`。
 
-### `--monitor`
+### `--select-by`
 
-**默认值：** `accuracy`
+- **用途:** 选最佳头与早停共用的验证指标：`accuracy`（Top-1）或 `balanced-accuracy`（类别平均召回）。两者均记录；同分保留更早的轮次。
+- **兼容别名:** `--monitor`
 
-选最佳头与早停共用的验证指标：`accuracy`（Top-1）或 `balanced-accuracy`（类别平均召回）。两者均记录；同分保留更早的轮次。
+- **适用:** `train`
+- **类型/默认值/取值:** `str`; 默认 `accuracy`。
 
 ### `--early-stopping-patience`
 
-**默认值：** `无`
+- **用途:** 连续多少轮未改善后停止，须为正整数。新运行省略此项即禁用早停。因早停而结束后续训时，须显式指定不同的等待轮数。重新计数时保留最佳线性头和训练历史。
 
-连续多少轮未改善后停止，须为正整数。新运行省略此项即禁用早停。因早停而结束后续训时，须显式指定不同的等待轮数。重新计数时保留最佳线性头和训练历史。
+- **适用:** `train`
+- **类型/默认值/取值:** `int`; 默认 `none`。
 
 ### `--save-every-epochs`
 
-**默认值：** `10`
+- **用途:** 每 N 轮保存训练快照，N 须为正整数。最后一轮也会保存，包括提前停止的情况。
 
-每 N 轮保存训练快照，N 须为正整数。最后一轮也会保存，包括提前停止的情况。
+- **适用:** `train`
+- **类型/默认值/取值:** `int`; 默认 `10`。
 
 ### `--resume`
 
-**默认值：** `无`
+- **用途:** 使用训练快照而非推理头。原地续训只允许 `head_latest.pth`，较早快照应分支到新目录。重新提供匹配的特征和划分输入；训练设置从快照继承。除更大的 `--max-epochs`、变更 `--save-every-epochs`，或因 patience 停止后指定不同 patience 外，其余拟合设置不可更改：包括 monitor、学习率、权重衰减、随机种子、批大小、设备、长尾模式、增强档及 CB-DRW 比例。省略 `--max-epochs` 仅在快照目标仍大于已完成轮数时可继续继承；达到目标后必须显式指定更大的目标。
 
-使用训练快照而非推理头。原地续训只允许 `head_latest.pth`，较早快照应分支到新目录。重新提供匹配的特征和划分输入；训练设置从快照继承。除更大的 `--max-epochs`、变更 `--save-every-epochs`，或因 patience 停止后指定不同 patience 外，其余拟合设置不可更改：包括 monitor、学习率、权重衰减、随机种子、批大小、设备、长尾模式、增强档及 CB-DRW 比例。省略 `--max-epochs` 仅在快照目标仍大于已完成轮数时可继续继承；达到目标后必须显式指定更大的目标。
+- **适用:** `knn`, `predict`, `retrieve`, `train`
+- **类型/默认值/取值:** `train` 为 `Path`（默认 `none`）；`knn`、`predict`、`retrieve` 为 `bool`（默认 `false`）。
+- **约束/影响:** 当快照身份、必需输入或不可变的拟合设置不一致时会拒绝恢复；允许提高 epoch 目标、修改保存间隔，或分支到新的输出目录。
 
 ### `--augmentation`
 
-**默认值：** `none`
+- **用途:** 仅适用于 checkpoint 图像训练：`conservative` 或 `global-barcode` 每轮以新采样的确定性随机视图重新编码训练图像，因此增加骨干计算量。`none` 只做一次确定性训练编码。验证与推理始终用确定性预处理；嵌入模式只支持 `none`。
 
-仅适用于 checkpoint 图像训练：`conservative` 或 `global-barcode` 每轮以新采样的确定性随机视图重新编码训练图像，因此增加骨干计算量。`none` 只做一次确定性训练编码。验证与推理始终用确定性预处理；嵌入模式只支持 `none`。
+- **适用:** `train`
+- **类型/默认值/取值:** `str`; 默认 `none`。
 
 ### `--drw-start-fraction`
 
-**默认值：** `0.2`
+- **用途:** CB-DRW 开始爬坡的位置，占计划优化器更新步数的比例。两个比例均须在 `[0,1]` 内，且总和不能超过 1。新运行中显式设置任一比例时须指定 `--long-tail cb-drw`。
 
-CB-DRW 开始爬坡的位置，占计划优化器更新步数的比例。两个比例均须在 `[0,1]` 内，且总和不能超过 1。新运行中显式设置任一比例时须指定 `--long-tail cb-drw`。
+- **适用:** `train`
+- **类型/默认值/取值:** `float`; 默认 `0.2`。
 
 ### `--drw-ramp-fraction`
 
-**默认值：** `0.1`
+- **用途:** CB-DRW 爬坡时长，占计划优化器更新步数的比例。为零时在爬坡起点直接应用完整权重。延长训练会沿用原有的 CB-DRW 调度。
 
-CB-DRW 爬坡时长，占计划优化器更新步数的比例。为零时在爬坡起点直接应用完整权重。延长训练会沿用原有的 CB-DRW 调度。
+- **适用:** `train`
+- **类型/默认值/取值:** `float`; 默认 `0.1`。
 
 ### `--learning-rate`
 
-**Default:** `0.001`
+- **用途:** 线性头的 AdamW 学习率，须为有限正数。
 
-线性头的 AdamW 学习率，须为有限正数。
+- **适用:** `train`
+- **类型/默认值/取值:** `float`; 默认 `0.001`。
 
 ### `--weight-decay`
 
-**Default:** `0.0001`
+- **用途:** 线性头的 AdamW 权重衰减，须为有限非负数。
 
-线性头的 AdamW 权重衰减，须为有限非负数。
+- **适用:** `train`
+- **类型/默认值/取值:** `float`; 默认 `0.0001`。
 
 ### `--long-tail`
 
-**Default:** `none` · **允许值：** none / cb-drw
+- **用途:** 损失选项：普通交叉熵（`none`）或显式启用的类别平衡延迟重加权（`cb-drw`）。`cb-drw` 复用既有的有效数量权重、上限与斜坡，并记录选中的 checkpoint 是否真的收到过非均匀权重（类别权重相等时即使 λ 为正也不构成重加权）、整个运行中是否有更新使用过非均匀权重，以及训练计数是否让每个类别得到相同权重。
 
-损失选项：普通交叉熵（`none`）或显式启用的类别平衡延迟重加权（`cb-drw`）。`cb-drw` 复用既有的有效数量权重、上限与斜坡，并记录选中的 checkpoint 是否真的收到过非均匀权重（类别权重相等时即使 λ 为正也不构成重加权）、整个运行中是否有更新使用过非均匀权重，以及训练计数是否让每个类别得到相同权重。
+- **适用:** `train`
+- **类型/默认值/取值:** `str`; 默认 `none` · 取值： none / cb-drw。
 
 ### `predict`
 
 ### `--head`
 
-**默认值：** `必填`
+- **用途:** `train` 生成的线性头 checkpoint。
 
-`train` 生成的线性头 checkpoint。
+- **适用:** `calibrate`, `predict`
+- **类型/默认值/取值:** `Path`; 默认 `必填`。
 
 ### `--input-data`
 
-**默认值：** `必填`
+- **用途:** 预测选择 CSV。必须包含 `image` 或显式 `id` 列；`label` 可选。ID 必须与特征表中的 ID 精确匹配。未提供标签时，可在评估时另给真值选择。
 
-预测选择 CSV。必须包含 `image` 或显式 `id` 列；`label` 可选。ID 必须与特征表中的 ID 精确匹配。未提供标签时，可在评估时另给真值选择。
+- **适用:** `predict`
+- **类型/默认值/取值:** `Path`; 默认 `必填`。
 
 ### `--gallery-data`
 
-**默认值：** `无`
+- **用途:** 带标签的参考库选择 CSV；每行必须有 `image` 或显式 `id` 和非空 `label`。gallery-cosine 打分或使用该分数的校准产物需要它。
 
-带标签的参考库选择 CSV；每行必须有 `image` 或显式 `id` 和非空 `label`。gallery-cosine 打分或使用该分数的校准产物需要它。
+- **适用:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`
+- **类型/默认值/取值:** `calibrate`、`evaluate`、`predict` 为 `Path`（默认 `none`）；`knn`、`retrieve` 为 `Path`（必填）。
 
 ### `--include-input-column`
 
-**默认值：** `无`
+- **用途:** 可重复指定要从 `predict` 输入或 `knn` 查询选择 CSV 中复制的列名。按精确样本 ID 关联，以 `input_` 为前缀写出。有 `label` 列时自动复制为 `input_label`；它不作为评估真值。列必须存在；缺失列或重复/保留的输出列名会被拒绝。
 
-可重复指定要从 `predict` 输入或 `knn` 查询选择 CSV 中复制的列名。按精确样本 ID 关联，以 `input_` 为前缀写出。有 `label` 列时自动复制为 `input_label`；它不作为评估真值。列必须存在；缺失列或重复/保留的输出列名会被拒绝。
+- **适用:** `knn`, `predict`
+- **类型/默认值/取值:** `str`; 默认 `none`。
 
 ### `--save-probabilities`
 
-**默认值：** `false`
+- **用途:** 仅 `predict` 支持。`probabilities.csv` 保存拒判前的完整 softmax 向量，包含被拒样本。列按线性头类别顺序，`summary.json` 记录类别到列名的映射。输出大小随样本数 × 类别数增长。
 
-仅 `predict` 支持。`probabilities.csv` 保存拒判前的完整 softmax 向量，包含被拒样本。列按线性头类别顺序，`summary.json` 记录类别到列名的映射。输出大小随样本数 × 类别数增长。
+- **适用:** `predict`
+- **类型/默认值/取值:** `bool`; 默认 `false`。
 
 ### `--reject-max-softmax-threshold`
 
-**默认值：** `无`
+- **用途:** 手动 max-softmax 阈值，有限值范围 `[0,1]`。接受判定含等号：分数不低于阈值即接受。不能与 `--calibration` 同时使用。
 
-手动 max-softmax 阈值，有限值范围 `[0,1]`。接受判定含等号：分数不低于阈值即接受。不能与 `--calibration` 同时使用。
+- **适用:** `predict`
+- **类型/默认值/取值:** `float`; 默认 `none`。
 
 ### `--reject-gallery-cosine-threshold`
 
-**默认值：** `无`
+- **用途:** 手动 gallery-cosine 阈值，有限值范围 `[-1,1]`，并需要带标签的 `--gallery-data`。同时给出两个手动阈值即按 AND 判定：启用的每个分数都必须通过。不能与 `--calibration` 同时使用。
 
-手动 gallery-cosine 阈值，有限值范围 `[-1,1]`，并需要带标签的 `--gallery-data`。同时给出两个手动阈值即按 AND 判定：启用的每个分数都必须通过。不能与 `--calibration` 同时使用。
+- **适用:** `predict`
+- **类型/默认值/取值:** `float`; 默认 `none`。
 
 ### `--calibration`
 
-**默认值：** `无`
+- **用途:** `calibrate` 保存的 `calibration.json` 路径。不能与手动阈值同时使用。特征空间必须匹配，使用 softmax 时还须匹配线性头，使用余弦分数时还须匹配参考库。
 
-`calibrate` 保存的 `calibration.json` 路径。不能与手动阈值同时使用。特征空间必须匹配，使用 softmax 时还须匹配线性头，使用余弦分数时还须匹配参考库。
+- **适用:** `predict`
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
 ### `retrieve`
 
 ### `--gallery-data`
 
-**默认值：** `必填`
+- **用途:** 参考库选择 CSV，必须有 `image` 或显式 `id`。参考库和查询的样本 ID 必须互斥，指定分组时分组也必须互斥。只做排序时可省略标签。若需评估检索结果，请为两份选择 CSV 提供标签。
 
-参考库选择 CSV，必须有 `image` 或显式 `id`。参考库和查询的样本 ID 必须互斥，指定分组时分组也必须互斥。只做排序时可省略标签。若需评估检索结果，请为两份选择 CSV 提供标签。
+- **适用:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`
+- **类型/默认值/取值:** `calibrate`、`evaluate`、`predict` 为 `Path`（默认 `none`）；`knn`、`retrieve` 为 `Path`（必填）。
 
 ### `--query-data`
 
-**默认值：** `必填`
+- **用途:** 查询选择 CSV，必须有 `image` 或显式 `id`。只做排序时可省略标签，标签也可属于参考库之外的类别。评估检索结果时请提供标签。
 
-查询选择 CSV，必须有 `image` 或显式 `id`。只做排序时可省略标签，标签也可属于参考库之外的类别。评估检索结果时请提供标签。
+- **适用:** `evaluate`, `knn`, `retrieve`
+- **类型/默认值/取值:** `evaluate` 为 `Path`（默认 `none`）；`knn`、`retrieve` 为 `Path`（必填）。
 
 ### `--top-k`
 
-**Default:** `10`
+- **用途:** 排序深度，须为正整数，实际深度最多为参考库大小。请求值和实际值均会记录。
 
-排序深度，须为正整数，实际深度最多为参考库大小。请求值和实际值均会记录。
+- **适用:** `retrieve`
+- **类型/默认值/取值:** `int`; 默认 `10`。
 
 ### `--full-ranking`
 
-**默认值：** `false`
+- **用途:** 保存完整排序而不是有界深度。与显式 `--top-k` 互斥。
 
-保存完整排序而不是有界深度。与显式 `--top-k` 互斥。
+- **适用:** `retrieve`
+- **类型/默认值/取值:** `bool`; 默认 `false`。
 
 ### `knn`
 
 ### `--gallery-data`
 
-**默认值：** `必填`
+- **用途:** kNN 投票用的带标签参考库 CSV；每行必须有 `image` 或显式 `id` 和非空 `label`。
 
-kNN 投票用的带标签参考库 CSV；每行必须有 `image` 或显式 `id` 和非空 `label`。
+- **适用:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`
+- **类型/默认值/取值:** `calibrate`、`evaluate`、`predict` 为 `Path`（默认 `none`）；`knn`、`retrieve` 为 `Path`（必填）。
 
 ### `--query-data`
 
-**默认值：** `必填`
+- **用途:** 查询选择 CSV，必须有 `image` 或显式 `id`，且与参考库互斥。只有评估 kNN 结果时才需要标签。
 
-查询选择 CSV，必须有 `image` 或显式 `id`，且与参考库互斥。只有评估 kNN 结果时才需要标签。
+- **适用:** `evaluate`, `knn`, `retrieve`
+- **类型/默认值/取值:** `evaluate` 为 `Path`（默认 `none`）；`knn`、`retrieve` 为 `Path`（必填）。
 
 ### `--k`
 
-**默认值：** `必填`
+- **用途:** 近邻数，须为正整数，实际数量最多为参考库大小。类别先按票数、再按最近投票近邻的相似度、最后按稳定类别顺序排序。只返回获得票数的类别。
 
-近邻数，须为正整数，实际数量最多为参考库大小。类别先按票数、再按最近投票近邻的相似度、最后按稳定类别顺序排序。只返回获得票数的类别。
+- **适用:** `knn`
+- **类型/默认值/取值:** `int`; 默认 `必填`。
 
 ### `calibrate`
 
 ### `--head`
 
-**默认值：** `必填`
+- **用途:** 线性头 checkpoint；softmax 分数来自该头，因此之后更换线性头会使 softmax 阈值失效。
 
-线性头 checkpoint；softmax 分数来自该头，因此之后更换线性头会使 softmax 阈值失效。
+- **适用:** `calibrate`, `predict`
+- **类型/默认值/取值:** `Path`; 默认 `必填`。
 
 ### `--known-data`
 
-**默认值：** `必填`
+- **用途:** 已知校准选择 CSV；每行必须有 `image` 或显式 `id` 和非空 `label`，且标签必须属于头部已知类别。
 
-已知校准选择 CSV；每行必须有 `image` 或显式 `id` 和非空 `label`，且标签必须属于头部已知类别。
+- **适用:** `calibrate`
+- **类型/默认值/取值:** `Path`; 默认 `必填`。
 
 ### `--unknown-data`
 
-**默认值：** `无`
+- **用途:** 可选的未知校准选择 CSV；必须包含 `image` 或显式 `id` 列，且每行 `label` 非空。标签不得属于头部已知类别，也不得与已知校准类别重叠。
 
-可选的未知校准选择 CSV；必须包含 `image` 或显式 `id` 列，且每行 `label` 非空。标签不得属于头部已知类别，也不得与已知校准类别重叠。
+- **适用:** `calibrate`
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
 ### `--score-method`
 
-**默认值：** `必填` · **允许值：** max-softmax / gallery-cosine / both
+- **用途:** 要校准的分数。`both` 联合搜索一对阈值，两项分数都通过才接受。`gallery-cosine` 和 `both` 需要 `--gallery-data`。无论使用哪种分数，都须在 `--max-known-frr` 和 `--max-unknown-far` 中恰选一项。
 
-要校准的分数。`both` 联合搜索一对阈值，两项分数都通过才接受。`gallery-cosine` 和 `both` 需要 `--gallery-data`。无论使用哪种分数，都须在 `--max-known-frr` 和 `--max-unknown-far` 中恰选一项。
+- **适用:** `calibrate`
+- **类型/默认值/取值:** `str`; 默认 `必填` · 取值： max-softmax / gallery-cosine / both。
 
 ### `--max-known-frr`
 
-**默认值：** `无`
+- **用途:** 仅已知校准的经验已知误拒上限，有限值范围 `[0,1]`。必须且只能在两个 cap 中选择此项；不得提供 `--unknown-data`。
 
-仅已知校准的经验已知误拒上限，有限值范围 `[0,1]`。必须且只能在两个 cap 中选择此项；不得提供 `--unknown-data`。
+- **适用:** `calibrate`
+- **类型/默认值/取值:** `float`; 默认 `none`。
 
 ### `--max-unknown-far`
 
-**默认值：** `无`
+- **用途:** 已知+未知校准的经验未知误收上限，有限值范围 `[0,1]`。必须且只能在两个 cap 中选择此项，并需提供 `--unknown-data`。
 
-已知+未知校准的经验未知误收上限，有限值范围 `[0,1]`。必须且只能在两个 cap 中选择此项，并需提供 `--unknown-data`。
+- **适用:** `calibrate`
+- **类型/默认值/取值:** `float`; 默认 `none`。
 
 ### `--gallery-data`
 
-**默认值：** `无`
+- **用途:** 当 `--score-method` 包含 `gallery-cosine` 时必须提供带标签参考库 CSV；每行必须有 `image` 或显式 `id` 和非空 `label`。其身份会写入产物。
 
-当 `--score-method` 包含 `gallery-cosine` 时必须提供带标签参考库 CSV；每行必须有 `image` 或显式 `id` 和非空 `label`。其身份会写入产物。
+- **适用:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`
+- **类型/默认值/取值:** `calibrate`、`evaluate`、`predict` 为 `Path`（默认 `none`）；`knn`、`retrieve` 为 `Path`（必填）。
 
 ### `evaluate`
 
 ### `--predictions`
 
-**默认值：** `必填`
+- **用途:** 已保存的 `predictions.csv` 或 `ranking.csv`，也可传入包含对应文件的运行目录。评估 kNN 时，传入其 `predictions.csv` 或运行目录。若旧版 kNN 预测缺少候选类别列表，请将 `evidence.csv` 保留在预测文件旁。
 
-已保存的 `predictions.csv` 或 `ranking.csv`，也可传入包含对应文件的运行目录。评估 kNN 时，传入其 `predictions.csv` 或运行目录。若旧版 kNN 预测缺少候选类别列表，请将 `evidence.csv` 保留在预测文件旁。
+- **适用:** `evaluate`
+- **类型/默认值/取值:** `Path`; 默认 `必填`。
 
 ### `--truth-data`
 
-**默认值：** `无`
+- **用途:** 真值选择 CSV，必须有 `image` 或显式 `id`，且每行 `label` 非空。分类和拒判评估必填。真值与已保存的预测必须具有完全相同的样本 ID。
 
-真值选择 CSV，必须有 `image` 或显式 `id`，且每行 `label` 非空。分类和拒判评估必填。真值与已保存的预测必须具有完全相同的样本 ID。
+- **适用:** `evaluate`
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
 ### `--query-data`
 
-**默认值：** `无`
+- **用途:** 原始查询选择 CSV，必须有 `image` 或显式 `id` 以及真值标签。评估检索和 kNN 时，须与 `--gallery-data` 一起提供。查询 ID 必须与已保存结果一致。
 
-原始查询选择 CSV，必须有 `image` 或显式 `id` 以及真值标签。评估检索和 kNN 时，须与 `--gallery-data` 一起提供。查询 ID 必须与已保存结果一致。
+- **适用:** `evaluate`, `knn`, `retrieve`
+- **类型/默认值/取值:** `evaluate` 为 `Path`（默认 `none`）；`knn`、`retrieve` 为 `Path`（必填）。
 
 ### `--gallery-data`
 
-**默认值：** `无`
+- **用途:** 原始参考库选择 CSV，须有 `image` 或显式 `id` 以及评分所需的标签。评估检索和 kNN 时，须与 `--query-data` 一起提供。检索分母和 kNN 类别词表由完整参考库确定。
 
-原始参考库选择 CSV，须有 `image` 或显式 `id` 以及评分所需的标签。评估检索和 kNN 时，须与 `--query-data` 一起提供。检索分母和 kNN 类别词表由完整参考库确定。
+- **适用:** `calibrate`, `evaluate`, `knn`, `predict`, `retrieve`
+- **类型/默认值/取值:** `calibrate`、`evaluate`、`predict` 为 `Path`（默认 `none`）；`knn`、`retrieve` 为 `Path`（必填）。
 
 ## 输入
 
@@ -444,6 +499,7 @@ checkpoint 模式始终要求 `image` 列，图像引用按 `--input-images-dir`
 ## 说明
 
 ### 指标与解读
+
 `evaluate` 从不运行推理，也不会重新选择模型、方法或阈值。
 
 ### 分类
@@ -481,8 +537,6 @@ Top-1、Top-5（前五个实际候选中是否命中；`predict` 会保存线性
 ### 校准协议
 
 *仅已知*在最保守且经验已知误拒不超过上限的可用边界中取最高者；它对未知误收不作任何陈述。*已知加未知*在未知误收上限约束下最小化已知误拒。边界是排序后的观测分数值；在已知与未知校准行都提供时取其并集（`both` 为两个坐标各自并集的笛卡尔积），再加上一个排在所有数值边界之后的全局 reject-all 策略。reject-all 是一种策略，不是哨兵数值。最低观测阈值接受所有*已观测*校准行，但它仍是数值边界；绝不会用无条件 accept-all 代替它。如果请求的上限比 `1/n` 更细，运行会给出警告：那是经验分辨率，不是样本量要求。
-
-
 
 - 新预测的 `top5`／`candidate_labels` 使用 JSON 字符串列表，并写入 `candidate_encoding=json`，可保留含 `|` 的类别名。候选和 Top-5 都按同一份 logits 排序，先于 softmax 舍入。评估要求第一候选与 `candidate`／`predicted` 一致，并拒绝重复或词表外候选；读取旧 kNN 邻居证据时先还原唯一候选排名。缺少编码字段时明确按旧的竖线分隔格式读取；旧格式无法恢复类别名内部的分隔符，这类预测应重新生成。
 - 拒判产物逐行记录完整 JSON `threshold_policy`。离线评估要求方法和操作点一致、布尔值合法、启用分数有限且在范围内，并核对接受决定和提供的 `final_label` 与策略是否一致。预测 preflight 使用同一个严格策略解析入口。评估先严格解析每种不同的原始策略文本，再比较规范化结果；布尔阈值非法。缺少阈值身份的旧拒判 CSV 须重新生成，才能计算拒判率。仅为实际启用的分数报告 AUROC；cosine-only 中的辅助 softmax 列不算启用。

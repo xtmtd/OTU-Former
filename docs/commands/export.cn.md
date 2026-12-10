@@ -30,71 +30,88 @@ otuformer export \
 
 ## 参数
 
+#### 输入与标识
+
 ### `--checkpoint`
 
-**默认值：** `Required`
+- **用途:** 检查点路径。
 
-检查点路径。
+- **类型/默认值/取值:** `Path`; 必填。
 
-### `--out-dir`
-
-**默认值：** `runs/export`
-
-输出目录。
-
-### `--imgsz`
-
-**默认值：** `auto` · **允许值：** auto，或整数（常用：224 / 384 / 448；518 仅适用于 patch-14）
-
-ONNX 导出的输入图像尺寸。'auto' 使用检查点记录的训练尺寸。常见取值：224、384、448（例如 patch-14 模型用 518）。
-
-### `--opset`
-
-**默认值：** `18` · **允许值：** 整数
-
-ONNX opset 版本。
-
-### `--model-name`
-
-**默认值：** `vit_tiny_patch16_224`
-
-检查点未记录模型名时的回退 timm 骨干网络（ref 脚本微调检查点既不记录 config 也不记录 args）。
+#### 输入与输出
 
 ### `--output-kind`
 
-**默认值：** `embedding` · **可选值：** embedding / spatial
+- **用途:** 图产物类型：`embedding` 保持既有的 encoder+projector 图与单个 `embedding` 输出；`spatial` 为每个选定的完整 backbone 块导出一个具名输出，并附固定特征契约。
 
-图产物类型：`embedding` 保持既有的 encoder+projector 图与单个 `embedding` 输出；`spatial` 为每个选定的完整 backbone 块导出一个具名输出，并附固定特征契约。
+- **类型/默认值/取值:** `str`; 默认 `embedding` · 取值： embedding / spatial。
+
+#### 模型与特征来源
 
 ### `--feature-layers`
 
-**默认值：** `None`（最后一个完整块）
+- **用途:** 仅空间导出。逗号分隔的 backbone 相对完整块路径（例如 `blocks.5,blocks.11`）。省略时取最后一个完整块。
 
-仅空间导出。逗号分隔的 backbone 相对完整块路径（例如 `blocks.5,blocks.11`）。省略时取最后一个完整块。
+- **类型/默认值/取值:** `str`; 默认 `none`（最后一个完整块）。
 
 ### `--feature-norm`
 
-**默认值：** `backbone` · **可选值：** backbone / none
+- **用途:** 仅空间导出。对每个导出块施加 backbone 的最终归一化（`backbone`），或导出原始块输出（`none`）。
 
-仅空间导出。对每个导出块施加 backbone 的最终归一化（`backbone`），或导出原始块输出（`none`）。
+- **类型/默认值/取值:** `str`; 默认 `backbone` · 取值： backbone / none。
 
 ### `--feature-l2-normalize`
 
-**默认值：** `No`
+- **用途:** 仅空间导出。在 backbone 归一化之后对每个 token 向量做 L2 归一化，并导出该表示。
 
-仅空间导出。在 backbone 归一化之后对每个 token 向量做 L2 归一化，并导出该表示。
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+### `--feature-branch`
+
+- **用途:** 读取的检查点分支：teacher（默认）或 student。与旧版 --use-student 开关等价，二者只能给一个。仅空间导出：导出学生权重；图中记录实际使用的权重来源。嵌入导出拒绝学生分支，因为该图一直导出教师/默认权重。
+
+- **类型/默认值/取值:** `str`；默认 `teacher`。取值：`teacher`、`student`。
 
 ### `--use-student`
 
-**默认值：** `No`
+- **用途:** 仅空间导出：导出学生权重；图中记录实际使用的权重来源。嵌入导出拒绝学生分支，因为该图一直导出教师/默认权重。等价于 `--feature-branch student`；不能与显式 `--feature-branch` 同时给出。
 
-仅空间导出。导出学生权重；图中记录实际使用的权重来源。嵌入导出拒绝该选项，因为该图一直导出教师/默认权重。
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+#### 导出契约
+
+### `--imgsz`
+
+- **用途:** ONNX 导出的输入图像尺寸。'auto' 使用检查点记录的训练尺寸。常见取值：224、384、448（例如 patch-14 模型用 518）。
+
+- **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto，或整数（常用：224 / 384 / 448；518 仅适用于 patch-14）。
+
+### `--opset`
+
+- **用途:** ONNX opset 版本。
+
+- **类型/默认值/取值:** `int`; 默认 `18` · 取值： 整数。
+
+### `--model-name`
+
+- **用途:** 检查点未记录模型名时的回退 timm 骨干网络（ref 脚本微调检查点既不记录 config 也不记录 args）。
+
+- **类型/默认值/取值:** `str`; 默认 `vit_tiny_patch16_224`。
+
+#### 输出与安全
+
+### `--out-dir`
+
+- **用途:** 输出目录。
+
+- **类型/默认值/取值:** `Path`; 默认 `runs/export`。
 
 ### `--overwrite`
 
-**默认值：** `No`
+- **用途:** 清空已存在的非空输出目录。
 
-清空已存在的非空输出目录。
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+- **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
 
 ## 输入
 

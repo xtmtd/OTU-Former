@@ -19,7 +19,7 @@ otuformer finetune \
 ```bash
 otuformer finetune --train-data labels_union.csv --input-images-dir ./images \
     --out-dir runs/finetune --resume runs/finetune/finetune_latest.pth \
-    --finetune-epochs 50
+    --max-epochs 50
 ```
 
 ```bash
@@ -44,8 +44,8 @@ otuformer finetune \
     --input-images-dir ./images \
     --model-name vit_small_patch16_224 \
     --augmentation conservative \
-    --finetune-epochs 50 \
-    --finetune-lr 3e-4 \
+    --max-epochs 50 \
+    --backbone-learning-rate 3e-4 \
     --freeze-ratio 0.5 \
     --loss arcface \
     --out-dir runs/finetune
@@ -55,279 +55,302 @@ otuformer finetune \
 # finetune#1 记录专家清单与 SSL 身份，供后续复用
 otuformer finetune --checkpoint runs/pretrain/SSL_latest.pth \
     --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
-    --out-dir RUN_ROOT/finetune1 --finetune-epochs 20
+    --out-dir RUN_ROOT/finetune1 --max-epochs 20
 
 # finetune#2：从同一原始 SSL 检查点出发的一轮自动伪标签
 otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
     --pseudo-label-from RUN_ROOT/finetune1/finetune_latest.pth \
-    --out-dir RUN_ROOT/finetune2 --finetune-epochs 20
+    --out-dir RUN_ROOT/finetune2 --max-epochs 20
 ```
 
 ## 参数
 
+#### 输入、输出与初始化
+
 ### `--checkpoint`
 
-**默认值：** `None`
+- **用途:** 未设置 --resume 时使用的初始化检查点。SSL 预训练检查点会安装全新的嵌入头；头部匹配的微调检查点保留其已训练的投影头。 预训练检查点路径（通常为 `runs/pretrain/SSL_latest.pth`）；在 `--pseudo-label-from` 模式（仅用于定位已记录的 SSL 文件）与 `--resume` 下均可省略
 
-未设置 --resume 时使用的初始化检查点。SSL 预训练检查点会安装全新的嵌入头；头部匹配的微调检查点保留其已训练的投影头。 预训练检查点路径（通常为 `runs/pretrain/SSL_latest.pth`）；在 `--pseudo-label-from` 模式（仅用于定位已记录的 SSL 文件）与 `--resume` 下均可省略
+- **类型/默认值/取值:** `str`; 默认 `none`。
 
 ### `--train-data`
 
-**默认值：** `Required`
+- **用途:** 含 'image' 与 'label' 列的 CSV。
 
-含 'image' 与 'label' 列的 CSV。
+- **类型/默认值/取值:** `Path`; 必填。
 
 ### `--input-images-dir`
 
-**默认值：** `Required`
+- **用途:** 图像根目录。
 
-图像根目录。
+- **类型/默认值/取值:** `Path`; 必填。
 
 ### `--out-dir`
 
-**默认值：** `runs/finetune`
+- **用途:** 输出目录。
 
-输出目录。
+- **类型/默认值/取值:** `Path`; 默认 `runs/finetune`。
+
+#### 模型
 
 ### `--model-name`
 
-**默认值：** `vit_tiny_patch16_224`
+- **用途:** 度量学习编码器的 timm 骨干网络名称。
 
-度量学习编码器的 timm 骨干网络名称。
+- **类型/默认值/取值:** `str`; 默认 `vit_tiny_patch16_224`。
 
 ### `--metric-embed-dim`
 
-**默认值：** `None`
+- **用途:** 微调嵌入维度（度量嵌入头的输出，而非原始 CLS 维度）。默认：检查点记录的度量维度，否则为预训练投影头维度。 微调嵌入维度（度量嵌入头输出，非原始 CLS）。显式传值会重建该头；对历史 `ProjectionHead` 检查点会报错，其宽度由预训练投影器固定
 
-微调嵌入维度（度量嵌入头的输出，而非原始 CLS 维度）。默认：检查点记录的度量维度，否则为预训练投影头维度。 微调嵌入维度（度量嵌入头输出，非原始 CLS）。显式传值会重建该头；对历史 `ProjectionHead` 检查点会报错，其宽度由预训练投影器固定
+- **类型/默认值/取值:** `int`; 默认 `none`。
 
-### `--finetune-epochs`
+#### Optimization
 
-**默认值：** `20`
+### `--max-epochs`
 
-微调总 epoch 数。
+- **用途:** 微调总 epoch 数。
+- **兼容别名:** `--finetune-epochs`
 
-### `--finetune-lr`
+- **类型/默认值/取值:** `int`; 默认 `20`。
 
-**默认值：** `0.0001`
+### `--backbone-learning-rate`
 
-微调骨干网络的学习率。
+- **用途:** 微调骨干网络的学习率。
+- **兼容别名:** `--finetune-lr`
 
-### `--metric-head-lr`
+- **类型/默认值/取值:** `float`; 默认 `0.0001`。
 
-**默认值：** `None`
+### `--head-learning-rate`
 
-嵌入头（以及原型损失下分类器）的学习率；默认取 --finetune-lr。
+- **用途:** 嵌入头（以及原型损失下分类器）的学习率；默认取 --backbone-learning-rate。
+- **兼容别名:** `--metric-head-lr`
+
+- **类型/默认值/取值:** `float`; 默认 `none`。
 
 ### `--weight-decay`
 
-**默认值：** `0.0001`
+- **用途:** 微调的 AdamW 权重衰减；使用旧脚本设置时传 0.05。 微调使用的 AdamW weight decay；默认 `1e-4` 是保守的监督训练选择，传 `0.05` 可复现旧脚本设置
 
-微调的 AdamW 权重衰减；使用旧脚本设置时传 0.05。 微调使用的 AdamW weight decay；默认 `1e-4` 是保守的监督训练选择，传 `0.05` 可复现旧脚本设置
+- **类型/默认值/取值:** `float`; 默认 `0.0001`。
 
 ### `--freeze-ratio`
 
-**默认值：** `0.7`
+- **用途:** 被冻结的骨干网络块比例（0.0=不冻结，1.0=全部）。--resume 时必须与已保存值一致。
 
-被冻结的骨干网络块比例（0.0=不冻结，1.0=全部）。--resume 时必须与已保存值一致。
+- **类型/默认值/取值:** `float`; 默认 `0.7`。
+
+#### Metric objective
 
 ### `--loss`
 
-**默认值：** `arcface` · **允许值：** arcface / supcon / subcenter-arcface / subcenter-arcface-compact
+- **用途:** 度量损失：arcface 在类原型上加入角度间隔，是类别分离良好时的默认选择；supcon 在正负对上做监督对比学习，适合类别重叠；subcenter-arcface 每类保留多个中心，适合类内方差大；subcenter-arcface-compact 使用紧凑中心集，在类别很多时降低内存。未知名称在准备输出前即失败。--resume 时省略表示继承；显式冲突会失败。
 
-度量学习损失：arcface（默认）、supcon、subcenter-arcface 或 subcenter-arcface-compact。名称未知时在产生任何输出之前拒绝。--resume 时省略 --loss 会继承记录的模式；显式冲突值会报错。 度量学习损失：`arcface`（默认）、`supcon`、`subcenter-arcface` 或 `subcenter-arcface-compact`；参见“度量损失模式（v0.8.0）”
+- **类型/默认值/取值:** `str`; 默认 `arcface` · 取值： arcface / supcon / subcenter-arcface / subcenter-arcface-compact。
 
 ### `--subcenters`
 
-**默认值：** `2`
+- **用途:** --loss subcenter-arcface 或 subcenter-arcface-compact 的每类中心数（K）：2 到 8 的整数。arcface 与 supcon 会拒绝该 flag。
 
---loss subcenter-arcface 或 subcenter-arcface-compact 的每类中心数（K）：2 到 8 的整数。arcface 与 supcon 会拒绝该 flag。
+- **类型/默认值/取值:** `int`; 默认 `2`。
 
 ### `--compact-weight`
 
-**默认值：** `0.1`
+- **用途:** --loss subcenter-arcface-compact 的同类别中心距离 hinge 权重（上限固定为 0.5）。其他损失模式会拒绝该项。
 
---loss subcenter-arcface-compact 的同类别中心距离 hinge 权重（上限固定为 0.5）。其他损失模式会拒绝该项。
+- **类型/默认值/取值:** `float`; 默认 `0.1`。
 
 ### `--supcon-temperature`
 
-**默认值：** `0.07`
+- **用途:** --loss supcon 的温度；必须 > 0。其他损失模式会拒绝该项。
 
---loss supcon 的温度；必须 > 0。其他损失模式会拒绝该项。
+- **类型/默认值/取值:** `float`; 默认 `0.07`。
 
 ### `--long-tail`
 
-**默认值：** `none` · **允许值：** none / cb-drw
+- **用途:** 长尾策略：none（默认）或 cb-drw（对 ArcFace 族交叉熵项使用 Class-Balanced Deferred Reweighting）。--loss supcon 时会被拒绝，且伪标签各轮之间必须一致。 长尾策略：`none` 或 `cb-drw`（仅 ArcFace 家族；beta 0.99、cap 3.0、50% 起 10% 斜坡）
 
-长尾策略：none（默认）或 cb-drw（对 ArcFace 族交叉熵项使用 Class-Balanced Deferred Reweighting）。--loss supcon 时会被拒绝，且伪标签各轮之间必须一致。 长尾策略：`none` 或 `cb-drw`（仅 ArcFace 家族；beta 0.99、cap 3.0、50% 起 10% 斜坡）
+- **类型/默认值/取值:** `str`; 默认 `none` · 取值： none / cb-drw。
+
+#### Pseudo-label round
 
 ### `--pseudo-label-from`
 
-**默认值：** `None`
+- **用途:** 已完成 finetune#1 的 ArcFace 族检查点，用于生成一轮自动的已知类别伪标签。finetune#2 仍从同一个原始 SSL 检查点初始化；在该模式下 --checkpoint 只用于在该 SSL 文件移动后定位它。省略的实验类参数继承 finetune#1 的解析值而非新运行默认值；显式冲突会报错。
 
-已完成 finetune#1 的 ArcFace 族检查点，用于生成一轮自动的已知类别伪标签。finetune#2 仍从同一个原始 SSL 检查点初始化；在该模式下 --checkpoint 只用于在该 SSL 文件移动后定位它。省略的实验类参数继承 finetune#1 的解析值而非新运行默认值；显式冲突会报错。
+- **类型/默认值/取值:** `str`; 默认 `none`。
 
 ### `--pseudo-similarity-floor`
 
-**默认值：** `0.75`
+- **用途:** 未校准的胜出前三均值原始 CLS 余弦类别分数下限，取值 [-1, 1]。这不是概率。越高拒绝越多；越低接受越多。[默认: 0.75]
 
-未校准的胜出前三均值原始 CLS 余弦类别分数下限，取值 [-1, 1]。这不是概率。越高拒绝越多；越低接受越多。[默认: 0.75]
+- **类型/默认值/取值:** `float`; 默认 `0.75`。
 
 ### `--pseudo-min-gap`
 
-**默认值：** `0.1`
+- **用途:** 胜出分数与次高分数之差的下限，取值 [0, 2]。越高越会拒绝模糊候选；越低接受越多。[默认: 0.10]
 
-胜出分数与次高分数之差的下限，取值 [0, 2]。越高越会拒绝模糊候选；越低接受越多。[默认: 0.10]
+- **类型/默认值/取值:** `float`; 默认 `0.1`。
 
 ### `--pseudo-neighbors`
 
-**默认值：** `15`
+- **用途:** 非对称、排除自身类别的 mutual-kNN 检查的邻居数 k。越小通常越局部、越严格；越大通常越宽泛、越宽松（取决于数据）。[默认: 15]
 
-非对称、排除自身类别的 mutual-kNN 检查的邻居数 k。越小通常越局部、越严格；越大通常越宽泛、越宽松（取决于数据）。[默认: 15]
+- **类型/默认值/取值:** `int`; 默认 `15`。
 
 ### `--pseudo-cap-multiplier`
 
-**默认值：** `3`
+- **用途:** 每类伪标签安全上限乘数：在 floor/gap/mutual-kNN 规则之后，每类最多接受 min(乘数 * 专家种子数, 绝对上限) 行。必须 >= 1。[默认: 3]
 
-每类伪标签安全上限乘数：在 floor/gap/mutual-kNN 规则之后，每类最多接受 min(乘数 * 专家种子数, 绝对上限) 行。必须 >= 1。[默认: 3]
+- **类型/默认值/取值:** `int`; 默认 `3`。
 
 ### `--pseudo-absolute-cap`
 
-**默认值：** `50`
+- **用途:** 乘数之后应用的每类伪标签绝对上限。必须 >= 1。[默认: 50]
 
-乘数之后应用的每类伪标签绝对上限。必须 >= 1。[默认: 50]
+- **类型/默认值/取值:** `int`; 默认 `50`。
 
 ### `--trace-batch-ids`
 
-**默认值：** `No`
+- **用途:** 选择写入 logs/batch_ids.finetune.jsonl，记录每个训练批次的图像 ID 顺序。文件可能很大；不会读取形态学信息。
 
-选择写入 logs/batch_ids.finetune.jsonl，记录每个训练批次的图像 ID 顺序。文件可能很大；不会读取形态学信息。
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+#### Views and augmentation
 
 ### `--augmentation`
 
-**默认值：** `None` · **允许值：** none / conservative
+- **用途:** 数据增强配置：none 或 conservative。新运行默认 none。`conservative` 为实验性，尚无证据优于 `none`。省略则在 --resume 时继承已保存的配置。
 
-数据增强配置：none 或 conservative。新运行默认 none。`conservative` 为实验性，尚无证据优于 `none`。省略则在 --resume 时继承已保存的配置。
+- **类型/默认值/取值:** `str`; 默认 `none` · 取值： none / conservative。
 
 ### `--orientation-policy`
 
-**默认值：** `None` · **允许值：** invariant / sensitive
+- **用途:** 方向策略：invariant 或 sensitive。新运行默认 sensitive。影响 conservative；对 none 不生效。初始化时省略则继承检查点的策略。 方向策略：`sensitive`（新运行默认）或 `invariant`；仅影响 `conservative`。`--checkpoint` 初始化时省略则继承预训练 checkpoint 的策略；`--resume` 时省略则继承已保存策略
 
-方向策略：invariant 或 sensitive。新运行默认 sensitive。影响 conservative；对 none 不生效。初始化时省略则继承检查点的策略。 方向策略：`sensitive`（新运行默认）或 `invariant`；仅影响 `conservative`。`--checkpoint` 初始化时省略则继承预训练 checkpoint 的策略；`--resume` 时省略则继承已保存策略
+- **类型/默认值/取值:** `str`; 默认 `none` · 取值： invariant / sensitive。
 
-### `--batch-size`
-
-**默认值：** `32`
-
-批量大小。
-
-### `--num-workers`
-
-**默认值：** `4`
-
-训练 DataLoader 的工作线程数。周期性评估与 UMAP 提取是串行的，忽略该值；评估图像在主进程中打开。
-
-### `--cpus`
-
-**默认值：** `12`
-
-PyTorch/MKL 使用的 CPU 线程数。
-
-### `--device`
-
-**默认值：** `auto` · **允许值：** auto / cpu / cuda / mps
-
-设备：auto / cpu / cuda / mps。
-
-在 Apple GPU 上，PyTorch 未实现部分抗锯齿重采样反向算子。导入 `otuformer` 包会在 PyTorch 初始化之前设置 `PYTORCH_ENABLE_MPS_FALLBACK=1`，使这些算子回落到 CPU 运行。该开关在 MPS 后端启动时锁定，何时生效取决于进程：包只能在那一刻之前设置它，宿主进程若先导入 `torch`，包就来得太晚。若这类宿主自己在启动前导出该变量，回退实际可以生效；包看不到这一点，因此把状态报告为未知，而不会声称未受保护。在 MPS 上运行时，只要状态不是 `ARMED` 就会警告一次：`DISABLED` 提示变量被显式关闭，`UNKNOWN` 提示本进程无法确认开关是否生效，而不会断言操作者没有设置。
-
-### `--seed`
-
-**默认值：** `42`
-
-随机种子。
+#### Evaluation and reporting
 
 ### `--log-every-n-steps`
 
-**默认值：** `50`
+- **用途:** 每 N 次迭代记录一次指标。
 
-每 N 次迭代记录一次指标。
+- **类型/默认值/取值:** `int`; 默认 `5`。
 
 ### `--save-every-epochs`
 
-**默认值：** `10`
+- **用途:** 每 N 个 epoch 保存一次检查点。
 
-每 N 个 epoch 保存一次检查点。
+- **类型/默认值/取值:** `int`; 默认 `10`。
 
 ### `--keep-last-checkpoints`
 
-**默认值：** `10`
+- **用途:** 仅保留最后 N 个检查点。
 
-仅保留最后 N 个检查点。
+- **类型/默认值/取值:** `int`; 默认 `10`。
 
 ### `--visualize-data`
 
-**默认值：** `None`
+- **用途:** 含 'image' 列与可选 'label' 列的 CSV，用于周期性指标与 UMAP。无标签时只生成 UMAP。省略时复用 --train-data。
 
-含 'image' 列与可选 'label' 列的 CSV，用于周期性指标与 UMAP。无标签时只生成 UMAP。省略时复用 --train-data。
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
 ### `--extract-size`
 
-**默认值：** `auto`
+- **用途:** 周期性指标与 UMAP 嵌入提取的图像尺寸。'auto' 使用模型的 img_size。常见取值：224、384、448（例如 patch-14 模型用 518）。
 
-周期性指标与 UMAP 嵌入提取的图像尺寸。'auto' 使用模型的 img_size。常见取值：224、384、448（例如 patch-14 模型用 518）。
+- **类型/默认值/取值:** `str`; 默认 `auto`。
 
 ### `--metrics-sample-size`
 
-**默认值：** `10000`
-
-周期性指标与 UMAP 的最大样本数（<=0 表示不设上限）。
+- **用途:** 周期性指标与 UMAP 的最大样本数（<=0 表示不设上限）。
 
 抽样在解码任何图像之前完成：启动时冻结评估行的顺序、解析后的路径与标签，再沿用原有的带种子、排序后的子集规则。因此大于上限的清单不会被完整解码，运行中修改 CSV 也不会改变本次评估的样本集合；下一次调用（包括 `--resume`）会重新读取。所有选中的路径必须已经是存在的文件，且该校验覆盖整份清单，而不只是抽样后的行。
 
 如果清单无法准备（缺失、格式错误、引用歧义或不是文件），运行只打印一条警告，本次调用跳过周期性嵌入评估并继续训练。epoch 指标记录器仍会创建并传给训练曲线绘图，因此评估始终失败的运行会留下只有表头的 `metrics.finetune.csv`；`--disable-embedding-metrics` 是另一个显式开关，会跳过记录器并绕过清单准备工作。
 
+- **类型/默认值/取值:** `int`; 默认 `10000`。
+
 ### `--umap-n-neighbors`
 
-**默认值：** `15`
+- **用途:** UMAP n_neighbors。
 
-UMAP n_neighbors。
+- **类型/默认值/取值:** `int`; 默认 `15`。
 
 ### `--umap-min-dist`
 
-**默认值：** `0.1`
+- **用途:** UMAP min_dist。
 
-UMAP min_dist。
+- **类型/默认值/取值:** `float`; 默认 `0.1`。
 
 ### `--umap-metric`
 
-**默认值：** `cosine` · **允许值：** cosine / euclidean
+- **用途:** UMAP 投影的距离度量。常见选择：cosine、euclidean。
 
-UMAP 投影的距离度量。常见选择：cosine、euclidean。
+- **类型/默认值/取值:** `str`; 默认 `cosine` · 取值： cosine / euclidean。
 
 ### `--visualize-class-number`
 
-**默认值：** `20`
+- **用途:** UMAP 图中显示的最大类别数。
 
-UMAP 图中显示的最大类别数。
+- **类型/默认值/取值:** `int`; 默认 `20`。
 
 ### `--disable-embedding-metrics`
 
-**默认值：** `No`
+- **用途:** 微调期间关闭周期性嵌入指标与 UMAP 生成，以减少运行时开销。
 
-微调期间关闭周期性嵌入指标与 UMAP 生成，以减少运行时开销。
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+#### 运行时与可复现性
+
+### `--batch-size`
+
+- **用途:** 批量大小。
+
+- **类型/默认值/取值:** `int`; 默认 `32`。
+
+### `--num-workers`
+
+- **用途:** 训练 DataLoader 的工作线程数。周期性评估与 UMAP 提取是串行的，忽略该值；评估图像在主进程中打开。
+
+- **类型/默认值/取值:** `int`; 默认 `4`。
+
+### `--cpus`
+
+- **用途:** PyTorch/MKL 使用的 CPU 线程数。
+
+- **类型/默认值/取值:** `int`; 默认 `8`。
+
+### `--device`
+
+- **用途:** 设备：auto / cpu / cuda / mps。
+
+在 Apple GPU 上，PyTorch 未实现部分抗锯齿重采样反向算子。导入 `otuformer` 包会在 PyTorch 初始化之前设置 `PYTORCH_ENABLE_MPS_FALLBACK=1`，使这些算子回落到 CPU 运行。该开关在 MPS 后端启动时锁定，何时生效取决于进程：包只能在那一刻之前设置它，宿主进程若先导入 `torch`，包就来得太晚。若这类宿主自己在启动前导出该变量，回退实际可以生效；包看不到这一点，因此把状态报告为未知，而不会声称未受保护。在 MPS 上运行时，只要状态不是 `ARMED` 就会警告一次：`DISABLED` 提示变量被显式关闭，`UNKNOWN` 提示本进程无法确认开关是否生效，而不会断言操作者没有设置。
+
+- **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto / cpu / cuda / mps。
+
+### `--seed`
+
+- **用途:** 随机种子。
+
+- **类型/默认值/取值:** `int`; 默认 `42`。
+
+#### Recovery and safety
 
 ### `--resume`
 
-**默认值：** `None`
+- **用途:** 用于恢复的微调检查点路径（恢复模型/优化器状态；已保存的优化器设置会覆盖学习率与权重衰减选项）。
 
-用于恢复的微调检查点路径（恢复模型/优化器状态；已保存的优化器设置会覆盖学习率与权重衰减选项）。
+- **类型/默认值/取值:** `str`; 默认 `none`。
+- **约束/影响:** 当快照身份、必需输入或不可变的拟合设置不一致时会拒绝恢复；允许提高 epoch 目标、修改保存间隔，或分支到新的输出目录。
 
 ### `--overwrite`
 
-**默认值：** `No`
+- **用途:** 清空已存在的非空输出目录。
 
-清空已存在的非空输出目录。
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+- **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
 
 ## 输入
 
@@ -356,7 +379,7 @@ UMAP 图中显示的最大类别数。
 
 如需为已有类别加入新图像，请使用同时包含旧图和新图标注的 CSV，保持相同的
 `--out-dir`，从最新微调 checkpoint 使用 `--resume`，并增加
-`--finetune-epochs`：
+`--max-epochs`：
 
 恢复时 CSV 必须保留完全相同的标签集合。增加新类别时，应使用
 `--checkpoint` 新建微调，而不能使用 `--resume`。
@@ -375,7 +398,7 @@ UMAP 图中显示的最大类别数。
 **检查点处理**：
 
 - `--checkpoint` 开启新运行。SSL 预训练检查点会安装全新的嵌入头；头类型与宽度都匹配的微调检查点会保留已训练的投影器。历史 `ProjectionHead` 检查点保留其投影器，因此嵌入宽度由它决定。
-- `--resume` 会恢复保存的优化器状态，因此 `--finetune-lr`、`--metric-head-lr`、`--weight-decay` 不生效。`--freeze-ratio` 必须与保存值一致。
+- `--resume` 会恢复保存的优化器状态，因此 `--backbone-learning-rate`、`--head-learning-rate`、`--weight-decay` 不生效。`--freeze-ratio` 必须与保存值一致。
 - 旧脚本检查点（`ref/ibot20260115.py`）可被 `extract`、`export`、`cam` 读取，但不能被 `finetune` 续训。
 
 **度量损失模式（v0.8.0）。** `--loss` 接受四种显式监督目标；未知名称或与解析出的模式不匹配的设置会在创建任何输出之前报错。ArcFace 仍是默认值，也是 v0.8.0 的参考损失。
@@ -391,7 +414,7 @@ UMAP 图中显示的最大类别数。
 - **原始 CLS 仍是对比目标。** 损失作用于微调头，而默认 `extract` 向量是骨干网络的原始 CLS 嵌入，因此训练损失更低并不能单独证明距离更好。跨模式比较应固定 `--freeze-ratio`、骨干与微调头学习率、轮数、数据增强、训练清单、批量大小和随机种子。**开集**比较需要在留出的已知物种上标定每种损失，再不重新调参地应用于未见物种。
 - 首轮探索性设置：SupCon 温度 `0.07`、K `2`、余弦距离上限 `0.5`、compact 权重 `0.1`。这些是起始值，不是已验证的最优值；首轮不设参数网格，也不包含 benchmark runner。
 - `supcon` 会跳过没有有效正样本或没有不同物种负样本的批次并报告跳过数量；若整个 epoch 都不可用则直接失败，而不是在空信号上保存 checkpoint。
-- 新的 v0.8.0 checkpoint 会记录损失名称及其有效设置、随机种子、源 checkpoint 的 SHA-256、`train_manifest_sha256`、优化器布局与原型 weight decay 规则。新的 v0.8.0 ArcFace 运行对前向中 L2 归一化的原型使用**零 weight decay**，而 v0.7.x 会施加请求的 decay（默认 `1e-4`）。由于前向会归一化原型，该 decay 只缩放其范数，而损失不观测范数；在默认 `--finetune-lr 1e-4` 与 `--weight-decay 1e-4` 下，每步缩放低于 float32 分辨率，因此结果与 v0.7.x 数值完全一致。只有当学习率 × weight decay 的乘积更大时，原始原型范数才会改变并扰动轨迹，因此跨版本 checkpoint 不保证是仅损失不同的对照比较。旧 checkpoint 使用 `--resume` 会保留其保存的优化器语义；对 SSL 或无分类器的初始化 checkpoint 使用 `--resume` 会被拒绝。
+- 新的 v0.8.0 checkpoint 会记录损失名称及其有效设置、随机种子、源 checkpoint 的 SHA-256、`train_manifest_sha256`、优化器布局与原型 weight decay 规则。新的 v0.8.0 ArcFace 运行对前向中 L2 归一化的原型使用**零 weight decay**，而 v0.7.x 会施加请求的 decay（默认 `1e-4`）。由于前向会归一化原型，该 decay 只缩放其范数，而损失不观测范数；在默认 `--backbone-learning-rate 1e-4` 与 `--weight-decay 1e-4` 下，每步缩放低于 float32 分辨率，因此结果与 v0.7.x 数值完全一致。只有当学习率 × weight decay 的乘积更大时，原始原型范数才会改变并扰动轨迹，因此跨版本 checkpoint 不保证是仅损失不同的对照比较。旧 checkpoint 使用 `--resume` 会保留其保存的优化器语义；对 SSL 或无分类器的初始化 checkpoint 使用 `--resume` 会被拒绝。
 - `logs/loss_diagnostics.finetune.csv` 每个完成的 epoch 记录一行（可用/跳过批次数、有效锚点数、满足间隔的比例、compact hinge 激活比例与惩罚、每类每中心的分配计数、中心方向余弦）。`logs/batch_ids.finetune.jsonl` 仅在 `--trace-batch-ids` 时写出。既有 `logs/metrics.finetune.csv` 与 `logs/instant_metrics.finetune.csv` 的 schema 不变。
 
 数据增强与方向策略遵循共享的 [训练数据增强契约](training-augmentation.cn.md)。

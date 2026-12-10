@@ -25,7 +25,7 @@ otuformer cluster \
     --embeddings runs/extract/embeddings.csv \
     --pca-whitening true \
     --local-scaling true \
-    --num-replicates 100 \
+    --support-replicates 100 \
     --out-dir runs/cluster
 
 # Custom distance metric and cutoff range
@@ -46,155 +46,170 @@ otuformer cluster \
 
 ## Parameters
 
+#### Input and identity
+
 ### `--embeddings`
 
-**Default:** `Required`
+- **Purpose:** Embeddings CSV.
 
-Embeddings CSV.
+- **Type / default / values:** `Path`; required.
 
-### `--out-dir`
+### `--label-csv`
 
-**Default:** `runs/cluster`
+- **Purpose:** Optional label CSV for partition metrics (supports id/label or image/label). IDs and labels are read as text, so `01` and `1` are distinct. Embedding IDs must be nonempty and unique. Blank labels are ignored; identical label rows are collapsed, and conflicting labels for one ID are rejected before `--overwrite` can clear an existing report.
+- **Aliases:** `--labels`
 
-Output directory.
+- **Type / default / values:** `Path`; default `none`.
+
+#### Clustering
 
 ### `--distance`
 
-**Default:** `cosine` · **Allowed:** cosine / euclidean
+- **Purpose:** Distance metric for pairwise matrix: cosine or euclidean.
 
-Distance metric for pairwise matrix: cosine or euclidean.
+- **Type / default / values:** `str`; default `cosine`. Values: cosine / euclidean.
+- **Constraints / effects:** cosine compares direction and is scale-insensitive; euclidean compares absolute position.
 
 ### `--prefix`
 
-**Default:** `OTU`
+- **Purpose:** Cluster prefix used in partition table labels.
 
-Cluster prefix used in partition table labels.
+- **Type / default / values:** `str`; default `OTU`.
 
 ### `--pca-whitening`
 
-**Default:** `false` · **Allowed:** true / false
+- **Purpose:** Enable PCA whitening before distance computation (true/false).
 
-Enable PCA whitening before distance computation (true/false).
+- **Type / default / values:** `str`; default `false`. Values: true / false.
 
 ### `--pca-components`
 
-**Default:** `256`
+- **Purpose:** PCA components.
 
-PCA components.
+- **Type / default / values:** `int`; default `256`.
 
 ### `--local-scaling`
 
-**Default:** `false` · **Allowed:** true / false
+- **Purpose:** Enable Mutual-Proximity style local scaling on distance matrix (true/false).
 
-Enable Mutual-Proximity style local scaling on distance matrix (true/false).
+- **Type / default / values:** `str`; default `false`. Values: true / false.
 
 ### `--local-k`
 
-**Default:** `0`
+- **Purpose:** Fixed k for local scaling (0=auto).
 
-Fixed k for local scaling (0=auto).
+- **Type / default / values:** `int`; default `0`.
 
 ### `--local-k-strategy`
 
-**Default:** `adaptive` · **Allowed:** adaptive / sqrt / log / fixed
+- **Purpose:** Auto-k strategy when --local-k=0: adaptive / sqrt / log / fixed.
 
-Auto-k strategy when --local-k=0: adaptive / sqrt / log / fixed.
+- **Type / default / values:** `str`; default `adaptive`. Values: `adaptive`, `sqrt`, `log`, `fixed`.
 
 ### `--cutoff-min`
 
-**Default:** `0.05`
+- **Purpose:** Minimum cutoff.
 
-Minimum cutoff.
+- **Type / default / values:** `float`; default `0.05`.
 
 ### `--cutoff-max`
 
-**Default:** `1.0`
+- **Purpose:** Maximum cutoff (inclusive).
 
-Maximum cutoff (inclusive).
+- **Type / default / values:** `float`; default `1.0`.
 
 ### `--cutoff-step`
 
-**Default:** `0.05`
+- **Purpose:** Cutoff step for linear scan when --custom-cutoffs is not provided.
 
-Cutoff step for linear scan when --custom-cutoffs is not provided.
+- **Type / default / values:** `float`; default `0.05`.
 
 ### `--custom-cutoffs`
 
-**Default:** `None`
+- **Purpose:** Comma-separated cutoffs (overrides min/max/step scan).
 
-Comma-separated cutoffs (overrides min/max/step scan).
+- **Type / default / values:** `str`; default `none`.
+
+#### Support estimation
 
 ### `--support-mode`
 
-**Default:** `subsample` · **Allowed:** subsample / bootstrap
+- **Purpose:** Support estimation mode: subsample (without replacement) or bootstrap (with replacement).
 
-Support estimation mode: subsample (without replacement) or bootstrap (with replacement).
+- **Type / default / values:** `str`; default `subsample`. Values: `subsample`, `bootstrap`.
 
-### `--num-replicates`
+### `--support-replicates`
 
-**Default:** `0`
+- **Purpose:** Number of support estimation replicates (0 disables).
+- **Aliases:** `--num-replicates`
 
-Number of support estimation replicates (0 disables).
+- **Type / default / values:** `int`; default `0`.
 
 ### `--subsample-ratio`
 
-**Default:** `0.8`
+- **Purpose:** Feature fraction for subsample mode (ignored in bootstrap mode).
 
-Feature fraction for subsample mode (ignored in bootstrap mode).
+- **Type / default / values:** `float`; default `0.8`.
 
 ### `--support-display-cutoff`
 
-**Default:** `50.0`
+- **Purpose:** Display threshold for support labels on tree visualizations.
 
-Display threshold for support labels on tree visualizations.
-
-### `--save-bootstrap-trees`
-
-**Default:** `false` · **Allowed:** true / false
-
-Save all bootstrap replicate trees to UPGMA/bootstrap_trees.nwk (true/false).
-
-### `--save-distances`
-
-**Default:** `false` · **Allowed:** true / false
-
-Save full pairwise distance matrix to distance_statistics/distance_matrix.csv (true/false).
+- **Type / default / values:** `float`; default `50.0`.
 
 ### `--max-distance-pairs`
 
-**Default:** `1000000`
+- **Purpose:** Max pairs to store.
 
-Max pairs to store.
-
-### `--label-csv`, `--labels`
-
-**Default:** `None`
-
-Optional label CSV for partition metrics (supports id/label or image/label). IDs and labels are read as text, so `01` and `1` are distinct. Embedding IDs must be nonempty and unique. Blank labels are ignored; identical label rows are collapsed, and conflicting labels for one ID are rejected before `--overwrite` can clear an existing report.
+- **Type / default / values:** `int`; default `1000000`.
 
 ### `--metrics-sample-size`
 
-**Default:** `10000`
+- **Purpose:** Max samples for metrics.
 
-Max samples for metrics.
+- **Type / default / values:** `int`; default `10000`.
+
+#### Runtime and reproducibility
 
 ### `--cpus`
 
-**Default:** `8`
+- **Purpose:** Thread-pool workers for support estimation; 1 runs serially.
 
-CPU threads.
+- **Type / default / values:** `int`; default `8`.
 
-### `--random-state`
+### `--seed`
 
-**Default:** `42`
+- **Purpose:** Random seed.
+- **Aliases:** `--random-state`
 
-Random seed.
+- **Type / default / values:** `int`; default `42`.
+
+#### Output and safety
+
+### `--out-dir`
+
+- **Purpose:** Output directory.
+
+- **Type / default / values:** `Path`; default `runs/cluster`.
+
+### `--save-bootstrap-trees`
+
+- **Purpose:** Save all bootstrap replicate trees to UPGMA/bootstrap_trees.nwk (true/false).
+
+- **Type / default / values:** `str`; default `false`. Values: true / false.
+
+### `--save-distances`
+
+- **Purpose:** Save full pairwise distance matrix to distance_statistics/distance_matrix.csv (true/false).
+
+- **Type / default / values:** `str`; default `false`. Values: true / false.
 
 ### `--overwrite`
 
-**Default:** `No`
+- **Purpose:** Clear an existing non-empty output directory.
 
-Clear an existing non-empty output directory.
+- **Type / default / values:** `bool`; default `false`.
+- **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
 
 ## Inputs
 

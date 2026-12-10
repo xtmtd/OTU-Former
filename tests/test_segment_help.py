@@ -97,7 +97,8 @@ def test_command_reference_explains_modes_and_contracts_beyond_help(suffix):
         parameter = block.split("`", 1)[0]
         paragraphs = [part for part in block.split("\n\n") if part.strip()]
         assert len(paragraphs) >= 4, parameter
-        assert ("**Default:**" if suffix == ".md" else "**默认值：**") in block, parameter
+        # Section 4.2: the default now lives in the typed record bullet.
+        assert ("**Type / default / values:**" if suffix == ".md" else "**类型/默认值/取值:**") in block, parameter
     params = text.split("## Parameters" if suffix == ".md" else "## 参数", 1)[1].split("## Inputs" if suffix == ".md" else "## 输入", 1)[0]
     assert params.count("### `--checkpoint`") == 1
     assert params.count("### `--input-data`") == 1

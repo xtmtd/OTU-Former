@@ -26,7 +26,7 @@ otuformer diversity \
     --phylo \
     --embeddings runs/extract/embeddings.csv \
     --save-nj-tree \
-    --nj-bootstrap 100 \
+    --support-replicates 100 \
     --out-dir runs/diversity
 
 # 旧方式：基于现有 Newick 树计算 Faith's PD
@@ -44,95 +44,109 @@ otuformer diversity \
 
 ## 参数
 
+#### 输入与标识
+
 ### `--assignments`
 
-**默认值：** `None`
+- **用途:** 分区分配 CSV（id/image、cluster，可选 sample）。
 
-分区分配 CSV（id/image、cluster，可选 sample）。
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
 ### `--otu-table-csv`
 
-**默认值：** `None`
+- **用途:** OTU 表 CSV（样本列 + OTU ID 表头）。
 
-OTU 表 CSV（样本列 + OTU ID 表头）。
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
 ### `--otu-table-has-header`
 
-**默认值：** `No`
+- **用途:** 强制将 OTU 表首行作为表头（OTU ID 为数字时必需）。
 
-强制将 OTU 表首行作为表头（OTU ID 为数字时必需）。
-
-### `--out-dir`
-
-**默认值：** `runs/diversity`
-
-输出目录。
-
-### `--min-abundance`
-
-**默认值：** `0,2,5`
-
-逗号分隔的最小丰度阈值。
-
-### `--phylo`
-
-**默认值：** `No`
-
-计算系统发育多样性（Faith's PD）。提供 --embeddings（推荐，由 OTU 质心构建 NJ 树）或 --tree（旧 UPGMA Newick）。
+- **类型/默认值/取值:** `bool`; 默认 `false`。
 
 ### `--embeddings`
 
-**默认值：** `None`
+- **用途:** 来自 extract 步骤的 embeddings.csv。与 --phylo 一起提供时，会自动构建 OTU 质心 NJ 树用于 Faith's PD。比 --tree 更推荐。
 
-来自 extract 步骤的 embeddings.csv。与 --phylo 一起提供时，会自动构建 OTU 质心 NJ 树用于 Faith's PD。比 --tree 更推荐。
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
 ### `--tree`
 
-**默认值：** `None`
+- **用途:** 旧方式：用于 Faith's PD 的 Newick 树路径（无 --embeddings 时使用）。
 
-旧方式：用于 Faith's PD 的 Newick 树路径（无 --embeddings 时使用）。
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
-### `--save-nj-tree`
+#### 多样性指标
 
-**默认值：** `No`
+### `--min-abundance`
 
-将 OTU 质心 NJ Newick 保存到 <out-dir>/NJ_OTU.nwk。
+- **用途:** 逗号分隔的最小丰度阈值。
 
-### `--nj-bootstrap`
+- **类型/默认值/取值:** `str`; 默认 `0,2,5`。
 
-**默认值：** `0`
+### `--phylo`
 
-NJ 树的自助复制次数（0 = 关闭）。将带标注的共识 Newick 写入 <out-dir>/NJ_OTU_bootstrap.nwk。
+- **用途:** 计算系统发育多样性（Faith's PD）。提供 --embeddings（推荐，由 OTU 质心构建 NJ 树）或 --tree（旧 UPGMA Newick）。
 
-### `--nj-bootstrap-mode`
+- **类型/默认值/取值:** `bool`; 默认 `false`。
 
-**默认值：** `subsample` · **允许值：** subsample / bootstrap
+#### 支持度估计
 
-自助法模式：'subsample'（默认）或 'bootstrap'。
+### `--support-replicates`
 
-### `--nj-subsample-ratio`
+- **用途:** NJ 树的自助复制次数（0 = 关闭）。将带标注的共识 Newick 写入 <out-dir>/NJ_OTU_bootstrap.nwk。
+- **兼容别名:** `--nj-bootstrap`
 
-**默认值：** `0.8`
+- **类型/默认值/取值:** `int`; 默认 `0`。
 
-每个自助复制抽样的嵌入维度比例（subsample 模式）。
+### `--support-mode`
+
+- **用途:** 自助法模式：'subsample'（默认）或 'bootstrap'。
+- **兼容别名:** `--nj-bootstrap-mode`
+
+- **类型/默认值/取值:** `str`; 默认 `subsample` · 取值： subsample / bootstrap。
+
+### `--subsample-ratio`
+
+- **用途:** 每个自助复制抽样的嵌入维度比例（subsample 模式）。
+- **兼容别名:** `--nj-subsample-ratio`
+
+- **类型/默认值/取值:** `float`; 默认 `0.8`。
+
+#### 运行时与可复现性
 
 ### `--cpus`
 
-**默认值：** `1`
+- **用途:** 用于 NJ 自助法支持估计的线程池工作线程数；1 表示串行。
 
-NJ 自助法的并行工作进程数。
+- **类型/默认值/取值:** `int`; 默认 `8`。
+
+#### 输出与安全
+
+### `--out-dir`
+
+- **用途:** 输出目录。
+
+- **类型/默认值/取值:** `Path`; 默认 `runs/diversity`。
+
+### `--save-nj-tree`
+
+- **用途:** 将 OTU 质心 NJ Newick 保存到 <out-dir>/NJ_OTU.nwk。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
 
 ### `--save-nj-centroids`
 
-**默认值：** `No`
+- **用途:** 将 OTU 质心嵌入保存到 <out-dir>/NJ_OTU_centroids.csv。
 
-将 OTU 质心嵌入保存到 <out-dir>/NJ_OTU_centroids.csv。
+- **类型/默认值/取值:** `bool`; 默认 `false`。
 
 ### `--overwrite`
 
-**默认值：** `No`
+- **用途:** 清空已存在的非空输出目录。
 
-清空已存在的非空输出目录。
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+- **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
 
 ## 输入
 
@@ -143,7 +157,7 @@ NJ 自助法的并行工作进程数。
 - `diversity_indices.csv` — 全局多样性指数；每个指数一行，每个 `--min-abundance` 阈值一列。
 - `per-sample/` — 按样本输出的多样性文件（存在有效 sample 列时）。
 - `NJ_OTU.nwk` — OTU 质心 NJ 树（配合 `--embeddings --save-nj-tree`）。
-- `NJ_OTU_bootstrap.nwk` — 带自举支持度标注的 NJ 树（配合 `--nj-bootstrap > 0`）。
+- `NJ_OTU_bootstrap.nwk` — 带自举支持度标注的 NJ 树（配合 `--support-replicates > 0`）。
 - `NJ_OTU_centroids.csv` — OTU 质心嵌入（配合 `--save-nj-centroids`）。
 
 各指标的定义见下方**说明**。

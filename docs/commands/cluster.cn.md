@@ -25,7 +25,7 @@ otuformer cluster \
     --embeddings runs/extract/embeddings.csv \
     --pca-whitening true \
     --local-scaling true \
-    --num-replicates 100 \
+    --support-replicates 100 \
     --out-dir runs/cluster
 
 # 自定义距离度量与 cutoff 范围
@@ -46,155 +46,170 @@ otuformer cluster \
 
 ## 参数
 
+#### 输入与标识
+
 ### `--embeddings`
 
-**默认值：** `Required`
+- **用途:** 嵌入 CSV。
 
-嵌入 CSV。
+- **类型/默认值/取值:** `Path`; 必填。
 
-### `--out-dir`
+### `--label-csv`
 
-**默认值：** `runs/cluster`
+- **用途:** 用于划分质量评估的可选标签 CSV（支持 id/label 或 image/label）。ID 和标签按文本读取，因此 `01` 与 `1` 不同。嵌入 ID 必须非空且唯一。空标签不参与评估；相同的标签行会去重，同一 ID 对应冲突标签时会在 `--overwrite` 清理旧报告前报错。
+- **兼容别名:** `--labels`
 
-输出目录。
+- **类型/默认值/取值:** `Path`; 默认 `none`。
+
+#### 聚类
 
 ### `--distance`
 
-**默认值：** `cosine` · **允许值：** cosine / euclidean
+- **用途:** 两两距离矩阵的距离度量：cosine 或 euclidean。
 
-两两距离矩阵的距离度量：cosine 或 euclidean。
+- **类型/默认值/取值:** `str`; 默认 `cosine` · 取值： cosine / euclidean。
+- **约束/影响:** cosine 比较方向且与尺度无关；euclidean 比较绝对位置。
 
 ### `--prefix`
 
-**默认值：** `OTU`
+- **用途:** 用于分区表标签的 cluster 前缀。
 
-用于分区表标签的 cluster 前缀。
+- **类型/默认值/取值:** `str`; 默认 `OTU`。
 
 ### `--pca-whitening`
 
-**默认值：** `false` · **允许值：** true / false
+- **用途:** 在计算距离前启用 PCA 白化（true/false）。
 
-在计算距离前启用 PCA 白化（true/false）。
+- **类型/默认值/取值:** `str`; 默认 `false` · 取值： true / false。
 
 ### `--pca-components`
 
-**默认值：** `256`
+- **用途:** PCA 主成分数。
 
-PCA 主成分数。
+- **类型/默认值/取值:** `int`; 默认 `256`。
 
 ### `--local-scaling`
 
-**默认值：** `false` · **允许值：** true / false
+- **用途:** 在距离矩阵上启用 Mutual-Proximity 风格的局部缩放（true/false）。
 
-在距离矩阵上启用 Mutual-Proximity 风格的局部缩放（true/false）。
+- **类型/默认值/取值:** `str`; 默认 `false` · 取值： true / false。
 
 ### `--local-k`
 
-**默认值：** `0`
+- **用途:** 局部缩放的固定 k（0=自动）。
 
-局部缩放的固定 k（0=自动）。
+- **类型/默认值/取值:** `int`; 默认 `0`。
 
 ### `--local-k-strategy`
 
-**默认值：** `adaptive` · **允许值：** adaptive / sqrt / log / fixed
+- **用途:** --local-k=0 时的自动 k 策略：adaptive / sqrt / log / fixed。
 
---local-k=0 时的自动 k 策略：adaptive / sqrt / log / fixed。
+- **类型/默认值/取值:** `str`; 默认 `adaptive` · 取值： adaptive / sqrt / log / fixed. 取值：`adaptive`, `sqrt`, `log`, `fixed`。
 
 ### `--cutoff-min`
 
-**默认值：** `0.05`
+- **用途:** 最小 cutoff。
 
-最小 cutoff。
+- **类型/默认值/取值:** `float`; 默认 `0.05`。
 
 ### `--cutoff-max`
 
-**默认值：** `1.0`
+- **用途:** 最大 cutoff（含）。
 
-最大 cutoff（含）。
+- **类型/默认值/取值:** `float`; 默认 `1.0`。
 
 ### `--cutoff-step`
 
-**默认值：** `0.05`
+- **用途:** 未提供 --custom-cutoffs 时线性扫描的 cutoff 步长。
 
-未提供 --custom-cutoffs 时线性扫描的 cutoff 步长。
+- **类型/默认值/取值:** `float`; 默认 `0.05`。
 
 ### `--custom-cutoffs`
 
-**默认值：** `None`
+- **用途:** 逗号分隔的 cutoff（覆盖 min/max/step 扫描）。
 
-逗号分隔的 cutoff（覆盖 min/max/step 扫描）。
+- **类型/默认值/取值:** `str`; 默认 `none`。
+
+#### 支持度估计
 
 ### `--support-mode`
 
-**默认值：** `subsample` · **允许值：** subsample / bootstrap
+- **用途:** 支持度估计模式：subsample（不放回）或 bootstrap（放回）。
 
-支持度估计模式：subsample（不放回）或 bootstrap（放回）。
+- **类型/默认值/取值:** `str`; 默认 `subsample` · 取值： subsample / bootstrap. 取值：`subsample`, `bootstrap`。
 
-### `--num-replicates`
+### `--support-replicates`
 
-**默认值：** `0`
+- **用途:** 支持度估计的重复次数（0 表示关闭）。
+- **兼容别名:** `--num-replicates`
 
-支持度估计的重复次数（0 表示关闭）。
+- **类型/默认值/取值:** `int`; 默认 `0`。
 
 ### `--subsample-ratio`
 
-**默认值：** `0.8`
+- **用途:** subsample 模式的特征比例（bootstrap 模式下忽略）。
 
-subsample 模式的特征比例（bootstrap 模式下忽略）。
+- **类型/默认值/取值:** `float`; 默认 `0.8`。
 
 ### `--support-display-cutoff`
 
-**默认值：** `50.0`
+- **用途:** 树可视化中支持度标签的显示阈值。
 
-树可视化中支持度标签的显示阈值。
-
-### `--save-bootstrap-trees`
-
-**默认值：** `false` · **允许值：** true / false
-
-将所有自举复制树保存到 UPGMA/bootstrap_trees.nwk（true/false）。
-
-### `--save-distances`
-
-**默认值：** `false` · **允许值：** true / false
-
-将完整两两距离矩阵保存到 distance_statistics/distance_matrix.csv（true/false）。
+- **类型/默认值/取值:** `float`; 默认 `50.0`。
 
 ### `--max-distance-pairs`
 
-**默认值：** `1000000`
+- **用途:** 最多存储的距离对数。
 
-最多存储的距离对数。
-
-### `--label-csv`、`--labels`
-
-**默认值：** `None`
-
-用于划分质量评估的可选标签 CSV（支持 id/label 或 image/label）。ID 和标签按文本读取，因此 `01` 与 `1` 不同。嵌入 ID 必须非空且唯一。空标签不参与评估；相同的标签行会去重，同一 ID 对应冲突标签时会在 `--overwrite` 清理旧报告前报错。
+- **类型/默认值/取值:** `int`; 默认 `1000000`。
 
 ### `--metrics-sample-size`
 
-**默认值：** `10000`
+- **用途:** 指标计算的最大样本数。
 
-指标计算的最大样本数。
+- **类型/默认值/取值:** `int`; 默认 `10000`。
+
+#### 运行时与可复现性
 
 ### `--cpus`
 
-**默认值：** `8`
+- **用途:** 用于支持估计的线程池工作线程数；1 表示串行。
 
-CPU 线程数。
+- **类型/默认值/取值:** `int`; 默认 `8`。
 
-### `--random-state`
+### `--seed`
 
-**默认值：** `42`
+- **用途:** 随机种子。
+- **兼容别名:** `--random-state`
 
-随机种子。
+- **类型/默认值/取值:** `int`; 默认 `42`。
+
+#### 输出与安全
+
+### `--out-dir`
+
+- **用途:** 输出目录。
+
+- **类型/默认值/取值:** `Path`; 默认 `runs/cluster`。
+
+### `--save-bootstrap-trees`
+
+- **用途:** 将所有自举复制树保存到 UPGMA/bootstrap_trees.nwk（true/false）。
+
+- **类型/默认值/取值:** `str`; 默认 `false` · 取值： true / false。
+
+### `--save-distances`
+
+- **用途:** 将完整两两距离矩阵保存到 distance_statistics/distance_matrix.csv（true/false）。
+
+- **类型/默认值/取值:** `str`; 默认 `false` · 取值： true / false。
 
 ### `--overwrite`
 
-**默认值：** `No`
+- **用途:** 清空已存在的非空输出目录。
 
-清空已存在的非空输出目录。
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+- **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
 
 ## 输入
 

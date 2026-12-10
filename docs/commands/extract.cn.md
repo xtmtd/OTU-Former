@@ -53,7 +53,7 @@ otuformer extract \
 otuformer extract \
     --checkpoint runs/finetune/finetune_latest.pth \
     --input-images-dir ./images \
-    --label-csv labels.csv \
+    --input-data labels.csv \
     --token-mode attention-pool \
     --out-dir runs/extract
 ```
@@ -63,7 +63,7 @@ otuformer extract \
 otuformer extract \
     --checkpoint runs/finetune/finetune_latest.pth \
     --input-images-dir ./images \
-    --label-csv labels.csv \
+    --input-data labels.csv \
     --similarity-max-images 2000 \
     --out-dir runs/vectors
 
@@ -72,7 +72,7 @@ otuformer extract \
     --output-kind spatial \
     --checkpoint runs/finetune/finetune_latest.pth \
     --input-images-dir ./images \
-    --label-csv labels.csv \
+    --input-data labels.csv \
     --coco-instances images/coco_instances.json \
     --spatial-pca-map \
     --spatial-query-csv queries.csv \
@@ -93,309 +93,330 @@ otuformer extract \
 
 ## 参数
 
-### `--checkpoint`
-
-**默认值：** `None`
-
-预训练／微调检查点。图像提取需要 checkpoint 或 ONNX；空间产物读取两者都不需要。
+#### 输入与输出
 
 ### `--input-images-dir`
 
-**默认值：** `Required`（空间产物读取模式除外）
+- **用途:** 图像目录或父目录。嵌入与空间图像抽取必填；空间产物读取模式可省略，此时它只用于报告叠加的图像。
 
-图像目录或父目录。嵌入与空间图像抽取必填；空间产物读取模式可省略，此时它只用于报告叠加的图像。
+- **类型/默认值/取值:** `Path`；默认 `none`。
 
 ### `--output-kind`
 
-**默认值：** `embedding` · **可选值：** embedding / spatial
+- **用途:** 要写出的产物：`embedding` 保持既有向量输出；`spatial` 写出完整的 backbone 块特征网格，并附带几何与诊断。任何选项都不会隐式切换它。
 
-要写出的产物：`embedding` 保持既有向量输出；`spatial` 写出完整的 backbone 块特征网格，并附带几何与诊断。任何选项都不会隐式切换它。
-
-### `--spatial-input`
-
-**默认值：** `None`
-
-要读取的既有已完成空间产物。需要 `--output-kind spatial`；数值诊断不需要模型或图像，且源产物永不被修改。
-
-### `--feature-layers`
-
-**默认值：** `None`（spatial：最后一个完整块；embedding：保留既有输出路径）
-
-Spatial 可用逗号分隔多个完整块，例如 `blocks.5,blocks.11`，保留请求顺序。Checkpoint embedding 只接受一个完整的 `blocks.<index>`：施加 backbone 最终 norm 后取第零个 CLS token；要求 `--token-mode cls` 且不使用 projector。拒绝 ONNX、多层、patch-topk、attention-pool 组合。省略时保留既有 embedding 行为，不做多层平均／融合。`--feature-norm`／`--feature-l2-normalize` 仍仅用于 spatial；选层不会额外施加 embedding L2。
-
-### `--feature-norm`
-
-**默认值：** `backbone` · **可选值：** backbone / none
-
-仅空间模式。对每个选定块施加 backbone 的最终归一化（`backbone`），或导出原始块输出（`none`）。
-
-### `--feature-l2-normalize`
-
-**默认值：** `No`
-
-仅空间模式。在 backbone 归一化之后对每个 token 的通道向量做 L2 归一化。与 CAM 热图的 min-max 缩放无关。
-
-### `--spatial-layout`
-
-**默认值：** `per-image` · **可选值：** per-image / sharded
-
-仅空间抽取。`per-image` 为每个样本写一个未压缩 NPZ；`sharded` 写有上界的 NPY 分片。两者共用同一个读取器。
-
-### `--spatial-eval`
-
-**默认值：** `No`
-
-仅 spatial：启用冻结的同图跨视图对应（`spatial-geometry-v1`）。图像提取保存配对视图与查询计划；读取模式复用已保存计划，不做模型推理。缺少配对视图的产物不能通过补推理参与评价。
-
-### `--spatial-eval-sample-size`
-
-**默认值：** `100`
-
-仅空间评测。用于对应的按确定性规则抽取的最大图像数。读取模式拒绝该选项；请改用 `--label-csv`。
-
-### `--spatial-pca-map`
-
-**默认值：** `No`
-
-仅 spatial 输出。对每个图像、每个选中层，用该图像的 patch 特征拟合 PCA 并输出 RGB 图；每个分量独立缩放到 [0,1]。
-
-### `--spatial-query-csv`
-
-**默认值：** `None`
-
-仅 spatial 输出。坐标 CSV，列为 image,x,y（每个选中图像最多一行，使用原图整数像素索引，(0,0) 表示左上像素中心）。为每个图像与层请求查询 patch 余弦相似度图。
-
-### `--spatial-attention-map`
-
-**默认值：** `No`
-
-仅 spatial 输出。每个选中层的 CLS-to-patch 注意力图，先对各 head 取平均；checkpoint 抽取可用（来自模型自身注意力）；ONNX 与已存储产物读取会报告不可用，且不会渲染替代信号。
-
-### `--spatial-map-space`
-
-**默认值：** `source` · **允许值：** source / view / both
-
-仅 spatial 输出。渲染图的坐标空间：source 按记录几何画在原图画布上（视图支持之外保持透明），view 画在预处理后的方形视图上，both 每个图写两份。
-
-### `--spatial-masks`
-
-**默认值：** `No`
-
-仅 spatial 输出。用已存储的 COCO 标注 mask 叠加或过滤渲染图（默认取全部有效实例的并集，可按类别筛选）。需要标注来源。
-
-### `--spatial-mask-geometry`
-
-**默认值：** `segmentation` · **允许值：** segmentation / bbox
-
-mask 来源：segmentation（多边形/RLE，默认）或 bbox。segmentation 缺失或无效时绝不回退到 bbox。
-
-### `--spatial-mask-categories`
-
-**默认值：** `None`
-
-可选，逗号分隔的类别 id 或名称；在构建并集 mask 之前先筛选标注。
-
-### `--spatial-mask-display`
-
-**默认值：** `overlay` · **允许值：** overlay / filter
-
-mask 显示方式：overlay 勾出映射支持区域，filter 把不支持区域置灰。两者都不改变特征值。
-
-### `--dump-model-structure`
-
-**默认值：** `No`
-
-Checkpoint 结构发现：把模块路径与 block 可选用性写入 model_layers.txt。给出图像时继续抽取；没有任何图像或数据输入时，写完报告即结束（CPU，不推理）。ONNX 与空间读取显式拒绝。spatial 与 embedding-CLS 可用性分列列出。CSV／COCO 路径的有效 provenance 会记录 embedding 所选层。
+- **类型/默认值/取值:** `str`; 默认 `embedding` · 取值： embedding / spatial。
 
 ### `--out-dir`
 
-**默认值：** `runs/extract`
+- **用途:** 输出目录。
 
-输出目录。
+- **类型/默认值/取值:** `Path`; 默认 `runs/extract`。
 
-### `--model-name`
+### `--input-data`
 
-**默认值：** `vit_tiny_patch16_224`
+- **用途:** 含必需 `image` 列及可选 `label` 与其他元数据的 CSV。提供该选项即启用共享的严格校验数据路径：一个文件同时是选择器、元数据来源与指标/UMAP 的标签来源。仅 image 时生成 UMAP，不计算监督指标；attention-pool 训练仍需要 `label`，也可由缓存的 pooling 权重替代。
+- **兼容别名:** `--label-csv`
 
-timm 骨干网络。 timm 骨干网络名称
-
-### `--extract-size`
-
-**默认值：** `auto` · **允许值：** auto，或整数（常用：224 / 384 / 448；518 仅适用于 patch-14）
-
-提取的缩放/裁剪尺寸。'auto' 使用检查点记录的训练尺寸。常见取值：224、384、448（例如 patch-14 模型用 518）。对 `--output-kind spatial` 显式指定非原生尺寸时，现在会一次性重采样检查点的绝对位置格点（bicubic、float32），并在特征契约中记录原生/目标网格与策略；原生/auto 输出与固定 ONNX 图保持不变，未对齐或无法验证的布局仍会被拒绝。
-
-### `--eval-transform`
-
-**默认值：** 嵌入输出为 `center-crop`，空间输出为 `whole-specimen-pad` · **允许值：** center-crop / whole-specimen-pad
-
-评估预处理协议：center-crop（Resize + CenterCrop）或 whole-specimen-pad（保持宽高比的方形填充）。默认：嵌入输出用 center-crop，空间输出用 whole-specimen-pad；两种模式下显式指定都以请求为准。
-
-### `--use-projector-output`
-
-**默认值：** `No`
-
-对 SSL 检查点使用 SSL 投影头输出；对微调检查点使用 ArcFace 嵌入。适用于微调类别的检索与闭集聚类。
-
-对 DINO 的 SSL 检查点，该选项返回归一化后的 D 维瓶颈；K 维原型 logits 仅用于训练，从不作为提取输出。两种 SSL 方法的默认输出仍是骨干 CLS，微调检查点则保持其度量头宽度。
-
-### `--use-student`
-
-**默认值：** `No`
-
-加载学生权重而非教师（EMA 模型）。默认加载教师，其嵌入在下游分析中更好（DINO/iBOT 惯例）。对微调检查点无影响。
-
-### `--token-mode`
-
-**默认值：** `cls` · **允许值：** cls / patch-topk / attention-pool
-
-嵌入 token 模式。cls=原始 CLS token（未见类别、跨数据集迁移与一般形态学的比较基线）；patch-topk=top-K patch token + PCA；attention-pool=对 patch token 的学习式查询池化。
-
-### `--topk-patches`
-
-**默认值：** `20`
-
-patch-topk 模式的 top-K patch token（常用：10/20/30）。
-
-### `--attention-pooling-type`
-
-**默认值：** `lightweight` · **允许值：** lightweight / multihead / gated
-
-attention pooling 类型。可选：lightweight / multihead / gated。
-
-### `--attention-pooling-epochs`
-
-**默认值：** `20`
-
-未找到缓存的 pooling 检查点时的 attention 查询微调轮数。
-
-### `--label-csv`
-
-**默认值：** `None`
-
-含必需 `image` 列及可选 `label` 与其他元数据的 CSV。提供该选项即启用共享的严格校验数据路径：一个文件同时是选择器、元数据来源与指标/UMAP 的标签来源。仅 image 时生成 UMAP，不计算监督指标；attention-pool 训练仍需要 `label`，也可由缓存的 pooling 权重替代。
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
 ### `--coco-instances`
 
-**默认值：** `None`
+- **用途:** v2 共享数据路径：COCO 实例标注（box、polygon、RLE）。
 
-v2 共享数据路径：COCO 实例标注（box、polygon、RLE）。
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
 ### `--coco-keypoints`
 
-**默认值：** `None`
+- **用途:** v2 共享数据路径：COCO 关键点标注。
 
-v2 共享数据路径：COCO 关键点标注。
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
 ### `--coco-panoptic`
 
-**默认值：** `None`
+- **用途:** v2 共享数据路径：COCO panoptic JSON，需同时提供 `--panoptic-masks-dir`。
 
-v2 共享数据路径：COCO panoptic JSON，需同时提供 `--panoptic-masks-dir`。
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
 ### `--panoptic-masks-dir`
 
-**默认值：** `None`
+- **用途:** panoptic segment-ID PNG 的根目录；按标注中的 `file_name` 原样解析。需同时提供 `--coco-panoptic`。
 
-panoptic segment-ID PNG 的根目录；按标注中的 `file_name` 原样解析。需同时提供 `--coco-panoptic`。
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
-### `--metrics-sample-size`
+#### 模型与特征来源
 
-**默认值：** `10000`
+### `--checkpoint`
 
-指标与 UMAP 评估的最大样本数（<=0 表示不设上限）。
+- **用途:** 预训练／微调检查点。图像提取需要 checkpoint 或 ONNX；空间产物读取两者都不需要。
 
-### `--umap-n-neighbors`
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
-**默认值：** `15`
+### `--spatial-input`
 
-UMAP n_neighbors。
+- **用途:** 要读取的既有已完成空间产物。需要 `--output-kind spatial`；数值诊断不需要模型或图像，且源产物永不被修改。
 
-### `--umap-min-dist`
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
-**默认值：** `0.1`
+### `--feature-layers`
 
-UMAP min_dist。
+- **用途:** Spatial 可用逗号分隔多个完整块，例如 `blocks.5,blocks.11`，保留请求顺序。Checkpoint embedding 只接受一个完整的 `blocks.<index>`：施加 backbone 最终 norm 后取第零个 CLS token；要求 `--token-mode cls` 且不使用 projector。拒绝 ONNX、多层、patch-topk、attention-pool 组合。省略时保留既有 embedding 行为，不做多层平均／融合。`--feature-norm`／`--feature-l2-normalize` 仍仅用于 spatial；选层不会额外施加 embedding L2。
 
-### `--umap-metric`
+- **类型/默认值/取值:** `str`; 默认 `none`（spatial：最后一个完整块；embedding：保留既有输出路径）。
 
-**默认值：** `cosine` · **允许值：** cosine / euclidean
+### `--feature-norm`
 
-UMAP 投影的距离度量。常见选择：cosine、euclidean。
+- **用途:** 仅空间模式。对每个选定块施加 backbone 的最终归一化（`backbone`），或导出原始块输出（`none`）。
 
-### `--visualize-class-number`
+- **类型/默认值/取值:** `str`; 默认 `backbone` · 取值： backbone / none。
 
-**默认值：** `20`
+### `--feature-l2-normalize`
 
-UMAP 图中显示的最大类别数。
+- **用途:** 仅空间模式。在 backbone 归一化之后对每个 token 的通道向量做 L2 归一化。与 CAM 热图的 min-max 缩放无关。
 
-### `--disable-umap`
+- **类型/默认值/取值:** `bool`; 默认 `false`。
 
-**默认值：** `No`
+### `--dump-model-structure`
 
-即使提供了 --label-csv 也跳过 UMAP 生成。
+- **用途:** Checkpoint 结构发现：把模块路径与 block 可选用性写入 model_layers.txt。给出图像时继续抽取；没有任何图像或数据输入时，写完报告即结束（CPU，不推理）。ONNX 与空间读取显式拒绝。spatial 与 embedding-CLS 可用性分列列出。CSV／COCO 路径的有效 provenance 会记录 embedding 所选层。
 
-### `--similarity-max-images`
+- **类型/默认值/取值:** `bool`; 默认 `false`。
 
-**默认值：** `0`
+### `--model-name`
 
-仅 embedding 输出。0（默认）关闭全对余弦矩阵与热图；正数开启它们并限制选择图像数，在分配密集矩阵前检查。超过上限时矩阵与热图标记为不可用，`embeddings.csv` 仍然保留。
+- **用途:** timm 骨干网络。 timm 骨干网络名称
 
-### `--similarity-heatmap-order`
+- **类型/默认值/取值:** `str`; 默认 `vit_tiny_patch16_224`。
 
-**默认值：** `input` · **允许值：** input / hierarchical
+### `--feature-branch`
 
-仅 embedding 输出；需要正的 `--similarity-max-images`。热图显示顺序：input（`embeddings.csv` 行顺序）或 hierarchical（平均连接法余弦距离）。仅影响显示；矩阵数值与保存顺序不变。
+- **用途:** 读取的检查点分支：teacher（默认）或 student。与旧版 --use-student 开关等价，二者只能给一个。省略时保持教师分支，其对下游分析给出更好的嵌入（DINO/iBOT 惯例）。对微调检查点无影响。
 
-### `--similarity-heatmap-max-images`
+- **类型/默认值/取值:** `str`；默认 `teacher`。取值：`teacher`、`student`。
 
-**默认值：** `200`
+### `--use-student`
 
-仅 embedding 输出；需要正的 `--similarity-max-images`。选择图像数超过该值时跳过热图；完整矩阵仍会写出，从不显示子集。
+- **用途:** 旧版布尔开关：加载学生权重而非教师（EMA 模型）。默认加载教师，其嵌入在下游分析中更好（DINO/iBOT 惯例）。对微调检查点无影响。等价于 `--feature-branch student`；不能与显式 `--feature-branch` 同时给出。
 
-### `--batch-size`
-
-**默认值：** `32`
-
-批量大小。
-
-### `--num-workers`
-
-**默认值：** `4`
-
-DataLoader 工作线程数。
-
-### `--cpus`
-
-**默认值：** `12`
-
-所有抽取模式的 PyTorch/MKL CPU 线程数；spatial 输出时它同时限制每图像/层的可视化 worker 数。`<=0` 时保持 PyTorch 自己的线程数不变，并使用一个可视化 worker。
-
-### `--device`
-
-**默认值：** `auto` · **允许值：** auto / cpu / cuda / mps
-
-设备：auto / cpu / cuda / mps。
+- **类型/默认值/取值:** `bool`; 默认 `false`。
 
 ### `--onnx-path`
 
-**默认值：** `None`
+- **用途:** ONNX Runtime 模型来源。Embedding 读取固定 CLS 图输出，保留旧的 checkpoint 覆盖行为；拒绝显式选层与结构导出。Spatial 按图声明的多层／norm／尺寸契约读取，拒绝 checkpoint／model-name／use-student／dump 覆盖，只接受与图契约完全匹配的其他显式值。空间产物读取拒绝 ONNX 输入。
 
-ONNX Runtime 模型来源。Embedding 读取固定 CLS 图输出，保留旧的 checkpoint 覆盖行为；拒绝显式选层与结构导出。Spatial 按图声明的多层／norm／尺寸契约读取，拒绝 checkpoint／model-name／use-student／dump 覆盖，只接受与图契约完全匹配的其他显式值。空间产物读取拒绝 ONNX 输入。
+- **类型/默认值/取值:** `Path`; 默认 `none`。
+
+#### 空间输出与诊断
+
+### `--spatial-layout`
+
+- **用途:** 仅空间抽取。`per-image` 为每个样本写一个未压缩 NPZ；`sharded` 写有上界的 NPY 分片。两者共用同一个读取器。
+
+- **类型/默认值/取值:** `str`; 默认 `per-image` · 取值： per-image / sharded。
+
+### `--spatial-eval`
+
+- **用途:** 仅 spatial：启用冻结的同图跨视图对应（`spatial-geometry-v1`）。图像提取保存配对视图与查询计划；读取模式复用已保存计划，不做模型推理。缺少配对视图的产物不能通过补推理参与评价。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+### `--spatial-eval-sample-size`
+
+- **用途:** 仅空间评测。用于对应的按确定性规则抽取的最大图像数。读取模式拒绝该选项；请改用 `--input-data`。
+
+- **类型/默认值/取值:** `int`; 默认 `100`。
+
+### `--spatial-pca-map`
+
+- **用途:** 仅 spatial 输出。对每个图像、每个选中层，用该图像的 patch 特征拟合 PCA 并输出 RGB 图；每个分量独立缩放到 [0,1]。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+### `--spatial-query-csv`
+
+- **用途:** 仅 spatial 输出。坐标 CSV，列为 image,x,y（每个选中图像最多一行，使用原图整数像素索引，(0,0) 表示左上像素中心）。为每个图像与层请求查询 patch 余弦相似度图。
+
+- **类型/默认值/取值:** `Path`; 默认 `none`。
+
+### `--spatial-attention-map`
+
+- **用途:** 仅 spatial 输出。每个选中层的 CLS-to-patch 注意力图，先对各 head 取平均；checkpoint 抽取可用（来自模型自身注意力）；ONNX 与已存储产物读取会报告不可用，且不会渲染替代信号。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+### `--spatial-map-space`
+
+- **用途:** 仅 spatial 输出。渲染图的坐标空间：source 按记录几何画在原图画布上（视图支持之外保持透明），view 画在预处理后的方形视图上，both 每个图写两份。
+
+- **类型/默认值/取值:** `str`; 默认 `source` · 取值： source / view / both。
+
+### `--spatial-masks`
+
+- **用途:** 仅 spatial 输出。用已存储的 COCO 标注 mask 叠加或过滤渲染图（默认取全部有效实例的并集，可按类别筛选）。需要标注来源。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+### `--spatial-mask-geometry`
+
+- **用途:** mask 来源：segmentation（多边形/RLE，默认）或 bbox。segmentation 缺失或无效时绝不回退到 bbox。
+
+- **类型/默认值/取值:** `str`; 默认 `segmentation` · 取值： segmentation / bbox。
+
+### `--spatial-mask-categories`
+
+- **用途:** 可选，逗号分隔的类别 id 或名称；在构建并集 mask 之前先筛选标注。
+
+- **类型/默认值/取值:** `str`; 默认 `none`。
+
+### `--spatial-mask-display`
+
+- **用途:** mask 显示方式：overlay 勾出映射支持区域，filter 把不支持区域置灰。两者都不改变特征值。
+
+- **类型/默认值/取值:** `str`; 默认 `overlay` · 取值： overlay / filter。
+
+#### 预处理与几何
+
+### `--extract-size`
+
+- **用途:** 提取的缩放/裁剪尺寸。'auto' 使用检查点记录的训练尺寸。常见取值：224、384、448（例如 patch-14 模型用 518）。对 `--output-kind spatial` 显式指定非原生尺寸时，现在会一次性重采样检查点的绝对位置格点（bicubic、float32），并在特征契约中记录原生/目标网格与策略；原生/auto 输出与固定 ONNX 图保持不变，未对齐或无法验证的布局仍会被拒绝。
+
+- **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto，或整数（常用：224 / 384 / 448；518 仅适用于 patch-14）。
+
+### `--eval-transform`
+
+- **用途:** 评估预处理协议：center-crop（Resize + CenterCrop）或 whole-specimen-pad（保持宽高比的方形填充）。默认：嵌入输出用 center-crop，空间输出用 whole-specimen-pad；两种模式下显式指定都以请求为准。
+
+- **类型/默认值/取值:** `str`; 默认 嵌入输出为 `center-crop`，空间输出为 `whole-specimen-pad` · 取值： center-crop / whole-specimen-pad。
+
+#### 嵌入输出
+
+### `--use-projector-output`
+
+- **用途:** 对 SSL 检查点使用 SSL 投影头输出；对微调检查点使用 ArcFace 嵌入。适用于微调类别的检索与闭集聚类。
+
+对 DINO 的 SSL 检查点，该选项返回归一化后的 D 维瓶颈；K 维原型 logits 仅用于训练，从不作为提取输出。两种 SSL 方法的默认输出仍是骨干 CLS，微调检查点则保持其度量头宽度。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+### `--token-mode`
+
+- **用途:** 嵌入 token 模式。cls=原始 CLS token（未见类别、跨数据集迁移与一般形态学的比较基线）；patch-topk=top-K patch token + PCA；attention-pool=对 patch token 的学习式查询池化。
+
+- **类型/默认值/取值:** `str`; 默认 `cls` · 取值： cls / patch-topk / attention-pool。
+
+### `--topk-patches`
+
+- **用途:** patch-topk 模式的 top-K patch token（常用：10/20/30）。
+
+- **类型/默认值/取值:** `int`; 默认 `20`。
+
+### `--attention-pooling-type`
+
+- **用途:** 注意力池化类型：lightweight 为每类在 patch token 上用一个注意力查询，所需标注行数最少；multihead 使用多个注意力头、容量更大但需要更多行；gated 学习池化 patch 证据与 CLS token 之间的门控。
+
+- **类型/默认值/取值:** `str`; 默认 `lightweight` · 取值： lightweight / multihead / gated。
+
+### `--attention-pooling-epochs`
+
+- **用途:** 未找到缓存的 pooling 检查点时的 attention 查询微调轮数。
+
+- **类型/默认值/取值:** `int`; 默认 `20`。
+
+#### 嵌入评估与可视化
+
+### `--metrics-sample-size`
+
+- **用途:** 指标与 UMAP 评估的最大样本数（<=0 表示不设上限）。
+
+- **类型/默认值/取值:** `int`; 默认 `10000`。
+
+### `--umap-n-neighbors`
+
+- **用途:** UMAP n_neighbors。
+
+- **类型/默认值/取值:** `int`; 默认 `15`。
+
+### `--umap-min-dist`
+
+- **用途:** UMAP min_dist。
+
+- **类型/默认值/取值:** `float`; 默认 `0.1`。
+
+### `--umap-metric`
+
+- **用途:** UMAP 投影的距离度量。常见选择：cosine、euclidean。
+
+- **类型/默认值/取值:** `str`; 默认 `cosine` · 取值： cosine / euclidean。
+
+### `--visualize-class-number`
+
+- **用途:** UMAP 图中显示的最大类别数。
+
+- **类型/默认值/取值:** `int`; 默认 `20`。
+
+### `--disable-umap`
+
+- **用途:** 即使提供了 --input-data 也跳过 UMAP 生成。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+### `--similarity-max-images`
+
+- **用途:** 仅 embedding 输出。0（默认）关闭全对余弦矩阵与热图；正数开启它们并限制选择图像数，在分配密集矩阵前检查。超过上限时矩阵与热图标记为不可用，`embeddings.csv` 仍然保留。
+
+- **类型/默认值/取值:** `int`; 默认 `0`。
+
+### `--similarity-heatmap-order`
+
+- **用途:** 仅 embedding 输出；需要正的 `--similarity-max-images`。热图显示顺序：input（`embeddings.csv` 行顺序）或 hierarchical（平均连接法余弦距离）。仅影响显示；矩阵数值与保存顺序不变。
+
+- **类型/默认值/取值:** `str`; 默认 `input` · 取值： input / hierarchical。
+
+### `--similarity-heatmap-max-images`
+
+- **用途:** 仅 embedding 输出；需要正的 `--similarity-max-images`。选择图像数超过该值时跳过热图；完整矩阵仍会写出，从不显示子集。
+
+- **类型/默认值/取值:** `int`; 默认 `200`。
+
+#### 运行时与可复现性
+
+### `--batch-size`
+
+- **用途:** 批量大小。
+
+- **类型/默认值/取值:** `int`; 默认 `32`。
+
+### `--num-workers`
+
+- **用途:** DataLoader 工作线程数。
+
+- **类型/默认值/取值:** `int`; 默认 `4`。
+
+### `--cpus`
+
+- **用途:** 所有抽取模式的 PyTorch/MKL CPU 线程数；spatial 输出时它同时限制每图像/层的可视化 worker 数。`<=0` 时保持 PyTorch 自己的线程数不变，并使用一个可视化 worker。
+
+- **类型/默认值/取值:** `int`; 默认 `8`。
+
+### `--device`
+
+- **用途:** 设备：auto / cpu / cuda / mps。
+
+- **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto / cpu / cuda / mps。
 
 ### `--seed`
 
-**默认值：** `42`
+- **用途:** 随机种子。
 
-随机种子。
+- **类型/默认值/取值:** `int`; 默认 `42`。
+
+#### 安全
 
 ### `--overwrite`
 
-**默认值：** `No`
+- **用途:** 清空已存在的非空输出目录。
 
-清空已存在的非空输出目录。
-
-本次运行读取的每个输入——图像根、`--label-csv`、checkpoint、ONNX 图及其外置张量文件、
+本次运行读取的每个输入——图像根、`--input-data`、checkpoint、ONNX 图及其外置张量文件、
 可复用的 pooling 检查点——在清理任何内容之前先收集完毕；如果清空输出目录会删掉其中之一，
 就直接拒绝。ONNX 图的外置数据指针如果含义不唯一（重复的 `location` 条目），或解析到图目录
 之外，都会被拒绝：不同读取器对这种图会读到不同文件。链接按内核语义跟随，包括转接链接与链接之后的 `..`，因此即使文件本身在别处，
@@ -403,7 +424,7 @@ ONNX Runtime 模型来源。Embedding 读取固定 CLS 图输出，保留旧的 
 
 两条数据路径在一处规则上不同，这是有意保留的：
 
-- **共享路径**（提供 `--label-csv` 或任一 `--coco-*`）：输出目录包含输入、或位于输入内部，
+- **共享路径**（提供 `--input-data` 或任一 `--coco-*`）：输出目录包含输入、或位于输入内部，
   一律拒绝。
 - **legacy 路径**（既无 CSV 也无 `--coco-*`）：只拒绝“删除”方向。`--out-dir` 位于图像根
   **内部**仍然支持（运行只在那里创建文件）；输出目录等于图像根、或包含图像根时拒绝。
@@ -413,15 +434,18 @@ ONNX Runtime 模型来源。Embedding 读取固定 CLS 图输出，保留旧的 
 每个受保护输入必须仍解析到同一个真实路径；若不是，运行立即停止并指名该输入，而不是沿着
 已经不再等于被检查路径的入口继续。
 
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+- **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
+
 ## 输入
 
-`--input-images-dir` 是图像目录，或各类别子目录的父目录（批处理模式）。可选的 `--label-csv` 需要 `image` 列，可含 `label` 列。
+`--input-images-dir` 是图像目录，或各类别子目录的父目录（批处理模式）。可选的 `--input-data` 需要 `image` 列，可含 `label` 列。
 
 ## 输出
 
 - `embeddings.csv` — 嵌入向量（`id`, `dim_0`, `dim_1`, ...）
-- `metrics.csv` — 质量指标（`--label-csv` 至少包含两个类别时）
-- `umap.pdf` — UMAP 可视化（提供 `--label-csv`、未禁用且抽样后至少有 10 个样本时）
+- `metrics.csv` — 质量指标（`--input-data` 至少包含两个类别时）
+- `umap.pdf` — UMAP 可视化（提供 `--input-data`、未禁用且抽样后至少有 10 个样本时）
 - `similarity_matrix.csv` — 对已发布 `embeddings.csv` 向量计算的全对余弦相似度矩阵（仅当 `--similarity-max-images` 为正时）；`id` 列与各列标题即稳定轴，顺序与 `embeddings.csv` 一致
 - `similarity_matrix.npy` — 同一矩阵的 float64 版本，行列顺序与 `similarity_matrix.csv` 相同（仅当启用时）
 - `similarity_heatmap.pdf` — 启用后、至少选中两个图像且不超过显示上限时的矩阵热图
@@ -445,7 +469,7 @@ Embedding 与 spatial 评价回答不同问题。分数高或张量数值健康�
 
 矩阵由两个行列顺序完全一致的文件承载：`similarity_matrix.csv`（`id` 列 + 每个图像一列）与 `similarity_matrix.npy`（float64）。不再单独生成 ids 文件——CSV 就是轴记录——`run_provenance.json` 记录两个路径、形状以及观测到的最小/最大/均值。
 
-未提供或为 `0` 时，运行记录 `not_requested`，不写任何相似度文件。`--label-csv` 已经决定选择的图像子集与顺序，不再提供第二个选择器。`--similarity-max-images` 在分配密集矩阵之前检查：超过上限时本次运行仍保留 `embeddings.csv`，并把两个相似度产物标记为不可用，记录图像数、上限与原因，绝不下采样行。`--similarity-heatmap-order hierarchical` 仅用平均连接法余弦距离（`1 - cosine similarity`）重排显示；并列项保持输入 ID 顺序，保存的顺序文件可复现该图。
+未提供或为 `0` 时，运行记录 `not_requested`，不写任何相似度文件。`--input-data` 已经决定选择的图像子集与顺序，不再提供第二个选择器。`--similarity-max-images` 在分配密集矩阵之前检查：超过上限时本次运行仍保留 `embeddings.csv`，并把两个相似度产物标记为不可用，记录图像数、上限与原因，绝不下采样行。`--similarity-heatmap-order hierarchical` 仅用平均连接法余弦距离（`1 - cosine similarity`）重排显示；并列项保持输入 ID 顺序，保存的顺序文件可复现该图。
 
 选择图像数超过 `--similarity-heatmap-max-images`（默认 200）或少于两个图像时跳过热图，并记录图像数、上限与原因；完整矩阵仍会写出，不显示任何子集。若任一已发布向量不可用、非有限或零范数，抽取仍然成功：保留 `embeddings.csv`，两个相似度产物标记为不可用，而不是部分发布。
 
@@ -525,7 +549,7 @@ JSON 先逐图计算，再按方向对图像做宏平均；两个方向都可用
 | 空间 ONNX | 已导出的空间图 + 图像 | 只读图声明的层与契约；模型、层、归一化与尺寸由图固定 |
 | 空间读取 | `--spatial-input` | 校验并重开已存样本；诊断或兼容的重评测写入独立运行目录 |
 
-- **选择。** 提供 `--label-csv` 时，严格按其行的 CSV 顺序选择图像。未提供时递归扫描根目录下
+- **选择。** 提供 `--input-data` 时，严格按其行的 CSV 顺序选择图像。未提供时递归扫描根目录下
   所有受支持图像，因此根目录与嵌套图像都会被包含。COCO 源只挂接标注，绝不扩大或收窄集合。
   这是空间模式相对 legacy“CSV > COCO > 目录”选择器的专属偏离，嵌入抽取保持不变。
 - **不推断分组。** 只有 CSV 显式提供的 `sample` 才会保留。由目录推断出的 `sample` 会从索引
@@ -537,7 +561,7 @@ JSON 先逐图计算，再按方向对图像做宏平均；两个方向都可用
   覆盖率是几何比例，有效性是保守重采样支撑。两者都不是前景或解剖掩码。
 - **空间 ONNX。** 使用空间图时 `--onnx-path` 只读取图声明的输出与契约：层、特征归一化、L2
   与输入尺寸在导出时即已固定，因此显式冲突值会直接失败而不会被重新推导；`--model-name`、
-  `--use-student`、`--dump-model-structure` 一律拒绝，因为图无法被改名、换权重或列层。几何、
+  `--feature-branch`、`--dump-model-structure` 一律拒绝，因为图无法被改名、换权重或列层。几何、
   覆盖与诊断由同一套共享预处理产生，因此对同一批图像，图与检查点得到的逻辑产物一致。
 - **读取是显式的。** 不做自动发现、续跑、修补或推断。读取运行永不修改源产物，数值诊断不需要
   模型，并在写出前拒绝抽取类覆盖选项（检查点、层、归一化、布局、尺寸、变换、COCO 源、模型名、
@@ -566,7 +590,7 @@ JSON 先逐图计算，再按方向对图像做宏平均；两个方向都可用
 
 可读取 OTU 检查点与旧脚本检查点（`ref/ibot20260115.py`）。嵌入头优先按 `config.embedding_head` 重建，缺失时按权重中的投影器形状推断。
 
-`--label-csv` 需要 `image` 列，并接受可选的 `label` 列。仅提供图像时仍会生成 UMAP，但不产出监督指标；attention-pool 查询训练仍然需要 `label`。
+`--input-data` 需要 `image` 列，并接受可选的 `label` 列。仅提供图像时仍会生成 UMAP，但不产出监督指标；attention-pool 查询训练仍然需要 `label`。
 
 嵌入质量指标使用共享的 [嵌入指标](embedding-metrics.cn.md) 定义与字段名。
 
@@ -574,7 +598,7 @@ JSON 先逐图计算，再按方向对图像做宏平均；两个方向都可用
 
 **共享数据路径（v2）。** 下列选项共同启用严格校验的数据路径，并与旧提取行为保持兼容。
 
-提供 `--label-csv` 或任一 `--coco-*` 选项即切换到共享的严格校验数据路径；一个都不
+提供 `--input-data` 或任一 `--coco-*` 选项即切换到共享的严格校验数据路径；一个都不
 提供时（仅目录枚举），保持上面描述的旧行为（包括其 pandas CSV 解析方式）。
 
 - **解析。** 共享路径只解析一次选择器，同一份记录供选择、attention-query 训练、评价

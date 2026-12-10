@@ -26,7 +26,7 @@ otuformer diversity \
     --phylo \
     --embeddings runs/extract/embeddings.csv \
     --save-nj-tree \
-    --nj-bootstrap 100 \
+    --support-replicates 100 \
     --out-dir runs/diversity
 
 # Legacy Faith's PD path from an existing Newick tree
@@ -44,95 +44,109 @@ otuformer diversity \
 
 ## Parameters
 
+#### Input and identity
+
 ### `--assignments`
 
-**Default:** `None`
+- **Purpose:** Partition assignment CSV (id/image, cluster, optional sample).
 
-Partition assignment CSV (id/image, cluster, optional sample).
+- **Type / default / values:** `Path`; default `none`.
 
 ### `--otu-table-csv`
 
-**Default:** `None`
+- **Purpose:** OTU table CSV (sample column + OTU ID headers).
 
-OTU table CSV (sample column + OTU ID headers).
+- **Type / default / values:** `Path`; default `none`.
 
 ### `--otu-table-has-header`
 
-**Default:** `No`
+- **Purpose:** Force first row of OTU table as header (required if OTU IDs are numeric).
 
-Force first row of OTU table as header (required if OTU IDs are numeric).
-
-### `--out-dir`
-
-**Default:** `runs/diversity`
-
-Output directory.
-
-### `--min-abundance`
-
-**Default:** `0,2,5`
-
-Comma-separated min abundance thresholds.
-
-### `--phylo`
-
-**Default:** `No`
-
-Compute phylogenetic diversity (Faith's PD). Provide --embeddings (recommended, NJ tree built from OTU centroids) or --tree (legacy UPGMA Newick).
+- **Type / default / values:** `bool`; default `false`.
 
 ### `--embeddings`
 
-**Default:** `None`
+- **Purpose:** embeddings.csv from the extract step. When provided with --phylo, an OTU-centroid NJ tree is built automatically for Faith's PD. Recommended over --tree.
 
-embeddings.csv from the extract step. When provided with --phylo, an OTU-centroid NJ tree is built automatically for Faith's PD. Recommended over --tree.
+- **Type / default / values:** `Path`; default `none`.
 
 ### `--tree`
 
-**Default:** `None`
+- **Purpose:** Legacy: Newick tree path for Faith's PD (used when --embeddings is absent).
 
-Legacy: Newick tree path for Faith's PD (used when --embeddings is absent).
+- **Type / default / values:** `Path`; default `none`.
 
-### `--save-nj-tree`
+#### Diversity metrics
 
-**Default:** `No`
+### `--min-abundance`
 
-Save the OTU-centroid NJ Newick to <out-dir>/NJ_OTU.nwk.
+- **Purpose:** Comma-separated min abundance thresholds.
 
-### `--nj-bootstrap`
+- **Type / default / values:** `str`; default `0,2,5`.
 
-**Default:** `0`
+### `--phylo`
 
-Number of bootstrap replicates for the NJ tree (0 = disabled). Writes annotated consensus Newick to <out-dir>/NJ_OTU_bootstrap.nwk.
+- **Purpose:** Compute phylogenetic diversity (Faith's PD). Provide --embeddings (recommended, NJ tree built from OTU centroids) or --tree (legacy UPGMA Newick).
 
-### `--nj-bootstrap-mode`
+- **Type / default / values:** `bool`; default `false`.
 
-**Default:** `subsample` · **Allowed:** subsample / bootstrap
+#### Support estimation
 
-Bootstrap mode: 'subsample' (default) or 'bootstrap'.
+### `--support-replicates`
 
-### `--nj-subsample-ratio`
+- **Purpose:** Number of bootstrap replicates for the NJ tree (0 = disabled). Writes annotated consensus Newick to <out-dir>/NJ_OTU_bootstrap.nwk.
+- **Aliases:** `--nj-bootstrap`
 
-**Default:** `0.8`
+- **Type / default / values:** `int`; default `0`.
 
-Fraction of embedding dims per bootstrap replicate (subsample mode).
+### `--support-mode`
+
+- **Purpose:** Bootstrap mode: 'subsample' (default) or 'bootstrap'.
+- **Aliases:** `--nj-bootstrap-mode`
+
+- **Type / default / values:** `str`; default `subsample`. Values: subsample / bootstrap.
+
+### `--subsample-ratio`
+
+- **Purpose:** Fraction of embedding dims per bootstrap replicate (subsample mode).
+- **Aliases:** `--nj-subsample-ratio`
+
+- **Type / default / values:** `float`; default `0.8`.
+
+#### Runtime and reproducibility
 
 ### `--cpus`
 
-**Default:** `1`
+- **Purpose:** Thread-pool workers for NJ bootstrap support estimation; 1 runs serially.
 
-Parallel workers for NJ bootstrap.
+- **Type / default / values:** `int`; default `8`.
+
+#### Output and safety
+
+### `--out-dir`
+
+- **Purpose:** Output directory.
+
+- **Type / default / values:** `Path`; default `runs/diversity`.
+
+### `--save-nj-tree`
+
+- **Purpose:** Save the OTU-centroid NJ Newick to <out-dir>/NJ_OTU.nwk.
+
+- **Type / default / values:** `bool`; default `false`.
 
 ### `--save-nj-centroids`
 
-**Default:** `No`
+- **Purpose:** Save OTU centroid embeddings to <out-dir>/NJ_OTU_centroids.csv.
 
-Save OTU centroid embeddings to <out-dir>/NJ_OTU_centroids.csv.
+- **Type / default / values:** `bool`; default `false`.
 
 ### `--overwrite`
 
-**Default:** `No`
+- **Purpose:** Clear an existing non-empty output directory.
 
-Clear an existing non-empty output directory.
+- **Type / default / values:** `bool`; default `false`.
+- **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
 
 ## Inputs
 
@@ -143,7 +157,7 @@ Exactly one input mode is required: `--assignments` (partition assignment CSV) o
 - `diversity_indices.csv` — Global diversity indices; one row per index and one column per `--min-abundance` threshold.
 - `per-sample/` — Per-sample diversity files (when a valid sample column exists).
 - `NJ_OTU.nwk` — OTU-centroid NJ tree (with `--embeddings --save-nj-tree`).
-- `NJ_OTU_bootstrap.nwk` — NJ tree with bootstrap support labels (with `--nj-bootstrap > 0`).
+- `NJ_OTU_bootstrap.nwk` — NJ tree with bootstrap support labels (with `--support-replicates > 0`).
 - `NJ_OTU_centroids.csv` — OTU centroid embeddings (with `--save-nj-centroids`).
 
 The definitions of the computed indices are in **Notes** below.

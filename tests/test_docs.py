@@ -412,6 +412,14 @@ def option_descriptions(text: str) -> tuple[set[str], dict[str, str]]:
             if line.strip() and not line.startswith(("**Default:**", "**默认值：**"))
         )
         meanings[flags[0]] = desc
+        # Section 4.2: retained spellings live in the alias line, not in a
+        # second heading, so the coverage check must read them from there.
+        for line in lines[1:]:
+            alias = re.match(r"^\s*-\s*\*\*(?:Aliases|兼容别名) *[:：]\*\*\s*(.+)$", line)
+            if alias:
+                for flag in FLAG_RE.findall(alias.group(1)):
+                    declared.add(flag)
+                    meanings.setdefault(flag, desc)
     return declared, meanings
 
 
@@ -745,3 +753,94 @@ def test_fifo_user_command_docs_state_opt_in_and_recovery() -> None:
         ROOT / "docs" / "superpowers" / "specs" / "2026-03-29-otuformer-design.md"
     ).read_text(encoding="utf-8")
     assert "2026-11-10-relational-fifo-design.md" in master
+
+
+TYPE_TOKENS = {"text": "str", "path": "Path", "integer": "int", "float": "float",
+               "boolean": "bool"}
+
+
+def _runtime_type_and_default(parameter) -> tuple[str, str]:
+    if getattr(parameter, "is_flag", False):
+        kind = "bool"
+    else:
+        kind = TYPE_TOKENS.get(str(getattr(parameter.type, "name", "text")), "str")
+    if getattr(parameter, "required", False):
+        return kind, "required"
+    default = parameter.default
+    if default is None:
+        return kind, "none"
+    if isinstance(default, bool):
+        return kind, "true" if default else "false"
+    if default == "":
+        # Empty-string sentinels mean "not provided" in the CLI contract.
+        return kind, "none"
+    return kind, str(default)
+
+
+def _documented_type_and_default(block: str, lang: str) -> tuple[set[str], set[str]]:
+    label = ("- **Type / default / values:**" if lang == "en"
+             else "- **类型/默认值/取值:**")
+    line = next(line for line in block.splitlines() if line.startswith(label))
+    kinds = {token for token in TYPE_TOKENS.values() if f"`{token}`" in line}
+    defaults = set()
+    for pattern in (r"default `([^`]+)`", r"默认 `([^`]+)`"):
+        defaults.update(re.findall(pattern, line))
+    # A Chinese record may qualify the default before naming it
+    # ("默认 嵌入输出为 `center-crop`，...").
+    if "默认" in line:
+        tail = line.split("默认", 1)[1]
+        defaults.update(
+            token for token in re.findall(r"`([^`]+)`", tail)
+            if "|" not in token and "/" not in token
+            and token not in TYPE_TOKENS.values()
+        )
+    if "required" in line or "必填" in line:
+        defaults.add("required")
+    if re.search(r"default (?:unset|none)|默认 (?:unset|none)|`null`", line):
+        defaults.add("none")
+    return kinds, defaults
+
+
+def _same_defaults(left: set[str], right: set[str]) -> bool:
+    def norm(values):
+        out = set()
+        for value in values:
+            value = value.replace("。", ".")
+            try:
+                out.add(float(value))
+            except ValueError:
+                out.add(value)
+        return out
+
+    # Every declared runtime default must be documented; a record may add a
+    # mode-specific default (for example an effective new-run value).
+    return norm(right) <= norm(left)
+
+
+@pytest.mark.parametrize("name", sorted(english_doc_names()))
+def test_manual_types_and_defaults_match_every_leaf(name):
+    """Section 4.2: the record's type/default must be true for every leaf it lists."""
+    leaves = (
+        TASK_MANUALS[name][1] if name in TASK_MANUALS else (name,)
+    )
+    for lang, suffix in (("en", ".md"), ("cn", ".cn.md")):
+        text = (COMMAND_DOCS / f"{name}{suffix}").read_text(encoding="utf-8")
+        marker = "Parameters" if lang == "en" else "参数"
+        section = section_text(text, marker)
+        for block in re.split(r"^### `--", section, flags=re.M)[1:]:
+            flag = "--" + block.split("`", 1)[0]
+            declaring = [
+                parameter
+                for leaf in leaves
+                for parameter in leaf_parameters(tuple(leaf.split()))
+                if flag in (set(parameter.opts or ()) | set(parameter.secondary_opts or ()))
+            ]
+            if not declaring:
+                continue
+            kinds, defaults = _documented_type_and_default(block, lang)
+            expected_kinds = {_runtime_type_and_default(p)[0] for p in declaring}
+            expected_defaults = {_runtime_type_and_default(p)[1] for p in declaring}
+            assert kinds == expected_kinds, (name, flag, kinds, expected_kinds)
+            assert _same_defaults(defaults, expected_defaults), (
+                name, flag, defaults, expected_defaults,
+            )

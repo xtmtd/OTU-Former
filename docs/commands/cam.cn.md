@@ -11,7 +11,7 @@
 ```bash
 otuformer cam \
     --checkpoint runs/finetune/finetune_latest.pth \
-    --images-dir ./images \
+    --input-images-dir ./images \
     --out-dir runs/cam
 ```
 
@@ -19,13 +19,13 @@ otuformer cam \
 # 基本用法
 otuformer cam \
     --checkpoint runs/finetune/finetune_latest.pth \
-    --images-dir ./images \
+    --input-images-dir ./images \
     --out-dir runs/cam
 
 # 使用 Grad-CAM++ 并保存原始数组
 otuformer cam \
     --checkpoint runs/finetune/finetune_latest.pth \
-    --images-dir ./images \
+    --input-images-dir ./images \
     --cam-method gradcampp \
     --save-npy raw \
     --out-dir runs/cam
@@ -33,124 +33,135 @@ otuformer cam \
 # 先查看模型层结构
 otuformer cam \
     --checkpoint runs/finetune/finetune_latest.pth \
-    --images-dir ./images \
+    --input-images-dir ./images \
     --dump-model-structure \
     --out-dir runs/cam
 ```
 
 ## 参数
 
+#### 输入与标识
+
 ### `--checkpoint`
 
-**默认值：** `Required`
+- **用途:** OTU-Former 检查点路径（.ckpt 或 .pth）。
 
-OTU-Former 检查点路径（.ckpt 或 .pth）。
+- **类型/默认值/取值:** `Path`; 必填。
 
-### `--images-dir`
+### `--input-images-dir`
 
-**默认值：** `Required`
+- **用途:** 用于生成 CAM 热图的图像目录。
+- **兼容别名:** `--images-dir`
 
-用于生成 CAM 热图的图像目录。
+- **类型/默认值/取值:** `Path`; 必填。
 
-### `--label-csv`
+### `--input-data`
 
-**默认值：** `None`
+- **用途:** 含 'image' 与 'label' 列的可选 CSV。省略时使用 --input-images-dir 下的全部图像。
+- **兼容别名:** `--label-csv`
 
-含 'image' 与 'label' 列的可选 CSV。省略时使用 --images-dir 下的全部图像。
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
-### `--out-dir`
-
-**默认值：** `runs/cam`
-
-写入 CAM 可视化与产物的目录。
+#### CAM 生成
 
 ### `--cam-method`
 
-**默认值：** `gradcam` · **允许值：** gradcam / gradcampp / layercam / scorecam / eigencam / ablationcam
+- **用途:** CAM 算法：gradcam、gradcampp、layercam、scorecam、eigencam、ablationcam。
 
-CAM 算法：gradcam、gradcampp、layercam、scorecam、eigencam、ablationcam。
+- **类型/默认值/取值:** `str`; 默认 `gradcam` · 取值： gradcam / gradcampp / layercam / scorecam / eigencam / ablationcam。
 
 ### `--arch`
 
-**默认值：** `None` · **允许值：** cnn / vit（省略时自动检测）
+- **用途:** 强制架构类型（cnn、vit；未指定时根据模型名自动检测）。
 
-强制架构类型（cnn、vit；未指定时根据模型名自动检测）。
+- **类型/默认值/取值:** `str`; 默认 `none` · 取值： cnn / vit（省略时自动检测）。
 
 ### `--target-layer-name`
 
-**默认值：** `None`
+- **用途:** CAM 使用的具体模型层（省略时自动选择）。
 
-CAM 使用的具体模型层（省略时自动选择）。
+- **类型/默认值/取值:** `str`; 默认 `none`。
 
 ### `--image-weight`
 
-**默认值：** `0.5`
+- **用途:** CAM 叠加图中原图的混合权重（0-1）。
 
-CAM 叠加图中原图的混合权重（0-1）。
-
-### `--fig-format`
-
-**默认值：** `png` · **允许值：** png / jpg / pdf
-
-CAM 图输出格式：png、jpg、pdf。
-
-### `--save-npy`
-
-**默认值：** `none` · **允许值：** none / raw / normalized
-
-保存 CAM 数组：none（默认）、raw（正向未归一化 CAM）或 normalized（逐图 min-max [0, 1]）。
-
-### `--dump-model-structure`
-
-**默认值：** `No`
-
-将模型层名写入 out-dir/model_layers.txt，供 --target-layer-name 参考。
+- **类型/默认值/取值:** `float`; 默认 `0.5`。
 
 ### `--max-images`
 
-**默认值：** `None`
+- **用途:** 最多处理的图像数量（None = 全部）。
 
-最多处理的图像数量（None = 全部）。
+- **类型/默认值/取值:** `int`; 默认 `none`。
 
 ### `--cam-batch-size`
 
-**默认值：** `32`
+- **用途:** CAM 推理的批量大小。
 
-CAM 推理的批量大小。
+- **类型/默认值/取值:** `int`; 默认 `32`。
 
 ### `--eval-transform`
 
-**默认值：** `center-crop` · **允许值：** center-crop / whole-specimen-pad
+- **用途:** 评估预处理协议：center-crop（Resize + CenterCrop；热图限于模型视野）或 whole-specimen-pad（保持宽高比的方形填充；热图覆盖整个标本）。默认：center-crop。
 
-评估预处理协议：center-crop（Resize + CenterCrop；热图限于模型视野）或 whole-specimen-pad（保持宽高比的方形填充；热图覆盖整个标本）。默认：center-crop。
+- **类型/默认值/取值:** `str`; 默认 `center-crop` · 取值： center-crop / whole-specimen-pad。
 
 ### `--num-workers`
 
-**默认值：** `4`
+- **用途:** dataloader 工作进程数（保留）。
 
-dataloader 工作进程数（保留）。
+- **类型/默认值/取值:** `int`; 默认 `4`。
 
 ### `--model-name`
 
-**默认值：** `vit_tiny_patch16_224`
+- **用途:** 检查点未记录模型名时的回退 timm 骨干网络（ref 脚本微调检查点既不记录 config 也不记录 args）。
 
-检查点未记录模型名时的回退 timm 骨干网络（ref 脚本微调检查点既不记录 config 也不记录 args）。
+- **类型/默认值/取值:** `str`; 默认 `vit_tiny_patch16_224`。
+
+#### 运行时与可复现性
 
 ### `--device`
 
-**默认值：** `auto` · **允许值：** auto / cpu / cuda / mps
+- **用途:** CAM 生成的计算设备：auto、cpu、cuda、mps。
 
-CAM 生成的计算设备：auto、cpu、cuda、mps。
+- **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto / cpu / cuda / mps。
+
+#### 输出与安全
+
+### `--out-dir`
+
+- **用途:** 写入 CAM 可视化与产物的目录。
+
+- **类型/默认值/取值:** `Path`; 默认 `runs/cam`。
+
+### `--fig-format`
+
+- **用途:** CAM 图输出格式：png、jpg、pdf。
+
+- **类型/默认值/取值:** `str`; 默认 `png` · 取值： png / jpg / pdf。
+
+### `--save-npy`
+
+- **用途:** 保存 CAM 数组：none（默认）、raw（正向未归一化 CAM）或 normalized（逐图 min-max [0, 1]）。
+
+- **类型/默认值/取值:** `str`; 默认 `none` · 取值： none / raw / normalized。
+
+### `--dump-model-structure`
+
+- **用途:** 将模型层名写入 out-dir/model_layers.txt，供 --target-layer-name 参考。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
 
 ### `--overwrite`
 
-**默认值：** `No`
+- **用途:** 清空已存在的非空输出目录。
 
-清空已存在的非空输出目录。
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+- **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
 
 ## 输入
 
-`--images-dir` 存放要可视化的图像。可选的 `--label-csv`（含 `image` 与 `label` 列）限定处理范围；不提供时使用目录下全部图像。
+`--input-images-dir` 存放要可视化的图像。可选的 `--input-data`（含 `image` 与 `label` 列）限定处理范围；不提供时使用目录下全部图像。
 
 ## 输出
 

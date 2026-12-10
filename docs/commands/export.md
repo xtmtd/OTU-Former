@@ -30,71 +30,88 @@ otuformer export \
 
 ## Parameters
 
+#### Input and identity
+
 ### `--checkpoint`
 
-**Default:** `Required`
+- **Purpose:** Checkpoint path.
 
-Checkpoint path.
+- **Type / default / values:** `Path`; required.
 
-### `--out-dir`
-
-**Default:** `runs/export`
-
-Output directory.
-
-### `--imgsz`
-
-**Default:** `auto` · **Allowed:** auto, or an integer (common: 224 / 384 / 448; 518 patch-14 only)
-
-Input image size for ONNX export. 'auto' uses the checkpoint's recorded training size. Common examples: 224, 384, 448 (e.g. 518 for patch-14 models).
-
-### `--opset`
-
-**Default:** `18` · **Allowed:** integer
-
-ONNX opset version.
-
-### `--model-name`
-
-**Default:** `vit_tiny_patch16_224`
-
-Fallback timm backbone for checkpoints that record no model name (ref-script fine-tune checkpoints store neither config nor args).
+#### Input and output
 
 ### `--output-kind`
 
-**Default:** `embedding` · **Allowed:** embedding / spatial
+- **Purpose:** Graph product: 'embedding' keeps the existing encoder+projector graph with one 'embedding' output; 'spatial' exports one named output per selected complete backbone block plus a fixed feature contract.
 
-Graph product: 'embedding' keeps the existing encoder+projector graph with one 'embedding' output; 'spatial' exports one named output per selected complete backbone block plus a fixed feature contract.
+- **Type / default / values:** `str`; default `embedding`. Values: embedding / spatial.
+
+#### Model and feature source
 
 ### `--feature-layers`
 
-**Default:** `None` (last complete block)
+- **Purpose:** Spatial only. Comma-separated backbone-relative complete block paths (for example 'blocks.5,blocks.11'). Omitted: the last complete block.
 
-Spatial only. Comma-separated backbone-relative complete block paths (for example 'blocks.5,blocks.11'). Omitted: the last complete block.
+- **Type / default / values:** `str`; default `none` (last complete block).
 
 ### `--feature-norm`
 
-**Default:** `backbone` · **Allowed:** backbone / none
+- **Purpose:** Spatial only. Apply the backbone's final norm to each exported block ('backbone') or export the raw block output ('none').
 
-Spatial only. Apply the backbone's final norm to each exported block ('backbone') or export the raw block output ('none').
+- **Type / default / values:** `str`; default `backbone`. Values: backbone / none.
 
 ### `--feature-l2-normalize`
 
-**Default:** `No`
+- **Purpose:** Spatial only. L2-normalize each token vector after the backbone norm and export that representation.
 
-Spatial only. L2-normalize each token vector after the backbone norm and export that representation.
+- **Type / default / values:** `bool`; default `false`.
+
+### `--feature-branch`
+
+- **Purpose:** Checkpoint branch to read: teacher (default) or student. Same selector as --use-student; supply only one of the two. Spatial export only: export the student weights; the graph records the weight source it actually used. Rejected for embedding export, whose graph has always exported the teacher/default weights.
+
+- **Type / default / values:** `str`; default `teacher`. Values: `teacher`, `student`.
 
 ### `--use-student`
 
-**Default:** `No`
+- **Purpose:** Spatial export only. Export the student weights; the graph records the weight source it actually used. Rejected for embedding export, whose graph has always exported the teacher/default weights. Legacy boolean equivalent of `--feature-branch student`; an explicit `--feature-branch` cannot be combined with it.
 
-Spatial export only. Export the student weights; the graph records the weight source it actually used. Rejected for embedding export, whose graph has always exported the teacher/default weights.
+- **Type / default / values:** `bool`; default `false`.
+
+#### Export contract
+
+### `--imgsz`
+
+- **Purpose:** Input image size for ONNX export. 'auto' uses the checkpoint's recorded training size. Common examples: 224, 384, 448 (e.g. 518 for patch-14 models).
+
+- **Type / default / values:** `str`; default `auto`. Values: auto, or an integer (common: 224 / 384 / 448; 518 patch-14 only).
+
+### `--opset`
+
+- **Purpose:** ONNX opset version.
+
+- **Type / default / values:** `int`; default `18`. Values: integer.
+
+### `--model-name`
+
+- **Purpose:** Fallback timm backbone for checkpoints that record no model name (ref-script fine-tune checkpoints store neither config nor args).
+
+- **Type / default / values:** `str`; default `vit_tiny_patch16_224`.
+
+#### Output and safety
+
+### `--out-dir`
+
+- **Purpose:** Output directory.
+
+- **Type / default / values:** `Path`; default `runs/export`.
 
 ### `--overwrite`
 
-**Default:** `No`
+- **Purpose:** Clear an existing non-empty output directory.
 
-Clear an existing non-empty output directory.
+- **Type / default / values:** `bool`; default `false`.
+- **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
 
 ## Inputs
 
