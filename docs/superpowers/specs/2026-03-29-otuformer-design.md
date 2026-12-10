@@ -529,11 +529,9 @@ how changes are expected to be shaped, not a file map.
    narrow explicit entry points; record and justify necessary cross-domain
    dependencies. `otuformer.training.trainer.run_pretrain` / `run_finetune`
    remain compatibility entry points, not a promise that private helpers are
-   supported public APIs. Current exceptions recorded in migration ledger X-01
-   are `delineation.annotate → cli.cluster` and `utils.checkpoint →
-   training.model`; their correction or explicit exception requires separate
-   approval and is outside this architecture-document
-   task.
+   supported public APIs. Current exceptions are recorded in migration ledger X-01
+   (`delineation.annotate → cli.cluster` and `utils.checkpoint →
+   training.model`); correcting or accepting them is a separate decision.
 2. **Package and file placement.** Put behavior in the package that owns its
    domain: command parsing/workflow
    presentation in `cli/`; reusable input records, readers, validation and
@@ -550,27 +548,13 @@ how changes are expected to be shaped, not a file map.
    state in its domain owner; do not unify coincidentally similar formats or
    introduce hypothetical extension points, a universal training engine, or
    plugin registries.
-4. **Configuration and CLI naming.** Keep requested, effective, inherited,
-   and inactive settings distinct. Resolve once per invocation and validate
-   before any output mutation. A new flag needs a real user decision,
-   documented applicability, and explicit recovery semantics. Use named long
-   options in `--kebab-case`; do not add single-letter aliases by default. For
-   concepts shared across commands, reuse the established spelling by default
-   (`--checkpoint`, `--batch-size`, `--num-workers`, `--device`, `--seed`,
-   `--out-dir`, `--overwrite`). Prefer a task-specific name over reusing a
-   spelling when the concepts differ or reuse would obscure provenance. Within
-   a command group, one concept has one name. New defaults and applicability
-   must be explicit; do not rename or change historical flags without a separate
-   compatibility decision. Each command design specifies exact flags, types,
-   defaults, choices, conflicts, and mode applicability; its command document
-   and generated `--help` must agree.
-5. **Help.** Expose every option and explain command-specific meaning and
-   interactions clearly. For an option with the same meaning as an existing one,
-   copy its help wording by default; change it only where behavior or applicability
-   differs. Include a concise example; keep extended detail in the bilingual
-   command manual. The CLI owns declarations, manuals own full prose, README owns
-   navigation, and schema/cards derive from runtime truth.
-6. **Verification (§8.5).** Choose focused tests by affected behavior while
+4. **New flags, renames and defaults.** A new flag needs a real user
+   decision, documented applicability and explicit recovery semantics; changing
+   an existing flag, its default or its applicability needs a separate
+   compatibility decision. Naming, spelling and help wording are owned by
+   [the documentation conventions design](2026-09-29-otuformer-documentation-conventions-design.md)
+   (§3.6 and §5.1), not restated here.
+5. **Verification.** Choose focused tests by affected behavior while
    iterating; widen at feature and contract boundaries and run the full suite at
    refactor, merge, and release gates. Report exact scope, failures, skips, and
    environment limits. These obligations are mandatory, and their detail lives in
@@ -580,7 +564,7 @@ how changes are expected to be shaped, not a file map.
    boundaries, and evidence requirements. This design states the obligation and
    links there; feature designs identify their affected behavior and required
    checks without maintaining a competing policy.
-7. **Performance.** Establish stage evidence before optimizing. Preserve
+6. **Performance.** Establish stage evidence before optimizing. Preserve
    reproducibility and safety, and distinguish startup, first-batch, steady
    state, and evaluation costs. Startup phases log a start before their slow
    operation so silence is never mistaken for a hang.
