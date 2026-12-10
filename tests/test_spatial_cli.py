@@ -18,7 +18,7 @@ from typer.testing import CliRunner
 from otuformer.cli.main import app
 
 runner = CliRunner()
-TIMESTAMP = re.compile(r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] ")
+TIMESTAMP = re.compile(r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\] ")
 
 
 def flat(text: str) -> str:

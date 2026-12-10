@@ -1,6 +1,6 @@
 # CLI Output and Run Logging Design
 
-**Status:** Draft for operator review; existing accepted command-specific contracts remain in force until operator approval.
+**Status:** Approved 2026-12-10 as the project's normative owner of CLI output and run logging. Batch 1 (shared logger contract and the UTC log-line timestamp format) is authorized and implemented; each command family still needs its own approved batch under "Proposed Task 4 migration sequence".
 
 **Coverage:** this document fixes cross-command structure, lifecycle, and failure rules. Per-command metric/summary fields are appended by the approved batch proposals; until a batch's field table is approved and attached, that command's existing log fields remain the contract.
 
@@ -35,7 +35,7 @@ The proposed choice is approach 1 because the existing CLI and Skill already ins
 
 The proposed contract covers terminal output for all 21 supported CLI leaves and persistent run logs for leaves that create analysis/product output directories. `doctor` and `update` remain terminal-only by default. Preflight rejection remains a concise terminal error and must not create or mutate the output directory merely to write a log. Existing accepted behavior remains authoritative until approval.
 
-This document proposes the detailed logging owner; it is not normative until the operator approves it. After approval, the master design states project-level invariants and links here. Output-safety/resume designs retain ownership of directory mutation, overwrite, resume, and partial-output safety. Artifact designs retain ownership of CSV/JSON/checkpoint schemas and meaning. Command manuals and the Skill explain user-relevant locations and interpretation; they do not duplicate this full normative contract.
+This document is the normative owner of that contract. The master design states the project-level invariants and links here. Output-safety/resume designs retain ownership of directory mutation, overwrite, resume, and partial-output safety. Artifact designs retain ownership of CSV/JSON/checkpoint schemas and meaning. Command manuals and the Skill explain user-relevant locations and interpretation; they do not duplicate this full normative contract.
 
 ## Locations, names, and run boundaries
 
@@ -44,7 +44,7 @@ This document proposes the detailed logging owner; it is not normative until the
 - Preserve `extract.log` as the shared log for its current extraction modes. Preserve existing per-command append/truncate behavior as determined by the command's output-safety and resume contract; do not introduce a second path or rotate logs as part of this task.
 - The run boundary begins only after command-specific validation and output-safety preflight have succeeded and the command deliberately enters its execution/output-preparation phase. A rejected preflight has no run-log segment and must leave the output directory unchanged. Once this boundary begins, failures during log initialization, provenance capture, preparation, execution, artifact publication, or finalization are failures of that invocation; report them to the terminal and, when the log can be opened, persist them there. Do not claim that a run started if no run boundary was successfully written.
 - Every invocation that starts persistent logging has a distinct run boundary, including append/resume invocations. Record package version, best-effort project Git commit with dirty-state hint (or `unknown`), and UTC start time. These are diagnostic provenance hints, not a content hash. Do not dump the environment or arbitrary dependency state under this contract; a feature-specific provenance artifact may define additional fields.
-- Proposed target format (approved or rejected by the first migration batch): every persisted line starts with `[YYYY-MM-DDTHH:MM:SSZ] ` — bracket-wrapped UTC ISO 8601, whole seconds, no fractional part, one space after `]`. It applies to event lines, to every line of a multi-line JSON block, and to the provenance header. Progress refreshes and post-close terminal-only messages are neither timestamped nor persisted. Consumers strip the prefix up to the first `"] "` (the rule `delineation.annotate._strip_log_prefix` already follows) and never match the timestamp's digits or timezone; historical logs carrying local `[YYYY-MM-DD HH:MM:SS] ` prefixes stay readable. This rule covers log lines only: timestamps inside structured artifacts (for example `run_provenance.json` `started_at`) remain owned by their artifact designs.
+- Approved format (batch 1, 2026-12-10): every persisted line starts with `[YYYY-MM-DDTHH:MM:SSZ] ` — bracket-wrapped UTC ISO 8601, whole seconds, no fractional part, one space after `]`. It applies to event lines, to every line of a multi-line JSON block, and to the provenance header. Progress refreshes and post-close terminal-only messages are neither timestamped nor persisted. Consumers strip the prefix up to the first `"] "` (the rule `delineation.annotate._strip_log_prefix` already follows) and never match the timestamp's digits or timezone; historical logs carrying local `[YYYY-MM-DD HH:MM:SS] ` prefixes stay readable. This rule covers log lines only: timestamps inside structured artifacts (for example `run_provenance.json` `started_at`) remain owned by their artifact designs.
 
 ## Screen and persistent content
 
@@ -56,7 +56,19 @@ Arguments and configuration are JSON, never Python `repr`. Existing record title
 
 For any proposed block migration, the batch proposal must name the exact existing title(s), producer, consumer, docs, and tests before choosing a target vocabulary. Do not impose a third generic title family. `Parameters:` preserves CLI-facing keyword spellings and its established null semantics; note the finetune exception below rather than interpreting it as request-only. `Requested settings:` / `Effective settings:` preserve their two-part semantics. `Resolved:` is already used by extraction and must retain its command-specific contract. The proposed sparse `Config sources:` block is optional and requires explicit family-level approval; it must not silently replace existing records or invent provenance fields.
 
-`finetune` is an established exception: its `Parameters:` block combines CLI values with effective `loss`, `subcenters`, `compact_weight`, and `supcon_temperature`; for resume/pseudo rounds, inherited settings are substituted into the displayed record. Preserve this behavior unless an explicitly approved finetune batch changes it, and ensure the block or adjacent record makes inheritance distinguishable from CLI defaults. Its resolved loss echo means an inapplicable option can be `null` rather than its parser default. `null`, omission, inactive, and not-applicable have distinct meanings. Preserve each existing record's established meaning and document family-specific differences; never infer one meaning from another record family. Do not add source wrappers around every scalar. Do not dump environment variables or arbitrary internal objects.
+`finetune` is an established exception: its `Parameters:` block combines CLI values with effective `loss`, `subcenters`, `compact_weight`, and `supcon_temperature`; for resume/pseudo rounds, inherited settings are substituted into the displayed record. Preserve this behavior unless an explicitly approved finetune batch changes it, and ensure the block or adjacent record makes inheritance distinguishable from CLI defaults. Its resolved loss echo means an inapplicable option can be `null` rather than its parser default.
+
+Established record catalog and value forms (moved here from master design §2.3;
+unchanged by this contract):
+
+- `Command:` replays the CLI option spelling (`--disable-embedding-metrics`, not the derived `compute_embedding_metrics`) and POSIX-shell quotes values containing spaces.
+- Keyword spellings stay CLI-facing: `auto` and `none` are not replaced by resolved values.
+- Values keep the form the command holds at print time: `pretrain`/`finetune` log parsed integer sizes, `extract`/`export` log the option text, so `"224"` stays a string.
+- Existing resolved records stay as implemented: `Patch config:` (requested/resolved mask ratio), `SSL config:`, `Resolved dense config:`, `Relational target config:`, `Teacher temperature schedule:` (its warmup ratio is schedule provenance, not a bundle key), `Resolved device:`, and augmentation profile/configuration records. The ONNX path records `cpu (onnxruntime CPUExecutionProvider)`.
+- `Patch config:` reports options the selected `patch_loss` does not use as `null`, meaning "not applicable", not "not supplied".
+- Checkpoint payload and `config` contents are not log records; they are owned by X-07. The finetune echo above is the one established request/resolved mix.
+
+`null`, omission, inactive, and not-applicable have distinct meanings. Preserve each existing record's established meaning and document family-specific differences; never infer one meaning from another record family. Do not add source wrappers around every scalar. Do not dump environment variables or arbitrary internal objects.
 
 ### Single-line records
 
@@ -69,7 +81,7 @@ Keep operational events on one timestamped line. Existing labels include `[Info]
 
 Record meaningful stage starts before slow work, stage outcomes, warnings/fallbacks, checkpoint save/removal/resume actions, metric summaries, and final status. Preserve command-specific domain terms and units; do not invent or recompute a metric solely for logging.
 
-Current `TeeLogger` prefixes physical log lines with local `[YYYY-MM-DD HH:MM:SS] ` timestamps; the UTC `Z` form above is a proposed change, not an existing guarantee, and its approval belongs to the first migration batch. Keep the timestamp outside the record body so consumers can strip it without changing payloads.
+Current `TeeLogger` writes the approved UTC `[YYYY-MM-DDTHH:MM:SSZ] ` prefix on new lines; lines written before that change keep their local `[YYYY-MM-DD HH:MM:SS] ` form and stay readable. Keep the timestamp outside the record body so consumers can strip it without changing payloads.
 
 ## Progress and metrics
 

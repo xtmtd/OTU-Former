@@ -68,46 +68,26 @@ consumes a specific artifact or behavior.
 
 ### 2.3 CLI output and run logging
 
-**Task 4 proposal pending approval:** the detailed [CLI output and run logging
-design](2026-12-10-cli-output-and-run-logging-design.md) is a draft, not yet the
-normative owner. Until operator approval, existing accepted command-specific
-contracts remain in force.
+**Detailed owner (approved 2026-12-10):** the [CLI output and run logging
+design](2026-12-10-cli-output-and-run-logging-design.md) owns terminal output,
+run-log format, lifecycle, failure reporting and final products across the
+supported CLI leaves. This section keeps the project-level invariants and
+compatibility constraints that a command family must not break; command
+migration proceeds through the plan's per-family batches.
 
 Project invariants remain: run logs for commands with an output directory are
-stored at `<out_dir>/logs/<command>.log`, preserving each established filename
-(and command-specific naming exceptions); `Command:` is a POSIX-shell-replayable
-rendering of the CLI invocation, preserves CLI option spelling, and quotes values
-containing spaces; keyword values such as `auto` and `none` stay in their
-CLI-facing form. Values retain the form held by the command when logged:
-`pretrain`/`finetune` record parsed integer sizes, while `extract`/`export`
-record option text (so `"224"` remains a string).
-Requested settings stay distinct from resolved/inherited values; records are
-display-only and never run inputs; and `null` semantics are record-specific
-(e.g. not supplied in a request block versus not applicable in `Patch config:`).
-Existing resolved records include `Patch config:` (requested/resolved mask ratio),
-`SSL config:`, `Resolved dense config:`, `Relational target config:`,
-`Teacher temperature schedule:` (including its schedule-only warmup ratio),
-`Resolved device:`, and augmentation profile/configuration records. The ONNX
-extraction path records `cpu (onnxruntime CPUExecutionProvider)` rather than a
-torch device. Existing checkpoint serialization is command-specific: pretrain
-writes resolved `global_crop_size`, `local_crop_size`, `local_crops`,
-`augmentation`, and `orientation_policy` back to checkpoint args while keyword
-options retain normalized checkpoint forms; an auto periodic-evaluation
-`extract_size` remains `None` in args and its resolved size is logged. Finetune's
-`Parameters:` block is not request-only: it echoes effective `loss`, `subcenters`,
-`compact_weight`, and `supcon_temperature`, and on resume/pseudo rounds includes
-inherited experiment settings. The checkpoint saves no top-level `args`; its
-`config` carries the resolved model, loss, optimizer and register settings,
-including the identity keys a resume compares. Exact config key names belong to
-the checkpoint contract (X-07), not to this summary.
+stored at `<out_dir>/logs/<command>.log` preserving each established filename;
+`Command:` is POSIX-shell-replayable and keeps CLI option spelling; requested
+settings stay distinct from resolved/inherited values; logs are display-only and
+never run inputs; and `null` semantics are record-specific. The record catalog,
+value forms and timestamp format are owned by the detailed design.
 
-Run logs remain evidence for an invocation, not analysis inputs or replacements
-for structured artifacts. The established `cluster` → `annotate` dependency on
-request-semantic values in `cluster.log` remains a compatibility constraint;
-format changes must preserve the values needed to reproduce distance
-computation and migrate/test producer and consumer together. Output safety and
-resume behavior remain owned by their feature designs and must not be silently
-changed by presentation standardization.
+Run logs are evidence for an invocation, not analysis inputs. The established
+`cluster` → `annotate` dependency on request-semantic values in `cluster.log` is
+a compatibility constraint owned by the detailed design. Output safety, resume,
+checkpoint payload and checkpoint `config` contents remain owned by their feature
+and artifact designs (X-07); presentation standardization must not change them.
+
 
 ---
 

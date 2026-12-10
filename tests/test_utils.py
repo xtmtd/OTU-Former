@@ -1,5 +1,6 @@
 import sys
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -30,8 +31,47 @@ def test_tee_logger_writes_to_file(tmp_path):
     lines = content.splitlines()
     assert lines[0].startswith("[") and "otuformer" in lines[0]
     assert re.match(
-        r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] hello world$", lines[-1]
+        r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\] hello world$", lines[-1]
     )
+
+
+UTC_PREFIX = re.compile(r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\] ")
+
+
+def test_tee_logger_prefixes_every_line_with_utc_iso8601(tmp_path):
+    log_file = tmp_path / "utc.log"
+    logger = TeeLogger(log_file)
+    original_stdout = sys.stdout
+    sys.stdout = logger
+    try:
+        print("Parameters:")
+        print('{\n  "local_k": 0\n}')
+    finally:
+        sys.stdout = original_stdout
+        logger.close()
+    lines = [line for line in log_file.read_text(encoding="utf-8").splitlines() if line]
+    assert all(UTC_PREFIX.match(line) for line in lines)
+    plain = [UTC_PREFIX.sub("", line) for line in lines]
+    assert '  "local_k": 0' in plain
+    stamp = UTC_PREFIX.match(lines[-1]).group(0)[1:-2]
+    parsed = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    assert abs((datetime.now(timezone.utc) - parsed).total_seconds()) < 120
+
+
+def test_tee_logger_append_writes_a_new_run_boundary(tmp_path):
+    log_file = tmp_path / "boundary.log"
+    for _ in range(2):
+        logger = TeeLogger(log_file, append=True)
+        original_stdout = sys.stdout
+        sys.stdout = logger
+        try:
+            print("resumed")
+        finally:
+            sys.stdout = original_stdout
+            logger.close()
+    lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert sum("(commit " in line for line in lines) == 2
+    assert sum(line.endswith("] resumed") for line in lines) == 2
 
 
 def test_tee_logger_skips_progress_bars(tmp_path):

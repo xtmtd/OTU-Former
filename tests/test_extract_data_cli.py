@@ -2061,7 +2061,7 @@ def test_embedding_cpus_sets_threads_and_is_logged(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert calls == [2]
     text = re.sub(
-        r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] ",
+        r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\] ",
         "",
         (out / "logs" / "extract.log").read_text(),
         flags=re.M,
@@ -2085,7 +2085,7 @@ def test_embedding_log_covers_every_applicable_option(tmp_path):
     assert result.exit_code == 0, result.output
 
     text = re.sub(
-        r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] ",
+        r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\] ",
         "",
         (out / "logs" / "extract.log").read_text(),
         flags=re.M,

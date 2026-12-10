@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 def _project_name_at(root: Path) -> str | None:
@@ -94,7 +94,9 @@ class TeeLogger:
 
     @staticmethod
     def _timestamp_prefix() -> str:
-        return f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] "
+        # Contract: bracket-wrapped UTC ISO 8601, whole seconds, one space after
+        # ``]``. Consumers strip up to the first "] ", never the digits.
+        return f"[{datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}] "
 
     def _write_with_timestamp(self, message: str) -> None:
         if not message:
