@@ -844,6 +844,8 @@ def run_finetune(
                     epoch=epoch,
                     step=step,
                     loss=loss_value,
+                    loss_main=(loss_value - compact_value) if has_compact else "",
+                    loss_compact=compact_value if has_compact else "",
                     lr=float(optimizer.param_groups[0]["lr"]),
                     grad_norm=float(grad_norm),
                     **instant_metrics,

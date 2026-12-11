@@ -493,8 +493,15 @@ v0.8.0 reference loss.
   (usable and skipped batches, valid anchors, margin-satisfied fraction, compact
   hinge activation and penalty, per-class/per-center assignment counts, and
   center-direction cosine). `logs/batch_ids.finetune.jsonl` is written only
-  with `--trace-batch-ids`. The existing `logs/metrics.finetune.csv` and
-  `logs/instant_metrics.finetune.csv` schemas are unchanged.
+  with `--trace-batch-ids`.
+- `logs/instant_metrics.finetune.csv` keeps `loss` as the **total** and adds
+  `loss_main` and `loss_compact` directly after it. The split columns are filled
+  only in `subcenter-arcface-compact` mode with a non-zero `--compact-weight`;
+  every other mode leaves them empty rather than writing a fabricated zero.
+  Rows written before this change are migrated in place on the next append, with
+  the two new cells left empty; `logs/metrics.finetune.csv` (embedding metrics)
+  is unchanged. `logs/training_curves_finetune.pdf` draws the same three series in
+  the loss panel: total always, main/compact only when those cells carry values.
 
 Augmentation and orientation policy follow the shared [training augmentation contract](training-augmentation.md).
 

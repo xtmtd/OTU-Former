@@ -351,9 +351,24 @@ _PRETRAIN_PLOT_NUMERIC_FIELDS = (
     + _PRETRAIN_SSL_METRIC_FIELDS
 )
 
+# Fine-tune compact mode's split columns; absent or empty in other modes.
+_FINETUNE_SPLIT_PLOT_FIELDS = ("loss_main", "loss_compact")
+
+
+_FINETUNE_V080_FIELDS = [
+    "loss",
+    "lr",
+    "grad_norm",
+    "feature_std",
+    "embedding_norm_mean",
+    "cls_token_norm_mean",
+]
+
 
 _FINETUNE_FIELDS = [
     "loss",
+    "loss_main",
+    "loss_compact",
     "lr",
     "grad_norm",
     "feature_std",
@@ -435,14 +450,19 @@ class InstantMetricsLogger:
                 list(_PRETRAIN_DENSE_CURRENT_FIELDS),
             )
         if self.mode == "pretrain" and header in recognized:
-            self._migrate_pretrain_schema(header, rows)
+            self._migrate_schema(header, rows)
+            return
+        if self.mode != "pretrain" and header == list(_PRETRAIN_BASE_FIELDS) + list(
+            _FINETUNE_V080_FIELDS
+        ):
+            self._migrate_schema(header, rows)
             return
         raise ValueError(
             f"Unrecognized instant-metrics schema in {self.path}: {header}. "
             "Refusing to append. Move or remove the file to start a new log."
         )
 
-    def _migrate_pretrain_schema(
+    def _migrate_schema(
         self, header: list[str], rows: list[list[str]]
     ) -> None:
         """Atomically rewrite a recognized prior header to the current schema."""
@@ -825,7 +845,7 @@ class InstantMetricsLogger:
         # Optional metric cells can be blank (historical rows, N/A under the
         # other method). They become missing values, never fabricated zeros, and
         # an all-missing series is skipped instead of drawn.
-        for name in _PRETRAIN_PLOT_NUMERIC_FIELDS:
+        for name in tuple(_PRETRAIN_PLOT_NUMERIC_FIELDS) + _FINETUNE_SPLIT_PLOT_FIELDS:
             if name in df_instant.columns:
                 df_instant[name] = pd.to_numeric(df_instant[name], errors="coerce")
 
@@ -863,6 +883,10 @@ class InstantMetricsLogger:
         ax = axes[plot_idx]
         loss_lines = {
             "Total loss": self._plottable_series(df_instant, "loss"),
+            # Fine-tune compact mode splits the total into exactly these two;
+            # every other mode leaves both columns empty and plotless.
+            "Main loss": self._plottable_series(df_instant, "loss_main"),
+            "Compact loss": self._plottable_series(df_instant, "loss_compact"),
             "Global loss": self._plottable_series(df_instant, "global_loss"),
             "Local loss": self._plottable_series(df_instant, "local_loss"),
             "Patch loss (raw)": patch_series,

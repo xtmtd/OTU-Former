@@ -969,6 +969,10 @@ def test_finetune_runs_one_epoch(tmp_path):
     )
     assert result.exit_code == 0
     assert (tmp_path / "finetune_out" / "finetune_latest.pth").exists()
+    instant = pd.read_csv(tmp_path / "finetune_out" / "logs" / "instant_metrics.finetune.csv")
+    assert instant["loss"].notna().all()
+    # ArcFace has no second addend, so the split stays blank rather than zero.
+    assert instant["loss_main"].isna().all() and instant["loss_compact"].isna().all()
     saved = torch.load(
         tmp_path / "finetune_out" / "finetune_latest.pth",
         map_location="cpu",
@@ -993,6 +997,87 @@ def test_finetune_runs_one_epoch(tmp_path):
     assert saved["config"]["optimizer_name"] == "adamw"
     assert saved["config"]["ssl_initialization_checkpoint_path"] == str(ckpt)
     assert saved["config"]["ssl_initialization_checkpoint_sha256"]
+
+
+def test_finetune_compact_run_writes_the_loss_split(tmp_path):
+    """`loss` stays the total; the split columns are filled only in compact mode."""
+    pretrain_csv = _make_tiny_pretrain_data(tmp_path)
+    assert runner.invoke(
+        app,
+        [
+            "pretrain",
+            "--train-data",
+            str(pretrain_csv),
+            "--input-images-dir",
+            str(tmp_path),
+            "--out-dir",
+            str(tmp_path / "pretrain_out"),
+            "--model-name",
+            "vit_tiny_patch16_224",
+            "--out-dim",
+            "64",
+            "--max-epochs",
+            "1",
+            "--batch-size",
+            "2",
+            "--num-workers",
+            "0",
+            "--global-crop-size",
+            "224",
+            "--local-crop-size",
+            "96",
+            "--local-crops",
+            "2",
+            "--disable-embedding-metrics",
+            "--device",
+            "cpu",
+        ],
+    ).exit_code == 0
+
+    labels_csv = _make_tiny_finetune_data(tmp_path)
+    out_dir = tmp_path / "finetune_compact"
+    result = runner.invoke(
+        app,
+        [
+            "finetune",
+            "--checkpoint",
+            str(tmp_path / "pretrain_out" / "SSL_latest.pth"),
+            "--train-data",
+            str(labels_csv),
+            "--input-images-dir",
+            str(tmp_path),
+            "--out-dir",
+            str(out_dir),
+            "--model-name",
+            "vit_tiny_patch16_224",
+            "--metric-embed-dim",
+            "64",
+            "--loss",
+            "subcenter-arcface-compact",
+            "--subcenters",
+            "2",
+            "--compact-weight",
+            "0.1",
+            "--finetune-epochs",
+            "1",
+            "--batch-size",
+            "2",
+            "--num-workers",
+            "0",
+            "--device",
+            "cpu",
+            "--log-every-n-steps",
+            "1",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "loss split: main=" in result.output
+
+    frame = pd.read_csv(out_dir / "logs" / "instant_metrics.finetune.csv")
+    assert {"loss", "loss_main", "loss_compact"} <= set(frame.columns)
+    row = frame.iloc[-1]
+    assert row["loss"] == pytest.approx(row["loss_main"] + row["loss_compact"], rel=1e-6)
+    assert row["loss_compact"] > 0.0
 
 
 def _make_ckpt(tmp_path, out_dim=64):

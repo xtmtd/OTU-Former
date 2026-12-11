@@ -417,7 +417,8 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 - 首轮探索性设置：SupCon 温度 `0.07`、K `2`、余弦距离上限 `0.5`、compact 权重 `0.1`。这些是起始值，不是已验证的最优值；首轮不设参数网格，也不包含 benchmark runner。
 - `supcon` 会跳过没有有效正样本或没有不同物种负样本的批次并报告跳过数量；若整个 epoch 都不可用则直接失败，而不是在空信号上保存 checkpoint。
 - 新的 v0.8.0 checkpoint 会记录损失名称及其有效设置、随机种子、源 checkpoint 的 SHA-256、`train_manifest_sha256`、优化器布局与原型 weight decay 规则。新的 v0.8.0 ArcFace 运行对前向中 L2 归一化的原型使用**零 weight decay**，而 v0.7.x 会施加请求的 decay（默认 `1e-4`）。由于前向会归一化原型，该 decay 只缩放其范数，而损失不观测范数；在默认 `--backbone-learning-rate 1e-4` 与 `--weight-decay 1e-4` 下，每步缩放低于 float32 分辨率，因此结果与 v0.7.x 数值完全一致。只有当学习率 × weight decay 的乘积更大时，原始原型范数才会改变并扰动轨迹，因此跨版本 checkpoint 不保证是仅损失不同的对照比较。旧 checkpoint 使用 `--resume` 会保留其保存的优化器语义；对 SSL 或无分类器的初始化 checkpoint 使用 `--resume` 会被拒绝。
-- `logs/loss_diagnostics.finetune.csv` 每个完成的 epoch 记录一行（可用/跳过批次数、有效锚点数、满足间隔的比例、compact hinge 激活比例与惩罚、每类每中心的分配计数、中心方向余弦）。`logs/batch_ids.finetune.jsonl` 仅在 `--trace-batch-ids` 时写出。既有 `logs/metrics.finetune.csv` 与 `logs/instant_metrics.finetune.csv` 的 schema 不变。
+- `logs/loss_diagnostics.finetune.csv` 每个完成的 epoch 记录一行（可用/跳过批次数、有效锚点数、满足间隔的比例、compact hinge 激活比例与惩罚、每类每中心的分配计数、中心方向余弦）。`logs/batch_ids.finetune.jsonl` 仅在 `--trace-batch-ids` 时写出。
+- `logs/instant_metrics.finetune.csv` 的 `loss` 仍是**总损失**，并在其后新增 `loss_main` 与 `loss_compact` 两列：仅在 `subcenter-arcface-compact` 模式且 `--compact-weight` 非零时填写，其它模式留空单元格而不是写 0。本变更之前写下的行会在下次追加时就地迁移，两个新单元格留空；`logs/metrics.finetune.csv`（嵌入指标）不变。`logs/training_curves_finetune.pdf` 的损失面板同步画这三条线：总损失始终有，main/compact 仅当对应单元格有值时出现。
 
 数据增强与方向策略遵循共享的 [训练数据增强契约](training-augmentation.cn.md)。
 

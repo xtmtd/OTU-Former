@@ -147,12 +147,30 @@ def test_epoch_and_finetune_headers_remain_unchanged(tmp_path):
     assert list(finetune.fieldnames) == (
         list(reporting_module._PRETRAIN_BASE_FIELDS) + list(reporting_module._FINETUNE_FIELDS)
     )
+    # `loss` stays the total; the split columns follow it.
+    assert list(finetune.fieldnames)[3:6] == ["loss", "loss_main", "loss_compact"]
     pretrain = pretrain_loop_module.InstantMetricsLogger(
         tmp_path / "instant_metrics.pretrain.csv", mode="pretrain"
     )
     assert list(pretrain.fieldnames) == list(reporting_module._PRETRAIN_CURRENT_FIELDS)
     # The extended schema keeps every frozen v0.7.0 column in order.
     assert list(pretrain.fieldnames)[: len(V070_HEADER)] == V070_HEADER
+
+
+def test_finetune_instant_csv_migrates_a_v080_header(tmp_path):
+    """An in-progress run keeps appending: new columns start as empty cells."""
+    path = tmp_path / "instant_metrics.finetune.csv"
+    legacy = list(reporting_module._PRETRAIN_BASE_FIELDS) + list(
+        reporting_module._FINETUNE_V080_FIELDS
+    )
+    _write(path, legacy, [["1", "0", "0", "0.25", "1e-4", "0.1", "1.0", "1.0", "1.0"]])
+
+    logger = pretrain_loop_module.InstantMetricsLogger(path, mode="finetune")
+
+    assert list(logger.fieldnames)[3:6] == ["loss", "loss_main", "loss_compact"]
+    row = _row(path)
+    assert row["loss"] == "0.25"
+    assert row["loss_main"] == "" and row["loss_compact"] == ""
 
 
 def _logger(tmp_path: Path) -> tuple[pretrain_loop_module.InstantMetricsLogger, Path]:
@@ -388,6 +406,57 @@ def test_dino_cls_diagnostics_are_finite_and_entropy_safe():
     assert uniform_metrics["cls_assignment_entropy"] > metrics["cls_assignment_entropy"]
     assert uniform_metrics["cls_prototype_perplexity"] == pytest.approx(4.0)
     assert torch.isfinite(torch.tensor(uniform_metrics["cls_prototype_perplexity"]))
+
+
+def test_finetune_curve_plots_the_loss_split_only_when_present(tmp_path):
+    """The loss panel follows the CSV: split lines appear only in compact rows."""
+    logger = pretrain_loop_module.InstantMetricsLogger(
+        tmp_path / "instant_metrics.finetune.csv", mode="finetune"
+    )
+    path = tmp_path / "instant_metrics.finetune.csv"
+    fields = list(reporting_module._PRETRAIN_BASE_FIELDS) + list(
+        reporting_module._FINETUNE_FIELDS
+    )
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        writer.writerow(
+            dict.fromkeys(fields, "")
+            | {"iteration": "0", "loss": "0.4", "loss_main": "0.3", "loss_compact": "0.1"}
+        )
+        writer.writerow(
+            dict.fromkeys(fields, "")
+            | {"iteration": "1", "loss": "0.3", "loss_main": "0.25", "loss_compact": "0.05"}
+        )
+
+    captured = _plot_lines(tmp_path, logger)
+
+    panel = captured["Training Losses"]
+    assert panel["Main loss"] == [0.3, 0.25]
+    assert panel["Compact loss"] == [0.1, 0.05]
+    assert panel["Total loss"] == [0.4, 0.3]
+
+
+def test_finetune_curve_omits_the_split_lines_without_compact(tmp_path):
+    logger = pretrain_loop_module.InstantMetricsLogger(
+        tmp_path / "instant_metrics.finetune.csv", mode="finetune"
+    )
+    path = tmp_path / "instant_metrics.finetune.csv"
+    fields = list(reporting_module._PRETRAIN_BASE_FIELDS) + list(
+        reporting_module._FINETUNE_FIELDS
+    )
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        writer.writerow(
+            dict.fromkeys(fields, "") | {"iteration": "0", "loss": "0.4"}
+        )
+
+    captured = _plot_lines(tmp_path, logger)
+
+    panel = captured["Training Losses"]
+    assert panel["Total loss"] == [0.4]
+    assert "Main loss" not in panel and "Compact loss" not in panel
 
 
 def test_optional_metric_plots_keep_historical_rows(tmp_path):
