@@ -1,6 +1,6 @@
 # Artifact and Table Contracts Design
 
-**Status:** Proposed for operator approval. Approval would establish this document as the normative owner of shared artifact and table policy; it would not authorize any artifact-family migration.
+**Status:** Proposed; not yet approved as a document. Individual policies below were agreed in the 2026-12-10 review and were applied to the batches recorded in the Task 5 plan, whose acceptance is still pending. Approval would establish this document as the normative owner of shared artifact and table policy; it would not by itself authorize any further artifact-family migration.
 
 ## Intent
 
