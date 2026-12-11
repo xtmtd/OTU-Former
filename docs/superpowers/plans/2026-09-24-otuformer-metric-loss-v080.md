@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python >=3.11, PyTorch >=2.1, Typer >=0.12, pandas >=2.0, pytest >=8.0; no new dependency.
 
-**Spec:** `docs/superpowers/specs/2026-09-24-otuformer-metric-loss-v080-design.md`; general CLI/checkpoint contract: `docs/superpowers/specs/2026-03-29-otuformer-design.md` sections 3.2, 3.3, 4.2, 4.8. The v0.8.0 design takes precedence where the older design says ArcFace only.
+**Spec:** `docs/superpowers/specs/2026-09-24-otuformer-metric-loss-v080-design.md`; general CLI, checkpoint, and output-safety contracts: `docs/superpowers/specs/2026-07-18-output-safety-and-resume-design.md` and the focused owners linked from §2.3 of `docs/superpowers/specs/2026-03-29-otuformer-design.md`. The v0.8.0 design takes precedence where the older design says ArcFace only.
 
 ## Global Constraints
 

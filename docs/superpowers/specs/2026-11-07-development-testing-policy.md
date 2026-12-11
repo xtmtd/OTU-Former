@@ -5,7 +5,7 @@ Status: Active project engineering standard.
 
 ## Authority and scope
 
-This policy is required by [master design §8.5](2026-03-29-otuformer-design.md#8-engineering-rules)
+This policy is required by the [master design's development guidance](2026-03-29-otuformer-design.md#3-development-guidance)
 and applies to project implementation, review, and acceptance. Its test-selection
 rules, regression gates, device boundaries, and evidence requirements must be
 followed; they are not optional developer advice. This is the single detailed

@@ -67,7 +67,7 @@ the same probe carries the divisibility, grid and capability checks.
 ### Task 3: Record the reproducibility consequence and finish the gates
 
 **Files:** Modify `docs/commands/pretrain.md` and `.cn.md` if they describe validation order;
-`docs/superpowers/specs/2026-03-29-otuformer-design.md` §3.1 only if it states the affected behaviour.
+`docs/superpowers/specs/2026-03-29-otuformer-v1-product-design.md` §1.1 only if it states the affected behaviour.
 Test `tests/test_docs.py`.
 
 - [x] State in the compatibility/version notes that isolating preflight probes under `preserved_rng` changes the

@@ -51,7 +51,7 @@ title.
 - No change to any loss, objective, schedule, augmentation profile, checkpoint schema, or CLI option surface.
 - No new CLI flags. This is a correctness and ordering fix.
 - No general numerical-stability work and no backbone-family expansion (Eva/rotary stay out of scope, per the
-  master design §4.9 boundary).
+  v1 product design §2.9 boundary).
 - No change to `--overwrite` semantics themselves; only to when a doomed run is rejected relative to them.
 
 ## Contract

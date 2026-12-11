@@ -11,7 +11,7 @@ Improve the relational SSL research capability by extending the current batch-re
 
 The first implementation is FIFO plus lightweight diagnostics. It does not implement confidence weighting, AdaSim, hard nearest-neighbor targets, automatic capacity, age-based eviction, a new temperature schedule, a predictor, a second auxiliary loss, or a patch/token queue. Future dense morphology is a motivation, not an acceptance claim or a reason to add a general graph framework now.
 
-The [master design](2026-03-29-otuformer-design.md), especially §§7–8, governs ownership, configuration, documentation and verification. The existing [relational targets design](2026-11-03-relational-pretrain-targets-design.md) continues to own views, pairing, center population and temperature. This feature extends its no-queue boundary only when explicitly enabled; do not rewrite the historical decision. The [training modularity design](2026-11-07-training-modularity-cli-testing-design.md) and [testing policy](2026-11-07-development-testing-policy.md) remain authoritative.
+The [master design](2026-03-29-otuformer-design.md) governs package ownership and project-level development principles; its §3 links the detailed documentation, testing, and training owners. The existing [relational targets design](2026-11-03-relational-pretrain-targets-design.md) continues to own views, pairing, center population and temperature. This feature extends its no-queue boundary only when explicitly enabled; do not rewrite the historical decision. The [training modularity design](2026-11-07-training-modularity-cli-testing-design.md) and [testing policy](2026-11-07-development-testing-policy.md) remain authoritative.
 
 ### Agreed decisions
 

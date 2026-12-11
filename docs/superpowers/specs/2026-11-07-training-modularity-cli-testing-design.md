@@ -171,7 +171,7 @@ Validate native help at ordinary narrow and wide terminal widths, without ANSI/b
 
 Implementation, review, and acceptance follow the active
 [Development Testing Policy](2026-11-07-development-testing-policy.md), required
-by [master design §8.5](2026-03-29-otuformer-design.md#8-engineering-rules). It is
+by the [master design's development guidance](2026-03-29-otuformer-design.md#3-development-guidance). It is
 the single detailed source for impact-based selection, full-regression triggers,
 training-test devices and CPU exceptions, test-helper boundaries, and evidence
 requirements. The matrix and common rules live there rather than in a second
@@ -185,7 +185,7 @@ separately, and claim no wall-clock budget or speedup before measurement.
 
 ## 9. Proposed master-design rules and documentation ownership
 
-During implementation, add concise normative rules to the [master design](2026-03-29-otuformer-design.md), not an exhaustive file map:
+The implementation recorded these concise normative rules in the [master design](2026-03-29-otuformer-design.md#3-development-guidance); the focused policy owners linked there retain their detailed requirements:
 
 1. **Ownership:** CLI parses and orchestrates; core modules own behavior. Depend on explicit entry points and lightweight shared definitions; do not import orchestration from downstream consumers.
 2. **Reuse:** share demonstrated behavior, not hypothetical extension points. Separate method-specific state from reusable objectives and reporting; avoid giant generic trainers and dumping-ground common modules.
@@ -274,8 +274,8 @@ autouse fixture pins colour off and a `flat_help` helper strips escapes before
 borders, so results no longer depend on `FORCE_COLOR`/`NO_COLOR`/`TERM`. The
 exactly-once check compares every declared option against the rendered option
 column. English command documents and their `.cn.md` pairs were updated
-together, README and the workflow skill were synchronized, master design §8 now
-links the testing policy, and the DINO/KoLeo topic design carries a dated
+together, README and the workflow skill were synchronized, the master design
+linked the testing policy, and the DINO/KoLeo topic design carries a dated
 supersession note instead of being rewritten.
 
 **Stage 5.** Final candidate: `python -m pytest` → `1750 passed, 1 skipped`,
