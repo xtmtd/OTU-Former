@@ -232,8 +232,9 @@ otuformer cluster \
 ### `<cutoff>` in file names
 
 Cutoffs are written with up to six decimals, trailing zeros removed: `0.30` is
-named `0.3`, `0.05` stays `0.05`. Distinct cutoffs below `1e-6` would share a
-name, so keep custom cutoffs at or above that spacing. Consumers (`annotate`,
+named `0.3`, `0.05` stays `0.05`. Distinct cutoffs that would share a name are
+rejected before any partition table is written, so space custom cutoffs at
+least `1e-6` apart. Consumers (`annotate`,
 `diversity`) read the number back from the name, so any cutoff whose tag is
 unique works as an input.
 

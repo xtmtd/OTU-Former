@@ -1,13 +1,16 @@
 import numpy as np
 import pandas as pd
+import pytest
 from scipy.cluster import hierarchy
 from scipy.spatial.distance import squareform
 
 from otuformer.delineation.partition import (
     build_partitions_from_linkage,
+    cutoff_tag,
     compute_partition_metrics,
     export_partition_tables,
     two_stage_threshold_scan,
+    validate_cutoff_tags,
 )
 
 
@@ -53,6 +56,34 @@ def test_partition_tags_keep_cutoff_precision(tmp_path):
         "partition_0.00004_assignments.csv",
         "partition_0.3_assignments.csv",
     ]
+
+
+def test_colliding_cutoff_tags_are_rejected(tmp_path):
+    z, ids = simple_linkage()
+    parts = build_partitions_from_linkage(z, [0.0000001, 0.0000002])
+    with pytest.raises(ValueError, match="both map to the file tag"):
+        export_partition_tables(ids, parts, tmp_path, prefix="OTU")
+    assert list(tmp_path.glob("*.csv")) == []
+    # Repeating one cutoff is not a collision; it is the same table.
+    validate_cutoff_tags([0.3, 0.3])
+
+
+def test_zero_cutoff_keeps_a_named_tag():
+    assert cutoff_tag(0.0) == "0"
+
+
+@pytest.mark.parametrize(
+    "cutoffs, message",
+    [
+        ([], "at least one cutoff"),
+        ([float("nan")], "not a finite number"),
+        ([float("inf")], "not a finite number"),
+        ([-0.1], "must be >= 0"),
+    ],
+)
+def test_invalid_cutoffs_are_rejected(cutoffs, message):
+    with pytest.raises(ValueError, match=message):
+        validate_cutoff_tags(cutoffs)
 
 
 def test_assignment_table_header_and_row_order(tmp_path):

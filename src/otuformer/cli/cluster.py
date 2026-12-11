@@ -953,6 +953,7 @@ def cluster(
         compute_partition_metrics,
         export_partition_tables,
         select_labeled_cohort,
+        validate_cutoff_tags,
     )
     from otuformer.delineation.tree import (
         build_upgma,
@@ -969,6 +970,58 @@ def cluster(
         "save-bootstrap-trees", save_bootstrap_trees
     )
     save_distances_enabled = _parse_bool_option("save-distances", save_distances)
+
+    # Resolve and validate cutoffs before any output is created or cleared: a
+    # colliding tag set must not destroy an earlier result or leave residue.
+    if custom_cutoffs:
+        try:
+            cutoffs = [
+                float(v.strip()) for v in custom_cutoffs.split(",") if v.strip()
+            ]
+        except ValueError as exc:
+            raise typer.BadParameter(
+                f"could not parse a cutoff from {custom_cutoffs!r}: {exc}",
+                param_hint="--custom-cutoffs",
+            ) from exc
+        cutoff_hint = "--custom-cutoffs"
+    else:
+        # Validate the scan before numpy builds it: a zero/negative/non-finite
+        # step either raises a bare exception or silently yields no scan.
+        for name, value in (
+            ("--cutoff-min", cutoff_min),
+            ("--cutoff-max", cutoff_max),
+            ("--cutoff-step", cutoff_step),
+        ):
+            if not np.isfinite(value):
+                raise typer.BadParameter(
+                    f"{name} must be a finite number, got {value!r}.",
+                    param_hint=name,
+                )
+        if cutoff_step <= 0:
+            raise typer.BadParameter(
+                f"--cutoff-step must be positive, got {cutoff_step!r}.",
+                param_hint="--cutoff-step",
+            )
+        if cutoff_min > cutoff_max:
+            raise typer.BadParameter(
+                f"--cutoff-min ({cutoff_min!r}) must not exceed --cutoff-max "
+                f"({cutoff_max!r}).",
+                param_hint="--cutoff-min",
+            )
+        try:
+            cutoffs = np.round(
+                np.arange(cutoff_min, cutoff_max + 1e-9, cutoff_step), 6
+            ).tolist()
+        except ValueError as exc:
+            raise typer.BadParameter(
+                f"--cutoff-step cannot generate a usable scan: {exc}",
+                param_hint="--cutoff-step",
+            ) from exc
+        cutoff_hint = "--cutoff-min/--cutoff-max/--cutoff-step"
+    try:
+        validate_cutoff_tags(cutoffs)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint=cutoff_hint) from exc
 
     # Read and validate the label table before --overwrite can clear anything: a
     # conflicting or malformed label file must not destroy an earlier result.

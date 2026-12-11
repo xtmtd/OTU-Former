@@ -72,6 +72,40 @@ def build_partitions_from_linkage(
     return parts
 
 
+def cutoff_tag(value: float) -> str:
+    """Filename tag for one cutoff: six decimals, trailing zeros stripped."""
+    return f"{value:.6f}".rstrip("0").rstrip(".")
+
+
+def validate_cutoff_tags(cutoffs) -> None:
+    """Reject cutoff sets that cannot be written as distinct partition tables.
+
+    Cutoffs are distance thresholds, so the set must be non-empty, every value
+    finite and non-negative, and two distinct values must not share one filename
+    tag. An upper bound is not enforced because the selected metric sets it.
+    """
+    values = [float(value) for value in cutoffs]
+    if not values:
+        raise ValueError("at least one cutoff is required.")
+    for value in values:
+        if not np.isfinite(value):
+            raise ValueError(f"cutoff {value!r} is not a finite number.")
+        if value < 0:
+            raise ValueError(
+                f"cutoff {value!r} is negative; distance cutoffs must be >= 0."
+            )
+    seen: dict[str, float] = {}
+    for value in values:
+        tag = cutoff_tag(value)
+        other = seen.get(tag)
+        if other is not None and other != value:
+            raise ValueError(
+                f"cutoffs {other!r} and {value!r} both map to the file tag "
+                f"{tag!r}; space custom cutoffs at least 1e-6 apart."
+            )
+        seen[tag] = value
+
+
 def export_partition_tables(
     ids: list[str],
     partitions: OrderedDict[float, np.ndarray],
@@ -80,6 +114,7 @@ def export_partition_tables(
     id_to_sample: Optional[dict[str, str]] = None,
 ) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
+    validate_cutoff_tags(partitions)
 
     for th, labels in partitions.items():
         clusters: dict[int, list[str]] = defaultdict(list)
@@ -117,9 +152,7 @@ def export_partition_tables(
                     row["sample"] = id_to_sample.get(tip, "")
                 rows_assign.append(row)
 
-        # shortcut: six decimals still collide for cutoffs below 1e-6; widen the
-        # tag when sub-micro cutoffs become a supported input.
-        th_tag = f"{th:.6f}".rstrip("0").rstrip(".")
+        th_tag = cutoff_tag(th)
         pd.DataFrame(rows_summary).to_csv(
             out_dir / f"partition_{th_tag}_summary.csv", index=False
         )

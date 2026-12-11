@@ -1076,7 +1076,9 @@ def test_finetune_compact_run_writes_the_loss_split(tmp_path):
     frame = pd.read_csv(out_dir / "logs" / "instant_metrics.finetune.csv")
     assert {"loss", "loss_main", "loss_compact"} <= set(frame.columns)
     row = frame.iloc[-1]
-    assert row["loss"] == pytest.approx(row["loss_main"] + row["loss_compact"], rel=1e-6)
+    # Both addends come from the pre-step weights, so the split must reconcile
+    # exactly rather than merely within a loose tolerance.
+    assert row["loss"] == pytest.approx(row["loss_main"] + row["loss_compact"], rel=1e-12)
     assert row["loss_compact"] > 0.0
 
 
@@ -1363,6 +1365,145 @@ def test_cluster_command(tmp_path):
             "partition_*_assignments.csv"
         )
     )
+
+
+@pytest.mark.parametrize(
+    "flags, fragment",
+    [
+        (["--cutoff-step", "0"], "--cutoff-step must be positive"),
+        (["--cutoff-step", "-0.1"], "--cutoff-step must be positive"),
+        (["--cutoff-step", "nan"], "--cutoff-step must be a finite number"),
+        (["--cutoff-step", "1e-20"], "Maximum allowed size exceeded"),
+        (["--cutoff-step", "inf"], "--cutoff-step must be a finite number"),
+        (["--cutoff-min", "nan"], "--cutoff-min must be a finite number"),
+        (["--cutoff-max", "inf"], "--cutoff-max must be a finite number"),
+        (["--cutoff-min", "0.8", "--cutoff-max", "0.2"], "must not exceed"),
+    ],
+)
+def test_cluster_rejects_unusable_scan_parameters(tmp_path, flags, fragment):
+    """Scan parameters fail as argument errors before any output exists."""
+    emb_path, _ = _make_embeddings_and_labels(tmp_path)
+    out_dir = tmp_path / "cluster_out_bad_scan"
+
+    result = runner.invoke(
+        app,
+        [
+            "cluster",
+            "--embeddings",
+            str(emb_path),
+            "--out-dir",
+            str(out_dir),
+            *flags,
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert fragment in " ".join(result.output.split())
+    assert not out_dir.exists()
+
+
+def test_cluster_zero_cutoff_writes_a_named_table(tmp_path):
+    """A zero cutoff is a real threshold and keeps the tag `0`."""
+    emb_path, _ = _make_embeddings_and_labels(tmp_path)
+    out_dir = tmp_path / "cluster_out_zero"
+
+    result = runner.invoke(
+        app,
+        [
+            "cluster",
+            "--embeddings",
+            str(emb_path),
+            "--out-dir",
+            str(out_dir),
+            "--custom-cutoffs",
+            "0",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    tables = out_dir / "UPGMA" / "partitions" / "tables"
+    assert (tables / "partition_0_assignments.csv").exists()
+    assert (tables / "partition_0_summary.csv").exists()
+    assert not list(tables.glob("partition__*"))
+
+
+@pytest.mark.parametrize(
+    "cutoffs, fragment",
+    [
+        ("not-a-number", "could not parse a cutoff"),
+        (",", "at least one cutoff"),
+        ("nan", "not a finite number"),
+        ("inf", "not a finite number"),
+        ("-0.1", "must be >= 0"),
+    ],
+)
+def test_cluster_rejects_unusable_cutoffs_before_any_output(
+    tmp_path, cutoffs, fragment
+):
+    """Malformed or non-finite cutoffs are argument errors, not tracebacks."""
+    emb_path, _ = _make_embeddings_and_labels(tmp_path)
+    out_dir = tmp_path / "cluster_out_bad_cutoffs"
+
+    result = runner.invoke(
+        app,
+        [
+            "cluster",
+            "--embeddings",
+            str(emb_path),
+            "--out-dir",
+            str(out_dir),
+            "--custom-cutoffs",
+            cutoffs,
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert fragment in " ".join(result.output.split())
+    assert not out_dir.exists()
+
+
+def test_cluster_rejects_cutoffs_that_share_a_file_tag(tmp_path):
+    """Distinct cutoffs must not silently overwrite the same partition table."""
+    emb_path, _ = _make_embeddings_and_labels(tmp_path)
+    out_dir = tmp_path / "cluster_out_collision"
+    result = runner.invoke(
+        app,
+        [
+            "cluster",
+            "--embeddings",
+            str(emb_path),
+            "--out-dir",
+            str(out_dir),
+            "--custom-cutoffs",
+            "0.0000001,0.0000002",
+        ],
+    )
+
+    assert result.exit_code != 0
+    # Typer re-wraps and may truncate the panel, so match the stable tail.
+    assert "1e-6 apart" in " ".join(result.output.split())
+    # Rejected while parsing: no output directory, tree, distance or plot at all.
+    assert not out_dir.exists()
+
+    # The same rejection must not clear an earlier run under --overwrite.
+    kept = out_dir / "UPGMA" / "UPGMA_Cosine.nwk"
+    kept.parent.mkdir(parents=True)
+    kept.write_text("earlier result", encoding="utf-8")
+    overwrite_result = runner.invoke(
+        app,
+        [
+            "cluster",
+            "--embeddings",
+            str(emb_path),
+            "--out-dir",
+            str(out_dir),
+            "--overwrite",
+            "--custom-cutoffs",
+            "0.0000001,0.0000002",
+        ],
+    )
+    assert overwrite_result.exit_code != 0
+    assert kept.read_text(encoding="utf-8") == "earlier result"
 
 
 def test_cluster_accepts_label_csv_with_image_column(tmp_path):
