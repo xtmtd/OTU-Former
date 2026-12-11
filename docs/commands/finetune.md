@@ -379,6 +379,8 @@ On Apple GPUs some antialiased resampling backward kernels are unimplemented in 
 - `logs/training_curves_finetune.pdf` — Training-curve plot
 - `logs/umap.train.epoch_<N>.pdf` — Periodic UMAP plots (when not disabled)
 
+Terminal loss reporting: each epoch prints the average total loss. Only the `subcenter-arcface-compact` mode with a non-zero `--compact-weight` also prints `loss split: main=… compact=…`, because only that mode has a second term to separate. The CSVs keep the single total `loss`, and the compact term's own statistics stay in `logs/loss_diagnostics.finetune.csv`.
+
 Embedding-quality metrics use the shared [embedding metrics](embedding-metrics.md) definitions and field names.
 
 ## Notes

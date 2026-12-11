@@ -800,3 +800,52 @@ def test_cb_drw_cap_bounds_the_target_not_the_effective_weight():
     final = cb_drw_class_weights(target, completed_steps=1000, total_steps=1000)
     r_bar = cb_drw_r_bar(final, counts)
     assert float(final[0] / r_bar) > CB_DRW_MAX_CLASS_WEIGHT
+
+
+def test_compact_terms_are_displayed_only_when_weighted():
+    """Terminal loss split exists only for the compact loss mode."""
+    from otuformer.training.finetune_support import (
+        _compact_penalty_value,
+        _compact_postfix,
+        _has_compact_penalty,
+    )
+
+    embeddings = torch.nn.functional.normalize(torch.randn(4, 8), dim=-1)
+    labels = torch.tensor([0, 1, 0, 1])
+
+    plain = SubCenterArcFaceLoss(embed_dim=8, num_classes=2, k=2, compact_weight=0.0)
+    compact = SubCenterArcFaceLoss(embed_dim=8, num_classes=2, k=2, compact_weight=0.1)
+    arcface = ArcFaceLoss(embed_dim=8, num_classes=2)
+
+    assert _has_compact_penalty(compact) is True
+    assert _has_compact_penalty(plain) is False
+    assert _has_compact_penalty(arcface) is False
+
+    value = _compact_penalty_value(compact)
+    assert value >= 0.0
+    assert _compact_penalty_value(plain) == 0.0
+    assert _compact_penalty_value(arcface) == 0.0
+    # The displayed split must add back up to the reported total.
+    total = float(compact(embeddings, labels).item())
+    main = float(compact.unreduced(embeddings, labels).mean().item())
+    assert total == pytest.approx(main + value, rel=1e-6)
+
+    assert _compact_postfix(0.0123, True) == {"compact": "0.0123"}
+    assert _compact_postfix(0.0, False) == {}
+
+
+def test_loss_report_lines_show_the_split_only_when_it_exists():
+    from otuformer.training.finetune_support import _loss_report_lines
+
+    total_only = _loss_report_lines(
+        epoch=2, total_epochs=5, mean_loss=0.4, mean_compact=0.0, has_compact=False
+    )
+    assert total_only == ["[Finetune] Epoch 2/5 - Avg Loss: 0.4000"]
+
+    split = _loss_report_lines(
+        epoch=2, total_epochs=5, mean_loss=0.4, mean_compact=0.1, has_compact=True
+    )
+    assert split == [
+        "[Finetune] Epoch 2/5 - Avg Loss: 0.4000",
+        "[Finetune] Epoch 2 loss split: main=0.3000 compact=0.1000",
+    ]

@@ -24,6 +24,7 @@ from otuformer.utils.checkpoint import (
     resolve_checkpoint,
 )
 from otuformer.utils.device import resolve_device
+from otuformer.utils.progress import progress
 from otuformer.utils.size import resolve_training_image_size, validate_input_size
 
 try:
@@ -686,7 +687,11 @@ def run_cam(
     else:
         rows_df, paths = selection
     results = []
-    for (_, row), selected_path in zip(rows_df.iterrows(), paths):
+    pairs = list(zip(rows_df.iterrows(), paths))
+    # Terminal-only progress; redirected stderr and the run log stay clean.
+    for (_, row), selected_path in progress(
+        pairs, total=len(pairs), desc="CAM"
+    ):
         img_path = selected_path.resolve()
         if not img_path.exists():
             logging.error("Image not found: %s", img_path)

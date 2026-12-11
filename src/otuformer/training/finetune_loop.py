@@ -57,11 +57,15 @@ from .finetune_support import (
     _class_row_counts,
     _classify_finetune_source,
     _compact_hinge_stats,
+    _compact_penalty_value,
+    _compact_postfix,
     _effective_number_class_weights,
     _empty_loss_diagnostic_counts,
     _expert_path_identity,
     _expert_rows_from_csv,
     _finetune_optimizer_layout,
+    _has_compact_penalty,
+    _loss_report_lines,
     _prototype_centers,
     _prototype_k,
     _pseudo_source_status,
@@ -459,6 +463,8 @@ def run_finetune(
     # of the preparation block, so its cost must not land outside every phase.
     phase = _phase_start("loss, optimizer and recovery")
     loss_fn = _build_finetune_loss(loss_config, out_dim, n_classes).to(device)
+    # Only the compact mode carries a second loss addend to display per epoch.
+    has_compact = _has_compact_penalty(loss_fn)
     log_block("Effective loss config", loss_config)
     optimizer_layout = _finetune_optimizer_layout(
         ckpt, resume_path is not None, str(loss_config["loss"])
@@ -757,6 +763,7 @@ def run_finetune(
         model.train()
         loss_fn.train()
         running = 0.0
+        running_compact = 0.0
         batches = 0
         usable = 0
         skipped = 0
@@ -814,12 +821,15 @@ def run_finetune(
             # row; the epoch accumulation keeps its per-step synchronization.
             loss_value = float(loss.item())
             running += loss_value
+            compact_value = _compact_penalty_value(loss_fn)
+            running_compact += compact_value
             valid_anchors += int(getattr(loss_fn, "last_valid_anchors", 0))
             _accumulate_loss_diagnostics(counts, loss_fn, emb, labels)
 
             pbar.set_postfix(
                 loss=f"{loss_value:.4f}",
                 lr=f"{optimizer.param_groups[0]['lr']:.2e}",
+                **_compact_postfix(compact_value, has_compact),
             )
 
             # Log instant metrics every N steps (mirrors ref per-iteration logging)
@@ -849,10 +859,15 @@ def run_finetune(
                 "checkpoint trained on an empty signal."
             )
         avg_loss = running / usable
-        print(
-            f"[Finetune] Epoch {epoch + 1}/{args.finetune_epochs} - Avg Loss: "
-            f"{avg_loss:.4f}"
-        )
+        avg_compact = running_compact / usable
+        for line in _loss_report_lines(
+            epoch=epoch + 1,
+            total_epochs=args.finetune_epochs,
+            mean_loss=avg_loss,
+            mean_compact=avg_compact,
+            has_compact=has_compact,
+        ):
+            print(line)
         if loss_config["loss"] == "supcon":
             # Only SupCon can skip a batch; every other mode has usable == batches
             # with skipped/valid_anchors always 0, so this line would be noise.

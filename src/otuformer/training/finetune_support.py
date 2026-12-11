@@ -336,6 +336,45 @@ def finetune_payload_for(
 
 
 @torch.no_grad()
+def _compact_penalty_value(loss_fn: nn.Module) -> float:
+    """Detached compact hinge for this batch; zero when the mode has no penalty."""
+    penalty = getattr(loss_fn, "compact_penalty", None)
+    if penalty is None:
+        return 0.0
+    return float(penalty().item())
+
+
+def _has_compact_penalty(loss_fn: nn.Module) -> bool:
+    """True only when the run's loss carries a weighted compact hinge."""
+    return float(getattr(loss_fn, "compact_weight", 0.0)) > 0.0
+
+
+def _compact_postfix(compact_value: float, has_compact: bool) -> dict[str, str]:
+    """Progress-bar fragment: the extra term exists only in compact mode."""
+    return {"compact": f"{compact_value:.4f}"} if has_compact else {}
+
+
+def _loss_report_lines(
+    *,
+    epoch: int,
+    total_epochs: int,
+    mean_loss: float,
+    mean_compact: float,
+    has_compact: bool,
+) -> list[str]:
+    """Epoch loss lines: the total always, the split only when it exists."""
+    lines = [
+        f"[Finetune] Epoch {epoch}/{total_epochs} - Avg Loss: {mean_loss:.4f}"
+    ]
+    if has_compact:
+        lines.append(
+            f"[Finetune] Epoch {epoch} loss split: "
+            f"main={mean_loss - mean_compact:.4f} compact={mean_compact:.4f}"
+        )
+    return lines
+
+
+@torch.no_grad()
 def _accumulate_loss_diagnostics(
     counts: dict[str, object],
     loss_fn: nn.Module,

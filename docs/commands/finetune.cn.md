@@ -367,6 +367,8 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 - `logs/training_curves_finetune.pdf` — 训练曲线图
 - `logs/umap.train.epoch_<N>.pdf` — 周期 UMAP 图（未禁用时）
 
+终端损失报告：每个 epoch 打印平均总损失。仅当 `subcenter-arcface-compact` 模式且 `--compact-weight` 非零时，才额外打印 `loss split: main=… compact=…`，因为只有该模式存在第二个可拆分的损失项。CSV 仍只保留总 `loss` 列，compact 项自身的统计仍在 `logs/loss_diagnostics.finetune.csv` 中。
+
 嵌入质量指标使用共享的 [嵌入指标](embedding-metrics.cn.md) 定义与字段名。
 
 ## 说明
