@@ -269,6 +269,12 @@ Also inspect `main.py`, `downstream.py` and nested group registrations for help 
 
 **Acceptance:** Each authorized batch's required assertions execute and pass (record passed/skipped/failed counts; zero-collected, all-skipped, or skipped required nodes are not passes); output safety/resume and direct producer-consumer checks remain valid; final status/products cannot falsely report success; and every assigned row is operator-accepted or remains blocked with agreed disposition. The operator attested Task 4 complete in the 2026-12-10 Task 4 review conversation; the evidence locations are the per-batch records above, with 6c per-node outcomes not recorded in the repository. Task 4 acceptance does not lift the feature freeze.
 
+**Post-acceptance follow-ups (2026-12-10; recorded, not separately accepted):**
+
+- `cam` had no terminal progress at all, while `extract`/`pretrain`/`finetune`/`classify`/`measure`/`segment` do. `run_cam` now wraps its per-image loop in the shared `progress()` helper, so the bar is terminal-only, `isatty`-gated and absent from redirected output and the run log. Scope stayed on `cam`: `cluster`, `annotate`, `diversity` and `export` still have no per-item progress.
+- `finetune` printed only the average total loss. Because only `subcenter-arcface-compact` has a second addend, the epoch now prints `loss split: main=… compact=…` only when a non-zero `--compact-weight` is in effect, and the progress-bar postfix adds `compact` in the same case. The metrics CSVs keep the single total `loss` column; the compact term's own statistics stay in `logs/loss_diagnostics.finetune.csv`.
+- Evidence: `tests/test_training_loss.py`, `tests/training/test_finetune_provenance.py`, `tests/training/test_ssl_metrics.py`, `tests/test_cam.py`, `tests/test_docs.py` and `tests/test_cli_smoke.py` 514 passed, including the real one-epoch fine-tune CLI run and the CAM log-cleanliness node. New nodes pin the split lines and the compact-only postfix.
+
 ### Task 5: Discuss, Approve, and Migrate File Formats and Training Artifacts
 
 **Normative design (proposed 2026-12-10):** `docs/superpowers/specs/2026-12-10-artifact-and-table-contracts-design.md`. Once approved, the master design will carry the concise project-level policy and link to the detailed owner; this Task 5 retains approval, migration, and acceptance gates. No runtime artifact contract has been approved or migrated by this proposal.
