@@ -812,6 +812,9 @@ def run_finetune(
                 skipped += 1
                 continue
 
+            # Read the compact term from the weights that produced this loss,
+            # before the optimizer step: only then does total = main + compact.
+            compact_value = _compact_penalty_value(loss_fn)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
@@ -821,7 +824,6 @@ def run_finetune(
             # row; the epoch accumulation keeps its per-step synchronization.
             loss_value = float(loss.item())
             running += loss_value
-            compact_value = _compact_penalty_value(loss_fn)
             running_compact += compact_value
             valid_anchors += int(getattr(loss_fn, "last_valid_anchors", 0))
             _accumulate_loss_diagnostics(counts, loss_fn, emb, labels)
