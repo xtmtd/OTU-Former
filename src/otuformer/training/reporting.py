@@ -38,7 +38,7 @@ from otuformer.training.dataset import (
     center_crop_eval_transform,
     resolve_dataset_image_paths,
 )
-from otuformer.training.model import (
+from otuformer.vision.model import (
     PATCH_TARGET_LAYERS,
     ArcFaceEmbeddingHead,
     OTUFormerEncoder,

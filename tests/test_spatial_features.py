@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from otuformer.training.model import OTUFormerEncoder
+from otuformer.vision.model import OTUFormerEncoder
 from otuformer.vision.features import (
     FeatureContract,
     LayerSpec,
@@ -363,7 +363,8 @@ def test_sampling_gradients_flow_through_grid_and_points():
 @pytest.mark.parametrize("source_kind", ["current", "legacy", "teacher-student"])
 def test_checkpoint_sources_rebuild_and_read_full_grids(tmp_path, source_kind):
     """Representative saved sources keep their verified layout through the loader."""
-    from otuformer.utils.checkpoint import load_checkpoint_encoder, resolve_checkpoint
+    from otuformer.utils.checkpoint import resolve_checkpoint
+    from otuformer.vision.checkpoint import load_checkpoint_encoder
 
     written = tiny_encoder()
     state = written.state_dict()

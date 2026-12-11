@@ -10,7 +10,8 @@ does not affect a caller that already bound the function from its owner.
 from __future__ import annotations
 
 from .finetune_loop import run_finetune
-from .pretrain_loop import _freeze_backbone_blocks, run_pretrain
+from .finetune_support import _freeze_backbone_blocks
+from .pretrain_loop import run_pretrain
 
 __all__ = [
     "run_pretrain",

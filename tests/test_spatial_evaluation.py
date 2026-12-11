@@ -44,7 +44,7 @@ def write_images(root: Path, keys=("a.png", "b.png")) -> Path:
 
 
 def write_checkpoint(path: Path, image_size: int = 64) -> Path:
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     torch.manual_seed(0)
     model = OTUFormerEncoder(out_dim=8, pretrained=False, img_size=image_size)

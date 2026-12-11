@@ -23,9 +23,9 @@ from tqdm import tqdm
 from otuformer.embedding.record_dataset import RecordImageDataset
 from otuformer.utils.checkpoint import (
     load_checkpoint_bytes,
-    load_checkpoint_encoder,
     resolve_checkpoint,
 )
+from otuformer.vision.checkpoint import load_checkpoint_encoder
 from otuformer.utils.device import resolve_device
 from otuformer.utils.size import resolve_training_image_size, validate_input_size
 

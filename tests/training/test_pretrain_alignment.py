@@ -23,7 +23,7 @@ from otuformer.utils.size import (
 import otuformer.training.dataset as dataset_module
 from otuformer.embedding.sampling import sorted_sample_indices
 import otuformer.training.finetune_loop as finetune_loop_module
-import otuformer.training.model as model_module
+import otuformer.vision.model as model_module
 import otuformer.training.objectives as objectives_module
 import otuformer.training.pretrain_recipe as pretrain_recipe_module
 import otuformer.training.pretrain_loop as pretrain_loop_module
@@ -139,7 +139,7 @@ def test_legacy_pretrain_resume_rejects_missing_schedule_metadata():
 
 
 def test_finetune_resume_rejects_completed_epoch_target():
-    with pytest.raises(ValueError, match="finetune-epochs must exceed"):
+    with pytest.raises(ValueError, match="--max-epochs must exceed"):
         finetune_loop_module._validate_finetune_resume(
             {"epoch": 2, "class_labels": ["a", "b"]}, ["a", "b"], 3
         )
@@ -294,7 +294,7 @@ def test_pretrain_metric_names_and_values_match_expected_mapping(monkeypatch):
 
 
 def test_pretrain_encoder_exposes_projector_output_and_patch_tokens():
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     model = OTUFormerEncoder(return_patch_tokens=True)
     x = torch.randn(2, 3, 224, 224)
@@ -804,7 +804,7 @@ def test_validate_input_size_passes_cnn_backbone_without_patch_embed():
 
 
 def test_finetune_resolves_and_persists_checkpoint_size(tmp_path):
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224",
@@ -882,7 +882,7 @@ def _tiny_finetune_args(
     compute_embedding_metrics=False,
     visualize_data="",
 ):
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224",
@@ -1062,7 +1062,7 @@ def _write_pretrain_checkpoint(
     model_name="vit_tiny_patch16_224",
     out_dim=16,
 ):
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name=model_name,
@@ -1095,7 +1095,7 @@ def _write_pretrain_checkpoint(
 
 def _write_historical_sft_checkpoint(path, *, image_size=32, out_dim=16):
     from otuformer.training.loss import ArcFaceLoss
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224",
@@ -1913,7 +1913,7 @@ def _write_tiny_ft_data(tmp_path):
 
 
 def _write_arcface_checkpoint(path, *, image_size=32, out_dim=16):
-    from otuformer.training.model import ArcFaceEmbeddingHead, OTUFormerEncoder
+    from otuformer.vision.model import ArcFaceEmbeddingHead, OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224",
@@ -3027,6 +3027,75 @@ def test_finetune_one_epoch_then_resume_for_each_loss_mode(tmp_path, mode, capsy
     assert resumed_diagnostics.loc[0, "mode"] == mode
 
 
+def test_legacy_ratio_resume_never_records_the_new_block_default(tmp_path):
+    """A ratio-lineage run keeps its policy through repeated resumes.
+
+    The new ``--trainable-blocks`` default (4) is not the effective policy of a
+    checkpoint that recorded only ``freeze_ratio``, so resuming must neither
+    apply it nor write it into the new checkpoint's config.
+    """
+    saved = _run_loss_mode_epoch(
+        tmp_path, "arcface", "legacy_ratio", freeze_ratio=0.5
+    )
+    assert saved["config"]["freeze_ratio"] == 0.5
+    assert "trainable_blocks" not in saved["config"]
+
+    # The CLI always forwards its default; only explicit use is authoritative.
+    cli_default = {"trainable_blocks": 4, "trainable_blocks_explicit": False}
+    resume_args = _finetune_args(
+        tmp_path,
+        tmp_path / "ssl_arcface.pth",
+        resume=str(tmp_path / "legacy_ratio" / "finetune_latest.pth"),
+        finetune_epochs=2,
+        loss="arcface",
+        freeze_ratio=0.5,
+        **_finetune_overrides(
+            tmp_path,
+            "legacy_ratio_2",
+            batch_size=4,
+            finetune_lr=0.0,
+            metric_head_lr=0.0,
+            weight_decay=0.0,
+            **cli_default,
+        ),
+    )
+    finetune_loop_module.run_finetune(resume_args)
+    resumed = torch.load(
+        tmp_path / "legacy_ratio_2" / "finetune_latest.pth",
+        map_location="cpu",
+        weights_only=False,
+    )
+    assert resumed["config"]["freeze_ratio"] == 0.5
+    assert "trainable_blocks" not in resumed["config"]
+
+    # A second resume of the run just written must accept the same policy.
+    again_args = _finetune_args(
+        tmp_path,
+        tmp_path / "ssl_arcface.pth",
+        resume=str(tmp_path / "legacy_ratio_2" / "finetune_latest.pth"),
+        finetune_epochs=3,
+        loss="arcface",
+        freeze_ratio=0.5,
+        **_finetune_overrides(
+            tmp_path,
+            "legacy_ratio_3",
+            batch_size=4,
+            finetune_lr=0.0,
+            metric_head_lr=0.0,
+            weight_decay=0.0,
+            **cli_default,
+        ),
+    )
+    finetune_loop_module.run_finetune(again_args)
+    again = torch.load(
+        tmp_path / "legacy_ratio_3" / "finetune_latest.pth",
+        map_location="cpu",
+        weights_only=False,
+    )
+    assert again["config"]["freeze_ratio"] == 0.5
+    assert "trainable_blocks" not in again["config"]
+
+
 def test_finetune_supcon_epoch_without_negatives_fails_without_checkpoint(tmp_path):
     ssl = _write_pretrain_checkpoint(tmp_path / "ssl.pth", image_size=32, out_dim=16)
     img_dir = tmp_path / "single_images"
@@ -3073,7 +3142,7 @@ def _write_legacy_finetune_checkpoint(path, *, groups: int):
     the pre-v0.8.0 constructors produced them.
     """
     from otuformer.training.loss import ArcFaceLoss
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     _write_historical_sft_checkpoint(path, image_size=32, out_dim=16)
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
@@ -3755,6 +3824,90 @@ def _write_pseudo_ft_data(tmp_path, *, per_class=5):
     labels_path = tmp_path / "pseudo_labels.csv"
     pd.DataFrame(rows).to_csv(labels_path, index=False)
     return img_dir, labels_path
+
+
+def test_pseudo_round_two_keeps_a_legacy_ratio_policy(tmp_path):
+    """The CLI inherit branch must not turn a ratio source into a block count.
+
+    finetune#1 records only ``freeze_ratio``; the CLI default for
+    ``--trainable-blocks`` must therefore be resolved away before finetune#2 is
+    planned, and the written config must keep the ratio lineage. An explicit
+    count is still honoured and recorded.
+    """
+    from typer.testing import CliRunner
+
+    from otuformer.cli.main import app
+
+    img_dir, labels_path = _write_pseudo_ft_data(tmp_path)
+    for index in range(2):
+        image = Image.new("RGB", (64, 64), color=(index * 20 % 256, 40, 160))
+        image.putpixel((0, 0), (1, 1, 1))
+        image.save(img_dir / f"cand_{index}.jpg")
+    ssl = _write_pretrain_checkpoint(tmp_path / "ssl_pseudo_ratio.pth")
+
+    # finetune#1 with the legacy control only, exactly as an older run recorded it.
+    finetune_loop_module.run_finetune(
+        _finetune_args(
+            tmp_path,
+            ssl,
+            out_dir=str(tmp_path / "ft1"),
+            train_data=str(labels_path),
+            input_images_dir=str(img_dir),
+            finetune_epochs=1,
+            batch_size=4,
+            num_workers=0,
+            log_every_n_steps=100,
+            save_every_epochs=1,
+            keep_last_checkpoints=0,
+            freeze_ratio=0.5,
+        )
+    )
+    ft1 = tmp_path / "ft1" / "finetune_latest.pth"
+    ft1_config = torch.load(ft1, map_location="cpu", weights_only=False)["config"]
+    assert ft1_config["freeze_ratio"] == 0.5
+    assert "trainable_blocks" not in ft1_config
+
+    def _pseudo_cli(out_name: str, *extra: str):
+        return CliRunner().invoke(
+            app,
+            [
+                "finetune",
+                "--train-data", str(labels_path),
+                "--input-images-dir", str(img_dir),
+                "--out-dir", str(tmp_path / out_name),
+                "--pseudo-label-from", str(ft1),
+                "--device", "cpu",
+                "--batch-size", "4",
+                "--num-workers", "0",
+                "--max-epochs", "1",
+                "--save-every-epochs", "1",
+                "--log-every-n-steps", "100",
+                "--keep-last-checkpoints", "0",
+                "--pseudo-similarity-floor", "-1",
+                "--pseudo-min-gap", "0",
+                "--pseudo-neighbors", "3",
+                *extra,
+            ],
+        )
+
+    defaulted = _pseudo_cli("ft2_default")
+    assert defaulted.exit_code == 0, defaulted.output
+    config = torch.load(
+        tmp_path / "ft2_default" / "finetune_latest.pth",
+        map_location="cpu",
+        weights_only=False,
+    )["config"]
+    assert config["freeze_ratio"] == 0.5
+    assert "trainable_blocks" not in config
+
+    explicit = _pseudo_cli("ft2_explicit", "--trainable-blocks", "3")
+    assert explicit.exit_code == 0, explicit.output
+    explicit_config = torch.load(
+        tmp_path / "ft2_explicit" / "finetune_latest.pth",
+        map_location="cpu",
+        weights_only=False,
+    )["config"]
+    assert explicit_config["trainable_blocks"] == 3
 
 
 def test_pseudo_round_end_to_end_and_third_round_rejected(tmp_path):
@@ -4745,7 +4898,7 @@ def test_relational_interrupted_extension_diverges_without_reproducing():
 
 def test_relational_checkpoint_metadata_is_additive(tmp_path):
     """Downstream loaders tolerate the extra config bundle."""
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
     from otuformer.utils.checkpoint import load_checkpoint
 
     encoder = OTUFormerEncoder(
@@ -4911,7 +5064,7 @@ def test_finetune_reads_the_loss_once_per_step(tmp_path, monkeypatch):
 def test_run_finetune_reloads_a_handoff_bound_to_another_path(tmp_path):
     """A handout from old.pth must not be used when the request is new.pth."""
     from otuformer.training import finetune_support as finetune_support_module
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
     from otuformer.utils.checkpoint import load_checkpoint
 
     args = _tiny_finetune_args(tmp_path, tmp_path / "ft_reload", 50)

@@ -20,12 +20,12 @@ from otuformer.training.dataset import (
     build_eval_transform,
     resolve_dataset_image_paths,
 )
-from otuformer.training.model import OTUFormerEncoder, native_register_count
+from otuformer.vision.model import OTUFormerEncoder, native_register_count
 from otuformer.utils.checkpoint import (
     load_checkpoint,
-    load_checkpoint_encoder,
     resolve_checkpoint,
 )
+from otuformer.vision.checkpoint import load_checkpoint_encoder
 from otuformer.utils.device import resolve_device
 from otuformer.utils.progress import progress
 from otuformer.constants import (
@@ -834,7 +834,7 @@ def _extract_one_dir(
     eval_transform: str = "center-crop",
     effective: dict[str, Any] | None = None,
 ) -> pd.DataFrame:
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     ds = ImageFolderDataset(images_dir, extract_size, eval_transform=eval_transform)
     loader = DataLoader(

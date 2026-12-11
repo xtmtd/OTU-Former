@@ -136,9 +136,15 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 ### `--freeze-ratio`
 
-- **Purpose:** Fraction of backbone blocks to freeze (0.0=none, 1.0=all). Must match the saved value on --resume.
+- **Purpose:** Deprecated: fraction of backbone blocks to freeze (0.0=none, 1.0=all). Prefer --trainable-blocks; passing both is an error. Must match the saved value on --resume. It freezes `floor(blocks x ratio)` blocks and is the only way to resume a checkpoint that recorded no block count.
 
 - **Type / default / values:** `float`; default `0.7`.
+
+### `--trainable-blocks`
+
+- **Purpose:** Train the last N transformer blocks (0=none). Exact alternative to --freeze-ratio. Must match the saved value on --resume. Passing both options is an error, N greater than the backbone's block count is rejected, and a checkpoint that recorded only `--freeze-ratio` cannot be resumed through this option. The default `4` reproduces the historical `--freeze-ratio 0.7` for a 12-block backbone (the earlier default); the two controls only coincide where `N == blocks - floor(blocks x ratio)`, so they are not interchangeable for other backbones or ratios. A resumed checkpoint that recorded no block count keeps its ratio path when neither option is given.
+
+- **Type / default / values:** `int`; default `4`.
 
 #### Metric objective
 

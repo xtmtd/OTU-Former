@@ -14,7 +14,7 @@ from PIL import Image
 from typer.testing import CliRunner
 
 from otuformer.cli.main import app
-from otuformer.training.model import OTUFormerEncoder
+from otuformer.vision.model import OTUFormerEncoder
 
 
 runner = CliRunner()

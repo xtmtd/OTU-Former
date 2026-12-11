@@ -17,7 +17,7 @@ from otuformer.cli.main import app
 from otuformer.training import trainer
 import otuformer.training.dino as dino_module
 import otuformer.training.pretrain_loop as pretrain_loop_module
-import otuformer.training.model as model_module
+import otuformer.vision.model as model_module
 import otuformer.training.pretrain_recipe as pretrain_recipe_module
 
 MODEL = "vit_tiny_patch16_224"

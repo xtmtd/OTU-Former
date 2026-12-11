@@ -54,7 +54,7 @@ def _args(**overrides) -> argparse.Namespace:
 
 def _relational_payload(config: dict | None = None, *, out_dim: int = 256) -> dict:
     """A resumable relational payload built from a real encoder pair."""
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224",

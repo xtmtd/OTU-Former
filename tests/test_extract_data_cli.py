@@ -32,7 +32,7 @@ def write_csv(path: Path, header, rows) -> Path:
 
 
 def tiny_checkpoint(tmp_path: Path, out_dim: int = 2, size: int = 32) -> Path:
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     model = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224",

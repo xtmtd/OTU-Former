@@ -10,7 +10,7 @@ from otuformer.training.loss import (
     SubCenterArcFaceLoss,
     SupConLoss,
 )
-from otuformer.training.model import (
+from otuformer.vision.model import (
     ArcFaceEmbeddingHead,
     ArcFaceHead,
     OTUFormerEncoder,
@@ -22,11 +22,11 @@ from otuformer.training.finetune_support import (
     _finetune_optimizer_layout,
     _select_finetune_embedding_head,
 )
-import otuformer.training.model as model_module
+import otuformer.vision.model as model_module
 
 
 def test_encoder_does_not_silently_fall_back_to_random_weights(monkeypatch):
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     calls = []
 
@@ -44,7 +44,7 @@ def test_encoder_does_not_silently_fall_back_to_random_weights(monkeypatch):
 
 
 def test_encoder_forwards_pretrained_false_to_all_timm_branches(monkeypatch):
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     calls = []
 
@@ -493,7 +493,7 @@ def tiny_vit(name="tiny_onecls", pretrained=False, regs=None, embed_dim=32,
 
 def install_tiny_factory(monkeypatch, register_embed_dim=None, calls=None):
     """Route ``timm.create_model`` to :func:`tiny_vit` and record the kwargs."""
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     calls = [] if calls is None else calls
 
@@ -739,7 +739,7 @@ def test_pretrain_final_norm_binds_the_migrated_backbone(monkeypatch):
 
 def test_timm_without_reg_tokens_support_raises_a_capability_error(monkeypatch):
     """An older timm must fail with a clear capability error, not a CNN error."""
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     def factory(model_name, **kwargs):
         if "reg_tokens" in kwargs:
@@ -758,7 +758,7 @@ def test_timm_without_reg_tokens_support_raises_a_capability_error(monkeypatch):
 
 def test_capability_guard_rejects_a_backbone_that_omits_the_registers(monkeypatch):
     """A timm that ignores reg_tokens must be caught, not silently accepted."""
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     def factory(model_name, **kwargs):
         requested = kwargs.get("reg_tokens")
@@ -781,7 +781,7 @@ def test_capability_guard_rejects_a_backbone_that_omits_the_registers(monkeypatc
 
 def test_capability_guard_checks_the_pos_embed_forward_shape(monkeypatch):
     """The guard must probe ``_pos_embed``, not just trust constructor kwargs."""
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     def factory(model_name, **kwargs):
         requested = kwargs.get("reg_tokens")

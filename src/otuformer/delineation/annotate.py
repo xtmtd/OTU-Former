@@ -12,6 +12,7 @@ import pandas as pd
 
 from .distance import within_group_summary
 from .label_order import natural_label_key
+from .tree_plot import _plot_upgma_partition_tree_panel
 
 
 _RAW_NAME_RE = re.compile(r"^partition_(?P<cutoff>.+)_assignments\.csv$")
@@ -383,8 +384,6 @@ def render_annotated_partitions_pdf(
     figure_width: float | None,
     out_path: Path,
 ) -> None:
-    from otuformer.cli.cluster import _plot_upgma_partition_tree_panel
-
     _plot_upgma_partition_tree_panel(
         z,
         ids,

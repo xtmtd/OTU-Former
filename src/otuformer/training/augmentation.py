@@ -19,7 +19,7 @@ from otuformer.training.dataset import (
     build_weak_teacher_augmentation_config,
     center_crop_eval_transform,
 )
-from otuformer.training.model import (
+from otuformer.vision.model import (
     PATCH_TARGET_LAYERS,
     ArcFaceEmbeddingHead,
     OTUFormerEncoder,
@@ -368,8 +368,8 @@ def _resume_register_plan(
     from otuformer.utils.checkpoint import (
         preserved_rng,
         reject_noncanonical_register_keys,
-        resolve_register_layout,
     )
+    from otuformer.vision.checkpoint import resolve_register_layout
 
     present = {
         key: resume_ckpt[key]
@@ -472,8 +472,8 @@ def _finetune_register_plan(
     from otuformer.utils.checkpoint import (
         preserved_rng,
         reject_noncanonical_register_keys,
-        resolve_register_layout,
     )
+    from otuformer.vision.checkpoint import resolve_register_layout
 
     state = checkpoint.get("model_state_dict")
     if not isinstance(state, dict):

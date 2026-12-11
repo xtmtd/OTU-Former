@@ -27,7 +27,7 @@ runner = CliRunner()
 
 
 def tiny_checkpoint(tmp_path: Path, *, reg_tokens: int | None = None, image_size: int = 32) -> Path:
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     torch.manual_seed(0)
     model = OTUFormerEncoder(
@@ -94,7 +94,8 @@ def test_spatial_export_validates_every_layer_and_batch(tmp_path, reg_tokens):
     assert spatial_output_name(3) == f"{SPATIAL_OUTPUT_PREFIX}003"
 
     # Numeric agreement with an independent forward, at both batch sizes.
-    from otuformer.utils.checkpoint import load_checkpoint, load_checkpoint_encoder, resolve_checkpoint
+    from otuformer.utils.checkpoint import load_checkpoint, resolve_checkpoint
+    from otuformer.vision.checkpoint import load_checkpoint_encoder
 
     payload = load_checkpoint(checkpoint)
     architecture = resolve_checkpoint(payload, "vit_tiny_patch16_224")
@@ -128,9 +129,9 @@ def test_spatial_export_supports_norm_and_l2_variants(tmp_path, norm, l2):
     if l2:
         from otuformer.utils.checkpoint import (
             load_checkpoint,
-            load_checkpoint_encoder,
             resolve_checkpoint,
         )
+        from otuformer.vision.checkpoint import load_checkpoint_encoder
 
         payload = load_checkpoint(checkpoint)
         architecture = resolve_checkpoint(payload, "vit_tiny_patch16_224")
@@ -241,9 +242,9 @@ def test_spatial_export_rejects_a_non_dynamic_batch_graph(tmp_path):
 
     from otuformer.utils.checkpoint import (
         load_checkpoint,
-        load_checkpoint_encoder,
         resolve_checkpoint,
     )
+    from otuformer.vision.checkpoint import load_checkpoint_encoder
 
     payload = load_checkpoint(checkpoint)
     architecture = resolve_checkpoint(payload, "vit_tiny_patch16_224")

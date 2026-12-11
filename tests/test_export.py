@@ -7,11 +7,11 @@ import torch
 from otuformer.vision.export import export_to_onnx, load_exported_onnx
 import otuformer.cli.export as export_module
 import otuformer.training.pretrain_loop as pretrain_loop_module
-import otuformer.training.model as model_module
+import otuformer.vision.model as model_module
 
 
 def test_export_checkpoint_loader_disables_pretrained_weights(monkeypatch, tmp_path: Path):
-    import otuformer.utils.checkpoint as checkpoint_module
+    import otuformer.vision.checkpoint as checkpoint_module
     import otuformer.vision.export as export_module
 
     seen = {}
@@ -55,7 +55,7 @@ def test_export_checkpoint_loader_disables_pretrained_weights(monkeypatch, tmp_p
 def make_checkpoint(
     tmp_path: Path, out_dim: int = 64, *, annotated: bool = False, name: str = "ckpt.pt"
 ) -> Path:
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
     from otuformer.training.pretrain_recipe import RELATIONAL_TARGET_CONFIG_KEY
 
     model = OTUFormerEncoder(model_name="vit_tiny_patch16_224", out_dim=out_dim)
@@ -129,7 +129,7 @@ def test_export_creates_onnx_file(tmp_path: Path):
 
 
 def make_legacy_checkpoint(tmp_path: Path, global_crop_size: int = 32) -> Path:
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     model = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224",
@@ -148,7 +148,7 @@ def make_legacy_checkpoint(tmp_path: Path, global_crop_size: int = 32) -> Path:
 
 
 def test_export_constructs_model_at_recorded_checkpoint_size(monkeypatch, tmp_path):
-    import otuformer.utils.checkpoint as checkpoint_module
+    import otuformer.vision.checkpoint as checkpoint_module
     import otuformer.vision.export as export_module
 
     seen = {}
@@ -220,7 +220,7 @@ def test_onnx_output_shape(tmp_path: Path):
 
 def make_arcface_checkpoint(tmp_path: Path, out_dim: int = 64) -> Path:
     """A new-style fine-tune checkpoint (ArcFaceEmbeddingHead projector)."""
-    from otuformer.training.model import ArcFaceEmbeddingHead, OTUFormerEncoder
+    from otuformer.vision.model import ArcFaceEmbeddingHead, OTUFormerEncoder
 
     model = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=out_dim, pretrained=False
@@ -254,7 +254,7 @@ def test_export_handles_arcface_embedding_head_checkpoint(tmp_path: Path):
 
 def make_ref_script_sft_checkpoint(tmp_path: Path, model_name: str, out_dim: int = 64) -> Path:
     """Ref-script SFT layout: no config, no args, backbone fallback required."""
-    from otuformer.training.model import ArcFaceEmbeddingHead, OTUFormerEncoder
+    from otuformer.vision.model import ArcFaceEmbeddingHead, OTUFormerEncoder
 
     model = OTUFormerEncoder(model_name=model_name, out_dim=out_dim, pretrained=False)
     model.projector = ArcFaceEmbeddingHead(model.backbone.num_features, out_dim)
@@ -402,7 +402,7 @@ def test_export_reconstructs_a_registered_checkpoint(tmp_path: Path, monkeypatch
     import timm as timm_module
     from timm.models.vision_transformer import VisionTransformer
 
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     def factory(_model_name, **kwargs):
         requested = kwargs.get("reg_tokens")
@@ -499,7 +499,7 @@ def _install_native_register_factory(monkeypatch, native_regs=2, class_token=Tru
 
 
 def test_export_reconstructs_a_native_register_checkpoint(tmp_path: Path, monkeypatch):
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     _install_native_register_factory(monkeypatch, native_regs=2)
     model = pretrain_loop_module.OTUFormerEncoder(
@@ -565,7 +565,7 @@ def test_export_rejects_a_no_cls_native_register_checkpoint(
 def make_dino_ssl_checkpoint(tmp_path: Path, out_dim: int = 24) -> Path:
     """A DINO SSL checkpoint: bottleneck MLP plus training-only prototype state."""
     from otuformer.training.dino import DINOObjective
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     model = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=out_dim, pretrained=False
@@ -600,7 +600,7 @@ def make_dino_source_metric_checkpoint(tmp_path: Path, out_dim: int = 32) -> Pat
     ``ssl_source_*`` only records initialization, and no DINO objective state is
     present because read-only consumers never need it.
     """
-    from otuformer.training.model import ArcFaceEmbeddingHead, OTUFormerEncoder
+    from otuformer.vision.model import ArcFaceEmbeddingHead, OTUFormerEncoder
 
     model = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=out_dim, pretrained=False

@@ -17,12 +17,12 @@ from otuformer.training.dataset import (
     build_eval_transform,
     pad_to_square,
 )
-from otuformer.training.model import OTUFormerEncoder
+from otuformer.vision.model import OTUFormerEncoder
 from otuformer.utils.checkpoint import (
     load_checkpoint,
-    load_checkpoint_encoder,
     resolve_checkpoint,
 )
+from otuformer.vision.checkpoint import load_checkpoint_encoder
 from otuformer.utils.device import resolve_device
 from otuformer.utils.progress import progress
 from otuformer.utils.size import resolve_training_image_size, validate_input_size

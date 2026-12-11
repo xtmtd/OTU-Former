@@ -50,7 +50,7 @@ from otuformer.training.dino import (
     check_dino_weight_norm_api_record,
     validate_dino_prototype_layer,
 )
-from otuformer.training.model import (
+from otuformer.vision.model import (
     PATCH_TARGET_LAYERS,
     ArcFaceEmbeddingHead,
     OTUFormerEncoder,
@@ -1492,7 +1492,8 @@ def _validate_dino_resume_payload(
     target_device: torch.device | None = None,
 ) -> None:
     """Strictly validate a DINO resume before any output is created."""
-    from otuformer.utils.checkpoint import preserved_rng, resolve_register_layout
+    from otuformer.utils.checkpoint import preserved_rng
+    from otuformer.vision.checkpoint import resolve_register_layout
 
     if resume_ckpt is None:
         return
@@ -1918,8 +1919,8 @@ def _validate_relational_optimizer_preflight(
     from otuformer.utils.checkpoint import (
         preserved_rng,
         resolve_checkpoint_state_dict,
-        resolve_register_layout,
     )
+    from otuformer.vision.checkpoint import resolve_register_layout
 
     if strict_fifo_state or strict_dense_state:
         # Before any direct key access: a payload with no saved optimizer must be

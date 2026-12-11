@@ -10,6 +10,7 @@ import pytest
 import torch
 
 from otuformer.training import pretrain_loop as pretrain_loop_module
+from otuformer.training import pretrain_init as pretrain_init_module
 from otuformer.utils import checkpoint as checkpoint_module
 
 SIZE = 32
@@ -17,7 +18,7 @@ SIZE = 32
 
 def _write_ssl(tmp_path, name, *, teacher_scale=1.0, student_scale=2.0):
     """A recognized SSL payload whose teacher and student branches differ."""
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     torch.manual_seed(0)
     encoder = OTUFormerEncoder(
@@ -51,7 +52,7 @@ def _write_ssl(tmp_path, name, *, teacher_scale=1.0, student_scale=2.0):
 
 def test_selected_teacher_branch_only_uses_teacher(tmp_path):
     path = _write_ssl(tmp_path, "ssl.pth")
-    prepared = checkpoint_module.prepare_pretrain_initialization(
+    prepared = pretrain_init_module.prepare_pretrain_initialization(
         path, source_key="teacher"
     )
     payload = torch.load(path, map_location="cpu", weights_only=False)
@@ -67,7 +68,7 @@ def test_missing_selected_branch_never_falls_back(tmp_path):
     del payload["student"]
     checkpoint_module.save_checkpoint(payload, path)
     with pytest.raises((ValueError, KeyError), match="student"):
-        checkpoint_module.prepare_pretrain_initialization(path, source_key="student")
+        pretrain_init_module.prepare_pretrain_initialization(path, source_key="student")
 
 
 def test_metric_and_raw_payloads_are_rejected(tmp_path):
@@ -81,7 +82,7 @@ def test_metric_and_raw_payloads_are_rejected(tmp_path):
     )
     # No selected branch at all: rejected instead of silently substituting.
     with pytest.raises((ValueError, KeyError)):
-        checkpoint_module.prepare_pretrain_initialization(path, source_key="teacher")
+        pretrain_init_module.prepare_pretrain_initialization(path, source_key="teacher")
 
     # A metric payload that does carry a branch is rejected by SSL identity.
     metric = {
@@ -90,12 +91,12 @@ def test_metric_and_raw_payloads_are_rejected(tmp_path):
     }
     checkpoint_module.save_checkpoint(metric, path)
     with pytest.raises(ValueError, match="SSL|identity|backbone"):
-        checkpoint_module.prepare_pretrain_initialization(path, source_key="teacher")
+        pretrain_init_module.prepare_pretrain_initialization(path, source_key="teacher")
 
 
 def test_hash_is_of_the_loaded_bytes(tmp_path):
     path = _write_ssl(tmp_path, "ssl.pth")
-    prepared = checkpoint_module.prepare_pretrain_initialization(
+    prepared = pretrain_init_module.prepare_pretrain_initialization(
         path, source_key="teacher"
     )
     expected = hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -103,10 +104,10 @@ def test_hash_is_of_the_loaded_bytes(tmp_path):
 
 
 def test_initialize_loads_exact_backbone_keys(tmp_path):
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     path = _write_ssl(tmp_path, "ssl.pth")
-    prepared = checkpoint_module.prepare_pretrain_initialization(
+    prepared = pretrain_init_module.prepare_pretrain_initialization(
         path, source_key="teacher"
     )
     torch.manual_seed(1)
@@ -119,7 +120,7 @@ def test_initialize_loads_exact_backbone_keys(tmp_path):
         reg_tokens=None,
     )
     before = {k: v.clone() for k, v in target.state_dict().items()}
-    checkpoint_module.initialize_pretrain_backbone(target, prepared)
+    pretrain_init_module.initialize_pretrain_backbone(target, prepared)
     after = target.state_dict()
     for name, tensor in prepared.backbone_state.items():
         torch.testing.assert_close(after[name], tensor, rtol=0, atol=0)
@@ -131,7 +132,7 @@ def test_initialize_loads_exact_backbone_keys(tmp_path):
 
 def test_architecture_and_identity_are_recorded(tmp_path):
     path = _write_ssl(tmp_path, "ssl.pth")
-    prepared = checkpoint_module.prepare_pretrain_initialization(
+    prepared = pretrain_init_module.prepare_pretrain_initialization(
         path, source_key="student"
     )
     assert prepared.source_key == "student"
@@ -295,7 +296,7 @@ def test_sizes_and_architecture_are_inherited_from_the_source(tmp_path):
     from otuformer.training.pretrain_recipe import resolve_pretrain_settings
 
     source = _write_ssl(tmp_path, "ssl.pth")
-    prepared = checkpoint_module.prepare_pretrain_initialization(
+    prepared = pretrain_init_module.prepare_pretrain_initialization(
         source, source_key="teacher"
     )
     inherited = _args(
@@ -311,7 +312,7 @@ def test_initialized_run_rejects_a_conflicting_backbone_or_size(tmp_path):
     from otuformer.training.pretrain_recipe import resolve_pretrain_settings
 
     source = _write_ssl(tmp_path, "ssl.pth")
-    prepared = checkpoint_module.prepare_pretrain_initialization(
+    prepared = pretrain_init_module.prepare_pretrain_initialization(
         source, source_key="teacher"
     )
     other_model = _args(tmp_path, "conflict", init_checkpoint=str(source))
@@ -337,7 +338,7 @@ def test_initialized_run_rejects_a_conflicting_backbone_or_size(tmp_path):
 
 def test_omitted_model_name_inherits_a_non_default_source(tmp_path):
     """A source smaller/larger than the CLI default still initializes a new run."""
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     torch.manual_seed(0)
     encoder = OTUFormerEncoder(
@@ -384,8 +385,8 @@ def test_historical_payload_without_model_metadata_uses_the_caller_fallback(tmp_
     del payload["config"]["model_name"]
     checkpoint_module.save_checkpoint(payload, path)
     with pytest.raises(ValueError, match="no model name"):
-        checkpoint_module.prepare_pretrain_initialization(path, source_key="teacher")
-    prepared = checkpoint_module.prepare_pretrain_initialization(
+        pretrain_init_module.prepare_pretrain_initialization(path, source_key="teacher")
+    prepared = pretrain_init_module.prepare_pretrain_initialization(
         path, source_key="teacher", default_model_name="vit_tiny_patch16_224"
     )
     assert prepared.architecture.model_name == "vit_tiny_patch16_224"
@@ -430,7 +431,7 @@ def test_incomplete_source_backbone_fails_at_preparation(tmp_path):
     del payload["teacher"][removed]
     checkpoint_module.save_checkpoint(payload, path)
     with pytest.raises(ValueError, match="complete backbone"):
-        checkpoint_module.prepare_pretrain_initialization(path, source_key="teacher")
+        pretrain_init_module.prepare_pretrain_initialization(path, source_key="teacher")
 
 
 @pytest.mark.parametrize(
@@ -457,7 +458,7 @@ def test_corrupt_source_branch_is_rejected_at_preparation(tmp_path, damage):
         branch[key] = branch[key].to(torch.float64) * 0.0 + 1e100
     checkpoint_module.save_checkpoint(payload, path)
     with pytest.raises(ValueError):
-        checkpoint_module.prepare_pretrain_initialization(path, source_key="teacher")
+        pretrain_init_module.prepare_pretrain_initialization(path, source_key="teacher")
 
 
 def test_historical_projector_layout_is_accepted_after_normalization(tmp_path):
@@ -474,7 +475,7 @@ def test_historical_projector_layout_is_accepted_after_normalization(tmp_path):
             renamed[name] = value
         payload[key] = renamed
     checkpoint_module.save_checkpoint(payload, path)
-    prepared = checkpoint_module.prepare_pretrain_initialization(
+    prepared = pretrain_init_module.prepare_pretrain_initialization(
         path, source_key="teacher"
     )
     assert prepared.backbone_state
@@ -510,4 +511,4 @@ def test_conflicting_legacy_and_canonical_projector_keys_are_rejected(
     branch.update(legacy)  # a healthy alias for every canonical tensor
     checkpoint_module.save_checkpoint(payload, path)
     with pytest.raises(ValueError, match="ambiguous"):
-        checkpoint_module.prepare_pretrain_initialization(path, source_key="teacher")
+        pretrain_init_module.prepare_pretrain_initialization(path, source_key="teacher")

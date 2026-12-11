@@ -136,9 +136,15 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 ### `--freeze-ratio`
 
-- **用途:** 被冻结的骨干网络块比例（0.0=不冻结，1.0=全部）。--resume 时必须与已保存值一致。
+- **用途:** 已弃用：被冻结的骨干网络块比例（0.0=不冻结，1.0=全部），按 `floor(块数 x 比例)` 计算。请优先使用 `--trainable-blocks`；同时给出两者会报错。--resume 时必须与已保存值一致，且只有它能恢复未记录块数的检查点。
 
 - **类型/默认值/取值:** `float`; 默认 `0.7`。
+
+### `--trainable-blocks`
+
+- **用途:** 训练最后 N 个 transformer 块（0=不训练），是已弃用的 `--freeze-ratio` 的精确替代。同时给出两者会报错；N 大于骨干网络块数时会被拒绝。`--resume` 时必须与已保存值一致；只记录了 `--freeze-ratio` 的检查点不能用该选项恢复。默认 `4` 在 12 层骨干上等价于历史上的 `--freeze-ratio 0.7`（旧默认值）；两者仅在 `N == 块数 - floor(块数 x 比例)` 时等价，换骨干或其他比例并不通用。恢复未记录块数的检查点时，两个选项都不给则沿用该检查点的比例路径。
+
+- **类型/默认值/取值:** `int`; 默认 `4`。
 
 #### Metric objective
 

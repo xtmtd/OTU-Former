@@ -857,7 +857,7 @@ def pretrain(
     # --overwrite can destroy the source file or the previous results.
     prepared_initialization = None
     if str(init_checkpoint or ""):
-        from otuformer.utils.checkpoint import prepare_pretrain_initialization
+        from otuformer.training.pretrain_init import prepare_pretrain_initialization
 
         try:
             prepared_initialization = prepare_pretrain_initialization(

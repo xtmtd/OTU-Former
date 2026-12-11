@@ -46,7 +46,7 @@ def tiny_checkpoint(
     config: dict | None = None,
     name: str = "tiny.ckpt",
 ) -> Path:
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     model = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224",
@@ -69,7 +69,7 @@ def tiny_checkpoint(
 def metric_checkpoint(
     tmp_path: Path, out_dim: int = 4, size: int = 32, config: dict | None = None
 ) -> Path:
-    from otuformer.training.model import ArcFaceEmbeddingHead, OTUFormerEncoder
+    from otuformer.vision.model import ArcFaceEmbeddingHead, OTUFormerEncoder
 
     model = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224",

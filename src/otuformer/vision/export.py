@@ -18,9 +18,9 @@ from otuformer.constants import (
 )
 from otuformer.utils.checkpoint import (
     load_checkpoint,
-    load_checkpoint_encoder,
     resolve_checkpoint,
 )
+from otuformer.vision.checkpoint import load_checkpoint_encoder
 from otuformer.utils.io import write_json
 from otuformer.utils.size import resolve_training_image_size, validate_input_size
 

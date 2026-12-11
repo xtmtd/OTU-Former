@@ -21,7 +21,7 @@ from otuformer.constants import (
     SSL_HEAD_BY_METHOD,
     SSL_METHODS,
 )
-from otuformer.training.model import (
+from otuformer.vision.model import (
     PATCH_TARGET_LAYERS,
     ArcFaceEmbeddingHead,
     OTUFormerEncoder,

@@ -33,7 +33,7 @@ from test_docs import TOKEN_RE, all_docs, cn_docs, en_docs
 import otuformer.training.finetune_loop as finetune_loop_module
 import otuformer.training.dataset as dataset_module
 import otuformer.cli.finetune as finetune_module
-import otuformer.training.model as model_module
+import otuformer.vision.model as model_module
 import otuformer.training.pretrain_loop as pretrain_loop_module
 import otuformer.training.pretrain_recipe as pretrain_recipe_module
 import otuformer.training.trainer as trainer_module
@@ -672,7 +672,7 @@ def test_extract_rejects_an_invalid_patch_count_before_overwrite(tmp_path):
 
 
 def test_pretrain_registered_resume_preflight_preserves_existing_output(tmp_path, monkeypatch):
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     source = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=8, pretrained=False
@@ -754,7 +754,7 @@ def test_finetune_checkpoint_initialization_requires_empty_or_overwrite(tmp_path
 
 
 def test_finetune_registered_source_preflight_precedes_overwrite(tmp_path, monkeypatch):
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     source = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=8, pretrained=False
@@ -1083,7 +1083,7 @@ def test_finetune_compact_run_writes_the_loss_split(tmp_path):
 
 
 def _make_ckpt(tmp_path, out_dim=64):
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     m = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=out_dim, pretrained=False, img_size=224
@@ -3329,7 +3329,7 @@ def _write_augmented_pretrain_checkpoint(
     patch_config=None,
 ):
     from otuformer.training.dataset import build_pretrain_augmentation_config
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     config = build_pretrain_augmentation_config(
         profile,
@@ -4123,7 +4123,7 @@ def _write_init_checkpoint(path, *, model_name="vit_tiny_patch16_224", out_dim=1
 
 @functools.lru_cache(maxsize=1)
 def _init_checkpoint_state():
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     return OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=16, pretrained=False, img_size=32
@@ -4133,7 +4133,7 @@ def _init_checkpoint_state():
 @functools.lru_cache(maxsize=1)
 def _arcface_checkpoint_state():
     """A real fine-tune encoder state: backbone plus an ArcFaceEmbeddingHead."""
-    from otuformer.training.model import ArcFaceEmbeddingHead, OTUFormerEncoder
+    from otuformer.vision.model import ArcFaceEmbeddingHead, OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=16, pretrained=False, img_size=32
@@ -4151,7 +4151,7 @@ def _supcon_resume_optimizer_state():
     """
     from otuformer.training import trainer
     from otuformer.training.loss import SupConLoss
-    from otuformer.training.model import ArcFaceEmbeddingHead, OTUFormerEncoder
+    from otuformer.vision.model import ArcFaceEmbeddingHead, OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=16, pretrained=False, img_size=32
@@ -4200,7 +4200,7 @@ def _write_supcon_resume_checkpoint(path):
 def test_supcon_resume_fixture_is_a_real_resumable_source(tmp_path):
     from otuformer.training import trainer
     from otuformer.training.loss import SupConLoss
-    from otuformer.training.model import ArcFaceEmbeddingHead, OTUFormerEncoder
+    from otuformer.vision.model import ArcFaceEmbeddingHead, OTUFormerEncoder
 
     path = _write_supcon_resume_checkpoint(tmp_path / "supcon.pth")
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
@@ -4231,7 +4231,7 @@ def test_supcon_resume_fixture_is_a_real_resumable_source(tmp_path):
 
 
 def test_init_checkpoint_fixture_is_a_loadable_ssl_source(tmp_path):
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     path = _write_init_checkpoint(tmp_path / "init.pth")
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
@@ -5179,7 +5179,7 @@ class _StudentCaptured(Exception):
 def _capture_initial_student(monkeypatch, seen):
     """Record the student's initial weights and abort before any training."""
     from otuformer.training import trainer
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     class TaggedEncoder(OTUFormerEncoder):
         def __init__(self, *args, **kwargs):
@@ -5587,7 +5587,7 @@ def _relational_resume_checkpoint(tmp_path, *, bundle=None, drift_weak=False):
         build_pretrain_augmentation_config,
         build_weak_teacher_augmentation_config,
     )
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
     from otuformer.training.pretrain_recipe import RELATIONAL_TARGET_CONFIG_KEY
 
     ordinary = build_pretrain_augmentation_config("global-barcode", 224, 96, 2)
@@ -5853,7 +5853,7 @@ def test_pretrain_marked_v2_resume_preserves_outputs(tmp_path):
     v2 payloads are no longer cross-branch, but a marker without a usable SSL
     head is still damaged metadata and must fail before --overwrite can act.
     """
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=64, pretrained=False, img_size=224
@@ -6183,7 +6183,7 @@ def _fifo_cli_payload(tmp_path, *, capacity=2, batch=2, ssl_method="relational")
 
     import numpy as np
 
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     model = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=8, pretrained=False, img_size=64

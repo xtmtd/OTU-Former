@@ -14,8 +14,9 @@ import numpy as np
 import pytest
 import torch
 
-from otuformer.training.model import OTUFormerEncoder
-from otuformer.utils.checkpoint import load_checkpoint_encoder, resolve_checkpoint
+from otuformer.vision.model import OTUFormerEncoder
+from otuformer.utils.checkpoint import resolve_checkpoint
+from otuformer.vision.checkpoint import load_checkpoint_encoder
 from otuformer.vision.features import FeatureContract, resolve_feature_contract
 
 MODEL = "vit_tiny_patch16_224"

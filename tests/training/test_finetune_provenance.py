@@ -17,7 +17,7 @@ import otuformer.training.finetune_loop as finetune_loop_module
 import otuformer.training.pretrain_loop as pretrain_loop_module
 from otuformer.training import trainer
 from otuformer.training.dataset import MetricDataset
-import otuformer.training.model as model_module
+import otuformer.vision.model as model_module
 import otuformer.training.trainer as trainer_module
 import otuformer.training.augmentation as augmentation_module
 import otuformer.training.finetune_support as finetune_support_module
@@ -330,7 +330,7 @@ def test_pseudo_identity_sees_a_four_register_source(tmp_path: Path, monkeypatch
     import torch
     from timm.models.vision_transformer import VisionTransformer
 
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     def factory(_model_name, **kwargs):
         requested = kwargs.get("reg_tokens")

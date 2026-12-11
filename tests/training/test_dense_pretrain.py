@@ -1014,7 +1014,7 @@ def test_ranking_contributed_then_skipped_step(tmp_path, monkeypatch):
 
 
 def test_prefix_contract_global_and_local_registers(tmp_path, monkeypatch):
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
     real_init = OTUFormerEncoder.__init__
     real_grid = pretrain_loop_module._to_feature_grid
     real_terms = pretrain_loop_module._dense_terms
@@ -1049,7 +1049,7 @@ def test_ssl_patch_dense_lifecycle_matrix(
     """Bounded real one-update save/resume for all 32 supported combinations."""
     if dense_mode in ("ranking", "joint"):
         pytest.importorskip("diffsort", reason="the optional ranking package is not installed")
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     real_init = OTUFormerEncoder.__init__
 

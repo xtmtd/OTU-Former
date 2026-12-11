@@ -39,7 +39,14 @@ from .dataset import (
     MetricDataset,
     build_finetune_augmentation_config,
 )
-from .pretrain_loop import _freeze_backbone_blocks
+from .finetune_support import (
+    _apply_backbone_freeze,
+    _resolve_trainable_blocks,
+    # Kept importable from this module: existing tests patch/call
+    # ``finetune_loop._freeze_backbone_blocks`` directly.
+    _freeze_backbone_blocks,
+    _validate_finetune_block_freeze,
+)
 from .finetune_support import (
     BatchIdTraceLogger,
     CB_DRW_BETA,
@@ -77,7 +84,6 @@ from .finetune_support import (
     _sha256_file,
     _train_manifest_sha256,
     _validate_finetune_embedding_dim,
-    _validate_finetune_freeze_ratio,
     _validate_finetune_resume,
     _validate_finetune_resume_source,
     _warn_pseudo_resume_drift,
@@ -89,7 +95,7 @@ from .finetune_support import (
     resolve_pseudo_ssl_source,
     take_finetune_handoff,
 )
-from .model import (
+from otuformer.vision.model import (
     ArcFaceEmbeddingHead,
     OTUFormerEncoder,
 )
@@ -294,7 +300,18 @@ def run_finetune(
             "is deliberately replaced."
         )
 
-    _freeze_backbone_blocks(model, args.freeze_ratio)
+    # A legacy checkpoint records only ``freeze_ratio``; resume it through that
+    # control instead of forcing the new integer default onto its trainable set.
+    trainable_blocks = _resolve_trainable_blocks(
+        getattr(args, "trainable_blocks", None),
+        explicit=bool(getattr(args, "trainable_blocks_explicit", False)),
+        resumed_config=cfg if resume_path is not None else None,
+    )
+    _apply_backbone_freeze(
+        model,
+        freeze_ratio=args.freeze_ratio,
+        trainable_blocks=trainable_blocks,
+    )
 
     pseudo_rows = None
     pseudo_class_labels = None
@@ -548,6 +565,11 @@ def run_finetune(
                 "compact_cap": loss_config["compact_cap"],
                 "supcon_temperature": loss_config["supcon_temperature"],
                 "freeze_ratio": float(args.freeze_ratio),
+                **(
+                    {"trainable_blocks": int(trainable_blocks)}
+                    if trainable_blocks is not None
+                    else {}
+                ),
                 "weight_decay": float(getattr(args, "weight_decay", 1e-4)),
                 "batch_size": int(args.batch_size),
                 "seed": int(args.seed),
@@ -661,7 +683,11 @@ def run_finetune(
     start_epoch = 0
     if resume_path is not None:
         _validate_finetune_resume(ckpt, saved_class_labels, args.finetune_epochs)
-        _validate_finetune_freeze_ratio(ckpt, args.freeze_ratio)
+        _validate_finetune_block_freeze(
+            ckpt,
+            freeze_ratio=args.freeze_ratio,
+            trainable_blocks=trainable_blocks,
+        )
         saved_loss = ckpt.get("loss_state_dict")
         if isinstance(saved_loss, dict) and "head.weight" in saved_loss:
             saved_classes = saved_loss["head.weight"].shape[0]
@@ -961,6 +987,11 @@ def run_finetune(
                         else {}
                     ),
                     "freeze_ratio": args.freeze_ratio,
+                    **(
+                        {"trainable_blocks": int(trainable_blocks)}
+                        if trainable_blocks is not None
+                        else {}
+                    ),
                     "image_size": finetune_image_size,
                     "input_images_dir": str(Path(args.input_images_dir).resolve()),
                     "augmentation_profile": profile,

@@ -49,6 +49,7 @@ PARAM_CLASSIFICATION: dict[str, str] = {
     "metric_head_lr": "experiment",
     "weight_decay": "experiment",
     "freeze_ratio": "experiment",
+    "trainable_blocks": "experiment",
     "loss": "experiment",
     "subcenters": "experiment",
     "compact_weight": "experiment",
@@ -97,6 +98,7 @@ EXPERIMENT_IDENTITY_KEYS: dict[str, tuple[str, ...]] = {
     "metric_head_lr": ("effective_metric_head_lr",),
     "weight_decay": ("weight_decay",),
     "freeze_ratio": ("freeze_ratio",),
+    "trainable_blocks": ("trainable_blocks",),
     "loss": ("loss",),
     "subcenters": ("subcenters",),
     "compact_weight": ("compact_weight",),
@@ -489,8 +491,18 @@ def finetune(
         0.7,
         "--freeze-ratio",
         help=(
-            "Fraction of backbone blocks to freeze (0.0=none, 1.0=all). Must "
-            "match the saved value on --resume."
+            "Deprecated: fraction of backbone blocks to freeze (0.0=none, "
+            "1.0=all). Prefer --trainable-blocks; passing both is an error. "
+            "Must match the saved value on --resume."
+        ),
+        rich_help_panel="Optimization",
+    ),
+    trainable_blocks: int | None = typer.Option(
+        4,
+        "--trainable-blocks",
+        help=(
+            "Train the last N transformer blocks (0=none). Exact alternative to "
+            "--freeze-ratio. Must match the saved value on --resume."
         ),
         rich_help_panel="Optimization",
     ),
@@ -594,6 +606,24 @@ def finetune(
 
     if resume and overwrite:
         raise typer.BadParameter("--resume and --overwrite cannot be used together.")
+    explicit_blocks = (
+        getattr(ctx.get_parameter_source("trainable_blocks"), "name", None)
+        == "COMMANDLINE"
+    )
+    explicit_ratio = (
+        getattr(ctx.get_parameter_source("freeze_ratio"), "name", None)
+        == "COMMANDLINE"
+    )
+    if explicit_blocks and explicit_ratio:
+        raise typer.BadParameter(
+            "--trainable-blocks and --freeze-ratio cannot be used together; "
+            "--freeze-ratio is deprecated, prefer --trainable-blocks."
+        )
+    if trainable_blocks is not None and trainable_blocks < 0:
+        raise typer.BadParameter("--trainable-blocks must be non-negative.")
+    if explicit_ratio:
+        # The deprecated control wins only when it is the one that was given.
+        trainable_blocks = None
     if resume and not Path(resume).is_file():
         raise typer.BadParameter(f"Resume checkpoint not found: {resume}")
     _validate_augmentation(augmentation, stage="finetune")
@@ -633,6 +663,8 @@ def finetune(
         _validate_finetune_resume_source,
         preflight_finetune_source,
         pseudo_cli_identity,
+        resolve_backbone_block_count,
+        _resolve_trainable_blocks,
         resolve_pseudo_ssl_source,
     )
     from otuformer.utils.checkpoint import load_checkpoint
@@ -731,6 +763,12 @@ def finetune(
         )
         weight_decay = _inherit("weight_decay", weight_decay)
         freeze_ratio = _inherit("freeze_ratio", freeze_ratio)
+        trainable_blocks = _inherit("trainable_blocks", trainable_blocks)
+        # A source that recorded only freeze_ratio keeps that policy: the new
+        # integer default must not silently take over an inherited ratio run.
+        trainable_blocks = _resolve_trainable_blocks(
+            trainable_blocks, explicit=explicit_blocks, resumed_config=inherit_cfg
+        )
         augmentation = _inherit(
             "augmentation", augmentation, key="augmentation_profile"
         )
@@ -812,6 +850,7 @@ def finetune(
                     metric_head_lr=metric_head_lr,
                     weight_decay=weight_decay,
                     freeze_ratio=freeze_ratio,
+                    trainable_blocks=trainable_blocks,
                     augmentation=augmentation,
                     orientation_policy=orientation_policy,
                     batch_size=batch_size,
@@ -839,6 +878,13 @@ def finetune(
             # Register-layout preflight before --overwrite can clear an existing
             # output directory.
             preflight_finetune_source(source_checkpoint, model_name)
+            if explicit_blocks and trainable_blocks is not None:
+                depth = resolve_backbone_block_count(source_checkpoint, model_name)
+                if trainable_blocks > depth:
+                    raise ValueError(
+                        f"--trainable-blocks={trainable_blocks} exceeds the "
+                        f"{depth} transformer blocks of the resolved backbone."
+                    )
     except (ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     requested_extract_size = _parse_size(extract_size, stage="--extract-size")
@@ -919,6 +965,8 @@ def finetune(
             metric_head_lr=metric_head_lr,
             weight_decay=weight_decay,
             freeze_ratio=freeze_ratio,
+            trainable_blocks=trainable_blocks,
+            trainable_blocks_explicit=explicit_blocks,
             loss=loss,
             subcenters=subcenters,
             compact_weight=compact_weight,

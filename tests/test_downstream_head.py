@@ -615,7 +615,7 @@ def test_fit_never_touches_a_backbone(monkeypatch) -> None:
     def forbidden(*_args, **_kwargs):
         raise AssertionError("the head fit built a model")
 
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     monkeypatch.setattr(model_module, "OTUFormerEncoder", forbidden)
     features, labels = separable()

@@ -126,7 +126,7 @@ def make_checkpoint(
     queue: bool = False,
     name: str = "ckpt.pt",
 ) -> Path:
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
     from otuformer.training.pretrain_recipe import RELATIONAL_TARGET_CONFIG_KEY
 
     model = OTUFormerEncoder(model_name="vit_tiny_patch16_224", out_dim=out_dim)
@@ -202,7 +202,7 @@ def make_images(directory: Path, n: int = 3) -> None:
 def make_legacy_checkpoint(
     tmp_path: Path, out_dim: int = 64, global_crop_size: int = 32
 ) -> Path:
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     model = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224",
@@ -231,7 +231,7 @@ def test_load_model_keeps_historical_projection_head_metadata(monkeypatch, tmp_p
 
     monkeypatch.setattr(extractor_module, "OTUFormerEncoder", FakeEncoder)
     # The shared read-only loader owns the construction site now.
-    import otuformer.utils.checkpoint as checkpoint_module
+    import otuformer.vision.checkpoint as checkpoint_module
 
     monkeypatch.setattr(checkpoint_module, "OTUFormerEncoder", FakeEncoder)
     checkpoint = tmp_path / "historical-sft.pth"
@@ -253,7 +253,7 @@ def test_load_model_keeps_historical_projection_head_metadata(monkeypatch, tmp_p
 
 def test_load_model_ignores_parameter_free_supcon_loss_state(tmp_path):
     """A v0.8.0 SupCon checkpoint has an empty loss state and no classifier."""
-    from otuformer.training.model import ArcFaceEmbeddingHead, OTUFormerEncoder
+    from otuformer.vision.model import ArcFaceEmbeddingHead, OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=16, pretrained=False, img_size=32
@@ -289,7 +289,7 @@ def test_load_model_ignores_parameter_free_supcon_loss_state(tmp_path):
 
 def test_load_model_rebuilds_arcface_embedding_head(monkeypatch, tmp_path):
     import otuformer.embedding.extractor as extractor_module
-    from otuformer.training.model import ArcFaceEmbeddingHead
+    from otuformer.vision.model import ArcFaceEmbeddingHead
 
     class FakeEncoder(torch.nn.Module):
         def __init__(self, **kwargs):
@@ -299,7 +299,7 @@ def test_load_model_rebuilds_arcface_embedding_head(monkeypatch, tmp_path):
 
     monkeypatch.setattr(extractor_module, "OTUFormerEncoder", FakeEncoder)
     # The shared read-only loader owns the construction site now.
-    import otuformer.utils.checkpoint as checkpoint_module
+    import otuformer.vision.checkpoint as checkpoint_module
 
     monkeypatch.setattr(checkpoint_module, "OTUFormerEncoder", FakeEncoder)
     source = ArcFaceEmbeddingHead(192, 64)
@@ -349,7 +349,7 @@ def test_load_model_constructs_at_recorded_checkpoint_size(monkeypatch, tmp_path
     )
     monkeypatch.setattr(extractor_module, "OTUFormerEncoder", FakeEncoder)
     # The shared read-only loader owns the construction site now.
-    import otuformer.utils.checkpoint as checkpoint_module
+    import otuformer.vision.checkpoint as checkpoint_module
 
     monkeypatch.setattr(checkpoint_module, "OTUFormerEncoder", FakeEncoder)
 
@@ -529,7 +529,7 @@ def test_extractor_checkpoint_loader_disables_pretrained_weights(monkeypatch, tm
     monkeypatch.setattr(extractor_module, "load_checkpoint", lambda _path: {"model_state_dict": {}})
     monkeypatch.setattr(extractor_module, "OTUFormerEncoder", FakeEncoder)
     # The shared read-only loader owns the construction site now.
-    import otuformer.utils.checkpoint as checkpoint_module
+    import otuformer.vision.checkpoint as checkpoint_module
 
     monkeypatch.setattr(checkpoint_module, "OTUFormerEncoder", FakeEncoder)
 
@@ -1134,7 +1134,7 @@ def test_extract_onnx_rejects_patch_topk(tmp_path: Path):
 
 def test_load_model_reads_ref_script_arcface_checkpoint(tmp_path: Path):
     """Ref-script SFT layout: 'model' weights, no config, projector.<i> names."""
-    from otuformer.training.model import ArcFaceEmbeddingHead, OTUFormerEncoder
+    from otuformer.vision.model import ArcFaceEmbeddingHead, OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=64, pretrained=False
@@ -1167,7 +1167,7 @@ def test_load_model_reads_ref_script_arcface_checkpoint(tmp_path: Path):
 
 def test_load_model_reads_ref_script_ssl_checkpoint_metadata(tmp_path: Path):
     """Ref-script SSL layout: 'teacher' weights and an ``args`` dict instead of config."""
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     model = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=48, pretrained=False, img_size=224
@@ -1197,7 +1197,7 @@ def test_load_model_reads_ref_script_ssl_checkpoint_metadata(tmp_path: Path):
 
 def test_pseudo_payload_fields_do_not_affect_readonly_consumers(tmp_path):
     from otuformer.embedding.extractor import _load_model
-    from otuformer.training.model import ArcFaceEmbeddingHead, OTUFormerEncoder
+    from otuformer.vision.model import ArcFaceEmbeddingHead, OTUFormerEncoder
     from otuformer.utils.device import resolve_device
 
     encoder = OTUFormerEncoder(

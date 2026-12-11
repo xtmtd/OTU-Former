@@ -34,9 +34,9 @@ import torch.nn as nn
 import otuformer.training.finetune_loop as finetune_loop_module
 import otuformer.training.pretrain_loop as pretrain_loop_module
 from otuformer.training import trainer
-from otuformer.training.model import OTUFormerEncoder, PatchObjective
+from otuformer.vision.model import OTUFormerEncoder, PatchObjective
 import otuformer.training.loss as loss_module
-import otuformer.training.model as model_module
+import otuformer.vision.model as model_module
 import otuformer.training.objectives as objectives_module
 import otuformer.training.patch_objective as patch_objective_module
 import otuformer.training.runtime as runtime_module
@@ -398,7 +398,7 @@ class _TinyViT(nn.Module):
 
 
 def _tiny_encoder(monkeypatch, **kwargs):
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     double = _TinyViT(**kwargs)
     monkeypatch.setattr(model_module.timm, "create_model", lambda *a, **k: double)
@@ -518,7 +518,7 @@ def test_flattened_mask_indices_map_to_row_and_column(monkeypatch):
 def test_validate_pretrain_backbone_names_the_missing_capability(monkeypatch):
     import types
 
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     broken = types.SimpleNamespace(num_features=16)
     monkeypatch.setattr(model_module.timm, "create_model", lambda *a, **k: broken)
@@ -536,7 +536,7 @@ def test_validate_pretrain_backbone_names_the_missing_capability(monkeypatch):
 
 def test_unmasked_pretrain_forward_matches_backbone_forward_features():
     """The training forward must reproduce the normal ViT sequence exactly."""
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=8, pretrained=False
@@ -562,7 +562,7 @@ def _real_tiny_encoder(monkeypatch, native_regs=0, class_token=True,
     ``reg_tokens`` kwarg on the create_model call selects the requested count,
     exactly as timm would receive it.
     """
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
     from timm.models.vision_transformer import VisionTransformer
 
     def factory(_model_name, **kwargs):
@@ -635,7 +635,7 @@ def test_registered_masked_forward_masks_only_image_patches(monkeypatch):
 
 
 def _encoder(**kwargs):
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     kwargs.setdefault("out_dim", 8)
     kwargs.setdefault("return_patch_tokens", True)
@@ -651,7 +651,7 @@ def _record_encoder_constructions(monkeypatch, calls):
     of ``pretrain_loop_module.OTUFormerEncoder``, so subclassing that attribute records
     both the resume probes and the training encoders.
     """
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     class RecordingEncoder(pretrain_loop_module.OTUFormerEncoder):
         def __init__(self, *args, **kwargs):
@@ -764,6 +764,7 @@ def test_malformed_recorded_register_count_is_rejected_by_every_entry_point(
     from timm.models.vision_transformer import VisionTransformer
 
     import otuformer.utils.checkpoint as checkpoint_module
+    import otuformer.vision.checkpoint as vision_checkpoint_module
 
     monkeypatch.setattr(timm_module, "create_model", _tiny_vit_factory)
     for recorded in (-1, False, "4"):
@@ -778,7 +779,7 @@ def test_malformed_recorded_register_count_is_rejected_by_every_entry_point(
         num_heads=2, num_classes=0, global_pool="", dynamic_img_size=True,
     )
     with pytest.raises(ValueError, match="register_tokens"):
-        checkpoint_module.resolve_register_layout(
+        vision_checkpoint_module.resolve_register_layout(
             {"config": {"register_tokens": False}}, {}, backbone
         )
     # A legitimate zero count still reads as zero.
@@ -849,7 +850,7 @@ def test_unsupported_registered_model_rejected_without_a_download(tmp_path, monk
 def test_validate_pretrain_backbone_requires_four_blocks_for_intermediates(
     monkeypatch,
 ):
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     encoder, backbone = _tiny_encoder(
         monkeypatch, depth=3, prefix_tokens=1, dim=16
@@ -892,7 +893,7 @@ def test_validate_pretrain_backbone_rejects_non_callable_norm_pre(monkeypatch):
 def test_patch_objective_state_matches_mode(
     mode, expect_mask, expect_predictor, expect_ibot
 ):
-    from otuformer.training.model import PatchObjective
+    from otuformer.vision.model import PatchObjective
 
     objective = PatchObjective(mode, hidden_dim=8, ibot_prototypes=4)
 
@@ -929,7 +930,7 @@ def test_patch_objective_state_matches_mode(
 
 
 def test_patch_objective_supports_large_prototype_dictionaries():
-    from otuformer.training.model import PatchObjective
+    from otuformer.vision.model import PatchObjective
 
     objective = PatchObjective("ibot", hidden_dim=8, ibot_prototypes=4096)
 
@@ -939,7 +940,7 @@ def test_patch_objective_supports_large_prototype_dictionaries():
 
 
 def test_patch_objective_trainable_parameters_are_mode_specific():
-    from otuformer.training.model import PatchObjective
+    from otuformer.vision.model import PatchObjective
 
     assert (
         PatchObjective("none", hidden_dim=8, ibot_prototypes=4).trainable_parameters()
@@ -1013,7 +1014,7 @@ def test_named_ema_ignores_student_only_parameters():
 
 
 def test_named_ema_updates_the_decorrelated_ibot_teacher_head():
-    from otuformer.training.model import PatchObjective
+    from otuformer.vision.model import PatchObjective
 
     objective = PatchObjective("ibot", hidden_dim=4, ibot_prototypes=3)
     for param in objective.student_ibot_head.parameters():
@@ -1034,7 +1035,7 @@ def test_named_ema_updates_the_decorrelated_ibot_teacher_head():
 
 
 def test_optimizer_membership_is_mode_specific():
-    from otuformer.training.model import PatchObjective
+    from otuformer.vision.model import PatchObjective
 
     def encoder():
         model = nn.Module()
@@ -1127,7 +1128,7 @@ def _run_tiny_pretrain(
     import timm as timm_module
     from PIL import Image
 
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     image_names = []
     for index in range(image_count):
@@ -2173,8 +2174,8 @@ def test_relational_teacher_routing(tmp_path, monkeypatch, capsys):
     assert all(not f["masked"] for f in teacher_forwards)
 
     out = capsys.readouterr().out
-    assert "Relational target config: " in out
-    assert "Teacher temperature schedule: " in out
+    assert "Relational target config:\n" in out
+    assert "Teacher temperature schedule:\n" in out
     assert '"warmup_ratio": 0.7' in out
     assert "Initial ordinary-global cosine similarity:" in out
     assert "Initial cosine similarity:" not in out
@@ -3703,7 +3704,7 @@ def test_gathered_head_paths_match_the_full_head_reference_with_gradients():
     computation on the same tensors.
     """
     from otuformer.training.loss import ibot_patch_loss, masked_patch_cosine_loss
-    from otuformer.training.model import PatchObjective
+    from otuformer.vision.model import PatchObjective
 
     torch.manual_seed(11)
     mask = torch.zeros(2, 6, dtype=torch.bool)

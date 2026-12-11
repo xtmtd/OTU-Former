@@ -50,6 +50,11 @@ import shutil
 import torch
 from otuformer.utils.logging import log_block
 from otuformer.utils.progress import progress
+from .pretrain_init import (
+    initialize_pretrain_backbone,
+    prepare_pretrain_initialization,
+    validate_pretrain_initialization_bundle,
+)
 from otuformer.utils.size import (
     _positive_int,
     resolve_backbone_native_size,
@@ -75,7 +80,7 @@ from .loss import (
     selected_patch_cosine_loss,
     _validate_patch_mask,
 )
-from .model import (
+from otuformer.vision.model import (
     OTUFormerEncoder,
     PatchObjective,
     native_register_count,
@@ -499,8 +504,6 @@ def run_pretrain(
     # hands the prepared snapshot over.
     prepared_initialization = getattr(args, "pretrain_initialization_prepared", None)
     if init_requested and prepared_initialization is None:
-        from otuformer.utils.checkpoint import prepare_pretrain_initialization
-
         prepared_initialization = prepare_pretrain_initialization(
             Path(init_requested),
             source_key=str(getattr(args, "init_source", None) or "teacher"),
@@ -874,8 +877,6 @@ def run_pretrain(
     if prepared_initialization is not None:
         # Backbone-only transfer: heads, masks, centers, optimizer, schedules
         # and relational history are all rebuilt fresh below.
-        from otuformer.utils.checkpoint import initialize_pretrain_backbone
-
         initialize_pretrain_backbone(student, prepared_initialization)
     if resume_ckpt is None:
         # A fresh run starts the EMA pair from the same encoder state. Resumes
@@ -2015,10 +2016,6 @@ def run_pretrain(
                 else None
             )
             if existing_initialization is not None:
-                from otuformer.utils.checkpoint import (
-                    validate_pretrain_initialization_bundle,
-                )
-
                 validate_pretrain_initialization_bundle(existing_initialization)
             dense_config = (
                 dense_config_bundle(
@@ -2135,14 +2132,3 @@ def run_pretrain(
         logs_dir, epoch_logger.path if epoch_logger is not None else None
     )
     print(f"[Info] SSL pretraining complete. Logs: {logs_dir}")
-
-def _freeze_backbone_blocks(model: OTUFormerEncoder, freeze_ratio: float) -> None:
-    blocks = getattr(model.backbone, "blocks", None)
-    if blocks is None:
-        return
-    n_blocks = len(blocks)
-    n_freeze = int(math.floor(n_blocks * max(0.0, min(1.0, freeze_ratio))))
-    for i, block in enumerate(blocks):
-        requires_grad = i >= n_freeze
-        for p in block.parameters():
-            p.requires_grad = requires_grad

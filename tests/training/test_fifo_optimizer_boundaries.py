@@ -7,7 +7,8 @@ from timm.models.vision_transformer import VisionTransformer
 from typer.testing import CliRunner
 
 from otuformer.cli.main import app
-from otuformer.training import model, pretrain_recipe as recipe
+from otuformer.training import pretrain_recipe as recipe
+from otuformer.vision import model
 
 
 def _group(**changes):

@@ -734,7 +734,7 @@ def test_selected_patch_losses_match_the_masked_reference():
 
 
 def test_patch_head_is_pointwise_so_row_selection_commutes():
-    from otuformer.training.model import _build_patch_head
+    from otuformer.vision.model import _build_patch_head
 
     torch.manual_seed(4)
     head = _build_patch_head(8, 5)

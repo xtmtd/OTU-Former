@@ -41,7 +41,7 @@ DINO_FIELDS = (
 
 
 def _encoder(out_dim: int, registers: int | None = None):
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     return OTUFormerEncoder(
         model_name=MODEL,
@@ -623,7 +623,7 @@ def test_dino_resume_rejects_corrupt_progress_and_optimizer_shape(key, value, ma
 
 def test_relational_resume_rejects_weight_width_conflict_without_recorded_out_dim():
     """A historical payload that records no width still has an actual one."""
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name=MODEL, out_dim=17, pretrained=False, img_size=SIZE
@@ -646,7 +646,7 @@ def test_relational_resume_rejects_weight_width_conflict_without_recorded_out_di
 def _checkpoint_with_patch_optimizer(mode="masked-feature", epoch=1):
     from otuformer.training import trainer
     from otuformer.training.dino import DINOObjective
-    from otuformer.training.model import PatchObjective
+    from otuformer.vision.model import PatchObjective
 
     checkpoint = dino_checkpoint()
     student = _encoder(17)
@@ -806,7 +806,7 @@ def test_dino_preflight_accepts_the_last_recorded_iteration_when_extending():
 
 def test_relational_resume_rejects_config_width_disagreeing_with_weights():
     """Recorded width and actual width are checked separately, not either/or."""
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name=MODEL, out_dim=17, pretrained=False, img_size=SIZE
@@ -1125,7 +1125,7 @@ def test_pretrain_recipe_schema_and_replay():
 def _wd_model():
     """A tiny student with a norm, biases and plain weights, plus an objective."""
     from otuformer.training.dino import DINOObjective
-    from otuformer.training.model import PatchObjective
+    from otuformer.vision.model import PatchObjective
     from otuformer.training import trainer
 
     student = _encoder(17)
@@ -1182,7 +1182,7 @@ def objective_student_scale_ids(objective) -> set[int]:
 def test_pretrain_wd_default_preserves_parameter_order():
     from otuformer.training import trainer
     from otuformer.training.dino import DINOObjective
-    from otuformer.training.model import PatchObjective
+    from otuformer.vision.model import PatchObjective
 
     student = _encoder(17)
     patch = PatchObjective("masked-feature", student.backbone.num_features, 11)

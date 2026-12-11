@@ -44,7 +44,7 @@ def _request(tmp_path, csv, **overrides):
 
 
 def _encoder_state(out_dim=8, image_size=64):
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     model = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224",
@@ -459,9 +459,9 @@ def test_fifo_resume_rejects_incomplete_or_nonfinite_schedule(tmp_path):
         with pytest.raises(ValueError, match=match):
             recipe.prepare_pretrain_relational_queue(request, broken)
 
-    # The invocation's own --lr enters the same float32 schedule.
+    # The invocation's own --learning-rate enters the same float32 schedule.
     broken = _enabled_payload(tmp_path, names, capacity=2, batch=2)
-    with pytest.raises(ValueError, match=r"--lr to survive the float32"):
+    with pytest.raises(ValueError, match=r"--learning-rate to survive the float32"):
         recipe.prepare_pretrain_relational_queue(
             _request(
                 tmp_path,
@@ -631,7 +631,7 @@ def test_fifo_resume_rejects_a_schedule_shorter_than_the_plan(tmp_path):
 
 
 def test_fifo_preparation_checks_the_requested_lr(tmp_path):
-    """A fresh enabled run uses --lr as the schedule base, so it is checked too."""
+    """A fresh enabled run uses --learning-rate as the schedule base, so it is checked too."""
     csv, names = _write_images(tmp_path)
     fresh = _request(
         tmp_path,
@@ -639,11 +639,11 @@ def test_fifo_preparation_checks_the_requested_lr(tmp_path):
         relational_queue_size=2,
         relational_queue_size_explicit=True,
     )
-    with pytest.raises(ValueError, match=r"--lr to survive the float32"):
+    with pytest.raises(ValueError, match=r"--learning-rate to survive the float32"):
         recipe.prepare_pretrain_relational_queue(
             argparse.Namespace(**{**vars(fresh), "lr": 1e100}), None
         )
-    with pytest.raises(ValueError, match="--lr to be non-negative"):
+    with pytest.raises(ValueError, match="--learning-rate to be non-negative"):
         recipe.prepare_pretrain_relational_queue(
             argparse.Namespace(**{**vars(fresh), "lr": -1.0}), None
         )
@@ -657,7 +657,7 @@ def test_fifo_preparation_checks_the_requested_lr(tmp_path):
     preparation = recipe.prepare_pretrain_relational_queue(
         argparse.Namespace(**{**vars(fresh), "lr": 0.0}), None
     )
-    with pytest.raises(ValueError, match=r"--lr to survive the float32"):
+    with pytest.raises(ValueError, match=r"--learning-rate to survive the float32"):
         recipe.verify_relational_queue_preparation(
             preparation,
             argparse.Namespace(**{**vars(fresh), "lr": 1e100}),

@@ -55,10 +55,12 @@ parsing or orchestration. Keep intended dependency direction explicit.
 Package dependencies should be acyclic; any existing or necessary exception
 must be named, justified, and limited to a narrow API rather than treated as a
 general layer reversal. The migration inventory's [X-01 row](../plans/2026-12-08-project-conventions-and-migration-inventory.md#shared-contract-links)
-records the two known reverse edges (`delineation.annotate` to `cli.cluster`,
-and `utils.checkpoint` to `training.model`) and the compatibility role of
-`trainer.run_pretrain`/`run_finetune`; it is evidence for targeted follow-up,
-not authorization for a broad move. Runtime dependency constraints are declared
+records that both former reverse edges are resolved: the annotated-UPGMA
+helpers moved to `delineation/tree_plot.py`, and the model definitions plus the
+model-aware checkpoint half moved to `vision/model.py` and
+`vision/checkpoint.py`, so `utils/` imports no domain package.
+`training/model.py` remains only as a re-export compatibility surface, and
+`trainer.run_pretrain`/`run_finetune` stay explicit compatibility entry points. Runtime dependency constraints are declared
 in `pyproject.toml`; the dependency list in the v1 product design is historical.
 
 The v1 command and product-design baseline is recorded in the [v1 product design](2026-03-29-otuformer-v1-product-design.md). Feature-specific relational queue behavior is documented in the [relational FIFO design](2026-11-10-relational-fifo-design.md). A separate [training contracts proposal](2026-12-11-reusable-architecture-and-training-contracts-design.md) is under operator review and is not normative.

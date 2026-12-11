@@ -8,7 +8,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from otuformer.training.model import ArcFaceHead, SubCenterArcFaceHead
+from otuformer.vision.model import ArcFaceHead, SubCenterArcFaceHead
 
 
 def dino_distillation_loss(

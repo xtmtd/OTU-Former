@@ -4,7 +4,7 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 
-from otuformer.cli.cluster import _plot_corrected_cluster_panel
+from otuformer.delineation.tree_plot import _plot_corrected_cluster_panel
 
 
 def test_corrected_cluster_panel_draws_run_counts_and_thicker_bars():

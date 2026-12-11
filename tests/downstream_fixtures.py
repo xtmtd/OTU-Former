@@ -150,7 +150,7 @@ def write_tiny_checkpoint(path: Path, *, out_dim: int = 8, size: int = SIZE) -> 
     """A supported ``vit_tiny_patch16_224`` checkpoint at ``img_size=32``."""
     import torch
 
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     model = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224",

@@ -422,7 +422,7 @@ def test_generate_pseudo_rows_rejects_empty_pool(tmp_path):
 
 
 def test_extract_raw_cls_returns_unormalized_backbone_cls(tmp_path):
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     root = tmp_path / "images"
     _touch(root, "a.jpg")

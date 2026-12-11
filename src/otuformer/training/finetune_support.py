@@ -55,7 +55,7 @@ from otuformer.training.loss import (
     koleo_loss,
     masked_patch_cosine_loss,
 )
-from otuformer.training.model import (
+from otuformer.vision.model import (
     PATCH_TARGET_LAYERS,
     ArcFaceEmbeddingHead,
     OTUFormerEncoder,
@@ -152,9 +152,9 @@ def preflight_finetune_source(
             )
         else:
             from otuformer.utils.checkpoint import (
-                assert_complete_projector,
                 resolve_checkpoint_embedding_head,
             )
+            from otuformer.vision.checkpoint import assert_complete_projector
 
             head = resolve_checkpoint_embedding_head(checkpoint, state)
             with preserved_rng():
@@ -839,6 +839,7 @@ def pseudo_cli_identity(
     metric_head_lr: float | None,
     weight_decay: float,
     freeze_ratio: float,
+    trainable_blocks: int | None = None,
     augmentation: str | None,
     orientation_policy: str | None,
     batch_size: int,
@@ -877,6 +878,7 @@ def pseudo_cli_identity(
         "compact_cap": resolved_loss["compact_cap"],
         "supcon_temperature": resolved_loss["supcon_temperature"],
         "freeze_ratio": float(freeze_ratio),
+        "trainable_blocks": None if trainable_blocks is None else int(trainable_blocks),
         "finetune_lr": float(finetune_lr),
         "effective_metric_head_lr": float(
             finetune_lr if metric_head_lr is None else metric_head_lr
@@ -1248,6 +1250,68 @@ def _validate_finetune_freeze_ratio(checkpoint: dict[str, Any], freeze_ratio: fl
         )
 
 
+def resolve_backbone_block_count(checkpoint: dict[str, Any], model_name: str) -> int:
+    """Transformer-block count of the resolved backbone, for preflight checks.
+
+    The depth depends only on the backbone, so a throwaway ``pretrained=False``
+    probe answers it; the CLI uses this before ``--overwrite`` can clear output.
+    """
+    from otuformer.utils.checkpoint import preserved_rng
+
+    cfg = checkpoint.get("config") or {}
+    resolved = str(cfg.get("model_name") or model_name)
+    image_size = resolve_training_image_size(checkpoint)
+    with preserved_rng():
+        probe = OTUFormerEncoder(
+            model_name=resolved,
+            out_dim=16,
+            return_patch_tokens=True,
+            img_size=int(image_size),
+            pretrained=False,
+        )
+    blocks = getattr(probe.backbone, "blocks", None)
+    return 0 if blocks is None else len(blocks)
+
+
+def _validate_finetune_block_freeze(
+    checkpoint: dict[str, Any],
+    *,
+    freeze_ratio: float,
+    trainable_blocks: int | None,
+) -> None:
+    """Reject a resume whose trainable parameter set would change.
+
+    A checkpoint that recorded ``trainable_blocks`` is reproduced exactly and
+    rejects every other selection. A legacy checkpoint that recorded only
+    ``freeze_ratio`` keeps its ratio semantics and cannot be resumed through the
+    integer option, because that would silently reinterpret the saved run.
+    """
+    cfg = checkpoint.get("config") or {}
+    saved_blocks = cfg.get("trainable_blocks")
+    saved_ratio = cfg.get("freeze_ratio")
+    if saved_blocks is not None:
+        if trainable_blocks is None:
+            raise ValueError(
+                "Cannot resume: checkpoint was trained with "
+                f"trainable_blocks={saved_blocks} but --trainable-blocks was not "
+                f"given; pass --trainable-blocks {saved_blocks}."
+            )
+        if int(saved_blocks) != int(trainable_blocks):
+            raise ValueError(
+                "Cannot resume: checkpoint was trained with "
+                f"trainable_blocks={saved_blocks} but --trainable-blocks is "
+                f"{trainable_blocks}."
+            )
+        return
+    if trainable_blocks is not None:
+        raise ValueError(
+            "Cannot resume: this checkpoint records only "
+            f"freeze_ratio={saved_ratio}, so its trainable set must be reproduced "
+            f"with --freeze-ratio {saved_ratio}; --trainable-blocks needs a new run."
+        )
+    _validate_finetune_freeze_ratio(checkpoint, freeze_ratio)
+
+
 _OPTIMIZER_LAYOUT_GROUPS = {
     "legacy_single": 1,
     "legacy_split": 2,
@@ -1564,3 +1628,73 @@ def _build_finetune_optimizer(
             },
         ]
     )
+
+
+def _freeze_backbone_blocks(model: OTUFormerEncoder, freeze_ratio: float) -> None:
+    """Freeze the first ``floor(blocks x ratio)`` transformer blocks in place."""
+    blocks = getattr(model.backbone, "blocks", None)
+    if blocks is None:
+        return
+    n_blocks = len(blocks)
+    n_freeze = int(math.floor(n_blocks * max(0.0, min(1.0, freeze_ratio))))
+    for i, block in enumerate(blocks):
+        requires_grad = i >= n_freeze
+        for p in block.parameters():
+            p.requires_grad = requires_grad
+
+
+def _resolve_trainable_blocks(
+    cli_value: int | None,
+    *,
+    explicit: bool,
+    resumed_config: Mapping[str, Any] | None,
+) -> int | None:
+    """Decide whether the integer control or the deprecated ratio is effective.
+
+    A resumed run whose checkpoint recorded no ``trainable_blocks`` keeps its
+    ratio path, so an old run is never reinterpreted by the new integer default.
+    """
+    if explicit:
+        return cli_value
+    if resumed_config is not None and resumed_config.get("freeze_ratio") is not None:
+        if resumed_config.get("trainable_blocks") is None:
+            return None
+    return cli_value
+
+
+def _apply_backbone_freeze(
+    model: OTUFormerEncoder,
+    *,
+    freeze_ratio: float,
+    trainable_blocks: int | None,
+) -> None:
+    """Apply the selected block-freezing policy to ``model`` in place.
+
+    ``trainable_blocks`` is exact (last N blocks stay trainable); the legacy
+    ``freeze_ratio`` keeps its floor semantics. They are different knobs that
+    coincide only where ``N == blocks - floor(blocks x ratio)``.
+    """
+    blocks = getattr(model.backbone, "blocks", None)
+    if blocks is None:
+        if trainable_blocks:
+            raise ValueError(
+                f"--trainable-blocks={trainable_blocks} needs a transformer "
+                "backbone with blocks; the resolved model has none."
+            )
+        return
+    n_blocks = len(blocks)
+    if trainable_blocks is None:
+        n_freeze = int(math.floor(n_blocks * max(0.0, min(1.0, freeze_ratio))))
+    else:
+        if trainable_blocks < 0:
+            raise ValueError("--trainable-blocks must be non-negative.")
+        if trainable_blocks > n_blocks:
+            raise ValueError(
+                f"--trainable-blocks={trainable_blocks} exceeds the {n_blocks} "
+                "transformer blocks of the resolved backbone."
+            )
+        n_freeze = n_blocks - trainable_blocks
+    for i, block in enumerate(blocks):
+        requires_grad = i >= n_freeze
+        for p in block.parameters():
+            p.requires_grad = requires_grad

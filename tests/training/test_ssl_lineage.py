@@ -25,7 +25,7 @@ SHA = "0123456789abcdef" * 4
 
 
 def _ssl_checkpoint(ssl_identity: tuple[str, str] | None, out_dim: int = 8) -> dict:
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name=MODEL, out_dim=out_dim, pretrained=False, img_size=SIZE
@@ -46,7 +46,7 @@ def _ssl_checkpoint(ssl_identity: tuple[str, str] | None, out_dim: int = 8) -> d
 def _metric_checkpoint(
     out_dim: int = 8, source: tuple[str, str] | None = None, sha: str | None = SHA
 ) -> dict:
-    from otuformer.training.model import ArcFaceEmbeddingHead, OTUFormerEncoder
+    from otuformer.vision.model import ArcFaceEmbeddingHead, OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name=MODEL, out_dim=out_dim, pretrained=False, img_size=SIZE

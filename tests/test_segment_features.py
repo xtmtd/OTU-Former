@@ -16,7 +16,7 @@ from otuformer.downstream.segment.features import (
     prepare_source,
 )
 from otuformer.downstream.segment.records import SegmentRow, ViewRequest
-from otuformer.training.model import OTUFormerEncoder
+from otuformer.vision.model import OTUFormerEncoder
 from otuformer.vision.features import capture_attention_keys
 
 MODEL = "vit_tiny_patch16_224"

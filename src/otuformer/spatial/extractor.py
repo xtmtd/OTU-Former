@@ -144,9 +144,9 @@ def _load_checkpoint_encoder(values: Mapping[str, Any]):
     from ..data.provenance import snapshot_bytes
     from ..utils.checkpoint import (
         load_checkpoint_bytes,
-        load_checkpoint_encoder,
         resolve_checkpoint,
     )
+    from ..vision.checkpoint import load_checkpoint_encoder
 
     checkpoint_path = _as_path(values.get("checkpoint"))
     if checkpoint_path is None or not checkpoint_path.is_file():

@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 import torch
 
-from otuformer.training.model import OTUFormerEncoder
+from otuformer.vision.model import OTUFormerEncoder
 from otuformer.vision import cam as cam_module
 from otuformer.vision.features import get_module_by_name as shared_lookup
 

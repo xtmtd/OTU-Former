@@ -3,11 +3,10 @@
 import pytest
 import torch
 
-from otuformer.training.model import ArcFaceEmbeddingHead
+from otuformer.vision.model import ArcFaceEmbeddingHead
 from otuformer.utils.checkpoint import (
     ARCFACE_EMBEDDING_HEAD,
     PROJECTION_EMBEDDING_HEAD,
-    load_checkpoint_encoder,
     normalize_legacy_projector_keys,
     reject_noncanonical_register_keys,
     resolve_checkpoint,
@@ -16,9 +15,9 @@ from otuformer.utils.checkpoint import (
     resolve_checkpoint_ssl_source,
     resolve_checkpoint_state_dict,
     resolve_projector_out_dim,
-    resolve_register_layout,
 )
-import otuformer.training.model as model_module
+from otuformer.vision.checkpoint import load_checkpoint_encoder, resolve_register_layout
+import otuformer.vision.model as model_module
 
 
 def _arcface_weights(embed_dim: int = 192, out_dim: int = 256) -> dict:
@@ -31,7 +30,7 @@ def _arcface_weights(embed_dim: int = 192, out_dim: int = 256) -> dict:
 
 def _projection_weights(embed_dim: int = 192, out_dim: int = 256) -> dict:
     """A complete ProjectionHead state (three linear layers, each with a bias)."""
-    from otuformer.training.model import ProjectionHead
+    from otuformer.vision.model import ProjectionHead
 
     head = ProjectionHead(embed_dim, 2048, out_dim)
     return {f"projector.{key}": value for key, value in head.state_dict().items()}
@@ -89,11 +88,11 @@ def test_prefer_student_still_falls_back_for_ref_script_sft():
 
 
 def test_apply_checkpoint_weights_rejects_an_incompatible_backbone():
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
     from otuformer.utils.checkpoint import (
         CheckpointArchitecture,
-        apply_checkpoint_weights,
     )
+    from otuformer.vision.checkpoint import apply_checkpoint_weights
 
     model = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=8, pretrained=False
@@ -112,11 +111,11 @@ def test_apply_checkpoint_weights_rejects_an_incompatible_backbone():
 
 def test_apply_checkpoint_weights_blames_metadata_when_it_conflicts_with_weights():
     """A recorded model name outranks --model-name, so the hint must say so."""
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
     from otuformer.utils.checkpoint import (
         CheckpointArchitecture,
-        apply_checkpoint_weights,
     )
+    from otuformer.vision.checkpoint import apply_checkpoint_weights
 
     model = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=8, pretrained=False
@@ -135,11 +134,11 @@ def test_apply_checkpoint_weights_blames_metadata_when_it_conflicts_with_weights
 
 
 def test_apply_checkpoint_weights_accepts_a_matching_backbone():
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
     from otuformer.utils.checkpoint import (
         CheckpointArchitecture,
-        apply_checkpoint_weights,
     )
+    from otuformer.vision.checkpoint import apply_checkpoint_weights
 
     source = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=8, pretrained=False
@@ -165,8 +164,8 @@ def test_apply_checkpoint_weights_accepts_a_matching_backbone():
 @pytest.mark.parametrize("head", [ARCFACE_EMBEDDING_HEAD, PROJECTION_EMBEDDING_HEAD])
 @pytest.mark.parametrize("corruption", ["missing_weight", "missing_bias", "wrong_bias", "wrong_input"])
 def test_metric_checkpoint_loading_rejects_incomplete_projector(head, corruption):
-    from otuformer.training.model import OTUFormerEncoder
-    from otuformer.utils.checkpoint import apply_checkpoint_weights
+    from otuformer.vision.model import OTUFormerEncoder
+    from otuformer.vision.checkpoint import apply_checkpoint_weights
 
     source = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=8, img_size=32, pretrained=False
@@ -248,8 +247,8 @@ def test_projector_out_dim_is_none_without_a_projector():
 
 def test_general_encoder_checkpoint_ignores_patch_objective_state():
     """Read-only consumers load the encoder and never touch training-only state."""
-    from otuformer.training.model import OTUFormerEncoder
-    from otuformer.utils.checkpoint import apply_checkpoint_weights
+    from otuformer.vision.model import OTUFormerEncoder
+    from otuformer.vision.checkpoint import apply_checkpoint_weights
 
     source = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=8, pretrained=False
@@ -300,7 +299,7 @@ def _full_tiny_state(native_regs=0, register_count=None):
 
 
 def _install_tiny_factory(monkeypatch, native_regs=0, class_token=True):
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
     from timm.models.vision_transformer import VisionTransformer
 
     calls = []
@@ -406,7 +405,7 @@ def test_no_cls_zero_register_layout_is_legacy_but_rejects_registers():
 
 
 def test_no_cls_native_register_model_is_rejected_by_the_constructor(monkeypatch):
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     _install_tiny_factory(monkeypatch, native_regs=4, class_token=False)
     with pytest.raises(ValueError, match="no CLS token"):
@@ -428,7 +427,7 @@ def test_loader_rejects_a_noncanonical_key_before_constructing_anything(monkeypa
 
 
 def test_loader_rejects_a_native_register_model_that_is_not_a_vit(monkeypatch):
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     class _NotAVit(torch.nn.Module):
         def __init__(self):
@@ -840,7 +839,7 @@ def test_relational_queue_metadata_is_relational_only():
     """The queue guard is a shared identity rule, not a training import."""
     import torch
 
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
     from otuformer.utils.checkpoint import resolve_checkpoint_ssl_identity
 
     model = OTUFormerEncoder(

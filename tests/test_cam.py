@@ -17,7 +17,7 @@ from otuformer.vision.cam import (
 )
 import otuformer.cli.cam as cam_module
 import otuformer.training.pretrain_loop as pretrain_loop_module
-import otuformer.training.model as model_module
+import otuformer.vision.model as model_module
 
 
 def test_cam_checkpoint_loader_accepts_legacy_arcface_model_key(monkeypatch, tmp_path):
@@ -41,7 +41,7 @@ def test_cam_checkpoint_loader_accepts_legacy_arcface_model_key(monkeypatch, tmp
     monkeypatch.setattr(cam_module, "load_checkpoint", lambda _path: {"model": legacy_weights})
     monkeypatch.setattr(cam_module, "OTUFormerEncoder", FakeEncoder)
     # The shared read-only loader owns the construction site now.
-    import otuformer.utils.checkpoint as checkpoint_module
+    import otuformer.vision.checkpoint as checkpoint_module
 
     monkeypatch.setattr(checkpoint_module, "OTUFormerEncoder", FakeEncoder)
 
@@ -78,7 +78,7 @@ def test_cam_checkpoint_loader_prefers_legacy_ssl_teacher_key(monkeypatch, tmp_p
     )
     monkeypatch.setattr(cam_module, "OTUFormerEncoder", FakeEncoder)
     # The shared read-only loader owns the construction site now.
-    import otuformer.utils.checkpoint as checkpoint_module
+    import otuformer.vision.checkpoint as checkpoint_module
 
     monkeypatch.setattr(checkpoint_module, "OTUFormerEncoder", FakeEncoder)
 
@@ -110,7 +110,7 @@ def test_cam_checkpoint_loader_disables_pretrained_weights(monkeypatch, tmp_path
     monkeypatch.setattr(cam_module, "load_checkpoint", lambda _path: {"model_state_dict": {}})
     monkeypatch.setattr(cam_module, "OTUFormerEncoder", FakeEncoder)
     # The shared read-only loader owns the construction site now.
-    import otuformer.utils.checkpoint as checkpoint_module
+    import otuformer.vision.checkpoint as checkpoint_module
 
     monkeypatch.setattr(checkpoint_module, "OTUFormerEncoder", FakeEncoder)
 
@@ -327,7 +327,7 @@ def _install_vit_factory(monkeypatch, class_token=True, img_size=48):
 
 
 def _tiny_vit_encoder(monkeypatch, class_token=True, img_size=48, **kwargs):
-    import otuformer.training.model as model_module
+    import otuformer.vision.model as model_module
 
     _install_vit_factory(monkeypatch, class_token=class_token, img_size=img_size)
     return pretrain_loop_module.OTUFormerEncoder(
@@ -524,7 +524,7 @@ def test_run_cam_accepts_a_dino_source_metric_head_checkpoint(tmp_path, monkeypa
     import pandas as pd
 
     import otuformer.vision.cam as cam_module
-    from otuformer.training.model import ArcFaceEmbeddingHead
+    from otuformer.vision.model import ArcFaceEmbeddingHead
 
     encoder = _tiny_vit_encoder(monkeypatch)
     encoder.projector = ArcFaceEmbeddingHead(encoder.backbone.num_features, 8)
@@ -626,7 +626,7 @@ def test_cam_load_model_constructs_at_checkpoint_size(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(cam_module, "OTUFormerEncoder", FakeEncoder)
     # The shared read-only loader owns the construction site now.
-    import otuformer.utils.checkpoint as checkpoint_module
+    import otuformer.vision.checkpoint as checkpoint_module
 
     monkeypatch.setattr(checkpoint_module, "OTUFormerEncoder", FakeEncoder)
 
@@ -1179,7 +1179,7 @@ def test_run_cam_rejects_invalid_save_npy(tmp_path):
 
 
 def test_cam_loads_arcface_embedding_head_checkpoint(tmp_path):
-    from otuformer.training.model import ArcFaceEmbeddingHead, OTUFormerEncoder
+    from otuformer.vision.model import ArcFaceEmbeddingHead, OTUFormerEncoder
 
     model = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224", out_dim=64, pretrained=False

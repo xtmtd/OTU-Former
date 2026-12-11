@@ -666,7 +666,7 @@ def test_feature_variation_metrics_survive_dino(tmp_path):
 
 def test_singleton_batch_reports_feature_std_as_missing():
     """A batch standard deviation needs two samples; one sample is N/A, not NaN."""
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     encoder = OTUFormerEncoder(
         model_name="vit_tiny_patch16_224",

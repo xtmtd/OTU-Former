@@ -78,7 +78,7 @@ def test_cleanup_allows_output_below_input_root(tmp_path):
 
 @pytest.fixture
 def checkpoint(tmp_path):
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
 
     model = OTUFormerEncoder(out_dim=16, pretrained=False, img_size=32)
     source = tmp_path / "source.pth"
@@ -267,7 +267,7 @@ def test_pretrain_overwrite_cannot_delete_the_initialization_source(
     tmp_path, monkeypatch
 ):
     """A --init-checkpoint living inside the output is input, never output."""
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
     from otuformer.utils import checkpoint as checkpoint_module
 
     monkeypatch.setattr(
@@ -374,7 +374,7 @@ def test_incomplete_initialization_source_preserves_existing_output(
     tmp_path, monkeypatch
 ):
     """A source without its full backbone must fail before the cleanup too."""
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
     from otuformer.utils import checkpoint as checkpoint_module
 
     monkeypatch.setattr(
@@ -442,7 +442,7 @@ def test_incomplete_initialization_source_preserves_existing_output(
 
 def test_steps_per_epoch_mismatch_fails_before_any_output_write(tmp_path, monkeypatch):
     """The saved loader length is proven before logs/checkpoints are touched."""
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
     from otuformer.utils import checkpoint as checkpoint_module
 
     monkeypatch.setattr(
@@ -539,7 +539,7 @@ def test_steps_per_epoch_mismatch_fails_before_any_output_write(tmp_path, monkey
 
 def test_zero_full_batches_is_rejected_before_output(tmp_path, monkeypatch):
     """96 rows with batch 128 is zero drop_last steps, so a resume cannot run."""
-    from otuformer.training.model import OTUFormerEncoder
+    from otuformer.vision.model import OTUFormerEncoder
     from otuformer.utils import checkpoint as checkpoint_module
 
     monkeypatch.setattr(
@@ -901,7 +901,7 @@ def _fifo_output_payload(tmp_path, *, capacity=2, batch=2):
     import numpy as np
 
     from otuformer.data.provenance import canonical_digest, snapshot_bytes
-    from otuformer.training.model import OTUFormerEncoder, PatchObjective
+    from otuformer.vision.model import OTUFormerEncoder, PatchObjective
     from otuformer.training.pretrain_recipe import _pretrain_optimizer_groups
 
     student = OTUFormerEncoder(

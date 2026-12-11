@@ -12,7 +12,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 from otuformer.training import trainer
-from otuformer.training.model import OTUFormerEncoder
+from otuformer.vision.model import OTUFormerEncoder
 import otuformer.training.dino as dino_module
 import otuformer.training.loss as loss_module
 import otuformer.training.objectives as objectives_module

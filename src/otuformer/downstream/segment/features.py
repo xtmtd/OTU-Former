@@ -24,9 +24,9 @@ from ...data.provenance import canonical_digest, read_verified_bytes, snapshot_b
 from ...data.records import FileSnapshot
 from ...utils.checkpoint import (
     load_checkpoint_bytes,
-    load_checkpoint_encoder,
     resolve_checkpoint,
 )
+from ...vision.checkpoint import load_checkpoint_encoder
 from ...utils.device import resolve_device
 from ...utils.position import NATIVE_POLICY, encoder_position_identity
 from ...utils.size import resolve_training_image_size, validate_input_size

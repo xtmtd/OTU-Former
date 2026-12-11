@@ -95,6 +95,7 @@ SPATIAL_LOG_PARAMETERS = (
     "input_images_dir",
     "out_dir",
     "model_name",
+    "feature_branch",
     "use_student",
     "feature_layers",
     "feature_norm",
