@@ -687,10 +687,9 @@ def run_cam(
     else:
         rows_df, paths = selection
     results = []
-    pairs = list(zip(rows_df.iterrows(), paths))
     # Terminal-only progress; redirected stderr and the run log stay clean.
     for (_, row), selected_path in progress(
-        pairs, total=len(pairs), desc="CAM"
+        zip(rows_df.iterrows(), paths), total=len(paths), desc="CAM"
     ):
         img_path = selected_path.resolve()
         if not img_path.exists():
