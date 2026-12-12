@@ -1,7 +1,7 @@
 # OTU-Former Extract Feature Visualization Design
 
 Date: 2026-11-28
-Status: Draft for user approval; implementation is not authorized by this document alone.
+Status: Historical visualization delivery decisions remain recorded below. The operator approved the **2026-12-12 multi-layer representation amendment** and documentation updates; that amendment is not implemented and does not authorize implementation, schema changes, commits or publication.
 
 ## Intent
 
@@ -21,7 +21,7 @@ The work builds on the existing image-level `embeddings.csv` and spatial feature
 - Reimplement downstream query/gallery retrieval in `extract`; use `otuformer downstream classify retrieve` for that workflow.
 - Add a universal visualization framework, interactive viewer, patch clustering, cross-image patch matching, or new attention/CAM algorithms.
 - Treat attention, PCA color, cosine similarity, or mask overlays as model explanations, segmentation predictions, or evidence of anatomical homology.
-- Change training objectives, checkpoint formats, existing embedding values, or spatial feature extraction contracts.
+- Change training objectives or checkpoint formats. Existing defaults remain unchanged; explicit new representation controls are governed by the approved 2026-12-12 amendment, not by the original visualization-only scope.
 - Add global PCA/t-SNE projections or additional dense visualization families in this work.
 
 ## Approaches Considered
@@ -40,7 +40,7 @@ For comparisons across the two modes, use the same checkpoint, compatible reques
 
 ## Global Similarity Outputs
 
-- Compute cosine similarity for every pair of rows in the current extraction's `embeddings.csv`. The compared vectors are exactly the vectors written there; no separate feature-source selector is introduced for this calculation.
+- Compute cosine similarity for every pair of rows in the corresponding published embedding table. Current and single-output runs use `embeddings.csv`; the approved 2026-12-12 amendment adds one table and independent matrix/heatmap set per layer for multi-layer `per-layer` output. The compared vectors are exactly those written in that table; no separate feature-source selector is introduced.
 - The similarity matrix is opt-in and carries stable image IDs on both axes. It is a symmetric all-pairs matrix, including diagonal self-similarity. `--similarity-max-images` defaults to `0` (disabled); a positive value enables the matrix and heatmap and bounds the selection, and a disabled run records `not_requested` without writing files. Heatmap options require a positive value.
 - Render a similarity heatmap from the same matrix when the selected image count is at most 200. Its default ordering is the embedding/input row order. An option enables hierarchical-clustering leaf order based on cosine distance (`1 - cosine similarity`). The chosen linkage/order procedure must be recorded so a display can be reproduced. Reordering is visual only and does not create clusters or morphOTUs. Above the display limit, retain the complete matrix and report the heatmap as skipped; do not subsample or reorder a subset implicitly.
 - `--label-csv` already selects the image subset and order for embedding extraction; no additional subset selector is needed. The all-pairs implementation must define an explicit supported sample/resource limit and behavior above it in the implementation plan. The limit must be checked before allocating the dense matrix; never silently downsample or omit matrix rows. The heatmap display cap is 200 images and is separate from matrix generation: above the cap, skip the heatmap and record the selected count, cap and reason while preserving the complete matrix.
@@ -50,7 +50,7 @@ For comparisons across the two modes, use the same checkpoint, compatible reques
 
 ## Spatial Visualizations
 
-Each requested `--feature-layers` entry produces separate per-image outputs. The selected layer and its existing normalization/provenance are recorded. When the option is omitted, use the existing spatial extraction default. Do not concatenate layers for a visualization.
+Current behavior and the new default `per-layer` mode produce separate per-image outputs for every requested `--feature-layers` entry. The 2026-12-12 amendment also permits explicit concat/mean: PCA and query similarity then use the single final fused grid, not an implicit per-source visualization. Record each output representation and its complete normalization/aggregation provenance. Omitted feature selection retains the existing spatial default. Attention remains per source block rather than per fused representation.
 
 Use the existing `--cpus` convention to bound CPU work. After model inference has produced the required per-image features/attention, the bounded per-image/layer visualization job includes feature postprocessing, any required COCO polygon/RLE/bbox decoding and mask-to-grid mapping, overlay/filter composition, and figure rendering. The setting also caps PyTorch/MKL CPU threads to avoid nested oversubscription, consistent with existing command semantics. `--cpus <= 0` leaves PyTorch's thread count unchanged under the shared runtime convention and uses one visualization worker. Do not parallelize or duplicate model inference across workers. Keep at most `--cpus` jobs in flight for positive values (one for nonpositive values); retained grids, decoded masks, and rendered figures owned by queued/running jobs must be bounded by that limit, and do not keep an unbounded decoded-mask cache. Collect/publish manifest entries and artifacts in deterministic input-ID/layer order regardless of completion order. A per-image/layer visualization error is recorded and does not cancel independent jobs.
 
@@ -94,10 +94,25 @@ Record enough provenance to identify the checkpoint/model, input selection and s
 ## Compatibility and Interpretation Constraints
 
 - Existing extraction defaults and outputs must retain their current numerical and layout semantics.
-- `--feature-layers` selection must consistently select the layers used for spatial PCA and similarity outputs, and for attention wherever the selected backbone/layer exposes the specified attention weights.
+- Source layers and aggregation consistently determine the final representations used for spatial PCA and similarity. Attention is tied to the selected real source blocks wherever the backend exposes the specified weights; never synthesize attention from fused features.
 - Global matrix rows/columns must align exactly with `embeddings.csv` IDs and row order before optional heatmap reordering.
 - Mask failures must not alter feature extraction or silently change the selected geometry source.
 - DINOv3-style PCA and similarity maps are inspection techniques. Their visual appearance does not establish semantic localization or cross-image correspondence.
+
+<a id="approved-representation-aware-diagnostics-amendment--2026-12-12"></a>
+
+## Approved representation-aware diagnostics amendment — 2026-12-12
+
+The representation/norm/ONNX authority is [spatial feature design §13](2026-11-12-spatial-geometry-features-design.md#13-approved-multi-layer-cls-and-spatial-representation-amendment--2026-12-12). Shared `--feature-aggregation per-layer|concat|mean` defaults to `per-layer`; concat/mean require at least two distinct resolved source layers, while a single layer uses per-layer. Backbone and L2 positions are independently explicit. This supersedes the original no-fusion visualization restriction only when the new controls are explicitly selected. Alternatives rejected: CLS-only fusion (inconsistent interfaces), mandatory mean/concat (changes existing spatial defaults). No combined embedding/spatial command is added.
+
+- **CLS per-layer:** for multiple layers, consume each `layers/blocks.<index>/embeddings.csv` independently and write its existing matrix/heatmap/order artifacts beside it. `<index>` is the true block index, not selection order: `blocks.11` writes `layers/blocks.11/embeddings.csv`. Do not publish a root substitute embedding table or cross-layer matrix. A single selected layer, concat or mean uses root `embeddings.csv` and ordinary root diagnostics. Metrics/UMAP are likewise representation-specific, using the same image IDs, labels and order.
+- **Availability and cost:** keep existing diagnostic defaults and eligibility. UMAP is default-on and controlled by `--disable-umap`; supervised metrics/kNN cross-validation run when labels satisfy existing eligibility rules, with no metric-disable option. These diagnostics repeat for each eligible table; with L independent equal-size layers, these add approximately L times the corresponding single-table work, as does opt-in similarity. Sequential execution limits concurrent auxiliary memory, not total cost, and is not a measured throughput guarantee. Opt-in similarity and existing resource/display caps apply independently to each table. Process representations sequentially, never run different tables' diagnostics concurrently or retain all dense matrices. A failed optional diagnostic records its representation and reason, cleans only its files, and does not suppress valid vectors or unrelated layers. Never drop rows, substitute another layer or silently downsample. Validate requested input controls before output mutation as today.
+- **Spatial fused representations:** PCA, query cosine and frozen spatial evaluation consume the actual saved concat/mean grid. Use representation IDs in report entries/filenames, with source layers and effective stages in provenance; a fused ID is not a real block path. Preserve source/view geometry, masks, coordinate statuses, PCA rank rules, matching protocol and CPU/job bounds. `per-layer` retains existing per-layer diagnostics. Saved reads reproduce their sealed representation without reaggregation or normalization.
+- **Attention exception:** checkpoint attention remains per actual source block for every aggregation mode, using the existing capture/verification path. Do not concatenate or average attention because features were fused. Attention availability is separate from fused PCA/query/evaluation availability; ONNX/stored reads still report unavailable unless actual weights are exposed/stored. No attention graph export is included.
+- **ONNX:** feature processing is fixed at export, including CLS/spatial output names/order and aggregation/norm stages. Extract diagnoses all declared final outputs with the same semantics as checkpoint extraction, not only output zero. It inherits the graph contract and rejects conflicting explicit options. Legacy graphs retain their meaning.
+- **Publication:** per-representation auxiliary output statuses and hashes belong to the one run record. Preserve image-level data selection/mapping, sealed spatial identity and source-product immutability. The representation-aware storage/ONNX schema proposal is specified in feature design §13.5 and the standalone plan; approval must cover that proposal before implementation.
+
+The [standalone multi-layer feature plan](../plans/2026-12-12-multilayer-feature-extraction.md) sequences shared representation, extraction/export and diagnostic tasks together. Previous plans remain historical and unchanged. Current manuals/Skill are not edited for an unimplemented design; the task delivering each changed surface updates its corresponding bilingual command reference and runtime-derived guidance. README remains navigation, not a second parameter reference.
 
 ## Open Implementation Details
 
