@@ -45,12 +45,38 @@ module it walks.
 
 ## Test structure and shared helpers
 
-Split mixed tests along existing behavioral boundaries. Retain real tiny
-integration coverage for each method and recovery path. Reuse lightweight real
-model helpers when production-backbone behavior is not under test, and preserve
-dedicated production-backbone compatibility checks. Shared helpers and fixtures
-must be import-safe and preserve per-test state; do not construct global
-torch/model objects or share mutable model instances in `conftest.py`.
+Place new test modules under `tests/` by their primary production behavior,
+mirroring meaningful production subdomains where they exist (for example,
+`tests/training/`). `tests/downstream/segment/` is a possible destination only
+if that migration is approved. Cross-domain tests belong to the domain whose
+behavior they primarily verify; use a shared area only when no primary owner is
+reasonable. Use descriptive `test_<behavior>.py` module names.
+Split mixed modules along behavioral boundaries when doing so makes ownership or
+focused execution clearer; do not impose a fixed test-function template or a
+one-assertion-per-test rule.
+
+Retain real tiny integration coverage for each method and recovery path. Reuse
+lightweight real model helpers when production-backbone behavior is not under
+test, and preserve dedicated production-backbone compatibility checks. Shared
+helpers and fixtures must be import-safe and preserve per-test state. Do not
+construct global torch/model objects or share mutable model instances in
+`conftest.py`. The current repository has no `tests/conftest.py`; root-level
+helper modules currently provide some shared support, and migrations should
+replace those dependencies explicitly rather than assume a conftest exists.
+
+New tests must not import helpers from another `test_*.py` module. Put reusable
+Python helpers in clearly owned, importable support modules within the relevant
+test-domain directory (for example, `tests/<domain>/support/` or a non-test
+`*_fixtures.py` module). Keep data fixtures such as images, JSON, and CSV under
+`tests/fixtures/`; that directory is for fixture data, not an implied Python
+import package, and Python helper modules must not be placed there. If a helper
+genuinely serves multiple domains, give it an explicit shared owner instead of
+duplicating it or hiding it in an unbounded global `conftest.py`. Existing
+test-to-test helper imports may be removed in scoped migration batches; do not
+expand them, and preserve test behavior when extracting helpers. The Task 8
+migration proposal must specify how support modules are imported across test
+directories before any files move; this policy does not select a pytest import
+mode or package layout.
 
 File paths and node IDs remain the default selection mechanism. Add markers only
 when those are insufficient, and register and validate any added markers. This
