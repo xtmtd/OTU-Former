@@ -3,7 +3,7 @@
 Tiny, deterministic inputs for the six `otuformer downstream classify` leaves.
 No Lucaninae-v2 image, split or checkpoint file is copied here.
 
-The fixtures are generated at test time by `tests/downstream_fixtures.py` into a
+The fixtures are generated at test time by `tests/support/downstream.py` into a
 `tmp_path` directory rather than committed as binaries, so the repository keeps
 no image payloads and the pixel content stays inspectable in the helper:
 

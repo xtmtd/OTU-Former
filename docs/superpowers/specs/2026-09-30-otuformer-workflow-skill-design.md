@@ -648,10 +648,10 @@ Use existing pytest infrastructure and focused tests driven by the real registry
 
 1. Apply §3.1. In `tests/test_workflow_skill.py`, verify root headings/order,
    schema-derived leaf coverage and the generic-only section form; remove the
-   hardcoded `TASK_LEAVES`. In the opt-in installed-copy test, compare the two
-   independent sources: exported command keys must cover every registry root, and
-   the exported keys outside that root set must equal the nested leaf set. Keep the
-   synthetic command check limited to root headings. Check core headings
+   hardcoded `TASK_LEAVES`. Verify declared distribution contents without building
+   artifacts: the wheel config ships the package only, and the Skill keeps travelling
+   in the sdist with its bundled license. Keep the synthetic command check limited to
+   root headings. Check core headings
    structurally and prose branches semantically. Check Skill Markdown tables and
    manually audit prose/manual references as specified in §3.1 and Task 7 Step 1.
    Reuse the `param_decls`/callback-option and closure-check patterns in

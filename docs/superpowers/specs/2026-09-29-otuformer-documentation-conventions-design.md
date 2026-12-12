@@ -534,7 +534,7 @@ Once the reference moves, those assertions would fail for a reason unrelated to
 what they check. The replacement is a corpus helper so the assertions keep
 testing the content and not the file layout.
 
-7.1 **`tests/test_docs.py` provides the helpers:**
+7.1 **`tests/support/docs.py` provides the helpers:**
 
 ```python
 COMMAND_DOCS = ROOT / "docs" / "commands"
