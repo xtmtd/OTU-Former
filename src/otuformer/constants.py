@@ -65,19 +65,30 @@ IMAGENET_STD = (0.229, 0.224, 0.225)
 
 OUTPUT_KIND_CHOICES = ("embedding", "spatial")
 FEATURE_NORM_CHOICES = ("backbone", "none")
+FEATURE_AGGREGATION_CHOICES = ("per-layer", "concat", "mean")
+FEATURE_ORDER_CHOICES = ("per-layer", "after-aggregation")
 SPATIAL_LAYOUT_CHOICES = ("per-image", "sharded")
 SPATIAL_MASK_GEOMETRY_CHOICES = ("segmentation", "bbox")
 SPATIAL_MASK_DISPLAY_CHOICES = ("overlay", "filter")
 SPATIAL_MAP_SPACE_CHOICES = ("source", "view", "both")
 SPATIAL_VIEW_ROLES = ("base", "eval-reference", "eval-transform")
 
+# Product serialization versions are separate from the protocol/report version
+# above and from the graph envelope versions further down: per-layer products
+# keep schema 1 byte-for-byte, fused products are the only version-2 writers.
 SPATIAL_SCHEMA_VERSION = 1
+SPATIAL_PER_LAYER_PRODUCT_SCHEMA_VERSION = 1
+SPATIAL_FUSED_PRODUCT_SCHEMA_VERSION = 2
+SPATIAL_PRODUCT_READ_VERSIONS = (1, 2)
 SPATIAL_PROTOCOL = "spatial-geometry-v1"
 SPATIAL_SUPPORT_VERSION = "conservative-resampling-v1"
 SPATIAL_COORDINATE_ADAPTER = "coco-pixel-index-to-edge-v1"
 SPATIAL_MASK_SAMPLING = "categorical-nearest-neighbour-v1"
 SPATIAL_KEY_RULE = "artifact-key-resolution-v1"
 SPATIAL_ONNX_METADATA_KEY = "otuformer.spatial.v1"
+SPATIAL_ONNX_FUSED_METADATA_KEY = "otuformer.spatial.v2"
+EMBEDDING_FEATURE_ONNX_METADATA_KEY = "otuformer.embedding.features.v1"
+EMBEDDING_FEATURE_SCHEMA_VERSION = 1
 
 SPATIAL_L2_EPSILON = 1e-12
 SPATIAL_EVAL_SAMPLE_SIZE = 100

@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import pytest
 import torch
+import torch.nn.functional as F
 
 from otuformer.vision.model import OTUFormerEncoder
 from otuformer.vision.features import (
     FeatureContract,
     LayerSpec,
     SpatialFeatureForward,
+    aggregate_feature_tensors,
     describe_feature_layers,
     get_module_by_name,
     resolve_feature_contract,
     resolve_feature_layers,
+    resolve_feature_pipeline,
+    resolve_representations,
     sample_grid_features,
 )
 
@@ -554,3 +558,277 @@ def test_spatial_forward_captures_one_attention_grid_per_layer():
         assert tuple(grid.shape) == (2, 2, 2)
         assert torch.isfinite(grid).all()
         assert (grid >= 0).all() and (grid <= 1).all()
+
+
+# --- shared aggregation / normalization-position contract (design §13.2-13.3) ---
+
+def sources(seed: int = 7) -> tuple[torch.Tensor, torch.Tensor]:
+    generator = torch.Generator().manual_seed(seed)
+    first = torch.randn(2, 3, 4, generator=generator) * 3.0
+    second = torch.randn(2, 3, 4, generator=generator) + 1.0
+    return first, second
+
+
+def learned_norm(width: int = 4) -> torch.nn.Module:
+    """A learned, non-identity LayerNorm over the test channel width."""
+    generator = torch.Generator().manual_seed(11)
+    module = torch.nn.LayerNorm(width)
+    with torch.no_grad():
+        module.weight.copy_(0.5 + torch.rand(width, generator=generator))
+        module.bias.copy_(torch.randn(width, generator=generator) * 0.25)
+    return module
+
+
+def manual_norm(module: torch.nn.Module, tensor: torch.Tensor) -> torch.Tensor:
+    """Independent LayerNorm: no call into the module under test."""
+    return F.layer_norm(
+        tensor,
+        (int(tensor.shape[-1]),),
+        module.weight,
+        module.bias,
+        float(module.eps),
+    )
+
+
+def manual_l2(tensor: torch.Tensor, epsilon: float = 1e-12) -> torch.Tensor:
+    return tensor / tensor.norm(dim=-1, keepdim=True).clamp_min(epsilon)
+
+
+def test_feature_aggregation_manual_values_and_orders():
+    norm = learned_norm()
+    first, second = sources()
+    both = (first, second)
+
+    # Per-layer: each source independently keeps its own values.
+    per_layer = aggregate_feature_tensors(
+        both, aggregation="per-layer", norm_module=norm
+    )
+    assert len(per_layer) == 2
+    torch.testing.assert_close(per_layer[0], manual_norm(norm, first))
+    torch.testing.assert_close(per_layer[1], manual_norm(norm, second))
+    assert not torch.allclose(per_layer[0], first)
+
+    per_layer_l2 = aggregate_feature_tensors(
+        both,
+        aggregation="per-layer",
+        norm_module=norm,
+        l2=True,
+    )
+    torch.testing.assert_close(per_layer_l2[0], manual_l2(manual_norm(norm, first)))
+
+    # Mean: equal arithmetic mean of the prepared vectors.
+    mean_per_layer = aggregate_feature_tensors(
+        both,
+        aggregation="mean",
+        norm_module=norm,
+        l2=True,
+    )
+    assert len(mean_per_layer) == 1
+    expected_mean = (
+        manual_l2(manual_norm(norm, first)) + manual_l2(manual_norm(norm, second))
+    ) / 2
+    torch.testing.assert_close(mean_per_layer[0], expected_mean)
+
+    # A norm applied after the mean is a different number than the mean of
+    # normalized layers: neither stage is silently moved.
+    mean_after_norm = aggregate_feature_tensors(
+        both,
+        aggregation="mean",
+        norm_module=norm,
+        norm_order="after-aggregation",
+    )
+    torch.testing.assert_close(
+        mean_after_norm[0], manual_norm(norm, (first + second) / 2)
+    )
+    assert not torch.allclose(mean_after_norm[0], (manual_norm(norm, first) + manual_norm(norm, second)) / 2)
+
+    # L2 after aggregation acts on the aggregate only.
+    mean_after_l2 = aggregate_feature_tensors(
+        both,
+        aggregation="mean",
+        norm_module=norm,
+        l2=True,
+        l2_order="after-aggregation",
+    )
+    torch.testing.assert_close(
+        mean_after_l2[0],
+        manual_l2((manual_norm(norm, first) + manual_norm(norm, second)) / 2),
+    )
+
+    # Both enabled stages may sit after the mean, in the approved order.
+    both_after = aggregate_feature_tensors(
+        both,
+        aggregation="mean",
+        norm_module=norm,
+        norm_order="after-aggregation",
+        l2=True,
+        l2_order="after-aggregation",
+    )
+    torch.testing.assert_close(
+        both_after[0],
+        manual_l2(manual_norm(norm, (first + second) / 2)),
+    )
+
+    # Per-layer L2 followed by mean and then the backbone norm is valid, and the
+    # enabled L2 flag does not make the final vector unit length.
+    mixed = aggregate_feature_tensors(
+        both,
+        aggregation="mean",
+        norm_module=norm,
+        norm_order="after-aggregation",
+        l2=True,
+        l2_order="per-layer",
+    )
+    torch.testing.assert_close(
+        mixed[0],
+        manual_norm(norm, (manual_l2(first) + manual_l2(second)) / 2),
+    )
+    lengths = mixed[0].norm(dim=-1)
+    assert not torch.allclose(lengths, torch.ones_like(lengths), atol=1e-5)
+
+    # Concat keeps request order with the recorded channel slices.
+    concat = aggregate_feature_tensors(
+        both, aggregation="concat", norm_module=norm
+    )
+    assert len(concat) == 1 and concat[0].shape == (2, 3, 8)
+    torch.testing.assert_close(concat[0][..., :4], manual_norm(norm, first))
+    torch.testing.assert_close(concat[0][..., 4:], manual_norm(norm, second))
+    specs = resolve_representations(
+        ("blocks.1", "blocks.0"), (4, 4), aggregation="concat"
+    )
+    assert specs[0].channel_slices == ((0, 4), (4, 8))
+
+    # A single source stays per-layer.
+    single = aggregate_feature_tensors(
+        (first,), aggregation="per-layer", norm_module=norm
+    )
+    assert len(single) == 1
+    torch.testing.assert_close(single[0], manual_norm(norm, first))
+
+    # Epsilon and zero vectors: a zero vector stays zero, a tiny vector is not
+    # amplified into unit length.
+    zeros = torch.zeros(1, 2, 4)
+    tiny = zeros + 1e-20
+    (kept,) = aggregate_feature_tensors((zeros,), aggregation="per-layer", l2=True)
+    assert torch.equal(kept, zeros)
+    (scaled,) = aggregate_feature_tensors((tiny,), aggregation="per-layer", l2=True)
+    torch.testing.assert_close(scaled, tiny / 1e-12)
+
+
+def test_feature_aggregation_shape_and_gradient_contract():
+    first, second = sources()
+    first = first.clone().requires_grad_(True)
+    second = second.clone().requires_grad_(True)
+    norm = learned_norm()
+
+    (fused,) = aggregate_feature_tensors(
+        (first, second), aggregation="mean", norm_module=norm, l2=True
+    )
+    assert fused.requires_grad
+    fused.sum().backward()
+    assert first.grad is not None and second.grad is not None
+    assert torch.isfinite(first.grad).all()
+
+    # Mean needs equal shapes; nothing is aligned implicitly.
+    with pytest.raises(ValueError, match="equal source shapes"):
+        aggregate_feature_tensors(
+            (first, second[:1]), aggregation="mean", norm_module=norm
+        )
+    with pytest.raises(ValueError, match="matching non-channel shapes"):
+        aggregate_feature_tensors(
+            (first, second.repeat(1, 2, 1)), aggregation="concat", norm_module=norm
+        )
+    nonfinite = first.detach().clone()
+    nonfinite[0, 0, 0] = float("nan")
+    with pytest.raises(ValueError, match="finite"):
+        aggregate_feature_tensors((nonfinite,), aggregation="per-layer")
+
+    # An after-aggregation norm must cover the fused width.
+    narrow = torch.nn.LayerNorm(2)
+    with pytest.raises(ValueError, match="cannot be applied"):
+        aggregate_feature_tensors(
+            (first, second),
+            aggregation="mean",
+            norm_module=narrow,
+            norm_order="after-aggregation",
+        )
+    with pytest.raises(ValueError, match="mean representation"):
+        aggregate_feature_tensors(
+            (first, second),
+            aggregation="concat",
+            norm_module=norm,
+            norm_order="after-aggregation",
+        )
+    with pytest.raises(ValueError, match="per-layer aggregation has no aggregation stage"):
+        aggregate_feature_tensors(
+            (first, second),
+            aggregation="per-layer",
+            norm_module=norm,
+            norm_order="after-aggregation",
+        )
+    with pytest.raises(ValueError, match="needs an enabled L2 step"):
+        aggregate_feature_tensors(
+            (first, second), aggregation="mean", l2_order="after-aggregation"
+        )
+    with pytest.raises(ValueError, match="needs an applied norm module"):
+        aggregate_feature_tensors(
+            (first, second), aggregation="mean", norm_order="after-aggregation"
+        )
+
+
+def test_feature_aggregation_invalid_combinations():
+    encoder = tiny_encoder()
+    with pytest.raises(ValueError, match="at least two distinct source layers"):
+        aggregate_feature_tensors(
+            (torch.zeros(1, 2, 4),), aggregation="mean"
+        )
+    with pytest.raises(ValueError, match="at least two distinct source layers"):
+        aggregate_feature_tensors((torch.zeros(1, 2, 4),), aggregation="concat")
+    with pytest.raises(ValueError, match="at least two distinct"):
+        resolve_representations(("blocks.5",), (192,), aggregation="mean")
+    with pytest.raises(ValueError, match="duplicate feature source"):
+        resolve_representations(
+            ("blocks.5", "blocks.5"), (192, 192), aggregation="per-layer"
+        )
+    with pytest.raises(ValueError, match="equal source widths"):
+        resolve_representations(("blocks.5", "blocks.11"), (192, 384), aggregation="mean")
+
+    # Request preflight: an omitted selection resolving to one block cannot be
+    # fused just because the mode was chosen.
+    with pytest.raises(ValueError, match="at least two distinct"):
+        resolve_feature_contract(encoder, 32, (), aggregation="mean")
+    contract = resolve_feature_contract(
+        encoder, 32, ("blocks.11", "blocks.5"), aggregation="concat"
+    )
+    assert contract.representation_paths == ("concat",)
+    assert contract.representations[0].sources == ("blocks.11", "blocks.5")
+    v1_with_v2_fields = dict(contract.to_json())
+    v1_with_v2_fields.pop("representations")
+    with pytest.raises(ValueError, match="version 1 cannot carry"):
+        FeatureContract.from_json(v1_with_v2_fields, version=1)
+    with pytest.raises(ValueError, match="not a version-1 product"):
+        contract.to_json(version=1)
+
+    # Explicitly disabled operations reject their order options instead of
+    # creating a meaningless distinct identity.
+    with pytest.raises(ValueError, match="needs --feature-norm backbone"):
+        resolve_feature_pipeline(norm="none", norm_order="per-layer")
+    with pytest.raises(ValueError, match="needs --feature-l2-normalize"):
+        resolve_feature_pipeline(l2=False, l2_order="per-layer")
+    with pytest.raises(ValueError, match="only valid for a mean representation"):
+        resolve_feature_pipeline(
+            aggregation="concat", norm_order="after-aggregation"
+        )
+    with pytest.raises(ValueError, match="no aggregation stage"):
+        resolve_feature_pipeline(norm_order="after-aggregation")
+    pipeline = resolve_feature_pipeline(
+        aggregation="mean", norm_order="after-aggregation", l2=True
+    )
+    assert pipeline == resolve_feature_pipeline(
+        aggregation="mean", norm_order="after-aggregation", l2_order="per-layer", l2=True
+    )
+    json_payload = contract.to_json()
+    assert json_payload["aggregation"] == "concat"
+    assert FeatureContract.from_json(json_payload, version=2) == contract
+    with pytest.raises(ValueError, match="not a version-1 product"):
+        contract.to_json(version=1)
