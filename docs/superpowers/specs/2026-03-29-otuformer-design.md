@@ -63,7 +63,7 @@ model-aware checkpoint half moved to `vision/model.py` and
 `trainer.run_pretrain`/`run_finetune` stay explicit compatibility entry points. Runtime dependency constraints are declared
 in `pyproject.toml`; the dependency list in the v1 product design is historical.
 
-The v1 command and product-design baseline is recorded in the [v1 product design](2026-03-29-otuformer-v1-product-design.md). Feature-specific relational queue behavior is documented in the [relational FIFO design](2026-11-10-relational-fifo-design.md). A separate [training contracts proposal](2026-12-11-reusable-architecture-and-training-contracts-design.md) is under operator review and is not normative.
+The v1 command and product-design baseline is recorded in the [v1 product design](2026-03-29-otuformer-v1-product-design.md). Feature-specific relational queue behavior is documented in the [relational FIFO design](2026-11-10-relational-fifo-design.md).
 
 Core modules must remain importable without importing the CLI. This supports
 internal composition and possible future Python use, but does not by itself
@@ -77,19 +77,15 @@ consumes a specific artifact or behavior.
 
 ### 2.3 Normative owners
 
-This master states the project-level architecture and development principles.
-Detailed requirements are maintained by their focused owners:
+Detailed requirements and procedures are owned by the following documents; the
+project-level architecture and development principles are stated in §2.2 and §3.
 
-- [Training modularity, CLI help, and verification](2026-11-07-training-modularity-cli-testing-design.md)
 - [Development testing policy](2026-11-07-development-testing-policy.md)
 - [CLI output and run logging](2026-12-10-cli-output-and-run-logging-design.md)
 - [Artifact and table contracts](2026-12-10-artifact-and-table-contracts-design.md)
 - [Documentation conventions](2026-09-29-otuformer-documentation-conventions-design.md)
 - [Workflow Skill design](2026-09-30-otuformer-workflow-skill-design.md)
-
-The [training contracts proposal](2026-12-11-reusable-architecture-and-training-contracts-design.md)
-remains under operator review and is not normative. It does not replace the
-accepted training modularity and testing owners above.
+- [Reusable training contracts](2026-12-11-reusable-architecture-and-training-contracts-design.md)
 
 ## 3. Development Guidance
 

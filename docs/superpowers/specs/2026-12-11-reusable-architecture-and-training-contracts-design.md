@@ -1,12 +1,12 @@
 # Reusable Training Contracts
 
-**Status: Proposed for operator review.** This proposal covers shared training behavior only; it does not define module ownership rules, which remain with the accepted [training modularity design](2026-11-07-training-modularity-cli-testing-design.md). It does not prescribe a migration schedule or authorize implementation changes; those belong in the active project plan and the affected feature designs.
+**Status: Design of record** (operator accepted 2026-12-12). This document owns shared training behavior contracts; module ownership and placement rules remain with the master design (§2.2–§3). It does not prescribe a migration schedule or authorize implementation changes; those belong in the active project plan and the affected feature designs.
 
 ## Purpose and Scope
 
-Use these proposed conventions when adding or changing supported training workflows. The goal is consistent, maintainable development without forcing tasks with different semantics into one implementation.
+Use these conventions when adding or changing supported training workflows. The goal is consistent, maintainable development without forcing tasks with different semantics into one implementation. The downstream feature-mode and trainable-block guidance below applies to SSL-initialized downstream workflows; it does not prescribe pretraining behavior or change `finetune`.
 
-The master design remains the concise authority for the project-wide layer model. Accepted training modularity constraints remain owned by [Training Modularity, CLI Help, and Verification](2026-11-07-training-modularity-cli-testing-design.md); this proposal does not restate or supersede that document. CLI manuals describe user-facing command behavior; they are not alternate policy sources.
+The master design remains the concise authority for the project-wide layer model and package placement rules; this document does not restate or supersede those rules. CLI manuals describe user-facing command behavior; they are not alternate policy sources.
 
 ## Training Workflow Contracts
 
@@ -17,14 +17,16 @@ The master design remains the concise authority for the project-wide layer model
 - Record resolved schedule settings needed to reproduce or resume a run. Reject inactive or contradictory options rather than silently ignoring them.
 - A shared name such as `warmup-cosine` does not imply a shared timebase or identical update sequence.
 
-### Trainable backbone blocks
+### SSL downstream feature and backbone-training modes
 
-- For workflows that train transformer blocks, the integer convention is `trainable_blocks=N`: the last N transformer blocks are trainable; zero means no transformer blocks are trainable. Reject counts greater than the available blocks.
-- State workflow-specific constraints explicitly, including online encoding, read-layer reachability, task head behavior, and separate optimizer learning rates where applicable.
-- Do not infer that two workflows have identical optimization semantics merely because they use the same integer block count.
-- Prefer explicit counts for new interfaces. Retain old controls only as documented compatibility paths with deterministic resolution and resume identity.
-- Persist the resolved trainable block set/count in new run metadata. A resumed run must reconstruct the exact trainable parameter set before optimizer state is loaded; reject mismatches with an actionable error.
-- Arbitrary or non-contiguous layer selection requires a separate task-driven design, including optimizer, checkpoint, and resume semantics.
+- A downstream task initialized from SSL weights may consume task-compatible online features or compatible fixed features exported by `extract`. These are distinct input paths; neither implies the other is implemented for every task.
+- A task documents the feature forms it accepts (for example, image-level CLS embeddings or spatial block grids), supported layer/branch and normalization choices, preprocessing/geometry requirements, and identity checks. A feature's matching width or filename alone does not establish compatibility. Do not require every task to consume every exported form, fuse layers, or treat representations as interchangeable without task-specific evidence.
+- For an applicable SSL-initialized downstream workflow that trains the backbone, use the convention `trainable_blocks=N`: the task-owned head/decoder remains trainable and the last N transformer blocks may also be trained; zero means no transformer blocks are trainable. Reject counts greater than the available blocks. This is the default for applicable SSL downstream workflows; a task may document a justified exception when its architecture or method does not fit.
+- Fixed-feature training uses the compatible exported representation and trains the task-owned head/decoder without backbone updates. State workflow-specific constraints explicitly, including online versus precomputed extraction, read-layer reachability, task head behavior, and separate optimizer learning rates where applicable.
+- Do not infer identical optimization semantics merely because two workflows use the same block count or both consume fixed features.
+- For this SSL downstream convention, prefer explicit counts in new interfaces. Retain old controls only as documented compatibility paths with deterministic resolution and resume identity.
+- Persist the resolved trainable block set/count or fixed feature identity in new run metadata as applicable. A resumed run must reconstruct the exact trainable parameter set or feature contract before optimizer state is loaded; reject mismatches with an actionable error.
+- Arbitrary or non-contiguous layer selection requires a separate task-driven design, including optimizer, checkpoint, and resume semantics; it is not part of this convention.
 
 ### Long-tail handling
 
@@ -62,8 +64,8 @@ The master design remains the concise authority for the project-wide layer model
 
 ## Relationship to Other Documents
 
-- The master architecture design owns the concise package/layer model.
-- The accepted training modularity design owns module ownership/reuse, CLI/help constraints, and feature-specific verification requirements; this training-contract proposal does not replace those rules.
+- The master architecture design owns the concise package/layer model, placement rules, and dependency direction; the documentation conventions own README and CLI help. This document does not replace those rules.
+- The [spatial feature-reading design](2026-11-12-spatial-geometry-features-design.md) owns spatial feature products. The [artifact and table contracts design, X-06](2026-12-10-artifact-and-table-contracts-design.md#scope-and-existing-owners) covers the embedding artifact family; the [v1 product design](2026-03-29-otuformer-v1-product-design.md#13-extract) records the `embeddings.csv` columns. The [extract command guide](../../commands/extract.md) documents the user-facing command contract. Feature identity requirements are stated in the Training Workflow Contracts above.
 - The artifact-contract design owns persisted artifact schemas and compatibility policy.
 - The development testing policy owns test selection, regression triggers, device boundaries, and evidence requirements.
 - Project plans own task scope, file-level migration proposals, sequencing, approval gates, and acceptance records.
