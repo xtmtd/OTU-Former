@@ -88,11 +88,15 @@ step at a time. Never run an analysis because this Skill was loaded.
     `--dump-model-structure` is shared by checkpoint embedding/spatial extraction;
     it writes `model_layers.txt`. With images it continues extraction, and with no
     image or data input it is a CPU-only structure report (no inference, no
-    `embeddings.csv`). ONNX/read reject it. Embedding `--feature-layers` means one single complete block with
-    checkpoint CLS output after the final backbone norm; reject projector,
-    patch-topk, attention-pool and multi-layer requests. Omission preserves the
-    existing vector path; never invent layer fusion or add spatial normalization
-    flags to embedding commands.
+    `embeddings.csv`). ONNX/read reject it. Explicit embedding `--feature-layers`
+    selects complete-block checkpoint CLS outputs (token zero, no projector) and
+    combines them with `--feature-aggregation` and the two normalization orders; a
+    single complete block keeps the ordinary one-table output, while a multi-layer
+    per-layer run writes `layers/blocks.<index>/embeddings.csv` with its own
+    diagnostics, while single/concat/mean keep `embeddings.csv`. Reject projector,
+    patch-topk and attention-pool combinations. Omission preserves the existing
+    vector path; never infer fusion or normalization the operator did not request,
+    and read per-table statistics instead of assuming one global chain.
 12. **Read metrics at their own level.** Use the English/Chinese metric reference
     in `https://github.com/xtmtd/OTU-Former/blob/main/docs/commands/extract.md`
     and its `.cn.md` twin. Embedding

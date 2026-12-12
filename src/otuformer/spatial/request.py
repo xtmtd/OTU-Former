@@ -11,7 +11,9 @@ from __future__ import annotations
 from typing import Mapping
 
 from ..constants import (
+    FEATURE_AGGREGATION_CHOICES,
     FEATURE_NORM_CHOICES,
+    FEATURE_ORDER_CHOICES,
     OUTPUT_KIND_CHOICES,
     SPATIAL_EVAL_SAMPLE_SIZE,
     SPATIAL_LAYOUT_CHOICES,
@@ -38,11 +40,19 @@ EMBEDDING_ONLY_OPTIONS = (
     "similarity_heatmap_max_images",
 )
 
+#: The shared representation controls: legal for explicit CLS features, spatial
+#: extraction and feature-aware export, and rejected in artifact read mode.
+FEATURE_CONTROL_OPTIONS = (
+    "feature_aggregation",
+    "feature_norm",
+    "feature_norm_order",
+    "feature_l2_normalize",
+    "feature_l2_normalize_order",
+)
+
 #: Options that only ever describe a spatial product.
 SPATIAL_ONLY_OPTIONS = (
     "spatial_input",
-    "feature_norm",
-    "feature_l2_normalize",
     "spatial_layout",
     "spatial_eval",
     "spatial_eval_sample_size",
@@ -63,8 +73,11 @@ READ_REJECTED_OPTIONS = (
     "model_name",
     "use_student",
     "feature_layers",
+    "feature_aggregation",
     "feature_norm",
+    "feature_norm_order",
     "feature_l2_normalize",
+    "feature_l2_normalize_order",
     "spatial_layout",
     "extract_size",
     "eval_transform",
@@ -116,6 +129,47 @@ _MASK_OPTIONS = (
     "spatial_mask_categories",
     "spatial_mask_display",
 )
+
+
+def _validate_feature_pipeline(values: Mapping[str, object], explicit_options: frozenset[str]) -> None:
+    """Check one explicit aggregation/normalization-order request."""
+    from ..vision.features import resolve_feature_pipeline
+
+    aggregation = values.get("feature_aggregation") or "per-layer"
+    if aggregation not in FEATURE_AGGREGATION_CHOICES:
+        raise ValueError(
+            f"unknown --feature-aggregation {aggregation!r}; expected one of "
+            f"{FEATURE_AGGREGATION_CHOICES}"
+        )
+    for name, option in (
+        ("feature_norm_order", "--feature-norm-order"),
+        ("feature_l2_normalize_order", "--feature-l2-normalize-order"),
+    ):
+        value = values.get(name)
+        if value is not None and value not in FEATURE_ORDER_CHOICES:
+            raise ValueError(
+                f"unknown {option} {value!r}; expected one of {FEATURE_ORDER_CHOICES}"
+            )
+    norm = values.get("feature_norm")
+    if norm is not None and norm not in FEATURE_NORM_CHOICES:
+        raise ValueError(
+            f"unknown --feature-norm {norm!r}; expected one of {FEATURE_NORM_CHOICES}"
+        )
+    resolve_feature_pipeline(
+        aggregation=aggregation,
+        norm=str(norm or "backbone"),
+        norm_order=(
+            values.get("feature_norm_order")
+            if _explicit(explicit_options, "feature_norm_order")
+            else None
+        ),
+        l2=bool(values.get("feature_l2_normalize")),
+        l2_order=(
+            values.get("feature_l2_normalize_order")
+            if _explicit(explicit_options, "feature_l2_normalize_order")
+            else None
+        ),
+    )
 
 
 def _validate_visualization_options(
@@ -229,12 +283,23 @@ def validate_extract_mode_options(
                 "--output-kind embedding: "
                 + ", ".join(_option(name) for name in rejected)
             )
+        feature_controls = [
+            name for name in FEATURE_CONTROL_OPTIONS if _explicit(explicit_options, name)
+        ]
         layer = values.get("feature_layers")
         if _explicit(explicit_options, "feature_layers") or layer is not None:
-            if not isinstance(layer, str) or not layer.strip() or "," in layer:
-                raise ValueError("embedding --feature-layers requires exactly one complete block")
-            if values.get("onnx_path") or values.get("token_mode", "cls") != "cls" or values.get("use_projector_output"):
-                raise ValueError("embedding --feature-layers requires checkpoint CLS output without --use-projector-output")
+            feature_controls.append("feature_layers")
+        if feature_controls:
+            # One family: explicit complete-block CLS features, never a silent
+            # modification of the legacy projector/patch or pool paths.
+            _validate_feature_pipeline(values, explicit_options)
+            if (
+                values.get("token_mode") or "cls"
+            ) != "cls" or values.get("use_projector_output"):
+                raise ValueError(
+                    "explicit CLS feature options require --token-mode cls without "
+                    "--use-projector-output"
+                )
         if values.get("onnx_path") and _explicit(explicit_options, "dump_model_structure"):
             raise ValueError("--dump-model-structure requires a checkpoint, not ONNX")
         return notes
@@ -257,12 +322,7 @@ def validate_extract_mode_options(
             f"{SPATIAL_LAYOUT_CHOICES}"
         )
     notes.extend(_validate_visualization_options(values, explicit_options))
-    norm = values.get("feature_norm")
-    if norm is not None and norm not in FEATURE_NORM_CHOICES:
-        raise ValueError(
-            f"unknown --feature-norm {norm!r}; expected one of "
-            f"{FEATURE_NORM_CHOICES}"
-        )
+    _validate_feature_pipeline(values, explicit_options)
 
     if mode == MODE_READ:
         rejected = [
@@ -362,12 +422,7 @@ def validate_extract_mode_options(
     return notes
 
 
-EXPORT_SPATIAL_OPTIONS = (
-    "feature_layers",
-    "feature_norm",
-    "feature_l2_normalize",
-    "use_student",
-)
+EXPORT_SPATIAL_OPTIONS = ("use_student",)
 
 
 def validate_export_mode_options(
@@ -407,4 +462,8 @@ def validate_export_mode_options(
             + ", ".join(_option(name) for name in supplied)
             + "; add --output-kind spatial or drop them"
         )
+    # The aggregation/normalization family selects the CLS feature graph here;
+    # with none of it supplied the legacy encoder/projector export is unchanged.
+    if any(name in explicit_options for name in (*FEATURE_CONTROL_OPTIONS, "feature_layers")):
+        _validate_feature_pipeline(values, explicit_options)
     return notes

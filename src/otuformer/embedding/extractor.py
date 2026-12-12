@@ -49,11 +49,92 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
 @dataclass
 class ExtractionResult:
-    """Frame plus the settings and input bytes actually used."""
+    """Frames plus the settings and input bytes actually used.
 
-    frame: pd.DataFrame
+    ``frames`` is ``None`` for a legacy or single-output run and an
+    insertion-ordered mapping keyed by canonical representation id otherwise.
+    """
+
+    frame: pd.DataFrame | None
     effective: dict[str, Any] = field(default_factory=dict)
     used_files: tuple[FileSnapshot, ...] = ()
+    frames: dict[str, pd.DataFrame] | None = None
+
+
+def _feature_table_path(contract, representation_id: str) -> str:
+    """Relative table path for one output; only multi-layer per-layer nests."""
+    if contract.aggregation == "per-layer" and len(contract.representations) > 1:
+        return f"layers/{representation_id}/embeddings.csv"
+    return "embeddings.csv"
+
+
+def _feature_statistics(matrix) -> dict[str, Any]:
+    """Final-vector statistics over published CLS vectors (design §13.3)."""
+    import numpy as np
+
+    values = np.asarray(matrix, dtype=np.float64)
+    finite_rows = np.isfinite(values).all(axis=1)
+    norms = np.linalg.norm(np.where(finite_rows[:, None], values, 0.0), axis=1)
+    finite_norms = norms[finite_rows]
+    return {
+        "finite_vector_count": int(finite_rows.sum()),
+        "nonfinite_vector_count": int((~finite_rows).sum()),
+        "zero_vector_count": int((finite_norms <= 1e-12).sum()),
+        "norm_min": float(finite_norms.min()) if finite_norms.size else None,
+        "norm_max": float(finite_norms.max()) if finite_norms.size else None,
+    }
+
+
+def _feature_frames(
+    contract,
+    ids: list[str],
+    samples: list[str] | None,
+    arrays: dict[str, list],
+) -> tuple[dict[str, pd.DataFrame], dict[str, dict[str, Any]]]:
+    """Build one table per output representation plus its provenance entries."""
+    import numpy as np
+    import pandas as pd
+
+    frames: dict[str, pd.DataFrame] = {}
+    outputs: dict[str, dict[str, Any]] = {}
+    for identifier in contract.representation_paths:
+        values = np.concatenate(arrays[identifier], axis=0)
+        statistics = _feature_statistics(values)
+        if statistics["nonfinite_vector_count"]:
+            raise ValueError(
+                f"feature output {identifier!r} has non-finite vectors; a failed "
+                "core result is never published"
+            )
+        dim_columns = [f"dim_{i}" for i in range(values.shape[1])]
+        frame = pd.DataFrame(values, columns=dim_columns)
+        frame.insert(0, "id", ids)
+        if samples is not None:
+            frame.insert(1, "sample", samples)
+        frames[identifier] = frame
+        outputs[identifier] = statistics
+    return frames, _feature_outputs_for_frames(contract, frames)
+
+
+def _feature_outputs_for_frames(contract, frames: dict[str, pd.DataFrame]) -> dict:
+    """Per-output provenance entries derived from the published tables."""
+    outputs: dict[str, dict[str, Any]] = {}
+    for identifier, frame in frames.items():
+        representation = contract.representation(identifier)
+        dim_columns = [column for column in frame.columns if column.startswith("dim_")]
+        outputs[identifier] = {
+            "table": _feature_table_path(contract, identifier),
+            "sources": list(representation.sources),
+            "channels": int(representation.channels),
+            "stages": {
+                "feature_aggregation": contract.aggregation,
+                "feature_norm": contract.norm,
+                "feature_norm_order": contract.norm_order,
+                "feature_l2_normalize": bool(contract.l2),
+                "feature_l2_normalize_order": contract.l2_order,
+            },
+            "statistics": _feature_statistics(frame[dim_columns].to_numpy()),
+        }
+    return outputs
 
 
 def _transform_normalization(transform) -> dict[str, Any]:
@@ -604,6 +685,9 @@ def _record_feature_chain(
         ops = ["projector"]
     elif token_mode == "cls":
         ops = (["selected_complete_block", "backbone_final_norm"] if effective.get("feature_layer") else []) + ["cls_token_index_0"]
+        aggregation = effective.get("feature_aggregation")
+        if aggregation and aggregation != "per-layer":
+            ops = [*ops, f"{aggregation}_aggregation"]
     elif token_mode == "patch-topk":
         ops = ["topk_by_patch_l2_norm", "flatten"]
         policy = effective.get("patch_topk_pca") or {}
@@ -833,7 +917,8 @@ def _extract_one_dir(
     apply_patch_topk_pca: bool = True,
     eval_transform: str = "center-crop",
     effective: dict[str, Any] | None = None,
-) -> pd.DataFrame:
+    feature_contract=None,
+) -> pd.DataFrame | tuple[dict[str, pd.DataFrame], dict[str, dict[str, Any]]]:
     from otuformer.vision.model import OTUFormerEncoder
 
     ds = ImageFolderDataset(images_dir, extract_size, eval_transform=eval_transform)
@@ -842,10 +927,24 @@ def _extract_one_dir(
     )
     all_ids: list[str] = []
     all_embs: list[np.ndarray] = []
+    feature_forward = None
+    feature_arrays: dict[str, list] = {}
+    if feature_contract is not None:
+        from otuformer.vision.features import CLSFeatureForward
+
+        feature_forward = CLSFeatureForward(model, feature_contract)
+        feature_arrays = {name: [] for name in feature_forward.representation_ids}
     desc = f"Extract {images_dir.name}" if images_dir.name else "Extract"
     with torch.no_grad():
         for imgs, names in progress(loader, desc=desc):
             imgs = imgs.to(device)
+            if feature_forward is not None:
+                all_ids.extend(names)
+                for name, vector in zip(
+                    feature_forward.representation_ids, feature_forward(imgs)
+                ):
+                    feature_arrays[name].append(vector.cpu().numpy())
+                continue
             if isinstance(model, OTUFormerEncoder):
                 if effective is not None and effective.get("feature_layer"):
                     from otuformer.vision.features import embedding_block_tokens
@@ -904,6 +1003,8 @@ def _extract_one_dir(
             embs = embs.cpu().numpy()
             all_ids.extend(names)
             all_embs.append(embs)
+    if feature_forward is not None:
+        return _feature_frames(feature_contract, all_ids, None, feature_arrays)
     if len(all_embs) == 0:
         return pd.DataFrame(columns=["id"])
     embs_array = np.concatenate(all_embs, axis=0)
@@ -931,7 +1032,8 @@ def _extract_one_csv(
     *,
     dataset: RecordImageDataset | None = None,
     effective: dict[str, Any] | None = None,
-) -> pd.DataFrame:
+    feature_contract=None,
+) -> pd.DataFrame | tuple[dict[str, pd.DataFrame], dict[str, dict[str, Any]]]:
     if dataset is not None:
         if csv_path is not None:
             raise ValueError("pass either a CSV path or a prebuilt dataset, not both")
@@ -951,6 +1053,13 @@ def _extract_one_csv(
     all_ids: list[str] = []
     all_samples: list[str] | None = [] if ds.samples is not None else None
     all_embs: list[np.ndarray] = []
+    feature_forward = None
+    feature_arrays: dict[str, list] = {}
+    if feature_contract is not None:
+        from otuformer.vision.features import CLSFeatureForward
+
+        feature_forward = CLSFeatureForward(model, feature_contract)
+        feature_arrays = {name: [] for name in feature_forward.representation_ids}
 
     with torch.no_grad():
         for batch in progress(loader, desc="Extract CSV"):
@@ -960,6 +1069,15 @@ def _extract_one_csv(
                 imgs, names = batch
                 samples = None
             imgs = imgs.to(device)
+            if feature_forward is not None:
+                all_ids.extend(list(names))
+                if all_samples is not None and samples is not None:
+                    all_samples.extend([str(v) for v in list(samples)])
+                for name, vector in zip(
+                    feature_forward.representation_ids, feature_forward(imgs)
+                ):
+                    feature_arrays[name].append(vector.cpu().numpy())
+                continue
             if isinstance(model, OTUFormerEncoder) and effective is not None and effective.get("feature_layer"):
                 from otuformer.vision.features import embedding_block_tokens
 
@@ -1012,6 +1130,8 @@ def _extract_one_csv(
                 all_samples.extend([str(v) for v in list(samples)])
             all_embs.append(embs.cpu().numpy())
 
+    if feature_forward is not None:
+        return _feature_frames(feature_contract, all_ids, all_samples, feature_arrays)
     if not all_embs:
         return pd.DataFrame(columns=["id"])
     arr = np.concatenate(all_embs, axis=0)
@@ -1404,8 +1524,19 @@ def extract_embeddings(
     feature_layers: str | None = None,
     model_structure_path: Path | None = None,
 ) -> pd.DataFrame:
-    """Extract embeddings and return DataFrame (see ``_extract_embeddings_result``)."""
-    return _extract_embeddings_result(
+    """Extract embeddings and return one DataFrame (see ``_extract_embeddings_result``).
+
+    This is the single-table compatibility entry: a request selecting more than
+    one layer needs the core result API or the CLI, which publish one table per
+    output. The check runs before any model, data or output work.
+    """
+    entries = [entry.strip() for entry in str(feature_layers or "").split(",") if entry.strip()]
+    if len(entries) > 1:
+        raise ValueError(
+            "extract_embeddings returns a single table; use "
+            "_extract_embeddings_result or the CLI for a multi-layer request"
+        )
+    result = _extract_embeddings_result(
         checkpoint_path=checkpoint_path,
         images_dir=images_dir,
         model_name=model_name,
@@ -1428,7 +1559,13 @@ def extract_embeddings(
         records=records,
         feature_layers=feature_layers,
         model_structure_path=model_structure_path,
-    ).frame
+    )
+    if result.frame is None or (result.frames is not None and len(result.frames) > 1):
+        raise ValueError(
+            "extract_embeddings cannot return a multi-table result; use "
+            "_extract_embeddings_result or the CLI"
+        )
+    return result.frame
 
 
 def _extract_embeddings_result(
@@ -1455,8 +1592,13 @@ def _extract_embeddings_result(
     records: DataBundle | None = None,
     feature_layers: str | None = None,
     model_structure_path: Path | None = None,
+    feature_aggregation: str | None = None,
+    feature_norm: str | None = None,
+    feature_norm_order: str | None = None,
+    feature_l2_normalize: bool | None = None,
+    feature_l2_normalize_order: str | None = None,
 ) -> ExtractionResult:
-    """Extract embeddings and return the frame plus what actually ran.
+    """Extract embeddings and return the frames plus what actually ran.
 
     For SSL pretrain checkpoints the teacher (EMA model) is loaded by default,
     consistent with the ref script and DINO/iBOT convention.  Pass
@@ -1473,13 +1615,40 @@ def _extract_embeddings_result(
     """
     from otuformer.spatial.request import validate_extract_mode_options
 
+    supplied = {
+        name: value
+        for name, value in (
+            ("feature_layers", feature_layers),
+            ("feature_aggregation", feature_aggregation),
+            ("feature_norm", feature_norm),
+            ("feature_norm_order", feature_norm_order),
+            ("feature_l2_normalize", feature_l2_normalize),
+            ("feature_l2_normalize_order", feature_l2_normalize_order),
+        )
+        if value is not None
+    }
+    explicit_features = bool(supplied)
     validate_extract_mode_options(
         {"feature_layers": feature_layers, "token_mode": token_mode,
-         "use_projector_output": use_projector_output, "onnx_path": onnx_path},
-        explicit_options=frozenset(
-            {"feature_layers"} if feature_layers is not None else set()
-        ) | frozenset({"dump_model_structure"} if model_structure_path is not None else set()),
+         "use_projector_output": use_projector_output, "onnx_path": onnx_path,
+         **supplied},
+        explicit_options=frozenset(supplied)
+        | frozenset({"dump_model_structure"} if model_structure_path is not None else set()),
     )
+    if explicit_features:
+        from otuformer.vision.features import resolve_feature_pipeline
+
+        # Pure option validation: an impossible combination fails before any
+        # model, data or output work.
+        pipeline = resolve_feature_pipeline(
+            aggregation=feature_aggregation or "per-layer",
+            norm=feature_norm or "backbone",
+            norm_order=feature_norm_order,
+            l2=bool(feature_l2_normalize),
+            l2_order=feature_l2_normalize_order,
+        )
+    else:
+        pipeline = None
     if token_mode not in TOKEN_MODES:
         raise ValueError(
             f"Unsupported token_mode '{token_mode}', choose from: "
@@ -1594,7 +1763,10 @@ def _extract_embeddings_result(
                     )
             raise
 
-    def _result(frame: pd.DataFrame) -> ExtractionResult:
+    def _result(
+        frame: pd.DataFrame | None,
+        frames: dict[str, pd.DataFrame] | None = None,
+    ) -> ExtractionResult:
         if norm_probe:
             effective["backbone_output_norm"] = _backbone_norm_record(norm_probe[0])
         if effective.get("feature_layer"):
@@ -1610,10 +1782,39 @@ def _extract_embeddings_result(
             effective["model_structure"] = str(model_structure_path)
         _persist_pool()
         return ExtractionResult(
-            frame=frame, effective=dict(effective), used_files=tuple(used_files)
+            frame=frame,
+            effective=dict(effective),
+            used_files=tuple(used_files),
+            frames=frames,
         )
 
+    def _feature_result(produced) -> ExtractionResult:
+        frames, outputs = produced
+        effective["feature_outputs"] = outputs
+        identifiers = list(frames)
+        frame = frames[identifiers[0]] if len(frames) == 1 else None
+        if feature_contract is not None and feature_contract.aggregation == "per-layer" and frame is not None:
+            effective["feature_layer"] = identifiers[0]
+            effective["feature_layer_norm"] = (
+                "backbone.norm" if feature_contract.norm == "backbone" else "none"
+            )
+        if frame is not None:
+            _record_feature_chain(
+                effective,
+                token_mode="cls",
+                use_projector_output=False,
+                model=model,
+                input_dim=_feature_input_dim(effective, model),
+                output_dim=_frame_dim(frame),
+            )
+        return _result(frame, frames)
+
     if onnx_path is not None:
+        if explicit_features:
+            raise ValueError(
+                "feature-aware ONNX extraction needs a feature graph; export it "
+                "with the matching feature controls first"
+            )
         if token_mode != "cls":
             raise ValueError(
                 f"ONNX inference only supports token-mode 'cls', got '{token_mode}'. "
@@ -1695,14 +1896,55 @@ def _extract_embeddings_result(
     validate_input_size(
         requested_size, model, getattr(model, "model_name", model_name)
     )
-    if feature_layers is not None:
-        from otuformer.vision.features import resolve_feature_layers
+    feature_contract = None
+    if explicit_features:
+        from otuformer.vision.features import (
+            cls_feature_contract_sha256,
+            resolve_cls_feature_contract,
+            resolve_feature_layers,
+        )
+        from otuformer.utils.position import NATIVE_POLICY, encoder_position_identity
 
-        feature_layers = resolve_feature_layers(model.backbone, feature_layers)[0]
+        if token_mode != "cls" or use_projector_output:
+            raise ValueError(
+                "explicit CLS feature controls require token-mode 'cls' without "
+                "--use-projector-output"
+            )
         if getattr(model.backbone, "cls_token", None) is None:
             raise ValueError("embedding --feature-layers requires a backbone CLS token")
-        effective["feature_layer"] = feature_layers
-        effective["feature_layer_norm"] = "backbone.norm"
+        resolved_layers = resolve_feature_layers(model.backbone, feature_layers)
+        position_identity = encoder_position_identity(model)
+        if position_identity is not None and position_identity["policy"] == NATIVE_POLICY:
+            # Native runs keep the legacy serialization: no cross-size claim.
+            position_identity = None
+        from otuformer.training.dataset import build_eval_transform
+
+        feature_contract = resolve_cls_feature_contract(
+            model,
+            requested_size,
+            resolved_layers,
+            norm=feature_norm or "backbone",
+            l2=bool(feature_l2_normalize),
+            aggregation=pipeline.aggregation,
+            norm_order=feature_norm_order,
+            l2_order=feature_l2_normalize_order,
+            model_identity={"architecture": str(getattr(model, "model_name", model_name))},
+            normalization=_transform_normalization(
+                build_eval_transform(eval_transform, requested_size)
+            ),
+            position=position_identity,
+        )
+        effective["feature_outputs"] = {
+            identifier: {
+                "table": _feature_table_path(feature_contract, identifier),
+            }
+            for identifier in feature_contract.representation_paths
+        }
+        effective["feature_aggregation"] = feature_contract.aggregation
+        effective["cls_feature_contract"] = feature_contract.to_cls_json()
+        effective["cls_feature_contract_sha256"] = cls_feature_contract_sha256(
+            feature_contract
+        )
     effective["input_size"] = requested_size
     effective["preprocessing"] = {
         "eval_transform": eval_transform,
@@ -1900,7 +2142,10 @@ def _extract_embeddings_result(
             eval_transform=eval_transform,
             dataset=record_dataset,
             effective=effective,
+            feature_contract=feature_contract,
         )
+        if feature_contract is not None:
+            return _feature_result(out_df)
         _record_feature_chain(
             effective,
             token_mode=token_mode,
@@ -1913,9 +2158,10 @@ def _extract_embeddings_result(
 
     if detect_batch_mode(images_dir):
         subdirs = sorted(p for p in images_dir.iterdir() if p.is_dir())
-        frames = []
+        frames: list = []
+        feature_tables: dict[str, list] = {}
         for sub in progress(subdirs, desc="Batch dirs"):
-            df = _extract_one_dir(
+            produced = _extract_one_dir(
                 model,
                 sub,
                 requested_size,
@@ -1928,11 +2174,31 @@ def _extract_embeddings_result(
                 apply_patch_topk_pca=False,
                 eval_transform=eval_transform,
                 effective=effective,
+                feature_contract=feature_contract,
             )
+            if feature_contract is not None:
+                sub_frames, _outputs = produced
+                for name, frame in sub_frames.items():
+                    if len(frame) == 0:
+                        continue
+                    frame.insert(1, "sample", sub.name)
+                    feature_tables.setdefault(name, []).append(frame)
+                continue
+            df = produced
             if len(df) == 0:
                 continue
             df.insert(1, "sample", sub.name)
             frames.append(df)
+        if feature_contract is not None:
+            if not feature_tables:
+                return _result(pd.DataFrame(columns=["id", "sample"]))
+            merged = {
+                name: pd.concat(parts, ignore_index=True)
+                for name, parts in feature_tables.items()
+            }
+            return _feature_result(
+                (merged, _feature_outputs_for_frames(feature_contract, merged))
+            )
         if len(frames) == 0:
             return _result(pd.DataFrame(columns=["id", "sample"]))
         out_df = pd.concat(frames, ignore_index=True)
@@ -1963,7 +2229,10 @@ def _extract_embeddings_result(
         apply_patch_topk_pca=False,
         eval_transform=eval_transform,
         effective=effective,
+        feature_contract=feature_contract,
     )
+    if feature_contract is not None:
+        return _feature_result(out_df)
     if token_mode == "patch-topk":
         print(f"[Info] Applying PCA reduction for Top-{topk_patches} patches...")
         out_df = _apply_patch_topk_pca_to_df(

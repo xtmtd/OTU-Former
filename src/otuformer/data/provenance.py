@@ -357,6 +357,20 @@ def _dependency_versions() -> dict:
 
 def _feature_dimensions(effective: dict) -> dict:
     """Actual feature widths, with the missing half named rather than hidden."""
+    outputs = effective.get("feature_outputs")
+    if isinstance(outputs, dict) and outputs and not effective.get("feature_chain"):
+        # A multi-table run has no single global chain: report each published
+        # table's own width instead of claiming one.
+        return {
+            "status": "per_representation",
+            "outputs": {
+                identifier: {
+                    "table": entry.get("table"),
+                    "output_dim": entry.get("channels"),
+                }
+                for identifier, entry in outputs.items()
+            },
+        }
     chain = effective.get("feature_chain")
     if not chain:
         return {"status": "unavailable", "reason": "extraction did not run"}

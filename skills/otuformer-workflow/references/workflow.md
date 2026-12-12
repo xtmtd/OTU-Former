@@ -128,8 +128,13 @@ checkpoint/device, and supports only `--token-mode cls` for embedding graphs.
 Checkpoint embedding and spatial extraction share `--dump-model-structure`, which
 writes `model_layers.txt`; with images it continues extraction, and with no image or
 data input it is a CPU-only structure report (no inference, no `embeddings.csv`). Explicit embedding `--feature-layers`
-selects one complete block, final backbone norm then CLS; it rejects projector,
-patch pooling, multiple layers and ONNX. Omission preserves existing behavior.
+selects complete-block CLS outputs (token zero before prefix removal, no projector),
+aggregated by `--feature-aggregation` and ordered by `--feature-norm-order` /
+`--feature-l2-normalize-order`; it rejects projector, patch pooling and
+attention-pool, and a matching feature graph is required for ONNX. Several
+per-layer outputs write `layers/blocks.<index>/embeddings.csv` with per-table
+metrics/UMAP/similarity and one shared image mapping; single, concat and mean keep
+`embeddings.csv`. Omission preserves existing behavior.
 
 Supplying `--label-csv` or any `--coco-*` option selects the shared v2 data path: the
 CSV is parsed once with strict string semantics (literal `NA`, `N/A`, `unknown`, `0`

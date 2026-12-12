@@ -329,3 +329,51 @@ def test_records_occupied_output_is_rejected_without_reading_dataset(tmp_path, c
     assert result.exit_code != 0
     assert not isinstance(result.exception, AssertionError), repr(result.exception)
     assert sentinel.read_text() == "keep"
+
+
+def test_feature_option_preflight_and_safe_cleanup(tmp_path, checkpoint):
+    """A rejected representation request never mutates an existing output dir."""
+    images = tmp_path / "images"
+    images.mkdir()
+    for name in ("a.png", "b.png"):
+        Image.new("RGB", (32, 32)).save(images / name)
+    out = tmp_path / "out"
+    out.mkdir()
+    sentinel = out / "keep.txt"
+    sentinel.write_text("previous run")
+
+    runner = CliRunner()
+    rejected = [
+        ["--feature-layers", "blocks.11", "--feature-aggregation", "concat"],
+        ["--feature-layers", "blocks.5", "--feature-aggregation", "mean"],
+        ["--feature-layers", "blocks.5,blocks.5"],
+        ["--feature-layers", "blocks.5", "--feature-norm", "none",
+         "--feature-norm-order", "after-aggregation"],
+        ["--feature-layers", "blocks.5", "--feature-aggregation", "mean",
+         "--feature-norm-order", "after-aggregation"],
+        ["--feature-layers", "blocks.5", "--feature-l2-normalize-order",
+         "after-aggregation"],
+        ["--feature-layers", "blocks.5,,blocks.11"],
+        ["--feature-layers", "not.a.block"],
+    ]
+    for extra in rejected:
+        result = runner.invoke(
+            app,
+            [
+                "extract",
+                "--checkpoint",
+                str(checkpoint),
+                "--input-images-dir",
+                str(images),
+                "--out-dir",
+                str(out),
+                "--num-workers",
+                "0",
+                *extra,
+            ],
+        )
+        assert result.exit_code != 0, (extra, result.output)
+        assert sentinel.is_file(), extra
+        assert not (out / "embeddings.csv").exists()
+        assert not (out / "layers").exists()
+        assert not (out / "run_provenance.json").exists()

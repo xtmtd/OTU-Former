@@ -126,9 +126,23 @@ def _feature_source(path: Path, digest: str) -> dict[str, Any]:
     """Trust adjacent extract metadata only when it authenticates these CSV bytes."""
     unknown = {"source_verification": "user_declared_unverified"}
     try:
-        record = json.loads((path.parent / "run_provenance.json").read_text())
+        # A per-representation table lives under layers/<block>/; the run record
+        # stays at the run root, so it is searched upward rather than assumed
+        # adjacent.
+        candidates = [path.parent, path.parent.parent, path.parent.parent.parent]
+        record_path = next(
+            (item for item in candidates if (item / "run_provenance.json").is_file()),
+            None,
+        )
+        if record_path is None:
+            return unknown
+        record = json.loads((record_path / "run_provenance.json").read_text())
+        try:
+            relative = path.resolve().relative_to(record_path.resolve()).as_posix()
+        except (OSError, ValueError):
+            return unknown
         if record.get("command") != "extract" or not any(
-            item.get("path") == path.name and item.get("sha256") == digest
+            item.get("path") == relative and item.get("sha256") == digest
             for item in record.get("artifacts", [])
         ):
             return unknown
@@ -144,6 +158,7 @@ def _feature_source(path: Path, digest: str) -> dict[str, Any]:
             "vector_normalization", "feature_chain", "post_feature_ops", "backbone_output_norm",
             "feature_layer", "feature_layer_norm", "patch_topk_pca", "attention_pooling",
         ) if key in effective}
+        source.update(_table_feature_identity(effective, record_path, path))
         source.update({key: checkpoint[key] for key in ("source_key", "model_name", "embedding_head") if key in checkpoint})
         if len(hashes) == 1:
             source["checkpoint_sha256"] = hashes.pop()
@@ -187,6 +202,56 @@ def _feature_source(path: Path, digest: str) -> dict[str, Any]:
         return result
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return unknown
+
+
+def _table_feature_identity(effective: dict, run_root: Path, table: Path) -> dict[str, Any]:
+    """Resolve the supplied table's own identity from ``feature_outputs``.
+
+    A multi-table run records one entry per published table; the global
+    ``feature_layer``/``feature_chain`` are single-representation facts and must
+    not be stretched to describe several outputs.
+    """
+    outputs = effective.get("feature_outputs")
+    if not isinstance(outputs, dict) or not outputs:
+        return {}
+    if effective.get("feature_chain"):
+        # A single-table run records its own verified global chain already.
+        return {}
+    try:
+        relative = table.resolve().relative_to(run_root.resolve()).as_posix()
+    except (OSError, ValueError):
+        return {}
+    match = next(
+        (
+            (identifier, entry)
+            for identifier, entry in outputs.items()
+            if isinstance(entry, dict) and entry.get("table") == relative
+        ),
+        None,
+    )
+    if match is None:
+        return {}
+    identifier, entry = match
+    sources = entry.get("sources") or []
+    identity: dict[str, Any] = {}
+    if len(sources) == 1:
+        identity["feature_layer"] = sources[0]
+        identity["feature_layer_norm"] = (
+            "backbone.norm"
+            if (entry.get("stages") or {}).get("feature_norm") == "backbone"
+            else "none"
+        )
+        ops = ["selected_complete_block", "cls_token_index_0"]
+    else:
+        identity.pop("feature_layer", None)
+        ops = [f"{identifier}_aggregation", "cls_token_index_0"]
+    identity["feature_chain"] = {
+        "token_mode": "cls",
+        "ops": ops,
+        "output_dim": entry.get("channels"),
+        "input_dim": None,
+    }
+    return identity
 
 
 def merge_feature_sources(identities) -> dict[str, Any]:

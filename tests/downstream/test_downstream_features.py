@@ -207,3 +207,52 @@ def test_missing_explicit_ssl_branch_fails_without_shared_fallback(fixture, tmp_
     torch.save(payload, path)
     with pytest.raises(ValueError, match="no requested SSL branch"):
         prepare_encoder(path, branch="student", eval_transform="center-crop", model_name="vit_tiny_patch16_224", image_size=None)
+
+
+def test_per_layer_table_identity_resolves_its_own_entry(tmp_path):
+    """A nested table's identity comes from its feature_outputs entry."""
+    import hashlib
+    import json
+
+    from otuformer.downstream.classify.data import load_feature_table
+
+    run = tmp_path / "run"
+    directory = run / "layers" / "blocks.11"
+    directory.mkdir(parents=True)
+    table = directory / "embeddings.csv"
+    table.write_text("id,dim_0,dim_1\na,1.0,0.0\nb,0.0,1.0\n", encoding="utf-8")
+    digest = hashlib.sha256(table.read_bytes()).hexdigest()
+    record = {
+        "command": "extract",
+        "artifacts": [{"path": "layers/blocks.11/embeddings.csv", "sha256": digest}],
+        "used_files": [],
+        "requested": {},
+        "effective": {
+            "feature_outputs": {
+                "blocks.11": {
+                    "table": "layers/blocks.11/embeddings.csv",
+                    "sources": ["blocks.11"],
+                    "channels": 2,
+                    "stages": {"feature_norm": "backbone"},
+                    "statistics": {},
+                },
+                "blocks.5": {
+                    "table": "layers/blocks.5/embeddings.csv",
+                    "sources": ["blocks.5"],
+                    "channels": 2,
+                    "stages": {"feature_norm": "backbone"},
+                    "statistics": {},
+                },
+            }
+        },
+    }
+    (run / "run_provenance.json").write_text(json.dumps(record), encoding="utf-8")
+
+    loaded = load_feature_table(table)
+    identity = loaded.identity
+    source = identity["source"]
+    # The supplied table, never the first or a global chain, decides the identity.
+    assert source["feature_layer"] == "blocks.11"
+    assert source["feature_layer_norm"] == "backbone.norm"
+    assert source["feature_chain"]["output_dim"] == 2
+    assert source["feature_chain"]["token_mode"] == "cls"

@@ -160,21 +160,39 @@ otuformer extract \
 
 ### `--feature-layers`
 
-- **Purpose:** Complete backbone blocks. Spatial: ordered comma-separated paths, omitted means last block. Checkpoint embedding: exactly one block, final backbone norm then CLS; no projector/pooling. Omitted keeps legacy embedding behavior. No multi-layer embedding fusion. Use `blocks.5,blocks.11` for spatial or one `blocks.<index>` for embedding. Embedding requires `--token-mode cls`, rejects ONNX/patch-topk/attention-pool, and reads token zero before removing any prefixes. `--feature-norm`/`--feature-l2-normalize` remain spatial-only; selection adds no embedding L2.
+- **Purpose:** Complete backbone blocks, in request order. Omitted means the last complete block. Spatial writes one grid per requested block. Explicit checkpoint embedding selects complete-block CLS features (token zero, before prefix removal, never a projector) and combines them with `--feature-aggregation` and the normalization orders. Multi-layer per-layer embedding writes one table per block under `layers/<block>/embeddings.csv`; single, concat and mean output keep `embeddings.csv`. Omitted feature options keep the legacy embedding path unchanged.
 
-- **Type / default / values:** `str`; default `none` (spatial: last complete block; embedding: existing output path).
+- **Type / default / values:** `str`; default `none` (last complete block when a feature option is explicit).
+
+### `--feature-aggregation`
+
+- **Purpose:** How selected layers become outputs. per-layer keeps one output per complete block; concat joins the channel vectors in request order; mean averages them. concat and mean need at least two distinct resolved blocks, so a single layer uses per-layer. Spatial and feature-aware export use the same choice.
+
+- **Type / default / values:** `str`; default `per-layer`. Values: per-layer / concat / mean.
 
 ### `--feature-norm`
 
-- **Purpose:** Spatial only. Apply the backbone's final norm to each selected block ('backbone') or export the raw block output ('none').
+- **Purpose:** Apply the backbone's final norm to each selected block ('backbone') or keep the raw block output ('none'). Applies to spatial grids and explicit complete-block CLS features, following `--feature-norm-order`.
 
 - **Type / default / values:** `str`; default `backbone`. Values: backbone / none.
 
+### `--feature-norm-order`
+
+- **Purpose:** Where the backbone final norm applies. per-layer normalizes each source before aggregation; after-aggregation normalizes the mean output and is only valid with `--feature-aggregation mean`, because concat changes the fixed norm width. Explicitly supplying it while `--feature-norm none` is rejected.
+
+- **Type / default / values:** `str`; default `per-layer`. Values: per-layer / after-aggregation.
+
 ### `--feature-l2-normalize`
 
-- **Purpose:** Spatial only. L2-normalize each token channel vector after the backbone norm. Independent of CAM heatmap min-max scaling.
+- **Purpose:** L2-normalize each channel vector (epsilon 1e-12), independently of the backbone norm and of CAM heatmap min-max scaling. The enabled flag does not make the final vector unit length: per-layer L2 followed by a mean is not normalized again.
 
 - **Type / default / values:** `bool`; default `false`.
+
+### `--feature-l2-normalize-order`
+
+- **Purpose:** Where L2 applies. per-layer normalizes each source before aggregation; after-aggregation normalizes the concat or mean output. Explicitly supplying it while `--feature-l2-normalize` is disabled is rejected.
+
+- **Type / default / values:** `str`; default `per-layer`. Values: per-layer / after-aggregation.
 
 ### `--dump-model-structure`
 
@@ -283,6 +301,17 @@ otuformer extract \
 - **Type / default / values:** `str`; default `center-crop` for embedding output, `whole-specimen-pad` for spatial output. Values: center-crop / whole-specimen-pad.
 
 #### Embedding output
+
+**Multi-layer embedding outputs.** With explicit feature options a checkpoint
+embedding run publishes one table per output representation. A single output,
+`concat` or `mean` keeps `embeddings.csv`. Several `per-layer` outputs write
+`layers/blocks.<index>/embeddings.csv` in request order, each with its own
+`metrics.csv`, `umap.pdf` and similarity products; there is no substitute root
+table. `run_provenance.json` records one `feature_outputs` entry per table
+(relative path, ordered source blocks, width, effective stages and final-vector
+statistics) and one shared image-row mapping. Diagnostics repeat per table, so L
+layers cost roughly L times the single-table work; `--disable-umap` applies to
+each table independently.
 
 ### `--use-projector-output`
 

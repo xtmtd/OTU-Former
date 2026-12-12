@@ -160,21 +160,39 @@ otuformer extract \
 
 ### `--feature-layers`
 
-- **用途:** Spatial 可用逗号分隔多个完整块，例如 `blocks.5,blocks.11`，保留请求顺序。Checkpoint embedding 只接受一个完整的 `blocks.<index>`：施加 backbone 最终 norm 后取第零个 CLS token；要求 `--token-mode cls` 且不使用 projector。拒绝 ONNX、多层、patch-topk、attention-pool 组合。省略时保留既有 embedding 行为，不做多层平均／融合。`--feature-norm`／`--feature-l2-normalize` 仍仅用于 spatial；选层不会额外施加 embedding L2。
+- **用途:** 完整 backbone 块，保留请求顺序；省略时取最后一个完整块。Spatial 为每个选定块写一份网格。Checkpoint embedding 显式选层时提取完整块 CLS 特征（第零个 token，移除前缀之前，永不使用 projector），并与 `--feature-aggregation` 和各归一化位置组合。多层 per-layer 会在 `layers/<block>/embeddings.csv` 下为每个块写一张表；单层、concat 和 mean 仍写 `embeddings.csv`。省略全部特征选项时既有 embedding 路径完全不变。
 
-- **类型/默认值/取值:** `str`; 默认 `none`（spatial：最后一个完整块；embedding：保留既有输出路径）。
+- **类型/默认值/取值:** `str`; 默认 `none`（显式特征选项时取最后一个完整块）。
+
+### `--feature-aggregation`
+
+- **用途:** 选定层如何变成输出。per-layer 每个完整块一份输出；concat 按请求顺序拼接通道向量；mean 取算术平均。concat／mean 需要至少两个不同的已解析块，单层只能用 per-layer。Spatial 与 feature-aware 导出使用同一选择。
+
+- **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / concat / mean。
 
 ### `--feature-norm`
 
-- **用途:** 仅空间模式。对每个选定块施加 backbone 的最终归一化（`backbone`），或导出原始块输出（`none`）。
+- **用途:** 对每个选定块施加 backbone 最终归一化（`backbone`），或保留原始块输出（`none`）。适用于空间网格与显式完整块 CLS 特征，并按 `--feature-norm-order` 决定位置。
 
 - **类型/默认值/取值:** `str`; 默认 `backbone` · 取值： backbone / none。
 
+### `--feature-norm-order`
+
+- **用途:** backbone 最终归一化的位置。per-layer 在聚合前逐源归一化；after-aggregation 只对 mean 输出归一化，因为 concat 改变了固定宽度，不能套用原 norm。`--feature-norm none` 时显式给出该选项会被拒绝。
+
+- **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / after-aggregation。
+
 ### `--feature-l2-normalize`
 
-- **用途:** 仅空间模式。在 backbone 归一化之后对每个 token 的通道向量做 L2 归一化。与 CAM 热图的 min-max 缩放无关。
+- **用途:** 对每个通道向量做 L2 归一化（epsilon 1e-12），与 backbone 归一化、CAM 热图 min-max 缩放无关。开启该标志并不意味着最终向量是单位长度：逐层 L2 后再取平均不会再归一化。
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
+
+### `--feature-l2-normalize-order`
+
+- **用途:** L2 的位置。per-layer 在聚合前逐源归一化；after-aggregation 对 concat 或 mean 输出归一化。`--feature-l2-normalize` 关闭时显式给出该选项会被拒绝。
+
+- **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / after-aggregation。
 
 ### `--dump-model-structure`
 
@@ -283,6 +301,9 @@ otuformer extract \
 - **类型/默认值/取值:** `str`; 默认 嵌入输出为 `center-crop`，空间输出为 `whole-specimen-pad` · 取值： center-crop / whole-specimen-pad。
 
 #### 嵌入输出
+
+**多层 embedding 输出。** 显式特征选项下，checkpoint embedding 每种输出表示写一张表。单层、`concat` 或 `mean` 仍写 `embeddings.csv`；多个 `per-layer` 输出按请求顺序写 `layers/blocks.<index>/embeddings.csv`，各自带 `metrics.csv`、`umap.pdf` 与相似度产物，不会伪造根目录表。`run_provenance.json` 为每张表记录一条 `feature_outputs`（相对路径、有序源块、宽度、生效阶段与最终向量统计），并共用一份图像-行映射。诊断按表重复，因此 L 层约等于单表工作量的 L 倍；`--disable-umap` 对每张表独立生效。
+
 
 ### `--use-projector-output`
 

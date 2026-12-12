@@ -55,7 +55,9 @@ def test_explicit_embedding_layer_is_normalized_cls_and_keeps_hooks_clean(tmp_pa
     {"feature_layers": "blocks.1", "onnx_path": Path("missing.onnx")},
 ])
 def test_embedding_layer_conflicts_reject_before_model_access(kwargs):
-    with pytest.raises(ValueError, match="feature-layers|single|one|checkpoint|CLS"):
+    with pytest.raises(
+        ValueError, match="feature-layers|single|one|checkpoint|CLS|ONNX"
+    ):
         extract_embeddings(Path("missing.pt"), Path("missing_images"), **kwargs)
 
 
@@ -1226,3 +1228,226 @@ def test_pseudo_payload_fields_do_not_affect_readonly_consumers(tmp_path):
 
     assert size == 32
     assert model.projector is not None
+
+
+def _manual_cls_taps(model, images, layers, *, batch_size=2):
+    """Independent oracle: run the real blocks and read token zero per layer."""
+    from otuformer.training.dataset import build_eval_transform
+
+    transform = build_eval_transform("center-crop", 224)
+    tensors = []
+    for path in sorted(images.iterdir()):
+        with Image.open(path) as opened:
+            tensors.append(transform(opened.convert("RGB")))
+    vectors = {layer: [] for layer in layers}
+    backbone = model.backbone
+    indices = {int(layer.split(".")[1]): layer for layer in layers}
+    for start in range(0, len(tensors), batch_size):
+        batch = torch.stack(tensors[start : start + batch_size])
+        with torch.no_grad():
+            tokens = backbone.patch_embed(batch)
+            tokens = backbone._pos_embed(tokens)
+            if tokens.dim() == 4:
+                tokens = tokens.flatten(2).transpose(1, 2)
+            tokens = backbone.patch_drop(tokens)
+            tokens = backbone.norm_pre(tokens)
+            for index, block in enumerate(backbone.blocks):
+                tokens = block(tokens)
+                layer = indices.get(index)
+                if layer is not None:
+                    vectors[layer].append(backbone.norm(tokens)[:, 0].numpy())
+    return {layer: np.concatenate(parts, axis=0) for layer, parts in vectors.items()}
+
+
+def test_multilayer_cls_matches_manual_taps_and_selection(tmp_path, monkeypatch):
+    from otuformer.embedding.extractor import _extract_embeddings_result
+
+    checkpoint = make_checkpoint(tmp_path)
+    images = tmp_path / "multi_layer_images"
+    make_images(images, n=3)
+    model, _ = _load_model(checkpoint, "vit_tiny_patch16_224", torch.device("cpu"))
+
+    from otuformer.vision.features import CLSFeatureForward
+
+    batches: list[int] = []
+
+    class _CountingForward(CLSFeatureForward):
+        def __call__(self, tensors):
+            batches.append(int(tensors.shape[0]))
+            return super().__call__(tensors)
+
+    monkeypatch.setattr(
+        "otuformer.vision.features.CLSFeatureForward", _CountingForward
+    )
+    result = _extract_embeddings_result(
+        checkpoint,
+        images,
+        device="cpu",
+        num_workers=0,
+        batch_size=2,
+        feature_layers="blocks.11,blocks.5",
+    )
+    # One forward per batch: both layers are captured in the same execution.
+    assert batches == [2, 1]
+
+    assert result.frame is None
+    assert list(result.frames) == ["blocks.11", "blocks.5"]
+    expected = _manual_cls_taps(model, images, ["blocks.11", "blocks.5"])
+    for layer in ("blocks.11", "blocks.5"):
+        frame = result.frames[layer]
+        np.testing.assert_allclose(
+            frame.filter(like="dim_").to_numpy(), expected[layer], atol=1e-5
+        )
+        assert frame["id"].tolist() == sorted(path.name for path in images.iterdir())
+    assert result.effective["feature_outputs"].keys() == result.frames.keys()
+    assert "feature_layer" not in result.effective
+
+    # Explicit controls without layers resolve the final complete block only, and
+    # the default enabled norm reproduces the legacy no-feature numbers.
+    resolved = _extract_embeddings_result(
+        checkpoint,
+        images,
+        device="cpu",
+        num_workers=0,
+        feature_aggregation="per-layer",
+    )
+    assert resolved.frame is not None
+    assert list(resolved.frames) == ["blocks.11"]
+    raw = _extract_embeddings_result(
+        checkpoint,
+        images,
+        device="cpu",
+        num_workers=0,
+        feature_norm="none",
+    )
+    assert not np.allclose(
+        raw.frame.filter(like="dim_").to_numpy(),
+        resolved.frame.filter(like="dim_").to_numpy(),
+    )
+    torch_result = _extract_embeddings_result(
+        checkpoint, images, device="cpu", num_workers=0
+    )
+    # Legacy default keeps its own path and identity.
+    assert torch_result.frames is None
+    assert "feature_outputs" not in torch_result.effective
+    assert "cls_feature_contract" not in torch_result.effective
+    np.testing.assert_allclose(
+        resolved.frame.filter(like="dim_").to_numpy(),
+        torch_result.frame.filter(like="dim_").to_numpy(),
+        atol=1e-5,
+    )
+
+    # The single-table wrapper rejects several layers before model/data access.
+    with pytest.raises(ValueError, match="single table"):
+        extract_embeddings(
+            Path("missing.pt"),
+            Path("missing_images"),
+            feature_layers="blocks.5,blocks.11",
+        )
+
+
+def test_cls_feature_contract_identity_and_norm_statistics(tmp_path):
+    from otuformer.embedding.extractor import _extract_embeddings_result, _feature_frames
+    from otuformer.vision.features import (
+        FeatureContract,
+        cls_feature_contract_sha256,
+        resolve_cls_feature_contract,
+    )
+
+    checkpoint = make_checkpoint(tmp_path)
+    images = tmp_path / "identity_images"
+    make_images(images, n=2)
+    model, _ = _load_model(checkpoint, "vit_tiny_patch16_224", torch.device("cpu"))
+
+    per_layer = _extract_embeddings_result(
+        checkpoint, images, device="cpu", num_workers=0, feature_layers="blocks.11,blocks.5"
+    )
+    contract = FeatureContract.from_cls_json(per_layer.effective["cls_feature_contract"])
+    assert contract.kind == "cls"
+    assert contract.cls_feature_schema_version == 1
+    assert contract.representation_paths == ("blocks.11", "blocks.5")
+    assert all(item.grid_hw is None for item in contract.representations)
+    digest = per_layer.effective["cls_feature_contract_sha256"]
+    assert digest == cls_feature_contract_sha256(contract)
+    # Stable across in-memory/serialized round trips.
+    assert cls_feature_contract_sha256(FeatureContract.from_cls_json(contract.to_cls_json())) == digest
+    with pytest.raises(ValueError, match="unsupported CLS feature schema version"):
+        FeatureContract.from_cls_json({**contract.to_cls_json(), "cls_feature_schema_version": 2})
+    with pytest.raises(ValueError, match="kind 'cls'"):
+        FeatureContract.from_cls_json(
+            {key: value for key, value in contract.to_cls_json().items() if key != "kind"}
+        )
+
+    # Different sources/orders/norms are different identities.
+    other = resolve_cls_feature_contract(
+        model, 224, ("blocks.5", "blocks.11"), l2=True, aggregation="mean", model_identity={"architecture": "tiny"}
+    )
+    assert cls_feature_contract_sha256(other) != digest
+    fused = _extract_embeddings_result(
+        checkpoint,
+        images,
+        device="cpu",
+        num_workers=0,
+        feature_layers="blocks.11,blocks.5",
+        feature_aggregation="mean",
+        feature_l2_normalize=True,
+        feature_l2_normalize_order="per-layer",
+        feature_norm_order="after-aggregation",
+    )
+    assert fused.frame is not None and list(fused.frames) == ["mean"]
+    mean_output = fused.effective["feature_outputs"]["mean"]
+    assert mean_output["table"] == "embeddings.csv"
+    assert mean_output["sources"] == ["blocks.11", "blocks.5"]
+    stats = mean_output["statistics"]
+    assert stats["finite_vector_count"] == 2
+    assert stats["nonfinite_vector_count"] == 0
+    assert stats["norm_min"] is not None and stats["norm_max"] is not None
+    # per-layer L2 + mean + backbone norm: an enabled L2 flag does not imply unit
+    # length, and the recorded stages say exactly what ran.
+    assert mean_output["stages"]["feature_l2_normalize_order"] == "per-layer"
+    assert mean_output["stages"]["feature_norm_order"] == "after-aggregation"
+    assert not (
+        abs(stats["norm_min"] - 1.0) < 1e-6 and abs(stats["norm_max"] - 1.0) < 1e-6
+    )
+    assert "feature_layer" not in fused.effective
+
+    # Raw and zero-vector statistics are computed on the final published vectors.
+    class _Contract:
+        aggregation = "per-layer"
+        norm = "none"
+        norm_order = "per-layer"
+        l2 = False
+        l2_order = "per-layer"
+
+        def __init__(self):
+            self.representations = ()
+
+        representation_paths = ("blocks.0",)
+
+        def representation(self, identifier):
+            class _Spec:
+                sources = (identifier,)
+                channels = 3
+
+            return _Spec()
+
+    raw_stats = _feature_frames(
+        _Contract(),
+        ["a", "b"],
+        None,
+        {"blocks.0": [np.array([[3.0, 4.0, 0.0]], dtype=np.float32), np.zeros((1, 3), dtype=np.float32)]},
+    )[1]["blocks.0"]["statistics"]
+    assert raw_stats == {
+        "finite_vector_count": 2,
+        "nonfinite_vector_count": 0,
+        "zero_vector_count": 1,
+        "norm_min": 0.0,
+        "norm_max": 5.0,
+    }
+    with pytest.raises(ValueError, match="non-finite"):
+        _feature_frames(
+            _Contract(),
+            ["a"],
+            None,
+            {"blocks.0": [np.array([[float("nan"), 0.0, 0.0]], dtype=np.float32)]},
+        )

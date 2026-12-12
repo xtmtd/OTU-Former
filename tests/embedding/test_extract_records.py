@@ -1448,3 +1448,63 @@ def test_dino_embedding_consumers_use_bottleneck_not_prototypes(tmp_path):
     norms = np.linalg.norm(dim_columns.to_numpy(), axis=1)
     assert np.allclose(norms, 1.0, atol=1e-5)
     assert projected.effective["checkpoint"]["embedding_head"] == "projection_mlp_2048"
+
+
+def test_multilayer_cls_tables_and_auxiliaries(tmp_path):
+    """Core: ordered tables, per-table stages/statistics, one image mapping."""
+    from otuformer.data.provenance import build_data_records
+
+    images, selector = images_and_manifest(tmp_path)
+    bundle = bundle_for(images, selector)
+    checkpoint = tiny_checkpoint(tmp_path)
+
+    result = _extract_embeddings_result(
+        checkpoint,
+        images,
+        device="cpu",
+        records=bundle,
+        num_workers=0,
+        feature_layers="blocks.11,blocks.5",
+        feature_l2_normalize=True,
+        feature_l2_normalize_order="per-layer",
+    )
+    assert result.frame is None
+    assert list(result.frames) == ["blocks.11", "blocks.5"]
+    outputs = result.effective["feature_outputs"]
+    assert list(outputs) == ["blocks.11", "blocks.5"]
+    for identifier, frame in result.frames.items():
+        entry = outputs[identifier]
+        assert entry["table"] == f"layers/{identifier}/embeddings.csv"
+        assert entry["sources"] == [identifier]
+        assert entry["channels"] == frame.filter(like="dim_").shape[1]
+        assert entry["stages"]["feature_aggregation"] == "per-layer"
+        assert entry["stages"]["feature_l2_normalize"] is True
+        statistics = entry["statistics"]
+        assert statistics["finite_vector_count"] == len(frame)
+        assert statistics["nonfinite_vector_count"] == 0
+        assert statistics["norm_min"] is not None
+        # Per-layer L2 makes each published vector unit length.
+        assert abs(statistics["norm_max"] - 1.0) < 1e-5
+        assert abs(statistics["norm_min"] - 1.0) < 1e-5
+    # One shared image/row mapping for every table.
+    for frame in result.frames.values():
+        assert frame["id"].tolist() == [record.output_id for record in bundle.records]
+    mapping = build_data_records(bundle, next(iter(result.frames.values())))
+    assert len(mapping) == len(bundle.records)
+
+    # A fused request publishes one root table and one entry.
+    fused = _extract_embeddings_result(
+        checkpoint,
+        images,
+        device="cpu",
+        records=bundle,
+        num_workers=0,
+        feature_layers="blocks.11,blocks.5",
+        feature_aggregation="mean",
+    )
+    assert fused.frame is not None and list(fused.frames) == ["mean"]
+    assert fused.effective["feature_outputs"]["mean"]["table"] == "embeddings.csv"
+    assert fused.effective["feature_outputs"]["mean"]["sources"] == [
+        "blocks.11",
+        "blocks.5",
+    ]

@@ -452,10 +452,27 @@ def extract(
         None,
         "--feature-layers",
         help=(
-            "Complete backbone blocks. Spatial: ordered comma-separated paths, "
-            "omitted means last block. Checkpoint embedding: exactly one block, "
-            "final backbone norm then CLS; no projector/pooling. Omitted keeps "
-            "legacy embedding behavior. No multi-layer embedding fusion."
+            "Complete backbone blocks, in request order. Omitted means the last "
+            "complete block. Spatial writes one grid per requested block. Explicit "
+            "checkpoint embedding selects complete-block CLS features (token zero, "
+            "before prefix removal, never a projector) and combines them with "
+            "--feature-aggregation and the normalization orders. Multi-layer "
+            "per-layer embedding writes one table per block under "
+            "layers/<block>/embeddings.csv; single, concat and mean output keep "
+            "embeddings.csv. Omitted feature options keep the legacy embedding "
+            "path unchanged."
+        ),
+        rich_help_panel="Model and feature source",
+    ),
+    feature_aggregation: str = typer.Option(
+        "per-layer",
+        "--feature-aggregation",
+        help=(
+            "How selected layers become outputs. per-layer keeps one output per "
+            "complete block; concat joins the channel vectors in request order; "
+            "mean averages them. concat and mean need at least two distinct "
+            "resolved blocks, so a single layer uses per-layer. Spatial and "
+            "feature-aware export use the same choice."
         ),
         rich_help_panel="Model and feature source",
     ),
@@ -463,8 +480,21 @@ def extract(
         "backbone",
         "--feature-norm",
         help=(
-            "Spatial only. Apply the backbone's final norm to each selected block "
-            "('backbone') or export the raw block output ('none')."
+            "Apply the backbone's final norm to each selected block ('backbone') "
+            "or keep the raw block output ('none'). Applies to spatial grids and "
+            "explicit complete-block CLS features, following --feature-norm-order."
+        ),
+        rich_help_panel="Model and feature source",
+    ),
+    feature_norm_order: str = typer.Option(
+        "per-layer",
+        "--feature-norm-order",
+        help=(
+            "Where the backbone final norm applies. per-layer normalizes each "
+            "source before aggregation; after-aggregation normalizes the mean "
+            "output and is only valid with --feature-aggregation mean, because "
+            "concat changes the fixed norm width. Explicitly supplying it while "
+            "--feature-norm none is rejected."
         ),
         rich_help_panel="Model and feature source",
     ),
@@ -472,8 +502,21 @@ def extract(
         False,
         "--feature-l2-normalize",
         help=(
-            "Spatial only. L2-normalize each token channel vector after the "
-            "backbone norm. Independent of CAM heatmap min-max scaling."
+            "L2-normalize each channel vector (epsilon 1e-12), independently of "
+            "the backbone norm and of CAM heatmap min-max scaling. The enabled "
+            "flag does not make the final vector unit length: per-layer L2 "
+            "followed by a mean is not normalized again."
+        ),
+        rich_help_panel="Model and feature source",
+    ),
+    feature_l2_normalize_order: str = typer.Option(
+        "per-layer",
+        "--feature-l2-normalize-order",
+        help=(
+            "Where L2 applies. per-layer normalizes each source before "
+            "aggregation; after-aggregation normalizes the concat or mean output. "
+            "Explicitly supplying it while --feature-l2-normalize is disabled is "
+            "rejected."
         ),
         rich_help_panel="Model and feature source",
     ),
@@ -802,11 +845,29 @@ def extract(
         from otuformer.spatial.request import validate_extract_mode_options
 
         try:
+            explicit = _cli_explicit_options(ctx, ctx.params)
             validate_extract_mode_options(
                 dict(output_kind=output_kind, spatial_input=spatial_input,
                      feature_layers=feature_layers, onnx_path=onnx_path,
-                     token_mode=token_mode, use_projector_output=use_projector_output),
-                explicit_options=_cli_explicit_options(ctx, ctx.params),
+                     token_mode=token_mode, use_projector_output=use_projector_output,
+                     feature_aggregation=(
+                         feature_aggregation
+                         if "feature_aggregation" in explicit else None
+                     ),
+                     feature_norm=feature_norm if "feature_norm" in explicit else None,
+                     feature_norm_order=(
+                         feature_norm_order
+                         if "feature_norm_order" in explicit else None
+                     ),
+                     feature_l2_normalize=(
+                         feature_l2_normalize
+                         if "feature_l2_normalize" in explicit else None
+                     ),
+                     feature_l2_normalize_order=(
+                         feature_l2_normalize_order
+                         if "feature_l2_normalize_order" in explicit else None
+                     )),
+                explicit_options=explicit,
             )
         except ValueError as error:
             raise typer.BadParameter(str(error)) from None
@@ -837,8 +898,11 @@ def extract(
                 "model_name": model_name,
                 "use_student": use_student,
                 "feature_layers": feature_layers,
+                "feature_aggregation": feature_aggregation,
                 "feature_norm": feature_norm,
+                "feature_norm_order": feature_norm_order,
                 "feature_l2_normalize": feature_l2_normalize,
+                "feature_l2_normalize_order": feature_l2_normalize_order,
                 "spatial_layout": spatial_layout,
                 "spatial_eval": spatial_eval,
                 "spatial_eval_sample_size": spatial_eval_sample_size,
@@ -929,6 +993,11 @@ def extract(
             use_student=use_student,
             token_mode=token_mode,
             feature_layers=feature_layers,
+            feature_aggregation=feature_aggregation,
+            feature_norm=feature_norm,
+            feature_norm_order=feature_norm_order,
+            feature_l2_normalize=feature_l2_normalize,
+            feature_l2_normalize_order=feature_l2_normalize_order,
             dump_model_structure=dump_model_structure,
             topk_patches=topk_patches,
             attention_pooling_type=attention_pooling_type,
@@ -962,6 +1031,16 @@ def extract(
         settings["checkpoint"] = checkpoint
         settings["onnx_path"] = onnx_path
         settings["extract_size"] = _parse_size(extract_size, stage="--extract-size")
+        explicit = _cli_explicit_options(ctx, ctx.params)
+        for name in (
+            "feature_aggregation",
+            "feature_norm",
+            "feature_norm_order",
+            "feature_l2_normalize",
+            "feature_l2_normalize_order",
+        ):
+            if name not in explicit:
+                settings[name] = None
         settings["cli_command"] = format_user_command(
             ctx, {**new_params, "feature_branch": feature_branch}, "extract"
         )
@@ -1073,6 +1152,11 @@ def extract(
             use_student=use_student,
             token_mode=token_mode,
             feature_layers=feature_layers,
+            feature_aggregation=feature_aggregation,
+            feature_norm=feature_norm,
+            feature_norm_order=feature_norm_order,
+            feature_l2_normalize=feature_l2_normalize,
+            feature_l2_normalize_order=feature_l2_normalize_order,
             dump_model_structure=dump_model_structure,
             topk_patches=topk_patches,
             attention_pooling_type=attention_pooling_type,
@@ -1104,165 +1188,113 @@ def extract(
 
             torch.set_num_threads(cpus)
 
-        df = extract_embeddings(
-            checkpoint_path=checkpoint,
-            images_dir=input_images_dir,
-            model_name=model_name,
-            extract_size=requested_size,
-            batch_size=batch_size,
-            device=device,
-            num_workers=num_workers,
-            use_projector_output=use_projector_output,
-            use_student=use_student,
-            token_mode=token_mode,
-            topk_patches=topk_patches,
-            attention_pooling_type=attention_pooling_type,
-            attention_pooling_epochs=attention_pooling_epochs,
-            attention_train_csv=label_csv,
-            seed=seed,
-            extract_csv=label_csv,
-            attention_pooling_checkpoint_path=attention_pooling_checkpoint,
-            onnx_path=onnx_path,
-            eval_transform=eval_transform,
-            **({"feature_layers": feature_layers} if feature_layers is not None else {}),
-            **({"model_structure_path": out_dir / "model_layers.txt"} if dump_model_structure else {}),
+        explicit = _cli_explicit_options(ctx, ctx.params)
+        feature_controls = {
+            name: value
+            for name, value in (
+                ("feature_aggregation", feature_aggregation),
+                ("feature_norm", feature_norm),
+                ("feature_norm_order", feature_norm_order),
+                ("feature_l2_normalize", feature_l2_normalize),
+                ("feature_l2_normalize_order", feature_l2_normalize_order),
+            )
+            if name in explicit
+        }
+        model_structure = (
+            {"model_structure_path": out_dir / "model_layers.txt"}
+            if dump_model_structure
+            else {}
         )
-        out_path = out_dir / "embeddings.csv"
-        write_csv(df, out_path)
-        print(f"Embeddings saved to: {out_path} ({len(df)} samples)")
-        similarity_status = _write_similarity_products(
-            out_dir,
-            df,
-            max_images=similarity_max_images,
-            heatmap_order=similarity_heatmap_order,
-            heatmap_max_images=similarity_heatmap_max_images,
-        )
-        try:
-            (out_dir / "similarity_status.json").write_text(
-                json.dumps(similarity_status, indent=2, sort_keys=True), encoding="utf-8"
+        if feature_controls or feature_layers is not None:
+            from otuformer.embedding.extractor import _extract_embeddings_result
+
+            result = _extract_embeddings_result(
+                checkpoint_path=checkpoint,
+                images_dir=input_images_dir,
+                model_name=model_name,
+                extract_size=requested_size,
+                batch_size=batch_size,
+                device=device,
+                num_workers=num_workers,
+                use_projector_output=use_projector_output,
+                use_student=use_student,
+                token_mode=token_mode,
+                topk_patches=topk_patches,
+                attention_pooling_type=attention_pooling_type,
+                attention_pooling_epochs=attention_pooling_epochs,
+                attention_train_csv=label_csv,
+                seed=seed,
+                extract_csv=label_csv,
+                attention_pooling_checkpoint_path=attention_pooling_checkpoint,
+                onnx_path=onnx_path,
+                eval_transform=eval_transform,
+                **(
+                    {"feature_layers": feature_layers}
+                    if feature_layers is not None
+                    else {}
+                ),
+                **feature_controls,
+                **model_structure,
             )
-        except OSError as error:
-            print(f"[Warning] similarity status could not be saved: {error}")
-
-        if label_csv is not None:
-            import numpy as np
-            import pandas as pd
-
-            from otuformer.embedding.evaluator import (
-                compute_clustering_metrics,
-                compute_knn_accuracy,
-                compute_linear_probing_metrics,
-                compute_map,
-                compute_recall_at_k,
-                run_umap,
-            )
-
-            label_df = pd.read_csv(label_csv, dtype={"image": str})
-            if "image" not in label_df.columns:
-                raise ValueError("--label-csv must contain an 'image' column")
-
-            # Align labels to embedding rows by filename (id column).
-            emb_ids = df["id"].tolist()
-            emb_id_set = set(emb_ids)
-            label_df = label_df[label_df["image"].isin(emb_id_set)].copy()
-            duplicate_images = (
-                label_df["image"][label_df["image"].duplicated()].unique().tolist()
-            )
-            if duplicate_images:
-                raise ValueError(
-                    "--label-csv contains duplicate 'image' rows: "
-                    f"{', '.join(str(name) for name in duplicate_images[:5])}"
+            outputs = result.effective.get("feature_outputs") or {}
+            if result.frames is not None:
+                tables = {
+                    outputs[identifier]["table"]: frame
+                    for identifier, frame in result.frames.items()
+                }
+            elif result.frame is not None:
+                tables = {"embeddings.csv": result.frame}
+            else:  # pragma: no cover - the core never returns nothing
+                raise ValueError("extraction returned no feature table")
+        else:
+            tables = {
+                "embeddings.csv": extract_embeddings(
+                    checkpoint_path=checkpoint,
+                    images_dir=input_images_dir,
+                    model_name=model_name,
+                    extract_size=requested_size,
+                    batch_size=batch_size,
+                    device=device,
+                    num_workers=num_workers,
+                    use_projector_output=use_projector_output,
+                    use_student=use_student,
+                    token_mode=token_mode,
+                    topk_patches=topk_patches,
+                    attention_pooling_type=attention_pooling_type,
+                    attention_pooling_epochs=attention_pooling_epochs,
+                    attention_train_csv=label_csv,
+                    seed=seed,
+                    extract_csv=label_csv,
+                    attention_pooling_checkpoint_path=attention_pooling_checkpoint,
+                    onnx_path=onnx_path,
+                    eval_transform=eval_transform,
+                    **(
+                        {"model_structure_path": out_dir / "model_layers.txt"}
+                        if dump_model_structure
+                        else {}
+                    ),
                 )
-            label_indexed = label_df.set_index("image")
-            valid_ids = [x for x in emb_ids if x in label_indexed.index]
-            emb_mask = df["id"].isin(set(valid_ids))
-            dim_cols = [c for c in df.columns if c.startswith("dim_")]
-            embeddings = df.loc[emb_mask, dim_cols].values
-            labels = (
-                label_indexed.loc[df.loc[emb_mask, "id"].tolist(), "label"].values
-                if "label" in label_df.columns
-                else None
+            }
+        for relative, table in tables.items():
+            table_path = out_dir / relative
+            table_path.parent.mkdir(parents=True, exist_ok=True)
+            write_csv(table, table_path)
+            print(f"Embeddings saved to: {table_path} ({len(table)} samples)")
+            _write_embedding_table_products(
+                table_path.parent,
+                table,
+                label_csv=label_csv,
+                similarity_max_images=similarity_max_images,
+                similarity_heatmap_order=similarity_heatmap_order,
+                similarity_heatmap_max_images=similarity_heatmap_max_images,
+                metrics_sample_size=metrics_sample_size,
+                seed=seed,
+                visualize_class_number=visualize_class_number,
+                disable_umap=disable_umap,
+                umap_n_neighbors=umap_n_neighbors,
+                umap_min_dist=umap_min_dist,
+                umap_metric=umap_metric,
             )
-
-            n = len(embeddings)
-            if metrics_sample_size > 0 and n > metrics_sample_size:
-                from otuformer.embedding.sampling import sorted_sample_indices
-
-                # The shared seeded, sorted rule keeps this path and the trainer's
-                # evaluation on the same rows in the same order.
-                idx = sorted_sample_indices(n, metrics_sample_size, seed)
-                embeddings = embeddings[idx]
-                if labels is not None:
-                    labels = labels[idx]
-                print(
-                    f"[Info] Visualization subsample: {len(idx)}/{n} samples (seed={seed})"
-                )
-
-            if labels is not None and len(np.unique(labels)) >= 2:
-                print(f"[Metrics] Computing metrics on {len(embeddings)} samples ...")
-                metrics: dict[str, object] = {}
-
-                try:
-                    metrics.update(compute_recall_at_k(embeddings, labels))
-                except Exception as e:
-                    print(f"[Warning] Recall@K failed: {e}")
-                try:
-                    metrics.update(compute_knn_accuracy(embeddings, labels))
-                except Exception as e:
-                    print(f"[Warning] kNN accuracy failed: {e}")
-                try:
-                    probing = compute_linear_probing_metrics(embeddings, labels)
-                    metrics["Linear_Probing_Acc"] = probing["Linear_Probing_Acc"]
-                    metrics["Linear_Probing_Balanced_Acc"] = probing[
-                        "Linear_Probing_Balanced_Acc"
-                    ]
-                except Exception as e:
-                    print(f"[Warning] Linear probing failed: {e}")
-                try:
-                    metrics["mAP"] = compute_map(embeddings, labels)
-                except Exception as e:
-                    print(f"[Warning] mAP failed: {e}")
-                try:
-                    metrics.update(compute_clustering_metrics(embeddings, labels))
-                except Exception as e:
-                    print(f"[Warning] Clustering metrics failed: {e}")
-
-                metrics_path = out_dir / "metrics.csv"
-                metrics_rows = [
-                    {"metric": k, "value": "" if v is None else v}
-                    for k, v in metrics.items()
-                ]
-                pd.DataFrame(metrics_rows).to_csv(metrics_path, index=False)
-                print(f"[Metrics] Results saved to: {metrics_path}")
-                for k, v in metrics.items():
-                    if v != "" and v is not None:
-                        try:
-                            print(f"  {k}: {float(v):.4f}")
-                        except (TypeError, ValueError):
-                            print(f"  {k}: {v}")
-            elif labels is not None:
-                print("[Info] Skipping supervised metrics: label-csv contains fewer than two classes.")
-
-            if disable_umap:
-                pass
-            elif len(embeddings) >= 10:
-                umap_path = out_dir / "umap.pdf"
-                print(f"[UMAP] Generating UMAP projection -> {umap_path}")
-                try:
-                    run_umap(
-                        embeddings,
-                        labels,
-                        umap_path,
-                        n_neighbors=umap_n_neighbors,
-                        min_dist=umap_min_dist,
-                        metric=umap_metric,
-                        max_classes=visualize_class_number,
-                    )
-                    print(f"[UMAP] Saved to: {umap_path}")
-                except Exception as e:
-                    print(f"[Warning] UMAP failed: {e}")
-            else:
-                print("[Info] Skipping UMAP: fewer than 10 samples after sampling.")
 
     except Exception:
         traceback.print_exc(file=tee)
@@ -1446,6 +1478,162 @@ def _write_similarity_products(
     else:
         print(f"[Info] Similarity products unavailable: {status['reason']}")
     return status
+
+
+def _write_embedding_table_products(
+    directory: Path,
+    df,
+    *,
+    label_csv: Path | None,
+    similarity_max_images: int,
+    similarity_heatmap_order: str,
+    similarity_heatmap_max_images: int,
+    metrics_sample_size: int,
+    seed: int,
+    visualize_class_number: int,
+    disable_umap: bool,
+    umap_n_neighbors: int,
+    umap_min_dist: float,
+    umap_metric: str,
+) -> None:
+    """Write one table's similarity/metrics/UMAP products into its directory.
+
+    Each output table owns its own products, so a multi-layer run repeats this
+    work once per representation instead of claiming one global diagnostic.
+    """
+    similarity_status = _write_similarity_products(
+        directory,
+        df,
+        max_images=similarity_max_images,
+        heatmap_order=similarity_heatmap_order,
+        heatmap_max_images=similarity_heatmap_max_images,
+    )
+    try:
+        (directory / "similarity_status.json").write_text(
+            json.dumps(similarity_status, indent=2, sort_keys=True), encoding="utf-8"
+        )
+    except OSError as error:
+        print(f"[Warning] similarity status could not be saved: {error}")
+
+    if label_csv is not None:
+        import numpy as np
+        import pandas as pd
+
+        from otuformer.embedding.evaluator import (
+            compute_clustering_metrics,
+            compute_knn_accuracy,
+            compute_linear_probing_metrics,
+            compute_map,
+            compute_recall_at_k,
+            run_umap,
+        )
+
+        label_df = pd.read_csv(label_csv, dtype={"image": str})
+        if "image" not in label_df.columns:
+            raise ValueError("--label-csv must contain an 'image' column")
+
+        # Align labels to embedding rows by filename (id column).
+        emb_ids = df["id"].tolist()
+        emb_id_set = set(emb_ids)
+        label_df = label_df[label_df["image"].isin(emb_id_set)].copy()
+        duplicate_images = (
+            label_df["image"][label_df["image"].duplicated()].unique().tolist()
+        )
+        if duplicate_images:
+            raise ValueError(
+                "--label-csv contains duplicate 'image' rows: "
+                f"{', '.join(str(name) for name in duplicate_images[:5])}"
+            )
+        label_indexed = label_df.set_index("image")
+        valid_ids = [x for x in emb_ids if x in label_indexed.index]
+        emb_mask = df["id"].isin(set(valid_ids))
+        dim_cols = [c for c in df.columns if c.startswith("dim_")]
+        embeddings = df.loc[emb_mask, dim_cols].values
+        labels = (
+            label_indexed.loc[df.loc[emb_mask, "id"].tolist(), "label"].values
+            if "label" in label_df.columns
+            else None
+        )
+
+        n = len(embeddings)
+        if metrics_sample_size > 0 and n > metrics_sample_size:
+            from otuformer.embedding.sampling import sorted_sample_indices
+
+            # The shared seeded, sorted rule keeps this path and the trainer's
+            # evaluation on the same rows in the same order.
+            idx = sorted_sample_indices(n, metrics_sample_size, seed)
+            embeddings = embeddings[idx]
+            if labels is not None:
+                labels = labels[idx]
+            print(
+                f"[Info] Visualization subsample: {len(idx)}/{n} samples (seed={seed})"
+            )
+
+        if labels is not None and len(np.unique(labels)) >= 2:
+            print(f"[Metrics] Computing metrics on {len(embeddings)} samples ...")
+            metrics: dict[str, object] = {}
+
+            try:
+                metrics.update(compute_recall_at_k(embeddings, labels))
+            except Exception as e:
+                print(f"[Warning] Recall@K failed: {e}")
+            try:
+                metrics.update(compute_knn_accuracy(embeddings, labels))
+            except Exception as e:
+                print(f"[Warning] kNN accuracy failed: {e}")
+            try:
+                probing = compute_linear_probing_metrics(embeddings, labels)
+                metrics["Linear_Probing_Acc"] = probing["Linear_Probing_Acc"]
+                metrics["Linear_Probing_Balanced_Acc"] = probing[
+                    "Linear_Probing_Balanced_Acc"
+                ]
+            except Exception as e:
+                print(f"[Warning] Linear probing failed: {e}")
+            try:
+                metrics["mAP"] = compute_map(embeddings, labels)
+            except Exception as e:
+                print(f"[Warning] mAP failed: {e}")
+            try:
+                metrics.update(compute_clustering_metrics(embeddings, labels))
+            except Exception as e:
+                print(f"[Warning] Clustering metrics failed: {e}")
+
+            metrics_path = directory / "metrics.csv"
+            metrics_rows = [
+                {"metric": k, "value": "" if v is None else v}
+                for k, v in metrics.items()
+            ]
+            pd.DataFrame(metrics_rows).to_csv(metrics_path, index=False)
+            print(f"[Metrics] Results saved to: {metrics_path}")
+            for k, v in metrics.items():
+                if v != "" and v is not None:
+                    try:
+                        print(f"  {k}: {float(v):.4f}")
+                    except (TypeError, ValueError):
+                        print(f"  {k}: {v}")
+        elif labels is not None:
+            print("[Info] Skipping supervised metrics: label-csv contains fewer than two classes.")
+
+        if disable_umap:
+            pass
+        elif len(embeddings) >= 10:
+            umap_path = directory / "umap.pdf"
+            print(f"[UMAP] Generating UMAP projection -> {umap_path}")
+            try:
+                run_umap(
+                    embeddings,
+                    labels,
+                    umap_path,
+                    n_neighbors=umap_n_neighbors,
+                    min_dist=umap_min_dist,
+                    metric=umap_metric,
+                    max_classes=visualize_class_number,
+                )
+                print(f"[UMAP] Saved to: {umap_path}")
+            except Exception as e:
+                print(f"[Warning] UMAP failed: {e}")
+        else:
+            print("[Info] Skipping UMAP: fewer than 10 samples after sampling.")
 
 
 def _evaluate_records(
@@ -1838,9 +2026,28 @@ def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict)
             eval_transform=settings["eval_transform"],
             records=bundle,
             **({"feature_layers": settings["feature_layers"]} if settings.get("feature_layers") is not None else {}),
+            **{
+                name: settings[name]
+                for name in (
+                    "feature_aggregation",
+                    "feature_norm",
+                    "feature_norm_order",
+                    "feature_l2_normalize",
+                    "feature_l2_normalize_order",
+                )
+                if settings.get(name) is not None
+            },
             **({"model_structure_path": out_dir / "model_layers.txt"} if settings.get("dump_model_structure") else {}),
         )
-        frame = result.frame
+        outputs = result.effective.get("feature_outputs") or {}
+        if result.frames is not None:
+            tables = {
+                outputs[identifier]["table"]: frame
+                for identifier, frame in result.frames.items()
+            }
+        else:
+            tables = {"embeddings.csv": result.frame}
+        frame = next(iter(tables.values()))
         state["execution"] = result
         model_report = result.effective.get("model_structure")
         if model_report:
@@ -1856,71 +2063,112 @@ def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict)
         if pooling_created:
             created.append(Path(written_pool))
 
-        metrics_path, evaluation = _evaluate_records(
-            bundle,
-            frame,
-            sample_size=settings["metrics_sample_size"],
-            seed=settings["seed"],
-            # Metrics/UMAP are CSV-selected behaviour; COCO-only input never opts in.
-            enable_visualization=(
-                settings.get("manifest") is not None
-                or settings.get("label_csv") is not None
-            ),
-            disable_umap=settings["disable_umap"],
-            out_dir=out_dir,
-            umap_n_neighbors=settings["umap_n_neighbors"],
-            umap_min_dist=settings["umap_min_dist"],
-            umap_metric=settings["umap_metric"],
-            visualize_class_number=settings["visualize_class_number"],
+        def table_directory(relative: str) -> Path:
+            parent = Path(relative).parent
+            return out_dir if parent == Path(".") else out_dir / parent
+
+        metrics_paths: list[Path] = []
+        evaluations: dict[str, dict] = {}
+        for relative, table in tables.items():
+            directory = table_directory(relative)
+            directory.mkdir(parents=True, exist_ok=True)
+            metrics_path, table_evaluation = _evaluate_records(
+                bundle,
+                table,
+                sample_size=settings["metrics_sample_size"],
+                seed=settings["seed"],
+                # Metrics/UMAP are CSV-selected behaviour; COCO-only input never
+                # opts in.
+                enable_visualization=(
+                    settings.get("manifest") is not None
+                    or settings.get("label_csv") is not None
+                ),
+                disable_umap=settings["disable_umap"],
+                out_dir=directory,
+                umap_n_neighbors=settings["umap_n_neighbors"],
+                umap_min_dist=settings["umap_min_dist"],
+                umap_metric=settings["umap_metric"],
+                visualize_class_number=settings["visualize_class_number"],
+            )
+            if metrics_path is not None:
+                metrics_paths.append(Path(metrics_path))
+            for produced in (metrics_path, directory / "umap.pdf"):
+                if produced is not None and Path(produced).exists():
+                    created.append(Path(produced))
+            evaluations[relative] = table_evaluation
+        evaluation = (
+            evaluations["embeddings.csv"]
+            if len(evaluations) == 1 and "embeddings.csv" in evaluations
+            else {"outputs": evaluations}
         )
         state["evaluation"] = evaluation
-        for produced in (metrics_path, out_dir / "umap.pdf"):
-            if produced is not None and Path(produced).exists():
-                created.append(Path(produced))
 
-        # Stage both final files, check their pairing, then promote together.
+        # Stage the mapping and the root table, check their pairing, then promote
+        # together. A nested per-representation table owns its own directory.
         staging.mkdir(parents=True, exist_ok=True)
-        staged_embeddings = staging / "embeddings.csv"
         staged_mapping = staging / "data_records.jsonl"
-        write_csv(frame, staged_embeddings)
         mapping = build_data_records(bundle, frame)
         with staged_mapping.open("w", encoding="utf-8") as handle:
             for row in mapping:
                 handle.write(json.dumps(row, ensure_ascii=False) + "\n")
 
-        embeddings_path = out_dir / "embeddings.csv"
+        embedding_paths: list[Path] = []
+        for relative, table in tables.items():
+            destination = out_dir / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if relative == "embeddings.csv":
+                staged = staging / "embeddings.csv"
+                write_csv(table, staged)
+                os.replace(staged, destination)
+            else:
+                write_csv(table, destination)
+            embedding_paths.append(destination)
+            created.append(destination)
         mapping_path = out_dir / "data_records.jsonl"
-        os.replace(staged_embeddings, embeddings_path)
-        created.append(embeddings_path)
         os.replace(staged_mapping, mapping_path)
         created.append(mapping_path)
         shutil.rmtree(staging, ignore_errors=True)
 
-        similarity_status = _write_similarity_products(
-            out_dir,
-            frame,
-            max_images=settings["similarity_max_images"],
-            heatmap_order=settings["similarity_heatmap_order"],
-            heatmap_max_images=settings["similarity_heatmap_max_images"],
+        similarity_statuses: dict[str, dict] = {}
+        for relative, table in tables.items():
+            directory = table_directory(relative)
+            status = _write_similarity_products(
+                directory,
+                table,
+                max_images=settings["similarity_max_images"],
+                heatmap_order=settings["similarity_heatmap_order"],
+                heatmap_max_images=settings["similarity_heatmap_max_images"],
+            )
+            similarity_statuses[relative] = status
+            created.extend(directory / name for name in status.get("files", ()))
+        evaluation["similarity"] = (
+            similarity_statuses["embeddings.csv"]
+            if len(similarity_statuses) == 1
+            else similarity_statuses
         )
-        evaluation["similarity"] = similarity_status
-        created.extend(
-            out_dir / name for name in similarity_status.get("files", ())
-        )
+        embeddings_path = embedding_paths[0]
 
+        table_rows = {
+            path: len(table) for path, table in zip(embedding_paths, tables.values())
+        }
         final_files = [
             path
             for path in (
-                embeddings_path,
+                *embedding_paths,
                 mapping_path,
                 validation_path,
-                metrics_path,
-                out_dir / "umap.pdf" if Path(out_dir / "umap.pdf").exists() else None,
+                *metrics_paths,
+                *(
+                    directory / "umap.pdf"
+                    for directory in {table_directory(relative) for relative in tables}
+                    if (directory / "umap.pdf").exists()
+                ),
                 Path(written_pool) if pooling_created else None,
                 Path(model_report) if model_report else None,
                 *(
-                    out_dir / name
-                    for name in similarity_status.get("files", ())
+                    table_directory(relative) / name
+                    for relative, status in similarity_statuses.items()
+                    for name in status.get("files", ())
                 ),
             )
             if path is not None and Path(path).exists()
@@ -1929,7 +2177,7 @@ def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict)
             _artifact_entry(
                 out_dir,
                 path,
-                rows=len(frame) if path in (embeddings_path, mapping_path) else None,
+                rows=table_rows.get(path, len(frame) if path == mapping_path else None),
             )
             for path in final_files
         ]

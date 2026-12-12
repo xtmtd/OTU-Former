@@ -2024,7 +2024,7 @@ def test_invalid_selected_vector_keeps_embeddings_without_similarity_products(
             }
         )
         return types.SimpleNamespace(
-            frame=frame, effective={}, used_files=()
+            frame=frame, effective={}, used_files=(), frames=None
         )
 
     monkeypatch.setattr(
@@ -2354,3 +2354,141 @@ def test_extract_schema_rejects_the_branch_selector_misuse():
                 "input_images_dir": "images",
             },
         )
+
+
+def test_cli_multilayer_tables_and_one_mapping(tmp_path):
+    """Both CLI routes publish one table per layer and one image mapping."""
+    images, selector = fixture(tmp_path, rows=4)
+    checkpoint = tiny_checkpoint(tmp_path)
+
+    # Strict records route (CSV selector).
+    out = tmp_path / "records-out"
+    result = runner.invoke(
+        app,
+        _similarity_args(
+            images,
+            out,
+            checkpoint,
+            selector,
+            extra=["--feature-layers", "blocks.11,blocks.5"],
+        ),
+    )
+    assert result.exit_code == 0, result.output
+    blocks = [out / "layers" / "blocks.11", out / "layers" / "blocks.5"]
+    for directory in blocks:
+        assert (directory / "embeddings.csv").is_file()
+        assert (directory / "similarity_matrix.npy").is_file()
+        table = pd.read_csv(directory / "embeddings.csv")
+        assert table["id"].tolist() == [f"plate1/{index:03d}.png" for index in range(4)]
+        assert "label" not in table.columns
+    assert not (out / "embeddings.csv").exists()
+
+    # One image-level mapping, shared by every table.
+    mapping = [
+        json.loads(line)
+        for line in (out / "data_records.jsonl").read_text().splitlines()
+        if line.strip()
+    ]
+    assert [row["image_key"] for row in mapping] == [
+        f"plate1/{index:03d}.png" for index in range(4)
+    ]
+
+    provenance = json.loads((out / "run_provenance.json").read_text())
+    effective = provenance["effective"]
+    assert list(effective["feature_outputs"]) == ["blocks.11", "blocks.5"]
+    assert effective["feature_outputs"]["blocks.11"]["table"] == (
+        "layers/blocks.11/embeddings.csv"
+    )
+    assert effective["feature_outputs"]["blocks.5"]["sources"] == ["blocks.5"]
+    assert "feature_layer" not in effective
+    assert "feature_chain" not in effective
+    assert provenance["feature_dimensions"]["status"] == "per_representation"
+    assert provenance["feature_dimensions"]["outputs"]["blocks.11"]["output_dim"] == 192
+    artifacts = {entry["path"] for entry in provenance["artifacts"]}
+    assert "layers/blocks.11/embeddings.csv" in artifacts
+    assert "layers/blocks.5/embeddings.csv" in artifacts
+    assert "embeddings.csv" not in artifacts
+
+    # Ordinary directory route publishes the same multi-table layout.
+    plain = tmp_path / "plain-images"
+    for index in range(3):
+        write_png(plain / f"img_{index}.png", color=(index * 9, 0, 0))
+    out_plain = tmp_path / "plain-out"
+    result = runner.invoke(
+        app,
+        [
+            "extract",
+            "--checkpoint",
+            str(checkpoint),
+            "--input-images-dir",
+            str(plain),
+            "--out-dir",
+            str(out_plain),
+            "--num-workers",
+            "0",
+            "--feature-layers",
+            "blocks.11,blocks.5",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    for name in ("blocks.11", "blocks.5"):
+        table = pd.read_csv(out_plain / "layers" / name / "embeddings.csv")
+        assert table["id"].tolist() == [f"img_{index}.png" for index in range(3)]
+    assert not (out_plain / "embeddings.csv").exists()
+
+
+def test_cli_per_layer_diagnostics_are_per_table(tmp_path):
+    images, selector = fixture(tmp_path, rows=12)
+    checkpoint = tiny_checkpoint(tmp_path)
+    out = tmp_path / "out"
+    result = runner.invoke(
+        app,
+        [
+            "extract",
+            "--checkpoint",
+            str(checkpoint),
+            "--input-images-dir",
+            str(images),
+            "--out-dir",
+            str(out),
+            "--label-csv",
+            str(selector),
+            "--num-workers",
+            "0",
+            "--feature-layers",
+            "blocks.11,blocks.5",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    for name in ("blocks.11", "blocks.5"):
+        directory = out / "layers" / name
+        metrics = pd.read_csv(directory / "metrics.csv")
+        assert "metric" in metrics.columns and "value" in metrics.columns
+        assert (directory / "umap.pdf").is_file()
+
+    # --disable-umap applies to every table independently.
+    out_disabled = tmp_path / "out-disabled"
+    result = runner.invoke(
+        app,
+        [
+            "extract",
+            "--checkpoint",
+            str(checkpoint),
+            "--input-images-dir",
+            str(images),
+            "--out-dir",
+            str(out_disabled),
+            "--label-csv",
+            str(selector),
+            "--num-workers",
+            "0",
+            "--feature-layers",
+            "blocks.11,blocks.5",
+            "--disable-umap",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    for name in ("blocks.11", "blocks.5"):
+        directory = out_disabled / "layers" / name
+        assert (directory / "metrics.csv").is_file()
+        assert not (directory / "umap.pdf").exists()

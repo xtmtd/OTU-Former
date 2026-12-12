@@ -17,7 +17,7 @@ internal normalizations, before any next block or the final ``backbone.norm``.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -39,10 +39,13 @@ NORM_MODULE_FIELDS = frozenset({"path", "qualname"})
 __all__ = [
     "FeatureContract",
     "FeaturePipeline",
+    "CLSFeatureForward",
     "LayerSpec",
     "RepresentationSpec",
     "SpatialFeatureForward",
     "aggregate_feature_tensors",
+    "cls_feature_contract_sha256",
+    "resolve_cls_feature_contract",
     "resolve_feature_pipeline",
     "resolve_representations",
     "capture_attention_keys",
@@ -1462,6 +1465,140 @@ def cls_attention_grid(
     weights = cls_attention_weights(block, tokens)
     patch = weights[:, :, int(prefix_tokens) :].mean(dim=1)
     return patch.reshape(int(weights.shape[0]), int(grid_hw[0]), int(grid_hw[1]))
+
+
+class CLSFeatureForward:
+    """One forward yields every requested block's CLS vector.
+
+    The CLS token is token zero of the block output, read before any prefix
+    removal, and no projector or patch pooling is involved. The same approved
+    aggregation/normalization pipeline as the spatial grids applies on the final
+    axis.
+    """
+
+    def __init__(self, encoder: torch.nn.Module, contract: FeatureContract) -> None:
+        if contract.kind != "cls":
+            raise ValueError("CLS feature extraction needs a CLS feature contract")
+        backbone = _backbone(encoder)
+        if getattr(backbone, "cls_token", None) is None:
+            raise ValueError("CLS feature extraction requires a backbone CLS token")
+        self.encoder = encoder
+        self.contract = contract
+        self._backbone = backbone
+        self._blocks = _blocks(backbone)
+        self._indices = tuple(
+            int(_block_index(backbone, get_module_by_name(backbone, path)))
+            for path in contract.layer_paths
+        )
+        self._norm_module, _ = _norm_module(backbone, contract.norm)
+        self.representation_ids = contract.representation_paths
+
+    def __call__(self, images: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        wanted = {index: order for order, index in enumerate(self._indices)}
+        captured: dict[int, torch.Tensor] = {}
+
+        def _capture(_module, _inputs, output, *, order: int) -> None:
+            captured[order] = output
+
+        handles = []
+        for index, block in enumerate(self._blocks):
+            order = wanted.get(index)
+            if order is None:
+                continue
+            handles.append(
+                block.register_forward_hook(
+                    lambda module, inputs, output, order=order: _capture(
+                        module, inputs, output, order=order
+                    )
+                )
+            )
+        try:
+            self._backbone.forward_features(images)
+        finally:
+            for handle in handles:
+                handle.remove()
+        if len(captured) != len(self._indices):
+            raise ValueError(
+                f"CLS features need {len(self._indices)} block output(s), the "
+                f"backbone produced {len(captured)}"
+            )
+        vectors: list[torch.Tensor] = []
+        for order in range(len(self._indices)):
+            tokens = captured[order]
+            if tokens.ndim != 3 or int(tokens.shape[1]) < 1:
+                raise ValueError(
+                    f"feature layer {self.contract.layer_paths[order]!r} produced "
+                    f"an unsupported token layout {tuple(tokens.shape)}"
+                )
+            vectors.append(tokens[:, 0, :])
+        return aggregate_feature_tensors(
+            vectors,
+            aggregation=self.contract.aggregation,
+            norm_module=self._norm_module,
+            norm_order=self.contract.norm_order,
+            l2=self.contract.l2,
+            l2_order=self.contract.l2_order,
+            epsilon=self.contract.epsilon,
+        )
+
+
+def resolve_cls_feature_contract(
+    encoder: torch.nn.Module,
+    image_size: int,
+    layers: Sequence[str],
+    *,
+    norm: str = "backbone",
+    l2: bool = False,
+    aggregation: str = "per-layer",
+    norm_order: str | None = None,
+    l2_order: str | None = None,
+    model_identity: Mapping[str, Any] | None = None,
+    normalization: Mapping[str, Any] | None = None,
+    epsilon: float = 1e-12,
+    position: Mapping[str, Any] | None = None,
+) -> FeatureContract:
+    """Resolve the verified backbone and freeze a version-1 CLS contract.
+
+    The source descriptors keep the backbone lattice; the output descriptors
+    carry no grid, because a CLS vector is a plain ``[B, C]`` value.
+    """
+    base = resolve_feature_contract(
+        encoder,
+        image_size,
+        layers,
+        norm=norm,
+        l2=l2,
+        aggregation=aggregation,
+        norm_order=norm_order,
+        l2_order=l2_order,
+        model_identity=model_identity,
+        normalization=normalization,
+        epsilon=epsilon,
+        position=position,
+    )
+    representations = resolve_representations(
+        base.layer_paths,
+        tuple(int(layer.channels) for layer in base.layers),
+        aggregation=base.aggregation,
+        grid_hw=None,
+    )
+    return replace(
+        base,
+        kind="cls",
+        cls_feature_schema_version=1,
+        representations=representations,
+    )
+
+
+def cls_feature_contract_sha256(contract: FeatureContract) -> str:
+    """SHA-256 of the canonical CLS contract, shared by tables and graphs."""
+    import hashlib
+
+    from ..data.provenance import canonical_json_bytes
+
+    return hashlib.sha256(
+        canonical_json_bytes(contract.to_cls_json())
+    ).hexdigest()
 
 
 class SpatialFeatureForward:
