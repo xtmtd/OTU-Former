@@ -392,7 +392,7 @@ class FeatureContract:
         for item in self.representations or ():
             if item.id == identifier:
                 return item
-        for layer in self.layers:
+        for layer in () if self.representations is not None else self.layers:
             if layer.path == identifier:
                 return RepresentationSpec(
                     id=layer.path,
@@ -1135,8 +1135,12 @@ def aggregate_feature_tensors(
                 "concat needs matching non-channel shapes, got "
                 f"{base.shape} and {tensor.shape}; sources are never aligned implicitly"
             )
-        if not bool(torch.isfinite(tensor).all()):
-            raise ValueError("feature sources must be finite")
+        # shortcut: a traced/compiled graph cannot branch on tensor values, so
+        # finiteness is checked on the eager path and by export's own parity
+        # validation; upgrade if a traced export ever needs the same refusal.
+        if not (torch.jit.is_tracing() or torch.compiler.is_compiling()):
+            if not bool(torch.isfinite(tensor).all()):
+                raise ValueError("feature sources must be finite")
     prepared: list[torch.Tensor] = []
     for tensor in tensors:
         value = tensor

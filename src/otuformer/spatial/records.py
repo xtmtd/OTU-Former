@@ -19,6 +19,8 @@ import numpy as np
 
 from ..constants import (
     SPATIAL_LAYOUT_CHOICES,
+    SPATIAL_PER_LAYER_PRODUCT_SCHEMA_VERSION,
+    SPATIAL_PRODUCT_READ_VERSIONS,
     SPATIAL_SCHEMA_VERSION,
     SPATIAL_SUPPORT_VERSION,
     SPATIAL_VIEW_ROLES,
@@ -188,10 +190,10 @@ def validate_view(view: SpatialView, contract: FeatureContract) -> None:
         view_width // int(contract.patch_hw[0]),
         view_height // int(contract.patch_hw[1]),
     )
-    layer_paths = tuple(contract.layer_paths)
+    layer_paths = tuple(contract.representation_paths)
     if tuple(view.features) != layer_paths:
         raise SpatialRecordError(
-            f"view {view.view_id!r} stores layers {tuple(view.features)!r} but the "
+            f"view {view.view_id!r} stores outputs {tuple(view.features)!r} but the "
             f"contract requires {layer_paths!r} in that order"
         )
     for path in layer_paths:
@@ -244,10 +246,7 @@ def validate_view(view: SpatialView, contract: FeatureContract) -> None:
 
 
 def _channels(contract: FeatureContract, path: str) -> int:
-    for layer in contract.layers:
-        if layer.path == path:
-            return int(layer.channels)
-    raise SpatialRecordError(f"layer {path!r} is not part of the feature contract")
+    return int(contract.representation(path).channels)
 
 
 def view_arrays(view: SpatialView) -> list[tuple[str, str, np.ndarray]]:
@@ -278,6 +277,19 @@ def require_schema_version(value: Any) -> int:
         raise SpatialRecordError(
             f"unsupported spatial schema version {version}; this build reads "
             f"version {SPATIAL_SCHEMA_VERSION}"
+        )
+    return version
+
+
+def require_product_schema_version(value: Any) -> int:
+    """Validate a product manifest/index version (1 or 2), not a protocol one."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SpatialRecordError(f"unsupported spatial product version {value!r}")
+    version = int(value)
+    if version not in SPATIAL_PRODUCT_READ_VERSIONS:
+        raise SpatialRecordError(
+            f"unsupported spatial product version {version}; this build reads "
+            f"{SPATIAL_PRODUCT_READ_VERSIONS}"
         )
     return version
 

@@ -29,6 +29,7 @@ from ..constants import (
     SPATIAL_VIEW_ROLES,
     SPATIAL_KEY_RULE,
     SPATIAL_MASK_SAMPLING,
+    SPATIAL_PER_LAYER_PRODUCT_SCHEMA_VERSION,
     SPATIAL_SCHEMA_VERSION,
     SPATIAL_SUPPORT_VERSION,
 )
@@ -59,6 +60,7 @@ from .records import (
     SpatialView,
     layout_is_valid,
     require_relative_key,
+    require_product_schema_version,
     require_schema_version,
     require_support_version,
     validate_view,
@@ -318,6 +320,7 @@ class SpatialWriter:
             raise SpatialRecordError("sample keys must be unique")
         self.out_dir = Path(out_dir)
         self.contract = contract
+        self.schema_version = contract.product_version
         self.layout = layout
         self.samples = list(samples)
         self._sample_index = {sample.image_key: index for index, sample in enumerate(samples)}
@@ -497,7 +500,7 @@ class SpatialWriter:
                 "key": key,
             }
         entry = {
-            "schema_version": SPATIAL_SCHEMA_VERSION,
+            "schema_version": self.schema_version,
             "sample_id": sample_id,
             "sample": self.samples[sample_id - 1].to_json(),
             "view_id": view.view_id,
@@ -506,7 +509,7 @@ class SpatialWriter:
             "support_version": SPATIAL_SUPPORT_VERSION,
             "coordinate_adapter": None,
             "geometry": view.trace.to_json(),
-            "feature_layers": list(self.contract.layer_paths),
+            "feature_layers": list(self.contract.representation_paths),
             "arrays": logical,
             "refs": refs,
         }
@@ -748,9 +751,9 @@ class SpatialWriter:
                 "sha256": sha256_bytes(plan_bytes),
             }
         manifest = {
-            "schema_version": SPATIAL_SCHEMA_VERSION,
+            "schema_version": self.schema_version,
             "layout": self.layout,
-            "feature_contract": self.contract.to_json(),
+            "feature_contract": self.contract.to_json(version=self.schema_version),
             "product_id": self.logical_id(),
             "samples": len(self.samples),
             "views": len(self._entries),
@@ -885,9 +888,10 @@ class SpatialWriter:
 
     @staticmethod
     def _logical_id(contract, entries, evaluation_plan, annotation_identity) -> str:
+        version = contract.product_version
         payload = {
-            "schema_version": SPATIAL_SCHEMA_VERSION,
-            "feature_contract": contract.to_json(),
+            "schema_version": version,
+            "feature_contract": contract.to_json(version=version),
             "support_version": SPATIAL_SUPPORT_VERSION,
             "appearance": dict(APPEARANCE_PROTOCOL),
             "annotation_identity": annotation_identity,
@@ -1016,7 +1020,9 @@ class SpatialReader:
             )
         raw = manifest_path.read_bytes()
         manifest = json.loads(raw.decode("utf-8"))
-        require_schema_version(manifest.get("schema_version"))
+        self.schema_version = require_product_schema_version(
+            manifest.get("schema_version")
+        )
         layout = manifest.get("layout")
         if not layout_is_valid(layout):
             raise SpatialRecordError(f"unsupported spatial layout {layout!r}")
@@ -1031,7 +1037,9 @@ class SpatialReader:
             raise SpatialRecordError("the manifest does not seal its own index")
         for item in files:
             self._check_relative(item["path"])
-        self.contract = FeatureContract.from_json(manifest["feature_contract"])
+        self.contract = FeatureContract.from_json(
+            manifest["feature_contract"], version=self.schema_version
+        )
         self._manifest_bytes = raw
         return manifest
 
@@ -1110,13 +1118,16 @@ class SpatialReader:
                     f"{dtype}, but the contract stores FP32"
                 )
             path = name[len(FEATURE_ARRAY_PREFIX):]
-            spec = next(
-                (layer for layer in self.contract.layers if layer.path == path), None
-            )
-            if spec is None:
+            try:
+                spec = self.contract.representation(path)
+            except ValueError:
                 raise SpatialRecordError(
-                    f"index entry {identity} declares an unknown feature layer "
-                    f"{path!r}"
+                    f"index entry {identity} declares an unknown output "
+                    f"representation {path!r}"
+                ) from None
+            if spec.grid_hw is None:  # pragma: no cover - spatial contracts
+                raise SpatialRecordError(
+                    f"representation {path!r} carries no spatial grid"
                 )
             grid_hw = [int(spec.grid_hw[0]), int(spec.grid_hw[1])]
             channels = int(spec.channels)
@@ -1248,7 +1259,7 @@ class SpatialReader:
                     f"index entry {identity} declares {name} shape {shape}, but its "
                     f"canvas is {tuple(trace.view_wh)} (height, width)"
                 )
-        for path in self.contract.layer_paths:
+        for path in self.contract.representation_paths:
             descriptor = entry["arrays"][f"{FEATURE_ARRAY_PREFIX}{path}"]
             shape = [int(v) for v in descriptor["shape"]]
             if len(shape) != 3 or [
@@ -1326,7 +1337,12 @@ class SpatialReader:
             if not line.strip():
                 continue
             entry = json.loads(line.decode("utf-8"))
-            require_schema_version(entry.get("schema_version"))
+            entry_version = require_product_schema_version(entry.get("schema_version"))
+            if entry_version != self.schema_version:
+                raise SpatialRecordError(
+                    f"index entry declares product version {entry_version} but the "
+                    f"manifest declares {self.schema_version}"
+                )
             require_support_version(entry.get("support_version"))
             # The key becomes a filesystem path for overlays, so an escaping key is
             # not a naming detail: it would read outside the image root.
@@ -1371,7 +1387,7 @@ class SpatialReader:
                     f"index entry {identity} has unknown view role "
                     f"{entry.get('role')!r}"
                 )
-            if entry.get("feature_layers") != list(self.contract.layer_paths):
+            if entry.get("feature_layers") != list(self.contract.representation_paths):
                 raise SpatialRecordError(
                     f"index entry {identity} lists layers that differ from the "
                     "feature contract"
@@ -1398,7 +1414,7 @@ class SpatialReader:
                     raise SpatialRecordError(
                         f"index entry {identity} has no {required!r} array"
                     )
-            for path in self.contract.layer_paths:
+            for path in self.contract.representation_paths:
                 if f"{FEATURE_ARRAY_PREFIX}{path}" not in entry["arrays"]:
                     raise SpatialRecordError(
                         f"index entry {identity} has no feature array for {path!r}"

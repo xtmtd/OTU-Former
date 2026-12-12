@@ -11,6 +11,7 @@ import pytest
 from PIL import Image
 
 from otuformer.data.provenance import sha256_bytes
+from otuformer.constants import SPATIAL_SCHEMA_VERSION
 from otuformer.spatial.records import (
     FILENAME_MANIFEST,
     FILENAME_PROVENANCE,
@@ -21,6 +22,8 @@ from otuformer.spatial.records import (
     SpatialRecordError,
     SpatialSample,
     SpatialView,
+    require_product_schema_version,
+    require_schema_version,
     samples_from_records,
 )
 from otuformer.spatial.storage import (
@@ -30,7 +33,11 @@ from otuformer.spatial.storage import (
     read_selector_keys,
     resolve_stored_key,
 )
-from otuformer.vision.features import FeatureContract, LayerSpec
+from otuformer.vision.features import (
+    FeatureContract,
+    LayerSpec,
+    resolve_representations,
+)
 from otuformer.vision.geometry import GeometryOp, trace_operations
 from tests.spatial.support.spatial_storage import _index_lines, _rewrite_index, _tamper_array
 from tests.spatial.support.spatial_storage import write_envelope
@@ -59,6 +66,37 @@ def contract_for(
     )
 
 
+def fused_contract(*, aggregation: str = "mean", **overrides) -> FeatureContract:
+    """A contract whose only output is the aggregated representation."""
+    grid = overrides.pop("grid", 2)
+    channels = overrides.pop("channels", 3)
+    layers = overrides.pop("layers", LAYERS)
+    image_size = overrides.pop("image_size", 32)
+    patch = overrides.pop("patch", 16)
+    base = contract_for(layers, image_size=image_size, patch=patch, channels=channels)
+    representations = resolve_representations(
+        layers,
+        (channels,) * len(layers),
+        aggregation=aggregation,
+        grid_hw=(grid, grid),
+    )
+    assert base.layers[0].grid_hw == (grid, grid)
+    return FeatureContract(
+        layers=base.layers,
+        input_hw=base.input_hw,
+        patch_hw=base.patch_hw,
+        prefix_tokens=base.prefix_tokens,
+        norm=base.norm,
+        norm_module=base.norm_module,
+        l2=base.l2,
+        epsilon=base.epsilon,
+        normalization=base.normalization,
+        model_identity=base.model_identity,
+        aggregation=aggregation,
+        representations=representations,
+    )
+
+
 def make_sample(key: str, *, width: int = 640, height: int = 480, metadata=None) -> SpatialSample:
     return SpatialSample(
         image_key=key,
@@ -81,11 +119,12 @@ def make_view(
     generator = np.random.default_rng(seed)
     grid_h, grid_w = contract.layers[0].grid_hw
     features = {}
-    for layer in contract.layers:
-        values = np.zeros((grid_h, grid_w, layer.channels), dtype=np.float32)
+    for path in contract.representation_paths:
+        channels = int(contract.representation(path).channels)
+        values = np.zeros((grid_h, grid_w, channels), dtype=np.float32)
         if not zero:
-            values = generator.normal(size=(grid_h, grid_w, layer.channels)).astype(np.float32)
-        features[layer.path] = values
+            values = generator.normal(size=(grid_h, grid_w, channels)).astype(np.float32)
+        features[path] = values
     view_w, view_h = (int(v) for v in contract.input_hw)
     trace = trace_operations(
         (sample.width, sample.height),
@@ -345,7 +384,7 @@ def test_unsupported_schema_and_support_versions_are_rejected(tmp_path):
     entries = _index_lines(root)
     entries[0]["schema_version"] = 99
     _rewrite_index(root, entries)
-    with pytest.raises(SpatialRecordError, match="unsupported spatial schema version"):
+    with pytest.raises(SpatialRecordError, match="unsupported spatial product version"):
         open_spatial_product(root)
 
     root2 = tmp_path / "product2"
@@ -2145,3 +2184,362 @@ def test_every_view_of_a_key_must_share_one_sample_identity(tmp_path):
     store(lines())
     reader = open_spatial_product(root)
     reader.close()
+
+
+# --- product schema 1/2 and representation-aware products (design §13.5) ---
+
+LEGACY_CONTRACT_FIELDS = {
+    "layers",
+    "input_hw",
+    "patch_hw",
+    "prefix_tokens",
+    "norm",
+    "norm_module",
+    "l2",
+    "epsilon",
+    "normalization",
+    "model_identity",
+}
+
+
+def _manifest(root: Path) -> dict:
+    return json.loads((root / FILENAME_MANIFEST).read_text(encoding="utf-8"))
+
+
+def _contract_payload(root: Path) -> dict:
+    return _manifest(root)["feature_contract"]
+
+
+def test_spatial_representation_contract_versions(tmp_path):
+    # A newly written default product keeps the version-1 serialization exactly.
+    root = build_product(tmp_path / "legacy", keys=("a/one.png",))
+    assert _manifest(root)["schema_version"] == 1
+    assert set(_contract_payload(root)) == LEGACY_CONTRACT_FIELDS
+    entry = _index_lines(root)[0]
+    assert entry["schema_version"] == 1
+    assert entry["feature_layers"] == list(LAYERS)
+    reader = open_spatial_product(root)
+    try:
+        legacy_identity = reader.verify_logical_id()
+        assert tuple(reader.get_view("a/one.png", "base").features) == LAYERS
+    finally:
+        reader.close()
+
+    # A newly configured per-layer selection is still a version-1 product.
+    other = build_product(
+        tmp_path / "other",
+        keys=("a/one.png",),
+        contract=contract_for(("blocks.11", "blocks.5")),
+    )
+    assert _manifest(other)["schema_version"] == 1
+    assert set(_contract_payload(other)) == LEGACY_CONTRACT_FIELDS
+    assert _index_lines(other)[0]["feature_layers"] == ["blocks.11", "blocks.5"]
+
+    # Fusion is the only version-2 writer, with exactly the approved fields.
+    concat = fused_contract(aggregation="concat")
+    fused_root = build_product(tmp_path / "fused", keys=("a/one.png",), contract=concat)
+    manifest = _manifest(fused_root)
+    assert manifest["schema_version"] == 2
+    payload = manifest["feature_contract"]
+    assert set(payload) == LEGACY_CONTRACT_FIELDS | {
+        "aggregation",
+        "norm_order",
+        "l2_order",
+        "representations",
+    }
+    assert payload["aggregation"] == "concat"
+    assert payload["norm_order"] == "per-layer"
+    assert payload["l2_order"] == "per-layer"
+    (representation,) = payload["representations"]
+    assert set(representation) == {
+        "id",
+        "sources",
+        "grid_hw",
+        "channels",
+        "channel_slices",
+    }
+    assert representation["id"] == "concat"
+    assert representation["sources"] == list(LAYERS)
+    assert representation["grid_hw"] == [2, 2]
+    assert representation["channels"] == 6
+    assert representation["channel_slices"] == [[0, 3], [3, 6]]
+    fused_entry = _index_lines(fused_root)[0]
+    assert fused_entry["schema_version"] == 2
+    assert fused_entry["feature_layers"] == ["concat"]
+    fused_reader = open_spatial_product(fused_root)
+    try:
+        view = fused_reader.get_view("a/one.png", "base")
+        assert tuple(view.features) == ("concat",)
+        assert view.features["concat"].shape == (2, 2, 6)
+        assert fused_reader.verify_logical_id() != legacy_identity
+    finally:
+        fused_reader.close()
+
+    mean_root = build_product(
+        tmp_path / "mean", keys=("a/one.png",), contract=fused_contract()
+    )
+    (mean_representation,) = _contract_payload(mean_root)["representations"]
+    assert mean_representation["id"] == "mean"
+    assert mean_representation["channels"] == 3
+    assert mean_representation["channel_slices"] is None
+
+    # Unknown product versions fail instead of being read as the newest one.
+    for value in (0, 3, True, "2", None, 1.5):
+        with pytest.raises(SpatialRecordError):
+            require_product_schema_version(value)
+    assert require_product_schema_version(1) == 1
+    assert require_product_schema_version(2) == 2
+
+    # A v1 reader must still accept the newly written default product: the same
+    # reader above opened it, and the fixture is byte-identical to a legacy one.
+    reopened = open_spatial_product(root)
+    try:
+        assert reopened.manifest["schema_version"] == 1
+        assert reopened.verify_logical_id() == legacy_identity
+    finally:
+        reopened.close()
+
+    # Malformed version-2 contracts are refused rather than repaired.
+    base_payload = fused_contract(aggregation="concat").to_json(version=2)
+
+    def mutated(**changes) -> dict:
+        data = json.loads(json.dumps(base_payload))
+        data["representations"][0].update(changes)
+        return data
+
+    with pytest.raises(ValueError, match="unexpected field"):
+        FeatureContract.from_json(mutated(block_index=3), version=2)
+    with pytest.raises(ValueError, match="at least one source"):
+        FeatureContract.from_json(mutated(sources=[]), version=2)
+    with pytest.raises(ValueError, match="repeats source"):
+        FeatureContract.from_json(
+            mutated(sources=["blocks.0", "blocks.0"]), version=2
+        )
+    with pytest.raises(ValueError, match="named 'concat' or 'mean'"):
+        FeatureContract.from_json(mutated(id="blocks.99"), version=2)
+    with pytest.raises(ValueError, match="tile the output"):
+        FeatureContract.from_json(
+            mutated(channel_slices=[[0, 3], [4, 6]]), version=2
+        )
+    with pytest.raises(ValueError, match="declare 99 channel"):
+        FeatureContract.from_json(mutated(channels=99), version=2)
+    with pytest.raises(ValueError, match="slices end at"):
+        FeatureContract.from_json(
+            mutated(channels=5, channel_slices=[[0, 3], [3, 6]]), version=2
+        )
+    with pytest.raises(ValueError, match="must equal its source"):
+        FeatureContract.from_json(
+            mutated(id="mean", sources=["blocks.0"], channel_slices=None), version=2
+        )
+    # Inactive normalization controls cannot smuggle a meaningless order record.
+    inactive = json.loads(json.dumps(base_payload))
+    inactive["norm"] = "none"
+    inactive["norm_module"] = None
+    inactive["norm_order"] = "after-aggregation"
+    with pytest.raises(ValueError, match="backbone normalization after aggregation"):
+        FeatureContract.from_json(inactive, version=2)
+    inactive_l2 = json.loads(json.dumps(base_payload))
+    inactive_l2["l2"] = False
+    inactive_l2["l2_order"] = "after-aggregation"
+    with pytest.raises(ValueError, match="needs an enabled L2"):
+        FeatureContract.from_json(inactive_l2, version=2)
+
+
+def test_spatial_version_domains_are_independent(tmp_path):
+    from otuformer.spatial.protocol import build_evaluation_plan
+
+    # Product versions accept 1 and 2; the protocol version stays strictly 1.
+    assert SPATIAL_SCHEMA_VERSION == 1
+    assert require_schema_version(1) == 1
+    with pytest.raises(SpatialRecordError, match="unsupported spatial schema version"):
+        require_schema_version(2)
+
+    # A fused product can carry a version-1 plan that names final representations.
+    contract = fused_contract()
+    sample = make_sample("a/one.png")
+    views = []
+    from otuformer.spatial.protocol import PROTOCOL_VIEW_IDS
+
+    for view_id in PROTOCOL_VIEW_IDS:
+        role = "base" if view_id == "reference" else "eval-transform"
+        views.append(
+            make_view(sample, contract, view_id=view_id, role=role, seed=len(view_id))
+        )
+    plan = build_evaluation_plan({"a/one.png": views}, seed=7, image_limit=1)
+    assert plan["schema_version"] == 1
+    root = tmp_path / "fused-plan"
+    writer = SpatialWriter(
+        root,
+        contract=contract,
+        layout="per-image",
+        samples=[sample],
+        evaluation_plan=plan,
+    )
+    for view in views:
+        writer.write(view)
+    writer.finish()
+    write_envelope(root)
+    reader = open_spatial_product(root)
+    try:
+        assert reader.manifest["schema_version"] == 2
+        assert reader.evaluation_plan["schema_version"] == 1
+        assert tuple(reader.get_view("a/one.png", "reference").features) == ("mean",)
+    finally:
+        reader.close()
+
+    # _validate_plan validates an embedded query plan as protocol version 1: a
+    # version-2 plan is refused even inside a valid version-2 product.
+    plan_path = root / "spatial_evaluation_plan.json"
+    plan_v2 = json.loads(plan_path.read_text(encoding="utf-8"))
+    plan_v2["schema_version"] = 2
+    plan_path.write_bytes(
+        json.dumps(plan_v2, sort_keys=True, separators=(",", ":")).encode()
+    )
+    manifest = _manifest(root)
+    manifest["evaluation_plan"]["sha256"] = sha256_bytes(plan_path.read_bytes())
+    for item in manifest["files"]:
+        if item["path"] == "spatial_evaluation_plan.json":
+            item["sha256"] = sha256_bytes(plan_path.read_bytes())
+    (root / FILENAME_MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+    write_envelope(root)
+    with pytest.raises(SpatialRecordError, match="unsupported spatial schema version"):
+        open_spatial_product(root)
+
+
+def test_spatial_fused_roundtrip_layout_and_identity(tmp_path):
+    contract = fused_contract()
+    keys = ("a/one.png", "b/one.png")
+    per_image = build_product(
+        tmp_path / "per-image", keys=keys, layout="per-image", contract=contract, views_per_key=3
+    )
+    sharded = build_product(
+        tmp_path / "sharded", keys=keys, layout="sharded", contract=contract, views_per_key=3
+    )
+    first = open_spatial_product(per_image)
+    second = open_spatial_product(sharded)
+    try:
+        assert first.product_id == second.product_id
+        assert first.manifest["layout"] != second.manifest["layout"]
+        view = first.get_view("a/one.png", "base")
+        assert tuple(view.features) == ("mean",)
+        assert view.features["mean"].shape == (2, 2, 3)
+        assert view.features["mean"].dtype == np.float32
+        # Source layers are provenance, not stored grids.
+        assert contract.representation("mean").sources == LAYERS
+        entry = _index_lines(per_image)[0]
+        assert set(entry["arrays"]) == {
+            "feature:mean",
+            PIXEL_COVERAGE,
+            PIXEL_VALID,
+            PATCH_COVERAGE,
+            PATCH_VALID,
+        }
+        descriptor = entry["arrays"]["feature:mean"]
+        assert descriptor["shape"] == [2, 2, 3]
+        assert np.dtype(descriptor["dtype"]) == np.float32
+        assert len(descriptor["digest"]) == 64
+        assert set(entry["refs"]) == set(entry["arrays"])
+        for name, shape in (
+            (PIXEL_COVERAGE, [32, 32]),
+            (PATCH_COVERAGE, [2, 2]),
+        ):
+            assert entry["arrays"][name]["shape"] == shape
+        # A different effective representation is a different product.
+        concat = build_product(
+            tmp_path / "concat",
+            keys=keys,
+            contract=fused_contract(aggregation="concat"),
+            views_per_key=3,
+        )
+        third = open_spatial_product(concat)
+        try:
+            assert third.product_id != first.product_id
+            assert third.get_view("a/one.png", "base").features["concat"].shape == (
+                2,
+                2,
+                6,
+            )
+        finally:
+            third.close()
+        # Legacy per-layer products keep their arrays and identity.
+        legacy = build_product(tmp_path / "legacy", keys=keys, contract=contract_for())
+        fourth = open_spatial_product(legacy)
+        try:
+            assert fourth.manifest["schema_version"] == 1
+            assert tuple(fourth.get_view("a/one.png", "base").features) == LAYERS
+        finally:
+            fourth.close()
+    finally:
+        first.close()
+        second.close()
+
+
+def test_spatial_fused_failure_sentinels(tmp_path):
+    contract = fused_contract()
+
+    def fresh(name: str) -> Path:
+        return build_product(
+            tmp_path / name, keys=("a/one.png",), contract=contract
+        )
+
+    # index/manifest product-version disagreement
+    root = fresh("mismatch")
+    entries = _index_lines(root)
+    entries[0]["schema_version"] = 1
+    _rewrite_index(root, entries)
+    with pytest.raises(
+        SpatialRecordError, match="declares product version 1 but the manifest"
+    ):
+        open_spatial_product(root)
+
+    # Unknown representation array in a fused entry
+    root = fresh("unknown-output")
+    entries = _index_lines(root)
+    entry = entries[0]
+    entry["arrays"]["feature:blocks.0"] = dict(entry["arrays"]["feature:mean"])
+    entry["refs"]["feature:blocks.0"] = dict(entry["refs"]["feature:mean"])
+    _rewrite_index(root, entries)
+    with pytest.raises(SpatialRecordError, match="unknown output representation"):
+        open_spatial_product(root)
+
+    # Tampered fused array bytes
+    root = fresh("tampered")
+    entry = _index_lines(root)[0]
+    from otuformer.spatial.storage import array_digest
+
+    changed = np.ones((2, 2, 3), dtype=np.float32)
+    _tamper_array(root, entry, "feature:mean", changed)
+    entry["arrays"]["feature:mean"]["digest"] = "0" * 64
+    _rewrite_index(root, [entry])
+    reader = open_spatial_product(root)
+    try:
+        with pytest.raises(SpatialRecordError, match="does not match its digest"):
+            reader.get_view("a/one.png", "base")
+    finally:
+        reader.close()
+
+    # Truncated payload
+    root = fresh("truncated")
+    entry = _index_lines(root)[0]
+    payload_path = root / entry["refs"]["feature:mean"]["path"]
+    payload_path.write_bytes(payload_path.read_bytes()[:16])
+    reader = open_spatial_product(root)
+    try:
+        with pytest.raises(SpatialRecordError):
+            reader.get_view("a/one.png", "base")
+    finally:
+        reader.close()
+
+    # Interrupted finish: no completed envelope
+    root = fresh("interrupted")
+    (root / FILENAME_PROVENANCE).unlink()
+    with pytest.raises(SpatialRecordError, match="no completed run envelope"):
+        open_spatial_product(root)
+
+    # Unsafe payload path in a fused entry
+    root = fresh("escape")
+    entries = _index_lines(root)
+    entries[0]["refs"]["feature:mean"]["path"] = "../../outside.npz"
+    _rewrite_index(root, entries)
+    with pytest.raises(SpatialRecordError, match="escapes the product root"):
+        open_spatial_product(root)
