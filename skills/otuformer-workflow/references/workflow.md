@@ -52,7 +52,7 @@ rejected. Explain possible initial timm weight downloads before approval.
 
 A new run synchronizes the student encoder state into the teacher and, by
 default, builds relational targets from two weak teacher global views with
-`cross` pairing and `0.08` to `0.11` teacher temperatures. `--resume` restores
+cross pairing and a recorded teacher-temperature range. `--resume` restores
 the saved student/teacher pair without re-synchronizing and inherits the recorded
 relational recipe, patch settings and temperature schedule: omitted options are
 inherited, and an explicit value that conflicts with the recorded one fails
@@ -72,24 +72,24 @@ enabled checkpoint locks the batch size, steps-per-epoch and RNG state, so a
 queue-capable version is required for training resume. Discover whether the
 installed schema even exposes the option; do not invent it for an older install.
 
-The CLS method is explicit: a new run defaults to `--ssl-method relational`
-(unchanged batch-relative distillation), while `--ssl-method dino` adds a
-DINO-style prototype objective with `--dino-prototypes` (default 64,
-independent of `--ibot-prototypes`), `--dino-centering ema|sinkhorn-knopp`. Present DINO as a default-off
+The CLS method is explicit: relational batch-relative distillation is the
+documented default, while `--ssl-method dino` adds a DINO-style prototype
+objective with `--dino-prototypes` (independent of `--ibot-prototypes`) and
+`--dino-centering` (EMA versus Sinkhorn). Present DINO as a default-off
 experiment, recommend the EMA baseline first, and state that K x 2B
 assignments and K x D prototypes cost memory and that two crops of one image are
 not independent specimens. A cross-method resume is rejected, and DINO resumes
 only inherit the settings it omits. `--use-projector-output` returns the DINO
 bottleneck D, never K prototype logits.
 
-`--koleo-weight` (default 0, experimental) is a separate shared regularizer, not
+`--koleo-weight` (experimental) is a separate shared regularizer, not
 a DINO-only or fine-tune feature: it applies to whichever CLS method is selected
 and costs no extra forward pass. Recommending a KoLeo baseline means keeping the
 weight at 0 first. A relational resume that records no KoLeo bundle cannot
 enable it; start a new run.
 
 Two shared experiment controls apply to both SSL methods and change nothing by
-default: `--teacher-temp-warmup-ratio` (default 0.7, fraction of planned steps
+default: `--teacher-temp-warmup-ratio` (fraction of planned steps
 for the linear teacher-temperature ramp, counted as `int(total_steps * ratio)`;
 not LR warmup and not teacher-parameter EMA) and `--no-norm-bias-weight-decay`
 (an opt-in flag, omitted by default, which keeps the historical uniform
@@ -162,7 +162,9 @@ geometric views for at most 100 seeded-sampled images and writes
 `spatial_evaluation_plan.json`, `spatial_matches.csv` and `spatial_evaluation.json`;
 report PCK at 0.01/0.02/0.05 of the original diagonal with the denominators, never as
 an overall quality score, and say that a read run only reproduces the stored plan.
-Read metric meanings in `docs/commands/extract.md` / `extract.cn.md`: embedding
+Read metric meanings in the published extract manual
+(`https://github.com/xtmtd/OTU-Former/blob/main/docs/commands/extract.md`, with
+its `.cn.md` twin): embedding
 rates are distinct from spatial diagnostics and correspondence. Match CSV PCK
 columns are per-query bits, JSON rates are image macro averages with equal
 directions, and quantization can bound strict thresholds. Matched status and
@@ -236,7 +238,7 @@ source before proposing anything: `--checkpoint` with `--input-images-dir`
   exports all pre-rejection softmax values; `--include-input-column` copies selected
   metadata for `predict` or `knn`, not evaluator truth.
 - `downstream classify retrieve` — deterministic cosine ranking of an explicit
-  gallery for explicit queries; `--top-k` (default 10) or `--full-ranking`.
+  gallery for explicit queries; `--top-k` or `--full-ranking`.
 - `downstream classify knn` — equal-vote kNN from the same ranking primitive;
   classes rank by votes, then closest voting neighbour, then stable class order.
 - `downstream classify calibrate` — known-only or known+unknown threshold search
@@ -271,21 +273,21 @@ feature table or GPU is involved, so never route a measurement request through
 `extract` or `classify`; and never propose automatic photograph segmentation
 here. Confirm the input mode first: `--coco-instances` with
 `--input-images-dir` (optionally `--categories` by exact name), or `--mask-dir`
-with `--mask-kind alpha|binary|labels`, where only PNG masks are accepted. The
-default is `alpha` (RGBA cutouts with a binary alpha channel); a grayscale mask
-needs `--mask-kind binary`, and integer ids need `labels`.
+with `--mask-kind`, where only PNG masks are accepted. RGBA cutouts with a binary
+alpha channel use the declared default; a grayscale mask needs `--mask-kind
+binary`, and integer ids need `labels`.
 
 - Ask for the measurement target before the first run. The reference axes are
-  PCA section-line directions, not anatomical axes, and the default
-  `length`/`width` aliases are which projection span is greater, not body axes.
-- `--section-interval-policy` defaults to `longest`, so each section uses its
-  longest single continuous interval for filtering and summaries; `outer-span`
+  PCA section-line directions, not anatomical axes, and the `length`/`width`
+  aliases are which projection span is greater, not body axes.
+- Each section uses its longest single continuous interval for filtering and
+  summaries (`--section-interval-policy longest`); `outer-span`
   restores legacy endpoint-to-endpoint length across gaps. Every interval,
   occupied length and outer span remains auditable. This is not anatomical
   interval detection: touching appendages can remain connected, and longest is
   only a geometric heuristic.
 - Read overlay panels by printed metrics.csv prefix: original `aN_raw/filtered/screened_*`, explicit derived `aN_joint_raw/filtered/screened_*`. Filtered is continuity only; screened combines enabled continuity/low/high exclusions. Unavailable summaries never fall back to raw; median-nearest lines are representatives, not numerical medians.
-- `--section-cross-axis-policy none` (default) skips dual-axis queries; tail screening and plots remain available. Explicit `diagnose` computes original foreground-centre
+- `--section-cross-axis-policy none` skips dual-axis queries; tail screening and plots remain available. Explicit `diagnose` computes original foreground-centre
   support in both directions, without changing original values. `either` keeps
   both-selected support, `both` keeps at-least-one-selected support, exported as
   `aN_joint_*`. Both require longest; outer-span+diagnose reports not applicable.
@@ -304,7 +306,7 @@ needs `--mask-kind binary`, and integer ids need `labels`.
 - `--section-step-px` trades detail for runtime; coarser steps can miss a narrow
   raw peak and reduce local filter references. Point the operator at
   `--visualise` before changing defaults.
-- The default `--section-filter continuity` flags short local upward excursions
+- `--section-filter continuity` flags short local upward excursions
   against a 10% including-sample baseline on the selected interval length, with a `3 x 1.4826 x MAD` threshold and
   a fixed `2 px` floor; runs longer than 5% of the scan-offset span stay
   retained. Say plainly that this is an engineering heuristic, that broad bulges
@@ -320,7 +322,7 @@ needs `--mask-kind binary`, and integer ids need `labels`.
   cleanup, and show the raw and pruned evidence together.
 - Read `metrics.csv`, `metrics_summary.csv` and `run_provenance.json` together,
   plus `sections.csv`/`section_intervals.jsonl` only when the run used
-  `--save-sections`; they are the largest outputs and are off by default. Category coverage
+  `--save-sections`; they are the largest outputs, so only write them on request. Category coverage
   keeps the pre-filter image denominator; a partial run exits nonzero while
   keeping completed tables, and a failed figure is reported per figure.
 - `Head` category masks do not establish a mandible-free head capsule. Report
@@ -344,18 +346,18 @@ performs automatic measurement, and a semantic region is not an instance.
   opt-in. Snapshot resume verifies feature, data, void bytes and settings before
   writing.
 - `downstream segment semantic train` also takes `--select-by miou|boundary-iou`,
-  `--boundary-weight`, `--head-arch linear|decoder` (default decoder, upsample 4), `--head-upsample` and
+  `--boundary-weight`, `--head-arch decoder` (which upsamples) instead of a linear probe, `--head-upsample` and
   `--trainable-blocks/--backbone-learning-rate` (decoder only, last block as read
   layer, online encoding). Head artifacts are `segment-head-v2`; v1 heads are refused.
 - `downstream segment semantic predict` — restores the fitted branch, layer, norm
   and network size (an explicit `--extract-size` is hidden and rejected); whole or
   bounded sliding inference; class PNGs always travel with their prediction support.
-  `--min-region-score` defaults to 0.5 (use 0 to disable);
-  `--min-region-area-fraction` remains 0 (disabled). They drop low-probability or tiny same-class regions; rejected region pixels become
+  `--min-region-score` (0 disables it) and `--min-region-area-fraction` drop
+  low-probability or tiny same-class regions; rejected region pixels become
   background so labels/, objects.csv, counts and crops stay consistent.
   It also supports `--tta-scales` (per-scale softmax then a probability average over
   supporting scales; 4096 windows per scale, 8192 across scales) and
-  `--refine-boundaries guided` by default (RGB-luma guided filter on class probabilities, needs
+  `--refine-boundaries guided` (RGB-luma guided filter on class probabilities, needs
   original pixels, changes the published masks). With a cache, provide verified
   `--input-images-dir` or explicitly select `--refine-boundaries none`. Linear probes
   require explicit `--head-arch linear`; saved heads are never reinterpreted as decoders.
@@ -371,11 +373,11 @@ Audit-corrected contracts: per-object coverage requires matching-class supported
 Explain the products before suggesting inspection: required numeric `labels/` PNGs retain
 class IDs (discovery 0/1). Only requested displays go to product-root `masked/`,
 `overlay/`, `crops/`; no automatic previews or extra exports directory.
-`--save-masked-image none|black|binary`
-defaults to none: black paints foreground black on original RGB, binary needs no RGB.
-`--save-overlay none|color|monochrome` defaults to none: color draws class contours,
-monochrome draws black/white double contours and IDs on RGB. Unsupported display
-pixels use a gray checkerboard. Source alpha is retained for masked/overlay displays and composited on white so a black mask remains visible on transparent PNG backgrounds. This display-only treatment does not change inference RGB, guided luma, labels or native crop source pixels. `--save-object-crops none|separate|sheet|megacrops` defaults to none. Always pass a value: separate writes one tight RGBA crop per region; sheet unions all regions at original relative positions and takes their tight collective source bbox. `--save-object-crops megacrops --megaregion-distance-px 5` writes one such native-resolution crop per spatial group (distance immediately after crop mode). Groups use inclusive nearest foreground pixel-centre Euclidean distance, across classes and transitively; default 5 original-image pixels, finite and nonnegative, zero joins overlapping masks only. No pixel rescaling, rearranging, gap filling or numerical mask changes. The old bare flag is rejected. Sheet paths are `crops/<source stem>.png`; megacrops paths append `-megaregion-0001.png` etc. Per-object export entries keep source offsets and add crop-relative `sheet_bbox_xywh`; megacrops adds `megaregion_id`. One object stays pixel-identical; zero objects produce no crop. Enabled crop modes need verified RGB. Prediction/evaluation per_image.csv preserves region_count and adds megaregion_count/megaregion_distance_px; regions JSON records group IDs, members and source bboxes. The distance controls grouping even without crops. Spatial groups can merge neighbouring specimens and are not guaranteed specimen counts; count-reference metrics retain region/candidate semantics. Legacy evaluation defaults to 5 px and uses its resolved connectivity. Evaluation metric CSVs group identity/coverage, overlap, foreground errors, boundaries/distances and counts/empty cases, preserving existing values and confusion axes.
+`--save-masked-image` paints foreground black on original RGB or writes a binary
+mask; binary needs no RGB.
+`--save-overlay` draws class contours in color, or black/white double contours with IDs on
+RGB. Unsupported display
+pixels use a gray checkerboard. Source alpha is retained for masked/overlay displays and composited on white so a black mask remains visible on transparent PNG backgrounds. This display-only treatment does not change inference RGB, guided luma, labels or native crop source pixels. `--save-object-crops` selects separate, sheet or megacrops output. Always pass a value: separate writes one tight RGBA crop per region; sheet unions all regions at original relative positions and takes their tight collective source bbox. `--save-object-crops megacrops --megaregion-distance-px 5` writes one such native-resolution crop per spatial group (distance immediately after crop mode). Groups use inclusive nearest foreground pixel-centre Euclidean distance, across classes and transitively; finite and nonnegative; zero joins overlapping masks only. No pixel rescaling, rearranging, gap filling or numerical mask changes. The old bare flag is rejected. Sheet paths are `crops/<source stem>.png`; megacrops paths append `-megaregion-0001.png` etc. Per-object export entries keep source offsets and add crop-relative `sheet_bbox_xywh`; megacrops adds `megaregion_id`. One object stays pixel-identical; zero objects produce no crop. Enabled crop modes need verified RGB. Prediction/evaluation per_image.csv preserves region_count and adds megaregion_count/megaregion_distance_px; regions JSON records group IDs, members and source bboxes. The distance controls grouping even without crops. Spatial groups can merge neighbouring specimens and are not guaranteed specimen counts; count-reference metrics retain region/candidate semantics. Legacy evaluation defaults to 5 px and uses its resolved connectivity. Evaluation metric CSVs group identity/coverage, overlap, foreground errors, boundaries/distances and counts/empty cases, preserving existing values and confusion axes.
 JSON `segmentation.counts` is compressed COCO RLE, not an object count.
 New artifact paths retain source-relative directories and replace source extensions
 (`group/a.jpg` → `labels/group/a.png`, `masked/group/a.png`, `regions/group/a.json`,
@@ -396,9 +398,9 @@ strings, not Python objects; resolved head settings stay visible and epoch summa
 
 Semantic train `--categories` defines model channels. Predict `--categories Head` (repeatable exact saved names) filters after full-model prediction, setting unselected labels to background and dropping objects while preserving full class map, IDs and support. Provenance/diagnostics record retained names and crop/group counts follow filtered outputs. Evaluate `--categories Head` selects report classes/foreground averages but loads full-schema truth; Head predictions on another class still count as FP, Head truth predicted as another class as FN. Per-class reports include the global background row plus selected foreground rows; boundary/coverage/AP/count reports concern selected classes. Pixel accuracy and confusion matrices stay full-schema. Foreground error decomposition is selected-set versus rest; explicit count references must describe that subset. Report provenance records scope and warns about categories removed by prediction. Prefer full prediction and evaluation-only selection for inspection. Omission selects all, duplicate names resolve in saved schema order, unknown names fail before cleanup. Neither selector retrains or renumbers classes. `--max-candidates 1` is an explicit single-object cap, not a calibrated
 object-presence test; rank-derived scores cannot serve as confidence thresholds.
-`--graph-threshold` defaults to 0.2 (finite [0,1)); it changes cosine graph edges,
-not object confidence. `--min-candidate-area-fraction` defaults to 0 (finite [0,1]);
-reject strictly smaller supported candidate pixels / full source-canvas pixels.
+`--graph-threshold` changes cosine graph edges,
+not object confidence. `--min-candidate-area-fraction`
+rejects strictly smaller supported candidate pixels / full source-canvas pixels.
 It can remove small insects, not large background. Neither control applies to
 offline evaluation. CSV annotation_status=complete is read automatically;
 `--assume-annotations-complete` confirms no selected labels are missing for rows
@@ -410,12 +412,6 @@ measure-style image processes. Partial prediction runs keep successful rows and 
 retry CSV and exit 1; invalid preflight exits 2 (classify currently maps runtime
 errors differently).
 
-## update
-
-Environment maintenance, not an analysis step: `update --check` is read-only but
-contacts GitHub, and installation requires separate environment-change approval.
-Never add `--yes` to bypass consent, and never treat `--check` as an install.
-
 ### Downstream batch inference recovery
 
 For classify predict/retrieve/knn and segment semantic predict/inference discover, repeat the exact original request and `--out-dir` with boolean `--resume`. Exclude `--overwrite`. Keep automatically generated `.batch-resume/`; it consumes disk and is private recovery evidence, not a portable feature format. Legacy products remain readable but cannot be adopted without state; use a new directory. Training still takes `--resume SNAPSHOT`. Offline discover/evaluate/calibrate do not gain batch resume. No simultaneous writers.
@@ -423,3 +419,9 @@ For classify predict/retrieve/knn and segment semantic predict/inference discove
 Allow execution device/batch/workers/CPU changes, not source bytes or analysis/export options. Resume skips healthy work and retries missing units. A previously missing explicit segment key may acquire its first source digest after restoration; a bound key cannot change. Segment export-only repair skips encoding; changed numeric-generation digests rebuild that image's exports and remove only obsolete owned files. Attached discovery evaluation can restart without inference.
 
 Classification scores each query with one-row float64 shape on both first run and repair; encoding stays batched. Near ties may differ from historical multi-row scoring. Query feature changes invalidate only that query; gallery changes invalidate all consuming ranking/vote/cosine decisions. Saved cosine/both calibration is checked against repaired full-gallery values before live writes and can refuse recovery; manual policies rescore. kNN ties use full-gallery class order. Journaled classification products need their final authenticated receipt before either directory or explicit CSV evaluation can score them; never advise deleting state to bypass completeness checks.
+
+## update
+
+Environment maintenance, not an analysis step: `update --check` is read-only but
+contacts GitHub, and installation requires separate environment-change approval.
+Never add `--yes` to bypass consent, and never treat `--check` as an install.

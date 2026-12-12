@@ -159,10 +159,10 @@ them; they never authorize inference.
 target: "Which masks should I measure — COCO instances with an image root, or a
 directory of PNG masks? Is the target the whole annotated region, or a part
 whose contour you have defined?" State that the returned axes are geometric and
-that default filtering is a heuristic; ask whether the operator wants raw only
-(`--section-filter none`) or the default continuity panel pair. Explain that
-joint `none` skips support by default; explicit `diagnose` runs without deletion; use `either/both` only for an
-explicit derived comparison. Low/high ratios are independent and off by default. Explain low KDE versus rare-high64/128 smoothed histograms; no anatomical guarantee.
+that continuity filtering is a heuristic; ask whether the operator wants raw only
+(`--section-filter none`) or the continuity panel pair. Explain that
+joint `none` skips support; explicit `diagnose` runs without deletion; use `either/both` only for an
+explicit derived comparison. Low/high ratios are independent opt-ins. Explain low KDE versus rare-high64/128 smoothed histograms; no anatomical guarantee.
 Show original/joint candidate regions in diagnostics before asking to tune them.
 
 [中文] 在提出 `downstream measure` 之前，先确认输入模式与测量目标：“要测量的是

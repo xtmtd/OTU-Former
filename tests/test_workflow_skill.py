@@ -102,6 +102,54 @@ def runtime_commands() -> list[str]:
     return list(get_command(app).commands)
 
 
+def nested_leaf_commands() -> list[str]:
+    """Executable leaves below a root group, derived from the runtime schema."""
+    from otuformer.cli_schema import export_cli_schema
+
+    roots = set(runtime_commands())
+    return [key for key in export_cli_schema()["commands"] if key not in roots]
+
+
+GENERIC_POINTER = "Follow the core Skill protocol in SKILL.md."
+PARAMETER_COLUMNS = ("default", "type", "choice", "alias", "help")
+
+
+def workflow_sections(body: str) -> dict[str, str]:
+    """Map each root heading to its body, up to the next root heading."""
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in body.splitlines():
+        if line.startswith("## "):
+            current = line[3:].strip()
+            sections[current] = []
+        elif current is not None:
+            sections[current].append(line)
+    return {name: "\n".join(lines) for name, lines in sections.items()}
+
+
+def is_generic_only(section: str) -> bool:
+    """True when a section body is only the fixed pointer, whitespace aside."""
+    return " ".join(section.split()) == GENERIC_POINTER
+
+
+def table_blocks(text: str) -> list[list[list[str]]]:
+    blocks: list[list[list[str]]] = []
+    current: list[list[str]] = []
+    for line in text.splitlines():
+        if line.lstrip().startswith("|"):
+            current.append([cell.strip() for cell in line.strip().strip("|").split("|")])
+        elif current:
+            blocks.append(current)
+            current = []
+    if current:
+        blocks.append(current)
+    return blocks
+
+
+def skill_markdown_files() -> list[Path]:
+    return [SKILL / "SKILL.md", *(REFERENCES / name for name in REFERENCES_FILES)]
+
+
 def test_skill_portable_frontmatter_and_links() -> None:
     text = skill_text()
     fields, body = parse_frontmatter(text)
@@ -138,57 +186,37 @@ def test_skill_portable_frontmatter_and_links() -> None:
         assert (SKILL / referenced).is_file(), referenced
 
 
-TASK_GUIDANCE_HEADINGS = {}
-TASK_LEAVES = {
-    "downstream": (
-        "downstream classify train",
-        "downstream classify predict",
-        "downstream classify retrieve",
-        "downstream classify knn",
-        "downstream classify calibrate",
-        "downstream classify evaluate",
-        "downstream measure",
-        "downstream segment discover",
-        "downstream segment semantic train",
-        "downstream segment semantic predict",
-        "downstream segment semantic evaluate",
-    )
-}
-
-
 def test_workflow_guidance_covers_live_commands() -> None:
-    headings = [
-        line[3:].strip()
-        for line in (REFERENCES / "workflow.md").read_text(encoding="utf-8").splitlines()
-        if line.startswith("## ")
-    ]
-    # Root navigation names, with a task root presented as its single task
-    # section; the six leaves are documented inside that section instead of as
-    # their own root headings.
-    # Root navigation is presented in order, with a task root shown as its single
-    # task section instead of a heading of its own.
-    expected = [
-        TASK_GUIDANCE_HEADINGS.get(name, name) for name in runtime_commands()
-    ]
-    assert headings == expected
-
     body = (REFERENCES / "workflow.md").read_text(encoding="utf-8")
-    for task, leaves in TASK_LEAVES.items():
-        section = body.split(f"## {TASK_GUIDANCE_HEADINGS.get(task, task)}", 1)[1]
-        for leaf in leaves:
-            assert leaf in section, f"workflow.md does not document {leaf}"
+    roots = runtime_commands()
+    headings = [
+        line[3:].strip() for line in body.splitlines() if line.startswith("## ")
+    ]
+    # Root navigation is presented in registry order; a task root keeps one
+    # heading and documents its leaves inside that section.
+    assert headings == roots, "root headings must follow registry order"
+
+    sections = workflow_sections(body)
+    for leaf in nested_leaf_commands():
+        owner = leaf.split(" ", 1)[0]
+        assert leaf in sections[owner], f"workflow.md does not document {leaf}"
+
+    # A generic-only entry holds the fixed pointer and nothing else; entries with
+    # dedicated interpretation must not repeat it.
+    for name, section in sections.items():
+        if is_generic_only(section):
+            continue
+        assert GENERIC_POINTER not in " ".join(section.split()), (
+            f"{name} has dedicated guidance but repeats the generic-only pointer"
+        )
+    assert is_generic_only("\n\n   " + GENERIC_POINTER + "\n ")
+    assert not is_generic_only(GENERIC_POINTER + "\nRun the card next.")
 
     def missing_guidance(commands: list[str]) -> set[str]:
-        documented = set(expected)
-        return {
-            TASK_GUIDANCE_HEADINGS.get(command, command)
-            for command in commands
-        } - documented
+        return set(commands) - set(headings)
 
-    assert missing_guidance(runtime_commands()) == set()
-    assert missing_guidance([*runtime_commands(), "brand-new-command"]) == {
-        "brand-new-command"
-    }
+    assert missing_guidance(roots) == set()
+    assert missing_guidance([*roots, "brand-new-command"]) == {"brand-new-command"}
 
     text = skill_text()
     intents = {
@@ -203,6 +231,37 @@ def test_workflow_guidance_covers_live_commands() -> None:
     for intent, terms in intents.items():
         assert any(term.lower() in text.lower() for term in terms), intent
     assert "或" in text, "description must carry Chinese trigger phrases"
+
+
+def test_core_skill_has_no_command_specific_headings() -> None:
+    headings = [
+        " ".join(line.lstrip("#").split()).lower()
+        for line in skill_text().splitlines()
+        if line.startswith("#")
+    ]
+    for heading in headings:
+        for command in [*runtime_commands(), *nested_leaf_commands()]:
+            name = re.escape(command.lower())
+            assert not re.search(rf"(?<![a-z0-9]){name}(?![a-z0-9])", heading), (
+                f"core Skill heading names a command: {heading}"
+            )
+
+
+def test_skill_markdown_has_no_parameter_definition_tables() -> None:
+    offenders = []
+    for path in skill_markdown_files():
+        for block in table_blocks(path.read_text(encoding="utf-8")):
+            header = " ".join(block[0]).lower()
+            if not any(column in header for column in PARAMETER_COLUMNS):
+                continue
+            for row in block[2:]:
+                if any(cell.startswith("`--") for cell in row):
+                    offenders.append(f"{path.relative_to(ROOT)}: {row[0]}")
+    assert not offenders, (
+        "references must not duplicate parameter definitions; the runtime schema and "
+        "published manuals own defaults, types, choices, aliases and help:\n"
+        + "\n".join(offenders)
+    )
 
 
 def sample_digest() -> str:
@@ -1020,7 +1079,12 @@ def test_installed_distribution_schema_and_skill_copy(tmp_path: Path) -> None:
         if arguments:
             assert set(payload["commands"]) == {"pretrain"}
         else:
-            assert set(payload["commands"]) == set(runtime_commands())
+            # Two independent sources: the Typer registry names root commands, the
+            # schema export keys executable leaves (nested ones carry a space).
+            exported = set(payload["commands"])
+            roots = set(runtime_commands())
+            assert roots <= exported
+            assert exported - roots == set(nested_leaf_commands())
 
     proposal_inputs = tmp_path / "inputs.json"
     proposal_inputs.write_text(

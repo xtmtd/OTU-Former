@@ -365,7 +365,7 @@ wants a measurement walkthrough, use their own masks (or a small exported COCO
 file) and state that no anatomical labels come with it. Never treat a demo
 partition, a cluster label or a predicted mask as a measurement target.
 
-For an approved small mask walkthrough, explain default joint `none`; explicitly opt into `diagnose` and
+For an approved small mask walkthrough, explain joint `none`; explicitly opt into `diagnose` and
 both valley controls disabled; low uses KDE, high uses64/128 smoothed histograms for rare groups. Display the six figures and source-aware support
 conflicts, and explain that neither longest nor dual-axis agreement establishes
 anatomy. Demonstrate either/both only as separately exported comparisons; tune

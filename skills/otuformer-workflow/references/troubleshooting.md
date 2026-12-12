@@ -179,7 +179,7 @@ rather than a preference.
 - Joint support and derived profile have independent statuses: available support
   with an empty/single-pixel derived mask retains valid support counts/RLE.
   outer-span+diagnose is not applicable, not a classification failure.
-- `none` skips dual-axis queries by default; explicit diagnose adds computation even without plots. Preserve the feature and
+- `--section-cross-axis-policy none` skips dual-axis queries; explicit diagnose adds computation even without plots. Preserve the feature and
   report measured costs; never silently coarsen centre queries to speed it up.
 - High now uses probe-compatible64-bin sigma1 histogram plus128-bin sigma2 check, not global Scott KDE which smoothed away the locked six-scan group. Display bins do not tune this. Inspect separate high density evidence and fixed-resolution agreement.
 - For mask-directory inputs, supply one static PNG per mask with a single 13-byte IHDR as its first chunk. Multi-frame PNGs are rejected rather than silently measuring only frame 1.
@@ -205,7 +205,7 @@ rather than a preference.
   input directory (symlinks included). Choose a sibling directory; `--overwrite`
   does not lift this check.
 - `unsupported_mask_mode` (or `nonbinary_alpha`) means the file encoding does not
-  match `--mask-kind`, which defaults to `alpha`: pass `--mask-kind binary` for a
+  match `--mask-kind`: pass `--mask-kind binary` for a
   0/1 or 0/255 grayscale mask, or `labels` for integer ids. A run where every mask
   fails this way exits 1 and prints the same hint.
 - `unknown_category` and `empty_category_selection` are checked against the

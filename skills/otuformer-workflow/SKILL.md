@@ -94,7 +94,8 @@ step at a time. Never run an analysis because this Skill was loaded.
     existing vector path; never invent layer fusion or add spatial normalization
     flags to embedding commands.
 12. **Read metrics at their own level.** Use the English/Chinese metric reference
-    in `docs/commands/extract.md` and `docs/commands/extract.cn.md`. Embedding
+    in `https://github.com/xtmtd/OTU-Former/blob/main/docs/commands/extract.md`
+    and its `.cn.md` twin. Embedding
     `metrics.csv` shares definitions with pretrain/finetune, but compare the same
     population/split and do not call train-image CV independent-test performance.
     Spatial diagnostics inspect numeric/support health, not foreground or
@@ -107,16 +108,16 @@ step at a time. Never run an analysis because this Skill was loaded.
 13. **Propose visualization diagnostics as inspection, never as evidence.** Global
     all-pairs cosine products (`similarity_matrix.csv` and `similarity_matrix.npy`,
     which share one row/column order, plus the heatmap and its order file) belong to
-    embedding output, are opt-in through a positive `--similarity-max-images` (the
-    default `0` disables them and records `not_requested`), and are computed from
+    embedding output, are opt-in through a positive `--similarity-max-images` (omitting it
+    disables them and records `not_requested`), and are computed from
     exactly `embeddings.csv`; the CSV `id` column is the axis record, the observed
     min/max/mean are recorded, and cosine values keep their `[-1, 1]` meaning rather
     than being assumed non-negative; `--label-csv` stays the only subset/order selector, and
     the similarity sample bound, heatmap cap and heatmap order options come from the
     installed schema rather than restated defaults. Spatial PCA, query cosine,
     attention and mask display are opt-in (`--spatial-pca-map`, `--spatial-query-csv`,
-    `--spatial-attention-map`, `--spatial-masks`); `--spatial-map-space source|view|both`
-    picks original-size transparent RGBA layers (default), preprocessed-view reports, or both.
+    `--spatial-attention-map`, `--spatial-masks`); `--spatial-map-space`
+    picks original-size transparent RGBA layers, preprocessed-view reports, or both.
     Checkpoint extraction captures CLS attention; ONNX/read report it unavailable, and
     mask category ids/names match case-insensitively. Maps render behind a `tqdm` bar,
     and a category filter that matches nothing lists the available names: a query map needs an
@@ -138,13 +139,13 @@ step at a time. Never run an analysis because this Skill was loaded.
     through `extract`/`classify`, never propose photograph segmentation, mask
     repair or photo association for mask inputs, and ask for the target before
     the first run. Its reference axes are PCA section-line directions, the
-    default `length`/`width` aliases only order projection spans. Section
-    lengths default to the longest single interval (`--section-interval-policy
-    outer-span` restores the legacy span across gaps); all interval evidence is
-    retained. `--section-cross-axis-policy none` defaults to skipping dual-axis queries;
+    `length`/`width` aliases only order projection spans. Each section summarises
+    its longest single interval (`--section-interval-policy outer-span` restores the
+    legacy span across gaps); all interval evidence is retained.
+    `--section-cross-axis-policy none` skips dual-axis queries;
     explicit `diagnose` adds exact same-position evidence without deletion; `either`/`both` add separately named
-    joint measurements, never anatomy. Low uses Scott/1.25 KDE; high uses 64/128 smoothed histograms (sigma1/2), preserving rare-high groups with stable spatial consensus. Independent `--filter-low-valley-ratio`
-    and `--filter-high-valley-ratio` default off; `--section-filter none` disables
+    joint measurements, never anatomy. Low uses Scott/1.25 KDE; high uses 64/128 smoothed histograms (sigma1/2), preserving rare-high groups with stable spatial consensus. `--filter-low-valley-ratio`
+    and `--filter-high-valley-ratio` are independent opt-ins; `--section-filter none` disables
     continuity only. Start with `diagnostics.png`, preserve original/joint source
     labels and candidate/excluded differences; min is data-only, not an overlay
     representative. Exact diagnosis costs extra time; do not suppress it silently.
@@ -162,11 +163,12 @@ step at a time. Never run an analysis because this Skill was loaded.
 Read-only inspection (schema, `--help`, logs, existing results) needs no
 approval. Analysis, installation, and version changes always do.
 
-Segmentation defaults: train uses `--head-arch decoder` (upsample 4); predict uses `--refine-boundaries guided` and `--min-region-score 0.5`. Cache prediction needs verified `--input-images-dir` for guided, or explicit `--refine-boundaries none` for cache-only use. Explicit `--head-arch linear` and `--min-region-score 0` retain probe/unfiltered choices; saved heads keep their stored architecture.
+Train and predict use the decoder head, guided boundary refinement and a region-score filter; read the declared values from the card. Cache prediction needs verified `--input-images-dir` for guided, or explicit `--refine-boundaries none` for cache-only use. Explicit `--head-arch linear` and `--min-region-score 0` retain probe/unfiltered choices; saved heads keep their stored architecture.
 
 For semantic segmentation categories: train selects model channels; predict `--categories Head` filters final full-model predictions without changing IDs/schema; evaluate `--categories Head` selects reported foreground metrics using full truth (cross-class false positives/negatives count). Omission means all saved classes; duplicates resolve in saved order and unknown names fail before cleanup. Pixel accuracy/background row/confusion axes stay global; selected count-reference values must match the subset. Warn when evaluation requests classes removed by prediction. Prefer predicting all classes once and selecting at evaluation if only inspecting metrics. Epoch logs are one-line core summaries; augmentation/class-coverage diagnostics stay in CSV and progress is cleared/redrawn for stage logs.
 
-For segmentation crop exports, use `--save-object-crops separate` for individual RGBA crops, `--save-object-crops sheet` for a tight union at original relative positions, or `--save-object-crops megacrops --megaregion-distance-px 5` for one source-position union per spatial group. Put the distance option immediately after the crop option; default 5 original-image pixels, finite and nonnegative, inclusive Euclidean foreground pixel-centre distance with transitive grouping across classes. Omission/none disables crops but still computes megaregion_count. Never generate the former bare flag or describe sheet as a grid. Enabled modes need verified RGB. Grouping does not fill gaps/change masks and is not verified specimen counting; existing count-reference metrics remain region/candidate-based. Evaluation CSVs group coverage, pixel overlap, errors, boundaries and counts. See `references/workflow.md` for paths and export references.
+For segmentation crop exports, use `--save-object-crops separate` for individual RGBA crops, `--save-object-crops sheet` for a tight union at original relative positions, or `--save-object-crops megacrops --megaregion-distance-px 5` for one source-position union per spatial group. Put the distance option immediately after the crop option; the distance is an inclusive Euclidean
+foreground pixel-centre distance with transitive grouping across classes. Omission/none disables crops but still computes megaregion_count. Never generate the former bare flag or describe sheet as a grid. Enabled modes need verified RGB. Grouping does not fill gaps/change masks and is not verified specimen counting; existing count-reference metrics remain region/candidate-based. Evaluation CSVs group coverage, pixel overlap, errors, boundaries and counts. See `references/workflow.md` for paths and export references.
 
 ## After each step
 

@@ -45,15 +45,18 @@ Out of scope:
 
 ## 2. Existing System and Reference Mechanisms
 
-OTU-Former uses Typer. `src/otuformer/cli/main.py` registers ten sub-Typer apps:
-`doctor`, `pretrain`, `finetune`, `extract`, `cluster`, `annotate`, `diversity`,
-`cam`, `export`, and `update`. Each sub-app declares
-`@app.callback(invoke_without_command=True)`. Use that group's callback parameter
-set as the command parameter set, excluding context injection; a traversal that
-looks only at leaf commands would miss these options. Root `--version`/`-v` and
-completion controls are separate operational controls, not parameters of every
-analysis command. Root `no_args_is_help=True` governs the bare root invocation;
-do not infer every subcommand's no-argument behavior from that root setting.
+OTU-Former uses Typer. Current root command groups include `doctor`, `pretrain`,
+`finetune`, `extract`, `cluster`, `annotate`, `diversity`, `cam`, `export`,
+`downstream`, and `update`; `downstream` contains nested command groups and leaves.
+This list is illustrative, not authoritative. The live runtime registry is the sole
+command inventory; `src/otuformer/cli/main.py` is its assembly point. Each sub-app
+declares `@app.callback(invoke_without_command=True)`.
+Use that group's callback parameter set as the command parameter set, excluding
+context injection; a traversal that looks only at leaf commands would miss these
+options. Root `--version`/`-v` and completion controls are separate operational
+controls, not parameters of every analysis command. Root `no_args_is_help=True`
+governs the bare root invocation; do not infer every subcommand's no-argument
+behavior from that root setting.
 
 Analysis commands already provide `--out-dir` and `--overwrite`. Only `pretrain`
 and `finetune` provide training `--resume`. Reuse the existing output-directory
@@ -85,9 +88,57 @@ documentation rather than restoring outdated design descriptions.
 |---|---|
 | `src/otuformer/cli_schema.py` | Discover runtime commands, serialize metadata, validate explicit inputs, and provide shared parameter-card rendering and argv construction without invoking analysis callbacks. |
 | `skills/otuformer-workflow/scripts/export_cli_schema.py` | Thin adapter for all commands or one command; expose validation, a complete card, and proposed argv when explicit inputs are supplied. This adapter never executes analysis. |
-| `skills/otuformer-workflow/SKILL.md` | Canonical portable Skill: entry modes, approval rules, schema protocol, output safety, teaching triggers, and reference links. |
+| `skills/otuformer-workflow/SKILL.md` | Canonical portable Skill: entry modes, approval rules, schema protocol, output safety, teaching triggers, and reference links. Its generic interaction protocol applies to every executable CLI command, including commands added later. |
 | `skills/otuformer-workflow/LICENSE.txt` | Full applicable project license carried with the Skill and its helper scripts when copied or packaged independently. |
-| Skill references | Workflow dependencies, dialogue templates, teaching procedure, and concise error/recovery guidance; no duplicate exhaustive parameter tables. |
+| Skill references | Workflow dependencies, per-command interpretation and artifacts, dialogue templates, teaching procedure, and concise error/recovery guidance; no duplicate exhaustive parameter tables. |
+
+### 3.1 Protocol and Reference Boundary
+
+Keep the Skill's generic interaction protocol separate from command- or domain-specific
+interpretation. The core owns procedures that apply across commands: discover the
+live schema in the execution environment, present the complete parameter card,
+obtain approval for exactly one side-effecting step, execute only the approved
+command, and inspect its status, logs, and artifacts before reporting. Read-only
+inspection does not require analysis approval; networked read-only operations retain
+their separately documented classification and constraints. This protocol applies
+even when a command has no dedicated interpretation rule.
+
+References own conditional guidance whose applicability depends on a command,
+option, input format, artifact, or analysis method. All Skill Markdown files follow
+this boundary. They may name a CLI option and explain its operational consequence,
+including an individual value when necessary to explain that consequence, but must
+not present a complete value set or restate a parameter definition as an authority.
+The runtime schema and published command manuals remain authoritative for defaults,
+types, choices, aliases, and help text. Do not copy command manuals into the Skill.
+Manuals in Skill files use upstream absolute URLs only; do not use bare repository
+paths such as `docs/commands/extract.md`, which are not portable references. Artifact
+guidance may link to its portable upstream URL or a Skill-local reference where
+practical. A linked manual tracks the published branch and may be newer than an older
+installed CLI; the runtime schema still governs that installation.
+
+New commands inherit the generic protocol automatically. The workflow reference has
+one heading per live root command, in registry order, and lists nested leaves in
+their owning section. A root entry is generic-only when its section body, up to the
+next root heading, contains only this literal pointer, compared with whitespace
+normalized:
+
+`Follow the core Skill protocol in SKILL.md.`
+
+Entries with dedicated interpretation must not include this pointer. Tests can verify
+root-heading order, nested-leaf coverage, and this mutually exclusive entry form;
+these structural checks do not prove that prose actually follows the protocol. The
+core Skill must have no command-specific headings. Whether its prose contains
+command-specific branches is a human review item, not a structural-test claim; the
+same review must check core prose for command-specific rules, and every such rule
+must be justified in the Task 7 Step 1 proposal or moved into the relevant
+reference. Treat protocol applicability and reference meaning as semantic review
+items, not claims established by heading coverage.
+
+Mechanically reject parameter-definition table rows in all Skill Markdown files
+that pair CLI options with default, type, choices, aliases, or help columns. Do not
+mechanically reject all mentions of option values: individual values may explain a
+concrete consequence. Review Skill prose for copied complete value sets or parameter
+definitions, since text-pattern checks cannot establish semantic equivalence.
 
 Use Typer's runtime command conversion and resulting parameter objects. Account
 for the installed Typer/Click implementation, including vendored Click where
@@ -163,7 +214,7 @@ an explicit source/example root when needed. In the canonical checkout, the
 repository-relative examples remain available. Keep path handling independent
 of agent-specific directory depth.
 
-### 3.1 Portable Frontmatter and Chat Routing
+### 3.2 Portable Frontmatter and Chat Routing
 
 Use the Agent Skills format. Require `name`, `description`, and, for this
 separately distributable Skill, `license: LICENSE.txt`. Bundle the full applicable
@@ -340,7 +391,11 @@ reason; small approved data-preparation steps are separate from analysis.
 
 ## 7. Workflow, Results, and Recovery
 
-The guided dependency path is:
+The following dependency path is illustrative, not an exhaustive command inventory.
+The live CLI registry is authoritative for supported commands; users may start at
+any supported stage with compatible artifacts. Update the diagram when a new command
+changes a documented workflow, without treating absence from this example as lack
+of CLI support.
 
 ```text
 doctor -> pretrain -> finetune -> extract -> cluster -> annotate (optional)
@@ -421,12 +476,16 @@ Find the default `examples/` relative to the canonical repository Skill location
 when that checkout is available, and allow an explicit examples root when the
 Skill is installed elsewhere. README copy-install examples must explain how to
 provide the checkout's `examples/` root for teaching; no `../../examples` guess
-from the copied installation path is allowed. Distributed files must not hardcode this workstation's
-absolute project path. If assets are absent or the Skill was copied elsewhere,
-ask for the path or explain repository checkout requirements; do not search
-unrelated directories or download data automatically.
+from the copied installation path is allowed. Distributed files must not hardcode
+this workstation's absolute project path. If assets are absent or the Skill was
+copied elsewhere, ask for the path or explain repository checkout requirements;
+do not search unrelated directories or download data automatically.
 
 ### 9.2 Step Prerequisites
+
+This table gives teaching examples for the listed workflows; it is not an exhaustive
+list of supported commands. The live CLI registry determines command coverage. Add
+teaching-specific prerequisites only for commands used in the supported demo path.
 
 | Step | Teaching inputs and prerequisites |
 |---|---|
@@ -587,14 +646,18 @@ permission to record these decisions in this design.
 
 Use existing pytest infrastructure and focused tests driven by the real registry:
 
-1. Discover the current ten sub-app callback parameter sets from the live registry,
-   not a hardcoded module/file list. Reuse the `param_decls`/callback-option and
-   closure-check patterns in `tests/test_docs.py`, including aliases and context
-   exclusion, but do not copy its hardcoded `COMMAND_MODULES` dictionary. Its
-   parameter extraction is live; its module lookup list is not. Derive this new
-   sweep from the runtime registry and use runtime parameters for defaults/types.
-   New commands fail workflow
-   coverage until guidance is added; root/help/completion controls are separate.
+1. Apply §3.1. In `tests/test_workflow_skill.py`, verify root headings/order,
+   schema-derived leaf coverage and the generic-only section form; remove the
+   hardcoded `TASK_LEAVES`. In the opt-in installed-copy test, compare the two
+   independent sources: exported command keys must cover every registry root, and
+   the exported keys outside that root set must equal the nested leaf set. Keep the
+   synthetic command check limited to root headings. Check core headings
+   structurally and prose branches semantically. Check Skill Markdown tables and
+   manually audit prose/manual references as specified in §3.1 and Task 7 Step 1.
+   Reuse the `param_decls`/callback-option and closure-check patterns in
+   `tests/test_docs.py`, including aliases and context exclusion, but do not copy
+   its hardcoded `COMMAND_MODULES` dictionary; use runtime parameters for
+   defaults/types. Root/help/completion controls remain separate.
 2. Compare schema parameters bidirectionally with the runtime CLI for every
    command: names, aliases, defaults, required state, types, flags, and available
    choices/ranges. Missing/invented parameters fail. Recheck every real signature
@@ -618,7 +681,7 @@ Use existing pytest infrastructure and focused tests driven by the real registry
    portable sample discovery, downstream ID mapping, correction fields, and
    demo output isolation. Do not modify samples or reduce the demonstration set.
 8. Review approval, recovery, interpretation, and user/demo switching rules.
-   Tests validate instructions/generated data, not compliance of every agent;
+   Tests validate the structure and instructions, not compliance of every agent;
    state this limitation honestly.
 9. Run relevant CLI startup, documentation, safety/resume, version, and workflow
    tests, followed by the full regression suite before declaring the implemented
