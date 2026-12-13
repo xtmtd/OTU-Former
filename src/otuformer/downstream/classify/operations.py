@@ -100,7 +100,11 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
                 ))
     if operation in ("predict", "calibrate"):
         head_path = Path(values["head"])
-        head = load_head(head_path, feature_identity=identity)
+        head = load_head(
+            head_path,
+            feature_identity=identity,
+            encoder_binding=prepared.get("_encoder_binding"),
+        )
         sources = [identity, head.feature_identity]
         if artifact is not None:
             sources.append(artifact.feature_identity)
