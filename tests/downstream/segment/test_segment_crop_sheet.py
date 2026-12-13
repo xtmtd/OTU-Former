@@ -18,7 +18,8 @@ from tests.downstream.segment.support.segment_crop_sheet import _fixture
 
 def test_crop_modes_are_documented_in_user_guides_and_workflow_skill():
     root = Path(__file__).resolve().parents[3]
-    for relative in ("README.md", "README.cn.md", "docs/commands/downstream-segment.md",
+    # The command reference owns option documentation; README stays navigation.
+    for relative in ("docs/commands/downstream-segment.md",
                      "docs/commands/downstream-segment.cn.md", "skills/otuformer-workflow/SKILL.md",
                      "skills/otuformer-workflow/references/workflow.md"):
         text = (root / relative).read_text()

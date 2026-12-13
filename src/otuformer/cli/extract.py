@@ -1080,11 +1080,27 @@ def extract(
     model_inputs: list[Path] = []
     try:
         requested_size = _parse_size(extract_size, stage="--extract-size")
+        explicit = _cli_explicit_options(ctx, ctx.params)
         _preflight_extract_model({
             "checkpoint": checkpoint, "onnx_path": onnx_path,
             "token_mode": token_mode, "attention_pooling_type": attention_pooling_type,
             "extract_size": requested_size,
             "feature_layers": feature_layers,
+            "feature_aggregation": (
+                feature_aggregation if "feature_aggregation" in explicit else None
+            ),
+            "feature_norm": feature_norm if "feature_norm" in explicit else None,
+            "feature_norm_order": (
+                feature_norm_order if "feature_norm_order" in explicit else None
+            ),
+            "feature_l2_normalize": (
+                feature_l2_normalize if "feature_l2_normalize" in explicit else None
+            ),
+            "feature_l2_normalize_order": (
+                feature_l2_normalize_order
+                if "feature_l2_normalize_order" in explicit
+                else None
+            ),
             "use_projector_output": use_projector_output,
             "use_student": use_student,
             "model_name": model_name,
@@ -1789,6 +1805,65 @@ def _onnx_input_paths(onnx_path: Path) -> list[Path]:
     return [path for path in paths if path.exists()]
 
 
+def _feature_settings(settings: dict) -> dict:
+    """Explicit feature controls carried by this request (None means omitted)."""
+    controls = {
+        name: settings.get(name)
+        for name in (
+            "feature_aggregation",
+            "feature_norm",
+            "feature_norm_order",
+            "feature_l2_normalize",
+            "feature_l2_normalize_order",
+        )
+        if settings.get(name) is not None
+    }
+    if settings.get("feature_layers") is not None:
+        controls["feature_layers"] = settings["feature_layers"]
+    return controls
+
+
+def _preflight_features(settings: dict, graph: Path | None, model=None, size=None) -> None:
+    """Resolve the requested representation before the output directory is touched.
+
+    A rejected layer list, aggregation or order must not delete an existing
+    publication, so the same resolution the core performs runs here first.
+    """
+    controls = _feature_settings(settings)
+    if not controls:
+        return
+    if graph is not None:
+        from otuformer.embedding.extractor import match_onnx_feature_request
+        from otuformer.vision.export import OnnxCLSFeatureForward
+
+        forward = OnnxCLSFeatureForward(graph)
+        match_onnx_feature_request(forward.contract, **controls)
+        return
+    from otuformer.vision.features import (
+        resolve_feature_contract,
+        resolve_feature_layers,
+    )
+
+    if settings["token_mode"] != "cls" or settings.get("use_projector_output"):
+        raise ValueError(
+            "explicit CLS feature options require --token-mode cls without "
+            "--use-projector-output"
+        )
+    if getattr(model.backbone, "cls_token", None) is None:
+        raise ValueError("embedding --feature-layers requires a backbone CLS token")
+    layers = resolve_feature_layers(model.backbone, settings.get("feature_layers"))
+    resolve_feature_contract(
+        model,
+        int(size),
+        layers,
+        norm=str(settings.get("feature_norm") or "backbone"),
+        l2=bool(settings.get("feature_l2_normalize")),
+        aggregation=str(settings.get("feature_aggregation") or "per-layer"),
+        norm_order=settings.get("feature_norm_order"),
+        l2_order=settings.get("feature_l2_normalize_order"),
+    )
+
+
 def _preflight_extract_model(settings: dict, *, check_size: bool = True) -> None:
     """Reject deterministic model-source errors before any output mutation."""
     from otuformer.constants import ATTENTION_POOLING_TYPES, TOKEN_MODES
@@ -1809,24 +1884,30 @@ def _preflight_extract_model(settings: dict, *, check_size: bool = True) -> None
             requested = settings.get("extract_size")
             if requested is not None and requested != size:
                 raise ValueError("--extract-size does not match ONNX input size")
+            _preflight_features(settings, Path(graph))
     else:
         checkpoint = settings.get("checkpoint")
         if checkpoint is None:
             raise ValueError("--checkpoint is required when --onnx-path is not provided.")
         if not Path(checkpoint).is_file():
             raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
-        if settings.get("feature_layers") is not None and check_size:
+        if _feature_settings(settings) and check_size:
             from otuformer.embedding.extractor import _load_model
-            from otuformer.vision.features import resolve_feature_layers
             import torch
 
-            model, _ = _load_model(
+            requested = settings.get("extract_size")
+            if requested in ("auto", "", "None"):
+                requested = None
+            model, checkpoint_size = _load_model(
                 Path(checkpoint), settings.get("model_name", "vit_tiny_patch16_224"),
                 torch.device("cpu"), use_student=settings.get("use_student", False),
             )
-            resolve_feature_layers(model.backbone, settings["feature_layers"])
-            if getattr(model.backbone, "cls_token", None) is None:
-                raise ValueError("embedding --feature-layers requires a backbone CLS token")
+            _preflight_features(
+                settings,
+                None,
+                model=model,
+                size=checkpoint_size if requested is None else requested,
+            )
 
 
 def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict) -> None:

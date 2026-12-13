@@ -61,6 +61,58 @@ class ExtractionResult:
     frames: dict[str, pd.DataFrame] | None = None
 
 
+def match_onnx_feature_request(
+    contract,
+    *,
+    feature_layers: str | None = None,
+    feature_aggregation: str | None = None,
+    feature_norm: str | None = None,
+    feature_norm_order: str | None = None,
+    feature_l2_normalize: bool | None = None,
+    feature_l2_normalize_order: str | None = None,
+) -> None:
+    """Require an explicit request to repeat the graph's fixed contract exactly."""
+    if feature_layers is not None:
+        requested = [
+            entry.strip() for entry in str(feature_layers).split(",") if entry.strip()
+        ]
+        if requested != list(contract.layer_paths):
+            raise ValueError(
+                f"--feature-layers {requested} does not match the graph's exported "
+                f"layers {list(contract.layer_paths)}"
+            )
+    if feature_aggregation is not None and feature_aggregation != contract.aggregation:
+        raise ValueError(
+            f"--feature-aggregation {feature_aggregation!r} does not match the "
+            f"graph's exported aggregation {contract.aggregation!r}"
+        )
+    if feature_norm is not None and feature_norm != contract.norm:
+        raise ValueError(
+            f"--feature-norm {feature_norm!r} does not match the graph's exported "
+            f"normalization {contract.norm!r}"
+        )
+    if feature_norm_order is not None and feature_norm_order != contract.norm_order:
+        raise ValueError(
+            f"--feature-norm-order {feature_norm_order!r} does not match the graph's "
+            f"exported order {contract.norm_order!r}"
+        )
+    if feature_l2_normalize is not None and bool(feature_l2_normalize) != bool(
+        contract.l2
+    ):
+        raise ValueError(
+            f"--feature-l2-normalize {bool(feature_l2_normalize)} does not match the "
+            f"graph's exported L2 setting {contract.l2}"
+        )
+    if (
+        feature_l2_normalize_order is not None
+        and feature_l2_normalize_order != contract.l2_order
+    ):
+        raise ValueError(
+            f"--feature-l2-normalize-order {feature_l2_normalize_order!r} does not "
+            f"match the graph's exported order {contract.l2_order!r}"
+        )
+
+
 def _feature_table_path(contract, representation_id: str) -> str:
     """Relative table path for one output; only multi-layer per-layer nests."""
     if contract.aggregation == "per-layer" and len(contract.representations) > 1:
@@ -1889,42 +1941,15 @@ def _extract_embeddings_result(
         feature_contract = forward.contract
         # The graph owns the representation: an explicit request may only repeat
         # it exactly, never override it at extraction time.
-        if feature_layers is not None:
-            requested = [
-                entry.strip()
-                for entry in str(feature_layers).split(",")
-                if entry.strip()
-            ]
-            if requested != list(feature_contract.layer_paths):
-                raise ValueError(
-                    f"--feature-layers {requested} does not match the graph's "
-                    f"exported layers {list(feature_contract.layer_paths)}"
-                )
-        if feature_aggregation is not None and feature_aggregation != feature_contract.aggregation:
-            raise ValueError(
-                f"--feature-aggregation {feature_aggregation!r} does not match the "
-                f"graph's exported aggregation {feature_contract.aggregation!r}"
-            )
-        if feature_norm is not None and feature_norm != feature_contract.norm:
-            raise ValueError(
-                f"--feature-norm {feature_norm!r} does not match the graph's exported "
-                f"normalization {feature_contract.norm!r}"
-            )
-        if feature_norm_order is not None and feature_norm_order != feature_contract.norm_order:
-            raise ValueError(
-                f"--feature-norm-order {feature_norm_order!r} does not match the "
-                f"graph's exported order {feature_contract.norm_order!r}"
-            )
-        if feature_l2_normalize is not None and bool(feature_l2_normalize) != bool(feature_contract.l2):
-            raise ValueError(
-                f"--feature-l2-normalize {bool(feature_l2_normalize)} does not match "
-                f"the graph's exported L2 setting {feature_contract.l2}"
-            )
-        if feature_l2_normalize_order is not None and feature_l2_normalize_order != feature_contract.l2_order:
-            raise ValueError(
-                f"--feature-l2-normalize-order {feature_l2_normalize_order!r} does "
-                f"not match the graph's exported order {feature_contract.l2_order!r}"
-            )
+        match_onnx_feature_request(
+            feature_contract,
+            feature_layers=feature_layers,
+            feature_aggregation=feature_aggregation,
+            feature_norm=feature_norm,
+            feature_norm_order=feature_norm_order,
+            feature_l2_normalize=feature_l2_normalize,
+            feature_l2_normalize_order=feature_l2_normalize_order,
+        )
         onnx_size = int(feature_contract.input_hw[0])
         if extract_size is not None and int(extract_size) != onnx_size:
             raise ValueError(

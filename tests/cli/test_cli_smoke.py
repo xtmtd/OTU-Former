@@ -7182,3 +7182,312 @@ def test_cam_with_no_successful_images_claims_no_artifact(monkeypatch, tmp_path)
     assert any("produced no artifacts" in line for line in plain)
     for handler in logging.getLogger().handlers:
         assert not isinstance(getattr(handler, "stream", None), TeeLogger)
+
+
+# --- integrated multi-layer feature acceptance (plan 2026-12-12 Task 6) ---
+
+
+def _feature_checkpoint(tmp_path: Path) -> Path:
+    from otuformer.vision.model import OTUFormerEncoder
+
+    torch.manual_seed(0)
+    model = OTUFormerEncoder(out_dim=2, pretrained=False, img_size=32)
+    path = tmp_path / "tiny.ckpt"
+    torch.save(
+        {
+            "model_state_dict": model.state_dict(),
+            "config": {"model_name": "vit_tiny_patch16_224", "out_dim": 2},
+            "args": {"global_crop_size": 32},
+        },
+        path,
+    )
+    return path
+
+
+def _feature_images(tmp_path: Path, rows: int = 4):
+    images = tmp_path / "images"
+    for index in range(rows):
+        path = images / "plate1" / f"{index:03d}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (32, 32), (index * 7, 0, 0)).save(path)
+    selector = tmp_path / "selector.csv"
+    selector.write_text(
+        "image,label\n"
+        + "".join(
+            f"plate1/{index:03d}.png,{'NA' if index % 2 == 0 else '001'}\n"
+            for index in range(rows)
+        ),
+        encoding="utf-8",
+    )
+    return images, selector
+
+
+def _run_extract(tmp_path, images, selector, checkpoint, *extra, out_name="out"):
+    runner = CliRunner()
+    return runner.invoke(
+        app,
+        [
+            "extract",
+            "--checkpoint", str(checkpoint),
+            "--input-images-dir", str(images),
+            "--label-csv", str(selector),
+            "--out-dir", str(tmp_path / out_name),
+            "--num-workers", "0",
+            *extra,
+        ],
+    )
+
+
+def test_multilayer_feature_acceptance_contract(tmp_path):
+    """Integrated acceptance: IDs, artifacts, preflight, log and graph pairs."""
+    import hashlib
+    import onnxruntime as ort
+
+    pytest.importorskip("onnxruntime")
+    from otuformer.vision.export import OnnxCLSFeatureForward, OnnxSpatialForward
+
+    images, selector = _feature_images(tmp_path)
+    checkpoint = _feature_checkpoint(tmp_path)
+    expected_ids = [f"plate1/{index:03d}.png" for index in range(4)]
+
+    # 1. Multi-layer per-layer CLS: one table per layer, one shared mapping.
+    result = _run_extract(
+        tmp_path,
+        images,
+        selector,
+        checkpoint,
+        "--feature-layers", "blocks.11,blocks.5",
+    )
+    assert result.exit_code == 0, result.output
+    out = tmp_path / "out"
+    parameters = _logged_block(result.output, "Parameters")
+    assert parameters["feature_layers"] == "blocks.11,blocks.5"
+    assert parameters["feature_aggregation"] == "per-layer"
+    assert parameters["feature_norm_order"] == "per-layer"
+    assert parameters["feature_l2_normalize_order"] == "per-layer"
+    provenance = json.loads((out / "run_provenance.json").read_text())
+    assert provenance["status"] == "completed"
+    effective = provenance["effective"]
+    assert list(effective["feature_outputs"]) == ["blocks.11", "blocks.5"]
+    tables = []
+    for index, name in enumerate(("blocks.11", "blocks.5")):
+        table_path = out / "layers" / name / "embeddings.csv"
+        assert table_path.is_file()
+        frame = pd.read_csv(table_path)
+        assert frame["id"].tolist() == expected_ids
+        tables.append(frame)
+    # Stable ID alignment across every table and the shared image mapping.
+    mapping = [
+        json.loads(line)
+        for line in (out / "data_records.jsonl").read_text().splitlines()
+        if line.strip()
+    ]
+    assert [row["image_key"] for row in mapping] == expected_ids
+    assert [row["output_id"] for row in mapping] == expected_ids
+    # Published artifacts hash the bytes actually on disk (completion last).
+    artifacts = {entry["path"]: entry for entry in provenance["artifacts"]}
+    for relative in (
+        "layers/blocks.11/embeddings.csv",
+        "layers/blocks.5/embeddings.csv",
+        "data_records.jsonl",
+    ):
+        entry = artifacts[relative]
+        digest = hashlib.sha256((out / relative).read_bytes()).hexdigest()
+        assert entry["sha256"] == digest, relative
+    assert "embeddings.csv" not in artifacts
+    assert provenance["feature_dimensions"]["status"] == "per_representation"
+    # Progress is terminal-only: the log carries directory summaries, never a
+    # tqdm bar and never one line per image.
+    extract_log = (out / "logs" / "extract.log").read_text()
+    assert "\r" not in extract_log
+    assert "it/s" not in extract_log and "%|" not in extract_log
+    assert extract_log.count("metrics.csv") == 2
+    assert "plate1/000.png" not in extract_log
+
+    # 2. Fused CLS: root table, sole output, no layers directory.
+    fused = _run_extract(
+        tmp_path,
+        images,
+        selector,
+        checkpoint,
+        "--feature-layers", "blocks.11,blocks.5",
+        "--feature-aggregation", "mean",
+        out_name="fused",
+    )
+    assert fused.exit_code == 0, fused.output
+    fused_out = tmp_path / "fused"
+    assert (fused_out / "embeddings.csv").is_file()
+    assert not (fused_out / "layers").exists()
+    fused_effective = json.loads(
+        (fused_out / "run_provenance.json").read_text()
+    )["effective"]
+    assert list(fused_effective["feature_outputs"]) == ["mean"]
+    assert fused_effective["feature_outputs"]["mean"]["sources"] == [
+        "blocks.11",
+        "blocks.5",
+    ]
+
+    # 3. Option preflight: a rejected request never touches an existing output.
+    guarded = tmp_path / "guarded"
+    guarded.mkdir()
+    sentinel = guarded / "keep.txt"
+    sentinel.write_text("previous")
+    rejected = _run_extract(
+        tmp_path,
+        images,
+        selector,
+        checkpoint,
+        "--feature-layers", "blocks.5",
+        "--feature-aggregation", "concat",
+        "--overwrite",
+        out_name="guarded",
+    )
+    assert rejected.exit_code != 0
+    assert sentinel.read_text() == "previous"
+    assert not (guarded / "embeddings.csv").exists()
+
+    # 4. Fused spatial product and its read: schema 2, final grid, frozen read.
+    spatial_out = tmp_path / "spatial"
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        [
+            "extract", "--output-kind", "spatial",
+            "--checkpoint", str(checkpoint),
+            "--input-images-dir", str(images),
+            "--out-dir", str(spatial_out),
+            "--feature-layers", "blocks.11,blocks.5",
+            "--feature-aggregation", "mean",
+            "--num-workers", "0",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    resolved = _logged_block(result.output, "Resolved")
+    assert resolved["feature_aggregation"] == "mean"
+    assert resolved["feature_outputs"] == ["mean"]
+    manifest = json.loads((spatial_out / "spatial_manifest.json").read_text())
+    assert manifest["schema_version"] == 2
+    assert manifest["feature_contract"]["representations"][0]["id"] == "mean"
+    read_out = tmp_path / "spatial-read"
+    result = runner.invoke(
+        app,
+        [
+            "extract", "--output-kind", "spatial",
+            "--spatial-input", str(spatial_out),
+            "--out-dir", str(read_out),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads((read_out / "spatial_diagnostics.json").read_text())[
+        "layers"
+    ] == ["mean"]
+    # Completion is published last over hashed, already-final bytes: the record
+    # hashes the closed log and the manifest, and re-reading changes nothing.
+    spatial_provenance = json.loads(
+        (spatial_out / "run_provenance.json").read_text()
+    )
+    assert spatial_provenance["status"] == "completed"
+    spatial_artifacts = {
+        entry["path"]: entry for entry in spatial_provenance["artifacts"]
+    }
+    assert "run_provenance.json" not in spatial_artifacts
+    assert "logs/extract.log" in spatial_artifacts
+    spatial_log = spatial_out / "logs" / "extract.log"
+    spatial_log_bytes = spatial_log.read_bytes()
+    assert spatial_artifacts["logs/extract.log"]["sha256"] == hashlib.sha256(
+        spatial_log_bytes
+    ).hexdigest()
+    assert spatial_artifacts["spatial_manifest.json"]["sha256"] == hashlib.sha256(
+        (spatial_out / "spatial_manifest.json").read_bytes()
+    ).hexdigest()
+    assert spatial_log.read_bytes() == spatial_log_bytes
+    assert not list(spatial_out.glob("*.part"))
+    spatial_log_text = spatial_log_bytes.decode()
+    assert "\r" not in spatial_log_text
+    assert "Features saved:" in spatial_log_text
+    blocked = runner.invoke(
+        app,
+        [
+            "extract", "--output-kind", "spatial",
+            "--spatial-input", str(spatial_out),
+            "--out-dir", str(tmp_path / "spatial-blocked"),
+            "--feature-aggregation", "concat",
+        ],
+    )
+    assert blocked.exit_code != 0
+    assert not (tmp_path / "spatial-blocked" / "spatial_manifest.json").exists()
+
+    # 5. Fixed ONNX counterparts: every declared output is read and aligned.
+    from otuformer.vision.export import export_to_onnx
+
+    cls_graph = tmp_path / "cls" / "encoder.onnx"
+    export_to_onnx(
+        checkpoint, cls_graph, imgsz=32,
+        feature_layers="blocks.11,blocks.5", feature_aggregation="mean",
+    )
+    cls_forward = OnnxCLSFeatureForward(cls_graph)
+    session = ort.InferenceSession(str(cls_graph), providers=["CPUExecutionProvider"])
+    assert [item.name for item in session.get_outputs()] == list(
+        cls_forward.output_names
+    )
+    onnx_result = _run_extract(
+        tmp_path,
+        images,
+        selector,
+        checkpoint,
+        "--onnx-path", str(cls_graph),
+        "--feature-aggregation", "mean",
+        out_name="onnx-cls",
+    )
+    assert onnx_result.exit_code == 0, onnx_result.output
+    onnx_table = pd.read_csv(tmp_path / "onnx-cls" / "embeddings.csv")
+    assert onnx_table["id"].tolist() == expected_ids
+    torch_table = pd.read_csv(fused_out / "embeddings.csv")
+    pd.testing.assert_frame_equal(
+        torch_table.filter(like="dim_"), onnx_table.filter(like="dim_"),
+        check_exact=False, atol=1e-4, rtol=1e-3,
+    )
+    spatial_graph = tmp_path / "spatial-onnx" / "encoder.onnx"
+    export_to_onnx(
+        checkpoint, spatial_graph, imgsz=32, output_kind="spatial",
+        feature_layers="blocks.11,blocks.5", feature_aggregation="mean",
+    )
+    spatial_forward = OnnxSpatialForward(spatial_graph)
+    assert spatial_forward.contract.representation_paths == ("mean",)
+    spatial_result = runner.invoke(
+        app,
+        [
+            "extract", "--output-kind", "spatial",
+            "--onnx-path", str(spatial_graph),
+            "--input-images-dir", str(images),
+            "--out-dir", str(tmp_path / "spatial-onnx-out"),
+            "--feature-aggregation", "mean",
+            "--num-workers", "0",
+        ],
+    )
+    assert spatial_result.exit_code == 0, spatial_result.output
+    onnx_manifest = json.loads(
+        (tmp_path / "spatial-onnx-out" / "spatial_manifest.json").read_text()
+    )
+    assert onnx_manifest["schema_version"] == 2
+    assert onnx_manifest["feature_contract"]["representations"][0]["sources"] == [
+        "blocks.11",
+        "blocks.5",
+    ]
+
+    # 6. Help widths keep the live parameter record ANSI-safe and complete.
+    cli = CliRunner()
+    for columns in ("80", "120"):
+        for command in ("extract", "export"):
+            helped = cli.invoke(
+                app, [command, "--help"],
+                env={"FORCE_COLOR": "1", "COLUMNS": columns},
+            )
+            assert helped.exit_code == 0
+            plain = re.sub(r"\x1b\[[0-9;]*m", "", helped.output)
+            for flag in (
+                "--feature-aggregation",
+                "--feature-norm-order",
+                "--feature-l2-normalize-order",
+            ):
+                assert flag in plain, (command, columns, flag)
