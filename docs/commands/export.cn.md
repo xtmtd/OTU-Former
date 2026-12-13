@@ -50,21 +50,39 @@ otuformer export \
 
 ### `--feature-layers`
 
-- **用途:** 仅空间导出。逗号分隔的 backbone 相对完整块路径（例如 `blocks.5,blocks.11`）。省略时取最后一个完整块。
+- **用途:** 完整 backbone 块，保留请求顺序。空间导出为每个块一份命名网格输出。显式 embedding 特征选项导出完整块 CLS 输出，并固定聚合与归一化契约。省略时空间导出取最后一个完整块；embedding 在没有任何其它特征选项时保留既有 encoder+projector 图，否则取最后一个完整块。
 
-- **类型/默认值/取值:** `str`; 默认 `none`（最后一个完整块）。
+- **类型/默认值/取值:** `str`; 默认 `none`（显式特征选项时取最后一个完整块）。
+
+### `--feature-aggregation`
+
+- **用途:** 选定层如何变成图输出。per-layer 每个块一份输出；concat 按请求顺序拼接通道向量；mean 取算术平均。concat／mean 需要至少两个不同的块。
+
+- **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / concat / mean。
 
 ### `--feature-norm`
 
-- **用途:** 仅空间导出。对每个导出块施加 backbone 的最终归一化（`backbone`），或导出原始块输出（`none`）。
+- **用途:** 对每个导出块施加 backbone 最终归一化（`backbone`），或导出原始块输出（`none`）。适用于空间网格与显式完整块 CLS 特征图。
 
 - **类型/默认值/取值:** `str`; 默认 `backbone` · 取值： backbone / none。
 
+### `--feature-norm-order`
+
+- **用途:** backbone 最终归一化的位置。per-layer 在聚合前逐源归一化；after-aggregation 只对 mean 输出归一化，且必须配合 `--feature-aggregation mean`。
+
+- **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / after-aggregation。
+
 ### `--feature-l2-normalize`
 
-- **用途:** 仅空间导出。在 backbone 归一化之后对每个 token 向量做 L2 归一化，并导出该表示。
+- **用途:** 在 backbone 归一化之后对每个 token 或 CLS 向量做 L2 归一化，并导出该表示。
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
+
+### `--feature-l2-normalize-order`
+
+- **用途:** L2 的位置。per-layer 在聚合前逐源归一化；after-aggregation 对 concat 或 mean 输出归一化。
+
+- **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / after-aggregation。
 
 ### `--feature-branch`
 
@@ -116,6 +134,8 @@ otuformer export \
 ## 说明
 
 可读取 OTU 检查点与旧脚本检查点（`ref/ibot20260115.py`）。投影器优先按 `config.embedding_head` 重建，缺失时按权重中的投影器形状推断。DINO 的 SSL 检查点导出归一化后的 D 维瓶颈：仅用于训练的原型层、其目标 softmax 以及 K 维 CLS 中心都不会出现在计算图中，因此导出宽度是 D（或微调后代的度量宽度），绝不会是 K。
+
+**CLS 特征导出（显式特征选项）。** embedding 导出只要给出任一特征选项，就写固定 CLS 特征图，而不是既有 encoder+projector 图。输出按表示顺序命名为 `embedding_000`、`embedding_001` …，形状 `[B, C]`；元数据键 `otuformer.embedding.features.v1` 携带 schema 版本 1、精确输出名、布局 `BC` 以及带 `cls_feature_schema_version: 1` 的完整 CLS 特征契约。导出报告记录该契约及其 SHA-256、输出名与宽度，仅在单输出时给 `out_dim`。提取继承该契约：显式选项必须完全一致，legacy embedding 图不会获得 CLS 身份。表示改变时重新导出，运行期不做再融合或反演。
 
 **空间导出（`--output-kind spatial`）。** 图中为每个选定的完整块提供一个具名输出
 （`spatial_000`、`spatial_001`……），按批为 BHWC、按图为 HWC，并在图元数据

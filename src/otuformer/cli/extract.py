@@ -430,9 +430,7 @@ def extract(
         None,
         "--onnx-path",
         help=(
-            "Exported ONNX graph. Embedding: CLS graph output, legacy checkpoint "
-            "override. Spatial: fixed multi-layer contract; cannot combine with "
-            "checkpoint/model-name/feature-branch/dump overrides. Not used in spatial read."
+            'Exported ONNX graph. Embedding: CLS graph output, legacy checkpoint override, or a fixed CLS feature graph that an explicit feature request must match exactly. Spatial: fixed multi-layer contract; cannot combine with checkpoint/model-name/feature-branch/dump overrides. Not used in spatial read.'
         ),
         rich_help_panel="Model and feature source",
     ),

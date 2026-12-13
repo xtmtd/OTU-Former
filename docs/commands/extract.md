@@ -214,7 +214,7 @@ otuformer extract \
 
 ### `--onnx-path`
 
-- **Purpose:** Exported ONNX graph. Embedding: CLS graph output, legacy checkpoint override. Spatial: fixed multi-layer contract; cannot combine with checkpoint/model-name/feature-branch/dump overrides. Not used in spatial read. Explicit embedding layer selection/structure export are rejected; spatial contract overrides must exactly match the graph.
+- **Purpose:** Exported ONNX graph. Embedding: CLS graph output, legacy checkpoint override, or a fixed CLS feature graph that an explicit feature request must match exactly. Spatial: fixed multi-layer contract; cannot combine with checkpoint/model-name/feature-branch/dump overrides. Not used in spatial read. Structure export is rejected; graph feature overrides must exactly match.
 
 - **Type / default / values:** `Path`; default `none`.
 

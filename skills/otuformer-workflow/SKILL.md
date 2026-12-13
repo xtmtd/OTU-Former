@@ -94,9 +94,11 @@ step at a time. Never run an analysis because this Skill was loaded.
     single complete block keeps the ordinary one-table output, while a multi-layer
     per-layer run writes `layers/blocks.<index>/embeddings.csv` with its own
     diagnostics, while single/concat/mean keep `embeddings.csv`. Reject projector,
-    patch-topk and attention-pool combinations. Omission preserves the existing
-    vector path; never infer fusion or normalization the operator did not request,
-    and read per-table statistics instead of assuming one global chain.
+    patch-topk and attention-pool combinations. A fixed CLS feature graph is the
+    ONNX equivalent: re-export when the representation changes, and only repeat
+    its exact settings at extraction. Omission preserves the existing vector path;
+    never infer fusion or normalization the operator did not request, and read
+    per-table statistics instead of assuming one global chain.
 12. **Read metrics at their own level.** Use the English/Chinese metric reference
     in `https://github.com/xtmtd/OTU-Former/blob/main/docs/commands/extract.md`
     and its `.cn.md` twin. Embedding

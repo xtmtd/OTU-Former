@@ -50,21 +50,39 @@ otuformer export \
 
 ### `--feature-layers`
 
-- **Purpose:** Spatial only. Comma-separated backbone-relative complete block paths (for example 'blocks.5,blocks.11'). Omitted: the last complete block.
+- **Purpose:** Complete backbone blocks, in request order. Spatial: one named grid output per block. Explicit embedding feature controls: complete-block CLS outputs with the fixed aggregation/normalization contract. Omitted: spatial exports the last complete block; embedding keeps the legacy encoder+projector graph unless another feature option is explicit, in which case the last block is used.
 
-- **Type / default / values:** `str`; default `none` (last complete block).
+- **Type / default / values:** `str`; default `none` (last complete block when a feature option is explicit).
+
+### `--feature-aggregation`
+
+- **Purpose:** How selected layers become graph outputs. per-layer keeps one output per block; concat joins channel vectors in request order; mean averages them. concat and mean need at least two distinct blocks.
+
+- **Type / default / values:** `str`; default `per-layer`. Values: per-layer / concat / mean.
 
 ### `--feature-norm`
 
-- **Purpose:** Spatial only. Apply the backbone's final norm to each exported block ('backbone') or export the raw block output ('none').
+- **Purpose:** Apply the backbone's final norm to each exported block ('backbone') or export the raw block output ('none'). Applies to spatial grids and explicit complete-block CLS feature graphs.
 
 - **Type / default / values:** `str`; default `backbone`. Values: backbone / none.
 
+### `--feature-norm-order`
+
+- **Purpose:** Where the backbone final norm applies. per-layer normalizes each source before aggregation; after-aggregation normalizes the mean output and is only valid with --feature-aggregation mean.
+
+- **Type / default / values:** `str`; default `per-layer`. Values: per-layer / after-aggregation.
+
 ### `--feature-l2-normalize`
 
-- **Purpose:** Spatial only. L2-normalize each token vector after the backbone norm and export that representation.
+- **Purpose:** L2-normalize each token or CLS vector after the backbone norm and export that representation.
 
 - **Type / default / values:** `bool`; default `false`.
+
+### `--feature-l2-normalize-order`
+
+- **Purpose:** Where L2 applies. per-layer normalizes each source before aggregation; after-aggregation normalizes the concat or mean output.
+
+- **Type / default / values:** `str`; default `per-layer`. Values: per-layer / after-aggregation.
 
 ### `--feature-branch`
 
@@ -116,6 +134,18 @@ otuformer export \
 ## Notes
 
 Accepts OTU checkpoints and ref-script checkpoints (`ref/ibot20260115.py`). The projector is rebuilt from `config.embedding_head`, falling back to the projector shapes in the weights. A DINO SSL checkpoint exports the normalized D-dimensional bottleneck: the training-only prototype layers, their target softmax and the K-dimensional CLS center are never part of the graph, so the exported width is D (or the metric width of a fine-tuned descendant), never K.
+
+**CLS feature export (explicit feature options).** Supplying any feature option
+on an embedding export writes the fixed CLS feature graph instead of the legacy
+encoder+projector graph. Each output is named `embedding_000`, `embedding_001`, ...
+in representation order and has shape `[B, C]`; the metadata key
+`otuformer.embedding.features.v1` carries schema version 1, the exact output names,
+layout `BC` and a complete CLS feature contract with its own
+`cls_feature_schema_version: 1`. The export report records that contract and its
+SHA-256 digest, the output names and widths, and `out_dim` only when the graph has
+one output. Extraction inherits this contract: an explicit option must repeat it
+exactly, and a legacy embedding graph never gains CLS identities. Re-export when
+the representation changes; no runtime re-fusion or inversion exists.
 
 **Spatial export (`--output-kind spatial`).** The graph holds one named output per
 selected complete block (`spatial_000`, `spatial_001`, ...), each BHWC per batch and

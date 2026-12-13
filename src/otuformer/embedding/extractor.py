@@ -684,7 +684,10 @@ def _record_feature_chain(
     if projector_used:
         ops = ["projector"]
     elif token_mode == "cls":
-        ops = (["selected_complete_block", "backbone_final_norm"] if effective.get("feature_layer") else []) + ["cls_token_index_0"]
+        if effective.get("feature_output") == "cls_feature_graph_output":
+            ops = ["cls_feature_graph_output", "cls_token_index_0"]
+        else:
+            ops = (["selected_complete_block", "backbone_final_norm"] if effective.get("feature_layer") else []) + ["cls_token_index_0"]
         aggregation = effective.get("feature_aggregation")
         if aggregation and aggregation != "per-layer":
             ops = [*ops, f"{aggregation}_aggregation"]
@@ -1301,7 +1304,8 @@ def _extract_with_onnx(
     dataset: RecordImageDataset | None = None,
     effective: dict[str, Any] | None = None,
     used_files: list[FileSnapshot] | None = None,
-) -> pd.DataFrame:
+    feature_forward=None,
+) -> pd.DataFrame | tuple[dict[str, pd.DataFrame], dict[str, dict[str, Any]]]:
     import onnxruntime as ort
 
     # One path governs loading, hashing and records: the entry spelling.
@@ -1373,13 +1377,15 @@ def _extract_with_onnx(
             num_workers=num_workers,
             eval_transform=eval_transform,
             dataset=dataset,
+            feature_forward=feature_forward,
         )
 
     if detect_batch_mode(images_dir):
         subdirs = sorted(p for p in images_dir.iterdir() if p.is_dir())
         frames = []
+        feature_tables: dict[str, list] = {}
         for sub in progress(subdirs, desc="Batch dirs"):
-            df = _extract_one_dir_onnx(
+            produced = _extract_one_dir_onnx(
                 session=session,
                 input_name=input_name,
                 images_dir=sub,
@@ -1387,11 +1393,32 @@ def _extract_with_onnx(
                 batch_size=batch_size,
                 num_workers=num_workers,
                 eval_transform=eval_transform,
+                feature_forward=feature_forward,
             )
+            if feature_forward is not None:
+                sub_frames, _outputs = produced
+                for name, frame in sub_frames.items():
+                    if len(frame) == 0:
+                        continue
+                    frame.insert(1, "sample", sub.name)
+                    feature_tables.setdefault(name, []).append(frame)
+                continue
+            df = produced
             if len(df) == 0:
                 continue
             df.insert(1, "sample", sub.name)
             frames.append(df)
+        if feature_forward is not None:
+            if not feature_tables:
+                return pd.DataFrame(columns=["id", "sample"])
+            merged = {
+                name: pd.concat(parts, ignore_index=True)
+                for name, parts in feature_tables.items()
+            }
+            return (
+                merged,
+                _feature_outputs_for_frames(feature_forward.contract, merged),
+            )
         if len(frames) == 0:
             return pd.DataFrame(columns=["id", "sample"])
         return pd.concat(frames, ignore_index=True)
@@ -1404,6 +1431,7 @@ def _extract_with_onnx(
         batch_size=batch_size,
         num_workers=num_workers,
         eval_transform=eval_transform,
+        feature_forward=feature_forward,
     )
 
 
@@ -1415,18 +1443,34 @@ def _extract_one_dir_onnx(
     batch_size: int,
     num_workers: int,
     eval_transform: str = "center-crop",
-) -> pd.DataFrame:
+    feature_forward=None,
+) -> pd.DataFrame | tuple[dict[str, pd.DataFrame], dict[str, dict[str, Any]]]:
     ds = ImageFolderDataset(images_dir, extract_size, eval_transform=eval_transform)
     loader = DataLoader(
         ds, batch_size=batch_size, shuffle=False, num_workers=num_workers
     )
     all_ids: list[str] = []
     all_embs: list[np.ndarray] = []
+    feature_arrays: dict[str, list] = {}
+    if feature_forward is not None:
+        feature_arrays = {name: [] for name in feature_forward.representation_ids}
     desc = f"Extract {images_dir.name}" if images_dir.name else "Extract"
     for imgs, names in progress(loader, desc=desc):
+        if feature_forward is not None:
+            all_ids.extend(names)
+            for name, vectors in zip(
+                feature_forward.representation_ids,
+                feature_forward(imgs.numpy()),
+            ):
+                feature_arrays[name].append(vectors)
+            continue
         out = session.run(None, {input_name: imgs.numpy()})[0]
         all_ids.extend(names)
         all_embs.append(out)
+    if feature_forward is not None:
+        return _feature_frames(
+            feature_forward.contract, all_ids, None, feature_arrays
+        )
     if len(all_embs) == 0:
         return pd.DataFrame(columns=["id"])
     embs_array = np.concatenate(all_embs, axis=0)
@@ -1447,7 +1491,8 @@ def _extract_one_csv_onnx(
     eval_transform: str = "center-crop",
     *,
     dataset: RecordImageDataset | None = None,
-) -> pd.DataFrame:
+    feature_forward=None,
+) -> pd.DataFrame | tuple[dict[str, pd.DataFrame], dict[str, dict[str, Any]]]:
     if dataset is not None:
         if csv_path is not None:
             raise ValueError("pass either a CSV path or a prebuilt dataset, not both")
@@ -1467,6 +1512,9 @@ def _extract_one_csv_onnx(
     all_ids: list[str] = []
     all_samples: list[str] | None = [] if ds.samples is not None else None
     all_embs: list[np.ndarray] = []
+    feature_arrays: dict[str, list] = {}
+    if feature_forward is not None:
+        feature_arrays = {name: [] for name in feature_forward.representation_ids}
 
     for batch in progress(loader, desc="Extract CSV"):
         if len(batch) == 3:
@@ -1474,12 +1522,26 @@ def _extract_one_csv_onnx(
         else:
             imgs, names = batch
             samples = None
+        if feature_forward is not None:
+            all_ids.extend(list(names))
+            if all_samples is not None and samples is not None:
+                all_samples.extend([str(v) for v in list(samples)])
+            for name, vectors in zip(
+                feature_forward.representation_ids,
+                feature_forward(imgs.numpy()),
+            ):
+                feature_arrays[name].append(vectors)
+            continue
         out = session.run(None, {input_name: imgs.numpy()})[0]
         all_ids.extend(list(names))
         if all_samples is not None and samples is not None:
             all_samples.extend([str(v) for v in list(samples)])
         all_embs.append(out)
 
+    if feature_forward is not None:
+        return _feature_frames(
+            feature_forward.contract, all_ids, all_samples, feature_arrays
+        )
     if not all_embs:
         return pd.DataFrame(columns=["id"])
     arr = np.concatenate(all_embs, axis=0)
@@ -1672,6 +1734,7 @@ def _extract_embeddings_result(
         records.raise_for_errors()
         _check_records_root(records, images_dir)
 
+    model: Any = None
     effective: dict[str, Any] = {
         "requested": {
             "model_name": model_name,
@@ -1809,12 +1872,95 @@ def _extract_embeddings_result(
             )
         return _result(frame, frames)
 
-    if onnx_path is not None:
-        if explicit_features:
+    if onnx_path is not None and explicit_features:
+        from otuformer.vision.export import OnnxCLSFeatureForward
+
+        if token_mode != "cls" or use_projector_output:
             raise ValueError(
-                "feature-aware ONNX extraction needs a feature graph; export it "
-                "with the matching feature controls first"
+                "feature-aware ONNX extraction requires --token-mode cls without "
+                "--use-projector-output"
             )
+        graph_path = Path(onnx_path)
+        if not graph_path.is_file():
+            raise ValueError(
+                f"feature-aware ONNX graph does not exist: {onnx_path}"
+            )
+        forward = OnnxCLSFeatureForward(graph_path)
+        feature_contract = forward.contract
+        # The graph owns the representation: an explicit request may only repeat
+        # it exactly, never override it at extraction time.
+        if feature_layers is not None:
+            requested = [
+                entry.strip()
+                for entry in str(feature_layers).split(",")
+                if entry.strip()
+            ]
+            if requested != list(feature_contract.layer_paths):
+                raise ValueError(
+                    f"--feature-layers {requested} does not match the graph's "
+                    f"exported layers {list(feature_contract.layer_paths)}"
+                )
+        if feature_aggregation is not None and feature_aggregation != feature_contract.aggregation:
+            raise ValueError(
+                f"--feature-aggregation {feature_aggregation!r} does not match the "
+                f"graph's exported aggregation {feature_contract.aggregation!r}"
+            )
+        if feature_norm is not None and feature_norm != feature_contract.norm:
+            raise ValueError(
+                f"--feature-norm {feature_norm!r} does not match the graph's exported "
+                f"normalization {feature_contract.norm!r}"
+            )
+        if feature_norm_order is not None and feature_norm_order != feature_contract.norm_order:
+            raise ValueError(
+                f"--feature-norm-order {feature_norm_order!r} does not match the "
+                f"graph's exported order {feature_contract.norm_order!r}"
+            )
+        if feature_l2_normalize is not None and bool(feature_l2_normalize) != bool(feature_contract.l2):
+            raise ValueError(
+                f"--feature-l2-normalize {bool(feature_l2_normalize)} does not match "
+                f"the graph's exported L2 setting {feature_contract.l2}"
+            )
+        if feature_l2_normalize_order is not None and feature_l2_normalize_order != feature_contract.l2_order:
+            raise ValueError(
+                f"--feature-l2-normalize-order {feature_l2_normalize_order!r} does "
+                f"not match the graph's exported order {feature_contract.l2_order!r}"
+            )
+        onnx_size = int(feature_contract.input_hw[0])
+        if extract_size is not None and int(extract_size) != onnx_size:
+            raise ValueError(
+                f"--extract-size {extract_size} does not match the feature graph's "
+                f"input size {onnx_size}"
+            )
+        effective["input_size"] = onnx_size
+        effective["input_normalization"] = dict(feature_contract.normalization)
+        effective["device"] = "cpu (onnxruntime)"
+        effective["feature_output"] = "cls_feature_graph_output"
+        effective["feature_aggregation"] = feature_contract.aggregation
+        effective["cls_feature_contract"] = feature_contract.to_cls_json()
+        from otuformer.vision.features import cls_feature_contract_sha256
+
+        effective["cls_feature_contract_sha256"] = cls_feature_contract_sha256(
+            feature_contract
+        )
+        if records is not None:
+            record_dataset = RecordImageDataset(records, onnx_size, eval_transform)
+        produced = _extract_with_onnx(
+            onnx_path=Path(onnx_path),
+            images_dir=images_dir,
+            extract_size=onnx_size,
+            batch_size=batch_size,
+            num_workers=num_workers,
+            extract_csv=extract_csv,
+            eval_transform=eval_transform,
+            records=records,
+            dataset=record_dataset,
+            effective=effective,
+            used_files=used_files,
+            feature_forward=forward,
+        )
+        return _feature_result(produced)
+
+    if onnx_path is not None:
         if token_mode != "cls":
             raise ValueError(
                 f"ONNX inference only supports token-mode 'cls', got '{token_mode}'. "

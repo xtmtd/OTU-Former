@@ -131,7 +131,9 @@ data input it is a CPU-only structure report (no inference, no `embeddings.csv`)
 selects complete-block CLS outputs (token zero before prefix removal, no projector),
 aggregated by `--feature-aggregation` and ordered by `--feature-norm-order` /
 `--feature-l2-normalize-order`; it rejects projector, patch pooling and
-attention-pool, and a matching feature graph is required for ONNX. Several
+attention-pool. ONNX is the same contract fixed at export: a CLS feature graph
+must be re-exported when the representation changes, and extraction may only
+repeat its exact settings. Several
 per-layer outputs write `layers/blocks.<index>/embeddings.csv` with per-table
 metrics/UMAP/similarity and one shared image mapping; single, concat and mean keep
 `embeddings.csv`. Omission preserves existing behavior.

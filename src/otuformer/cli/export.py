@@ -50,8 +50,12 @@ def export(
         None,
         "--feature-layers",
         help=(
-            "Spatial only. Comma-separated backbone-relative complete block paths "
-            "(for example 'blocks.5,blocks.11'). Omitted: the last complete block."
+            "Complete backbone blocks, in request order. Spatial: one named grid "
+            "output per block. Explicit embedding feature controls: complete-block "
+            "CLS outputs with the fixed aggregation/normalization contract. "
+            "Omitted: spatial exports the last complete block; embedding keeps the "
+            "legacy encoder+projector graph unless another feature option is "
+            "explicit, in which case the last block is used."
         ),
         rich_help_panel="Model and feature source",
     ),
@@ -59,8 +63,9 @@ def export(
         "backbone",
         "--feature-norm",
         help=(
-            "Spatial only. Apply the backbone's final norm to each exported block "
-            "('backbone') or export the raw block output ('none')."
+            "Apply the backbone's final norm to each exported block ('backbone') "
+            "or export the raw block output ('none'). Applies to spatial grids and "
+            "explicit complete-block CLS feature graphs."
         ),
         rich_help_panel="Model and feature source",
     ),
@@ -68,8 +73,37 @@ def export(
         False,
         "--feature-l2-normalize",
         help=(
-            "Spatial only. L2-normalize each token vector after the backbone norm "
-            "and export that representation."
+            "L2-normalize each token or CLS vector after the backbone norm and "
+            "export that representation."
+        ),
+        rich_help_panel="Model and feature source",
+    ),
+    feature_aggregation: str = typer.Option(
+        "per-layer",
+        "--feature-aggregation",
+        help=(
+            "How selected layers become graph outputs. per-layer keeps one output "
+            "per block; concat joins channel vectors in request order; mean "
+            "averages them. concat and mean need at least two distinct blocks."
+        ),
+        rich_help_panel="Model and feature source",
+    ),
+    feature_norm_order: str = typer.Option(
+        "per-layer",
+        "--feature-norm-order",
+        help=(
+            "Where the backbone final norm applies. per-layer normalizes each "
+            "source before aggregation; after-aggregation normalizes the mean "
+            "output and is only valid with --feature-aggregation mean."
+        ),
+        rich_help_panel="Model and feature source",
+    ),
+    feature_l2_normalize_order: str = typer.Option(
+        "per-layer",
+        "--feature-l2-normalize-order",
+        help=(
+            "Where L2 applies. per-layer normalizes each source before "
+            "aggregation; after-aggregation normalizes the concat or mean output."
         ),
         rich_help_panel="Model and feature source",
     ),
@@ -126,8 +160,11 @@ def export(
         name
         for name in (
             "feature_layers",
+            "feature_aggregation",
             "feature_norm",
+            "feature_norm_order",
             "feature_l2_normalize",
+            "feature_l2_normalize_order",
             "use_student",
             "feature_branch",
         )
@@ -142,8 +179,22 @@ def export(
             {
                 "output_kind": output_kind,
                 "feature_layers": feature_layers,
-                "feature_norm": feature_norm,
-                "feature_l2_normalize": feature_l2_normalize,
+                "feature_aggregation": (
+                    feature_aggregation
+                    if "feature_aggregation" in explicit else None
+                ),
+                "feature_norm": feature_norm if "feature_norm" in explicit else None,
+                "feature_norm_order": (
+                    feature_norm_order if "feature_norm_order" in explicit else None
+                ),
+                "feature_l2_normalize": (
+                    feature_l2_normalize
+                    if "feature_l2_normalize" in explicit else None
+                ),
+                "feature_l2_normalize_order": (
+                    feature_l2_normalize_order
+                    if "feature_l2_normalize_order" in explicit else None
+                ),
                 "use_student": use_student,
             },
             explicit_options=frozenset(explicit),
@@ -155,6 +206,18 @@ def export(
     # existing graph.
     prepared_spatial = None
     prepared_embedding = None
+    prepared_cls_features = None
+    explicit_features = any(
+        name in explicit
+        for name in (
+            "feature_layers",
+            "feature_aggregation",
+            "feature_norm",
+            "feature_norm_order",
+            "feature_l2_normalize",
+            "feature_l2_normalize_order",
+        )
+    )
     if output_kind == "spatial":
         from otuformer.vision.export import _prepare_spatial_export
 
@@ -166,6 +229,46 @@ def export(
                 feature_layers=feature_layers or None,
                 feature_norm=feature_norm,
                 feature_l2_normalize=feature_l2_normalize,
+                use_student=use_student,
+                feature_aggregation=(
+                    feature_aggregation
+                    if "feature_aggregation" in explicit else None
+                ),
+                feature_norm_order=(
+                    feature_norm_order if "feature_norm_order" in explicit else None
+                ),
+                feature_l2_normalize_order=(
+                    feature_l2_normalize_order
+                    if "feature_l2_normalize_order" in explicit else None
+                ),
+            )
+        except (ValueError, OSError, FileNotFoundError) as exc:
+            raise typer.BadParameter(str(exc)) from None
+    elif explicit_features:
+        from otuformer.vision.export import _prepare_cls_feature_export
+
+        try:
+            prepared_cls_features = _prepare_cls_feature_export(
+                checkpoint,
+                imgsz=_parse_size(imgsz, stage="--imgsz"),
+                model_name=model_name,
+                feature_layers=feature_layers or None,
+                feature_norm=feature_norm if "feature_norm" in explicit else None,
+                feature_l2_normalize=(
+                    feature_l2_normalize
+                    if "feature_l2_normalize" in explicit else None
+                ),
+                feature_aggregation=(
+                    feature_aggregation
+                    if "feature_aggregation" in explicit else None
+                ),
+                feature_norm_order=(
+                    feature_norm_order if "feature_norm_order" in explicit else None
+                ),
+                feature_l2_normalize_order=(
+                    feature_l2_normalize_order
+                    if "feature_l2_normalize_order" in explicit else None
+                ),
                 use_student=use_student,
             )
         except (ValueError, OSError, FileNotFoundError) as exc:
@@ -205,8 +308,11 @@ def export(
             "model_name": model_name,
             "output_kind": output_kind,
             "feature_layers": feature_layers or "",
+            "feature_aggregation": feature_aggregation,
             "feature_norm": feature_norm,
+            "feature_norm_order": feature_norm_order,
             "feature_l2_normalize": feature_l2_normalize,
+            "feature_l2_normalize_order": feature_l2_normalize_order,
             "use_student": use_student,
         }
         # The logged line must stay copy-runnable: the explicit branch selector
@@ -225,13 +331,27 @@ def export(
             model_name=model_name,
             output_kind=output_kind,
             feature_layers=feature_layers or None,
-            feature_norm=feature_norm if output_kind == "spatial" else None,
+            feature_norm=(
+                feature_norm
+                if output_kind == "spatial" or explicit_features else None
+            ),
             feature_l2_normalize=(
-                feature_l2_normalize if output_kind == "spatial" else None
+                feature_l2_normalize
+                if output_kind == "spatial" or explicit_features else None
+            ),
+            feature_aggregation=(
+                feature_aggregation if explicit_features else None
+            ),
+            feature_norm_order=(
+                feature_norm_order if explicit_features else None
+            ),
+            feature_l2_normalize_order=(
+                feature_l2_normalize_order if explicit_features else None
             ),
             use_student=use_student,
             prepared_spatial=prepared_spatial,
             prepared_embedding=prepared_embedding,
+            prepared_cls_features=prepared_cls_features,
         )
         typer.echo(f"[Saved] {onnx_path}")
         typer.echo(f"[Info] Model: {report['model_name']}")
@@ -243,6 +363,13 @@ def export(
             )
             typer.echo(f"[Info] Grid: {contract['layers'][0]['grid_hw']}")
             typer.echo(f"[Info] Outputs: {', '.join(report['spatial']['output_names'])}")
+        elif report.get("metadata_key"):
+            typer.echo(
+                f"[Info] CLS outputs: {', '.join(report['output_names'])}"
+            )
+            typer.echo(
+                f"[Info] Feature dims: {report['output_dims']}"
+            )
         else:
             typer.echo(f"[Info] Embed dim: {report['out_dim']}")
         typer.echo(f"[Info] Validated: {report['validated']}")

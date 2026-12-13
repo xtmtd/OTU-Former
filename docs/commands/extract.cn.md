@@ -214,7 +214,7 @@ otuformer extract \
 
 ### `--onnx-path`
 
-- **用途:** ONNX Runtime 模型来源。Embedding 读取固定 CLS 图输出，保留旧的 checkpoint 覆盖行为；拒绝显式选层与结构导出。Spatial 按图声明的多层／norm／尺寸契约读取，拒绝 checkpoint／model-name／feature-branch／dump 覆盖，只接受与图契约完全匹配的其他显式值。空间产物读取拒绝 ONNX 输入。
+- **用途:** ONNX Runtime 模型来源。Embedding 读取固定 CLS 图输出、保留旧的 checkpoint 覆盖行为，或读取固定 CLS 特征图——显式特征请求必须与图契约完全一致。Spatial 按图声明的多层／norm／尺寸契约读取，拒绝 checkpoint／model-name／feature-branch／dump 覆盖，只接受与图契约完全匹配的其他显式值。结构导出会被拒绝；空间产物读取拒绝 ONNX 输入。
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 

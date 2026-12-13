@@ -12,7 +12,10 @@ import onnx
 import torch
 
 from otuformer.constants import (
+    EMBEDDING_FEATURE_ONNX_METADATA_KEY,
+    EMBEDDING_FEATURE_SCHEMA_VERSION,
     OUTPUT_KIND_CHOICES,
+    SPATIAL_ONNX_FUSED_METADATA_KEY,
     SPATIAL_ONNX_METADATA_KEY,
     SPATIAL_SCHEMA_VERSION,
 )
@@ -118,21 +121,6 @@ def _reject_spatial_options_in_embedding(
     ``None`` means omitted. An explicitly supplied value counts even when it equals
     the spatial default, because accepting it would look like it took effect.
     """
-    supplied = [
-        name
-        for name, value in (
-            ("feature_layers", feature_layers),
-            ("feature_norm", feature_norm),
-            ("feature_l2_normalize", feature_l2_normalize),
-        )
-        if value is not None
-    ]
-    if supplied:
-        raise ValueError(
-            "--output-kind embedding cannot export these spatial-only options: "
-            + ", ".join(f"--{name.replace('_', '-')}" for name in supplied)
-            + "; add --output-kind spatial or drop them"
-        )
     if use_student:
         raise ValueError(
             "a true student request is not supported for embedding export: the "
@@ -153,9 +141,13 @@ def export_to_onnx(
     feature_layers: str | None = None,
     feature_norm: str | None = None,
     feature_l2_normalize: bool | None = None,
+    feature_aggregation: str | None = None,
+    feature_norm_order: str | None = None,
+    feature_l2_normalize_order: str | None = None,
     use_student: bool = False,
     prepared_spatial: Mapping[str, Any] | None = None,
     prepared_embedding: Mapping[str, Any] | None = None,
+    prepared_cls_features: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Export an encoder graph.
 
@@ -177,6 +169,35 @@ def export_to_onnx(
             feature_l2_normalize=feature_l2_normalize,
             use_student=use_student,
         )
+        feature_requested = any(
+            value is not None
+            for value in (
+                feature_layers,
+                feature_norm,
+                feature_l2_normalize,
+                feature_aggregation,
+                feature_norm_order,
+                feature_l2_normalize_order,
+            )
+        )
+        if feature_requested:
+            # Explicit feature controls opt into the CLS feature graph; they are
+            # never attached to the legacy encoder/projector export.
+            return _export_cls_features(
+                checkpoint_path,
+                out_path,
+                imgsz=imgsz,
+                opset=opset,
+                model_name=model_name,
+                feature_layers=feature_layers,
+                feature_norm=feature_norm,
+                feature_l2_normalize=feature_l2_normalize,
+                feature_aggregation=feature_aggregation,
+                feature_norm_order=feature_norm_order,
+                feature_l2_normalize_order=feature_l2_normalize_order,
+                use_student=use_student,
+                prepared=prepared_cls_features,
+            )
         return _export_embedding(
             checkpoint_path,
             out_path,
@@ -195,6 +216,9 @@ def export_to_onnx(
         feature_norm=feature_norm,
         feature_l2_normalize=feature_l2_normalize,
         use_student=use_student,
+        feature_aggregation=feature_aggregation,
+        feature_norm_order=feature_norm_order,
+        feature_l2_normalize_order=feature_l2_normalize_order,
         prepared=prepared_spatial,
     )
 
@@ -340,16 +364,30 @@ class _SpatialExportModule(torch.nn.Module):
         return self.feature_forward(images)
 
 
-def _contract_metadata_value(contract) -> str:
-    import json
+def spatial_metadata_key(contract) -> str:
+    """The graph key that matches this contract's product version."""
+    return (
+        SPATIAL_ONNX_METADATA_KEY
+        if int(contract.product_version) == 1
+        else SPATIAL_ONNX_FUSED_METADATA_KEY
+    )
 
+
+def spatial_output_names(contract) -> list[str]:
+    return [
+        spatial_output_name(index) for index in range(len(contract.representations))
+    ]
+
+
+def _contract_metadata_value(contract) -> str:
     from otuformer.data.provenance import canonical_json_bytes
 
+    version = int(contract.product_version)
     return canonical_json_bytes(
         {
-            "schema_version": SPATIAL_SCHEMA_VERSION,
-            "contract": contract.to_json(),
-            "outputs": [spatial_output_name(index) for index in range(len(contract.layers))],
+            "schema_version": version,
+            "contract": contract.to_json(version=version),
+            "outputs": spatial_output_names(contract),
             "layout": "BHWC",
             "per_image_layout": "HWC",
         }
@@ -359,13 +397,20 @@ def _contract_metadata_value(contract) -> str:
 def _attach_contract_metadata(path: Path, contract) -> None:
     entry = None
     proto = onnx.load(str(path), load_external_data=False)
+    key = spatial_metadata_key(contract)
+    for existing in list(proto.metadata_props):
+        if existing.key in (SPATIAL_ONNX_METADATA_KEY, SPATIAL_ONNX_FUSED_METADATA_KEY) and existing.key != key:
+            # One graph carries one spatial contract; a stale key would let a
+            # reader trust a version this graph does not implement.
+            proto.metadata_props.remove(existing)
+    entry = None
     for existing in proto.metadata_props:
-        if existing.key == SPATIAL_ONNX_METADATA_KEY:
+        if existing.key == key:
             entry = existing
             break
     if entry is None:
         entry = proto.metadata_props.add()
-        entry.key = SPATIAL_ONNX_METADATA_KEY
+        entry.key = key
     entry.value = _contract_metadata_value(contract)
     onnx.save(proto, str(path))
 
@@ -374,42 +419,75 @@ def read_spatial_onnx_contract(path: Path) -> Any:
     """Read the exported feature contract, or reject a graph that has none.
 
     Metadata is treated as an assertion to validate against the graph, not as
-    proof that the graph computes it.
+    proof that the graph computes it. The metadata key selects the envelope
+    version: a v2 key with envelope 1 (or the reverse) is rejected instead of
+    being read as whichever version the constant happens to be.
     """
     import json
 
     from otuformer.vision.features import FeatureContract
 
     proto = onnx.load(str(Path(path)), load_external_data=False)
-    for entry in proto.metadata_props:
-        if entry.key != SPATIAL_ONNX_METADATA_KEY:
-            continue
-        payload = json.loads(entry.value)
-        if set(payload) != {"schema_version", "contract", "outputs", "layout", "per_image_layout"}:
-            raise ValueError(
-                "spatial graph metadata does not match version 1 fields: "
-                f"{sorted(payload)}"
-            )
-        if int(payload["schema_version"]) != SPATIAL_SCHEMA_VERSION:
-            raise ValueError(
-                f"unsupported spatial graph schema version {payload['schema_version']}"
-            )
-        if payload["layout"] != "BHWC":
-            raise ValueError(
-                f"spatial graph layout must be BHWC, got {payload['layout']!r}"
-            )
-        if payload["per_image_layout"] != "HWC":
-            raise ValueError(
-                "spatial graph per-image layout must be HWC, got "
-                f"{payload['per_image_layout']!r}"
-            )
-        contract = FeatureContract.from_json(payload["contract"])
-        _check_onnx_graph_contract(proto, contract, declared=payload["outputs"])
-        return contract
-    raise ValueError(
-        "this ONNX graph declares no spatial feature contract "
-        f"({SPATIAL_ONNX_METADATA_KEY}); it can only be used by the embedding path"
+    found = [
+        entry
+        for entry in proto.metadata_props
+        if entry.key
+        in (
+            SPATIAL_ONNX_METADATA_KEY,
+            SPATIAL_ONNX_FUSED_METADATA_KEY,
+            EMBEDDING_FEATURE_ONNX_METADATA_KEY,
+        )
+    ]
+    if not found:
+        raise ValueError(
+            "this ONNX graph declares no spatial feature contract "
+            f"({SPATIAL_ONNX_METADATA_KEY} or {SPATIAL_ONNX_FUSED_METADATA_KEY}); "
+            "it can only be used by the embedding path"
+        )
+    if len(found) > 1:
+        raise ValueError(
+            "this graph declares several feature contracts "
+            f"({[entry.key for entry in found]}); one graph has one meaning"
+        )
+    entry = found[0]
+    if entry.key == EMBEDDING_FEATURE_ONNX_METADATA_KEY:
+        raise ValueError(
+            "this is a CLS feature graph, not a spatial one; use CLS feature "
+            "extraction"
+        )
+    expected_version = (
+        1 if entry.key == SPATIAL_ONNX_METADATA_KEY else 2
     )
+    payload = json.loads(entry.value)
+    if set(payload) != {"schema_version", "contract", "outputs", "layout", "per_image_layout"}:
+        raise ValueError(
+            "spatial graph metadata does not match the version fields: "
+            f"{sorted(payload)}"
+        )
+    if isinstance(payload["schema_version"], bool) or int(payload["schema_version"]) != expected_version:
+        raise ValueError(
+            f"graph metadata key {entry.key!r} needs envelope version "
+            f"{expected_version}, got {payload['schema_version']!r}"
+        )
+    if payload["layout"] != "BHWC":
+        raise ValueError(
+            f"spatial graph layout must be BHWC, got {payload['layout']!r}"
+        )
+    if payload["per_image_layout"] != "HWC":
+        raise ValueError(
+            "spatial graph per-image layout must be HWC, got "
+            f"{payload['per_image_layout']!r}"
+        )
+    contract = FeatureContract.from_json(
+        payload["contract"], version=expected_version
+    )
+    if spatial_metadata_key(contract) != entry.key:
+        raise ValueError(
+            f"graph metadata key {entry.key!r} does not match the contract it "
+            f"declares ({spatial_metadata_key(contract)!r})"
+        )
+    _check_onnx_graph_contract(proto, contract, declared=payload["outputs"])
+    return contract
 
 
 def _check_onnx_graph_contract(proto, contract, *, declared) -> None:
@@ -419,9 +497,7 @@ def _check_onnx_graph_contract(proto, contract, *, declared) -> None:
     graph turns every later use into a mysterious runtime failure; checking them
     here makes the graph self-describing or plainly rejected.
     """
-    expected_names = [
-        spatial_output_name(index) for index in range(len(contract.layers))
-    ]
+    expected_names = spatial_output_names(contract)
     if list(declared) != expected_names:
         raise ValueError(
             f"spatial graph metadata declares outputs {list(declared)}, but its "
@@ -460,13 +536,13 @@ def _check_onnx_graph_contract(proto, contract, *, declared) -> None:
             f"spatial graph outputs {sorted(outputs)} do not match the metadata "
             f"{expected_names}"
         )
-    for layer, name in zip(contract.layers, expected_names):
+    for representation, name in zip(contract.representations, expected_names):
         output = outputs[name].type.tensor_type
         expected = [
             "batch",
-            int(layer.grid_hw[0]),
-            int(layer.grid_hw[1]),
-            int(layer.channels),
+            int(representation.grid_hw[0]),
+            int(representation.grid_hw[1]),
+            int(representation.channels),
         ]
         actual = [dim.dim_param or int(dim.dim_value) for dim in output.shape.dim]
         if actual != expected:
@@ -500,9 +576,7 @@ def validate_spatial_onnx_outputs(
 
     session = ort.InferenceSession(str(Path(path)), providers=["CPUExecutionProvider"])
     declared_outputs = [output.name for output in session.get_outputs()]
-    expected_outputs = [
-        spatial_output_name(index) for index in range(len(contract.layers))
-    ]
+    expected_outputs = spatial_output_names(contract)
     if declared_outputs != expected_outputs:
         raise ValueError(
             f"graph outputs {declared_outputs} do not match the feature contract "
@@ -594,6 +668,9 @@ def _prepare_spatial_export(
     feature_norm: str | None,
     feature_l2_normalize: bool | None,
     use_student: bool,
+    feature_aggregation: str | None = None,
+    feature_norm_order: str | None = None,
+    feature_l2_normalize_order: str | None = None,
 ) -> dict[str, Any]:
     """Resolve the checkpoint capability and layer contract, writing nothing.
 
@@ -631,6 +708,9 @@ def _prepare_spatial_export(
         layers,
         norm=feature_norm or "backbone",
         l2=bool(feature_l2_normalize),
+        aggregation=feature_aggregation or "per-layer",
+        norm_order=feature_norm_order,
+        l2_order=feature_l2_normalize_order,
         model_identity={
             "architecture": resolved_model_name,
             "checkpoint_sha256": sha256_bytes(checkpoint_path.read_bytes()),
@@ -668,6 +748,9 @@ def _export_spatial(
     feature_norm: str | None = None,
     feature_l2_normalize: bool | None = None,
     use_student: bool = False,
+    feature_aggregation: str | None = None,
+    feature_norm_order: str | None = None,
+    feature_l2_normalize_order: str | None = None,
     prepared: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     checkpoint_path = Path(checkpoint_path)
@@ -680,6 +763,9 @@ def _export_spatial(
             feature_norm=feature_norm,
             feature_l2_normalize=feature_l2_normalize,
             use_student=use_student,
+            feature_aggregation=feature_aggregation,
+            feature_norm_order=feature_norm_order,
+            feature_l2_normalize_order=feature_l2_normalize_order,
         )
     model_name = prepared["model_name"]
     architecture = prepared["architecture"]
@@ -687,9 +773,7 @@ def _export_spatial(
     contract = prepared["contract"]
     forward = prepared["forward"]
     module = prepared["module"]
-    output_names = [
-        spatial_output_name(index) for index in range(len(contract.layers))
-    ]
+    output_names = spatial_output_names(contract)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     report_path = out_path.parent / "export_report.json"
@@ -742,9 +826,11 @@ def _export_spatial(
         "rtol": RTOL,
         "onnx_path": str(out_path),
         "spatial": {
-            "schema_version": SPATIAL_SCHEMA_VERSION,
-            "metadata_key": SPATIAL_ONNX_METADATA_KEY,
-            "feature_contract": contract.to_json(),
+            "schema_version": int(contract.product_version),
+            "metadata_key": spatial_metadata_key(contract),
+            "feature_contract": contract.to_json(
+                version=int(contract.product_version)
+            ),
             "output_names": output_names,
             **validation,
         },
@@ -755,7 +841,457 @@ def _export_spatial(
         "note": (
             "Exports the selected complete backbone blocks as BHWC grids with a "
             "fixed feature contract in the graph metadata. Channel width is not "
-            "the embedding out_dim, and per-image geometry stays outside the graph."
+            "the embedding out_dim, and per-image geometry stays outside the graph. "
+            "A concat/mean graph has one fused output; its sources stay provenance."
+        ),
+    }
+    _atomic_write_json(
+        {
+            **report,
+            "validated": False,
+            "validation_status": "invalidated",
+            "max_abs_diff": None,
+            "validation_note": (
+                "publication in progress; the report is refreshed after the new "
+                "model is in place."
+            ),
+        },
+        report_path,
+    )
+    try:
+        os.replace(temp_onnx, out_path)
+    finally:
+        _remove_temp_files(temp_onnx, temp_data)
+    _atomic_write_json(report, report_path)
+    return report
+
+
+#: Ordered CLS feature output names: representation order, not a block index.
+CLS_OUTPUT_PREFIX = "embedding_"
+
+
+def cls_output_name(index: int) -> str:
+    return f"{CLS_OUTPUT_PREFIX}{index:03d}"
+
+
+class _CLSExportModule(torch.nn.Module):
+    """Expose the verified CLS feature forward to the exporter."""
+
+    def __init__(self, encoder: torch.nn.Module, forward) -> None:
+        super().__init__()
+        self.encoder = encoder
+        self.feature_forward = forward
+
+    def forward(self, images: torch.Tensor):
+        return self.feature_forward(images)
+
+
+def _prepare_cls_feature_export(
+    checkpoint_path: Path,
+    *,
+    imgsz: int | None,
+    model_name: str,
+    feature_layers: str | None,
+    feature_norm: str | None,
+    feature_l2_normalize: bool | None,
+    feature_aggregation: str | None,
+    feature_norm_order: str | None,
+    feature_l2_normalize_order: str | None,
+    use_student: bool,
+) -> dict[str, Any]:
+    """Resolve the CLS feature graph's model, sources and contract, writing nothing."""
+    from otuformer.constants import IMAGENET_MEAN, IMAGENET_STD
+    from otuformer.data.provenance import sha256_bytes
+    from otuformer.vision.features import (
+        CLSFeatureForward,
+        resolve_cls_feature_contract,
+        resolve_feature_layers,
+    )
+
+    checkpoint_path = Path(checkpoint_path)
+    ckpt = load_checkpoint(checkpoint_path)
+    architecture = resolve_checkpoint(
+        ckpt, model_name, prefer_student=bool(use_student)
+    )
+    resolved_model_name = architecture.model_name
+    checkpoint_size = resolve_training_image_size(ckpt)
+    model, architecture = load_checkpoint_encoder(
+        ckpt, architecture, image_size=checkpoint_size
+    )
+    validate_input_size(checkpoint_size, model, resolved_model_name)
+    model.eval()
+    size = checkpoint_size if imgsz is None else int(imgsz)
+    validate_input_size(size, model, resolved_model_name)
+    layers = resolve_feature_layers(model.backbone, feature_layers)
+    contract = resolve_cls_feature_contract(
+        model,
+        size,
+        layers,
+        norm=feature_norm or "backbone",
+        l2=bool(feature_l2_normalize),
+        aggregation=feature_aggregation or "per-layer",
+        norm_order=feature_norm_order,
+        l2_order=feature_l2_normalize_order,
+        model_identity={
+            "architecture": resolved_model_name,
+            "checkpoint_sha256": sha256_bytes(checkpoint_path.read_bytes()),
+            "weight_source": architecture.source_key,
+            "register_tokens": architecture.actual_register_tokens,
+            "added_register_tokens": architecture.added_register_tokens,
+            "ssl_identity": list(architecture.ssl_identity or ()),
+        },
+        normalization={
+            "mean": list(IMAGENET_MEAN),
+            "std": list(IMAGENET_STD),
+            "space": "rgb01",
+        },
+    )
+    forward = CLSFeatureForward(model, contract)
+    return {
+        "model_name": resolved_model_name,
+        "architecture": architecture,
+        "model": model,
+        "size": size,
+        "contract": contract,
+        "forward": forward,
+        "module": _CLSExportModule(model, forward).eval(),
+    }
+
+
+def cls_metadata_value(contract) -> str:
+    from otuformer.data.provenance import canonical_json_bytes
+
+    return canonical_json_bytes(
+        {
+            "schema_version": EMBEDDING_FEATURE_SCHEMA_VERSION,
+            "contract": contract.to_cls_json(),
+            "outputs": [
+                cls_output_name(index)
+                for index in range(len(contract.representations))
+            ],
+            "layout": "BC",
+        }
+    ).decode("utf-8")
+
+
+def _attach_cls_metadata(path: Path, contract) -> None:
+    proto = onnx.load(str(path), load_external_data=False)
+    for existing in list(proto.metadata_props):
+        if existing.key in (SPATIAL_ONNX_METADATA_KEY, SPATIAL_ONNX_FUSED_METADATA_KEY):
+            raise ValueError(
+                "a CLS feature graph must not also carry spatial metadata"
+            )
+    entry = None
+    for existing in proto.metadata_props:
+        if existing.key == EMBEDDING_FEATURE_ONNX_METADATA_KEY:
+            entry = existing
+            break
+    if entry is None:
+        entry = proto.metadata_props.add()
+        entry.key = EMBEDDING_FEATURE_ONNX_METADATA_KEY
+    entry.value = cls_metadata_value(contract)
+    onnx.save(proto, str(path))
+
+
+def read_cls_feature_onnx_contract(path: Path) -> Any:
+    """Read and validate a CLS feature graph's contract or reject the graph."""
+    import json
+
+    from otuformer.vision.features import FeatureContract
+
+    proto = onnx.load(str(Path(path)), load_external_data=False)
+    keys = {
+        entry.key
+        for entry in proto.metadata_props
+        if entry.key
+        in (
+            SPATIAL_ONNX_METADATA_KEY,
+            SPATIAL_ONNX_FUSED_METADATA_KEY,
+            EMBEDDING_FEATURE_ONNX_METADATA_KEY,
+        )
+    }
+    if len(keys) > 1:
+        raise ValueError(
+            f"this graph declares several feature contracts ({sorted(keys)}); one "
+            "graph has one meaning"
+        )
+    entry = next(
+        (
+            item
+            for item in proto.metadata_props
+            if item.key == EMBEDDING_FEATURE_ONNX_METADATA_KEY
+        ),
+        None,
+    )
+    if entry is None:
+        raise ValueError(
+            "this graph declares no CLS feature contract "
+            f"({EMBEDDING_FEATURE_ONNX_METADATA_KEY})"
+        )
+    payload = json.loads(entry.value)
+    if set(payload) != {"schema_version", "contract", "outputs", "layout"}:
+        raise ValueError(
+            "CLS feature graph metadata does not match version 1 fields: "
+            f"{sorted(payload)}"
+        )
+    if (
+        isinstance(payload["schema_version"], bool)
+        or payload["schema_version"] != EMBEDDING_FEATURE_SCHEMA_VERSION
+    ):
+        raise ValueError(
+            "unsupported CLS feature graph schema version "
+            f"{payload['schema_version']!r}"
+        )
+    if payload["layout"] != "BC":
+        raise ValueError(
+            f"CLS feature graph layout must be BC, got {payload['layout']!r}"
+        )
+    contract = FeatureContract.from_cls_json(payload["contract"])
+    _check_cls_graph_contract(proto, contract, declared=payload["outputs"])
+    return contract
+
+
+def _check_cls_graph_contract(proto, contract, *, declared) -> None:
+    expected = [
+        cls_output_name(index) for index in range(len(contract.representations))
+    ]
+    if list(declared) != expected:
+        raise ValueError(
+            f"CLS graph metadata declares outputs {list(declared)}, but its "
+            f"contract produces {expected}"
+        )
+    inputs = list(proto.graph.input)
+    if len(inputs) != 1 or inputs[0].name != "input":
+        raise ValueError(
+            "CLS feature graph must have exactly one input named 'input', got "
+            f"{[item.name for item in inputs]}"
+        )
+    tensor = inputs[0].type.tensor_type
+    if len(tensor.shape.dim) != 4 or tensor.elem_type != onnx.TensorProto.FLOAT:
+        raise ValueError("CLS feature graph input must be float32 BCHW rank 4")
+    height, width = (int(v) for v in contract.input_hw)
+    declared_hw = (tensor.shape.dim[2].dim_value, tensor.shape.dim[3].dim_value)
+    if declared_hw != (height, width):
+        raise ValueError(
+            f"CLS graph input size {declared_hw} does not match the contract "
+            f"canvas {(height, width)}"
+        )
+    outputs = {output.name: output for output in proto.graph.output}
+    if sorted(outputs) != sorted(expected):
+        raise ValueError(
+            f"CLS graph outputs {sorted(outputs)} do not match the metadata "
+            f"{expected}"
+        )
+    for representation, name in zip(contract.representations, expected):
+        tensor = outputs[name].type.tensor_type
+        actual = [
+            dim.dim_param or int(dim.dim_value) for dim in tensor.shape.dim
+        ]
+        if actual != ["batch", int(representation.channels)]:
+            raise ValueError(
+                f"CLS graph output {name} declares shape {actual}, expected "
+                f"['batch', {int(representation.channels)}]"
+            )
+        if tensor.elem_type != onnx.TensorProto.FLOAT:
+            raise ValueError(
+                f"CLS graph output {name} must be float32, got element type "
+                f"{tensor.elem_type}"
+            )
+
+
+def validate_cls_onnx_outputs(path: Path, forward, contract) -> dict[str, Any]:
+    """Validate every CLS output against CPU PyTorch at batches 1 and 2."""
+    import onnxruntime as ort
+
+    session = ort.InferenceSession(str(Path(path)), providers=["CPUExecutionProvider"])
+    expected_outputs = [
+        cls_output_name(index) for index in range(len(contract.representations))
+    ]
+    declared_outputs = [output.name for output in session.get_outputs()]
+    if declared_outputs != expected_outputs:
+        raise ValueError(
+            f"graph outputs {declared_outputs} do not match the feature contract "
+            f"{expected_outputs}"
+        )
+    graph_input = session.get_inputs()[0]
+    if graph_input.name != "input":
+        raise ValueError(f"graph input must be named 'input', got {graph_input.name!r}")
+    if not isinstance(graph_input.shape[0], str):
+        raise ValueError(
+            "a CLS feature graph requires a dynamic batch dimension; this graph has "
+            f"a fixed batch ({graph_input.shape[0]})"
+        )
+    height, width = (int(v) for v in contract.input_hw)
+    per_batch: dict[str, dict[str, Any]] = {}
+    worst_abs = 0.0
+    worst_rel = 0.0
+    for batch in (1, 2):
+        generator = torch.Generator().manual_seed(4000 + batch)
+        sample = torch.randn(batch, 3, height, width, generator=generator)
+        with torch.no_grad():
+            reference = forward(sample)
+        if len(reference) != len(expected_outputs):
+            raise ValueError(
+                f"PyTorch reference produced {len(reference)} outputs, expected "
+                f"{len(expected_outputs)}"
+            )
+        produced = session.run(expected_outputs, {"input": sample.numpy()})
+        rows: dict[str, Any] = {}
+        for name, expected_tensor, actual in zip(
+            expected_outputs, reference, produced
+        ):
+            expected_np = expected_tensor.detach().to(torch.float32).numpy()
+            if actual.dtype != np.float32:
+                raise ValueError(f"graph output {name} is {actual.dtype}, expected float32")
+            if tuple(actual.shape) != tuple(expected_np.shape):
+                raise ValueError(
+                    f"graph output {name} has shape {tuple(actual.shape)}, expected "
+                    f"{tuple(expected_np.shape)}"
+                )
+            if not np.all(np.isfinite(actual)):
+                raise ValueError(f"graph output {name} contains non-finite values")
+            if not np.allclose(expected_np, actual, atol=ATOL, rtol=RTOL):
+                raise ValueError(
+                    f"graph output {name} disagrees with the CPU FP32 PyTorch "
+                    f"reference beyond atol={ATOL}, rtol={RTOL}"
+                )
+            absolute = float(np.abs(expected_np - actual).max())
+            scale = float(np.abs(expected_np).max()) or 1.0
+            rows[name] = {
+                "shape": [int(v) for v in actual.shape],
+                "dtype": str(actual.dtype),
+                "max_abs_diff": absolute,
+                "max_rel_diff": absolute / scale,
+                "validated": True,
+            }
+            worst_abs = max(worst_abs, absolute)
+            worst_rel = max(worst_rel, absolute / scale)
+        per_batch[f"batch_{batch}"] = rows
+    return {
+        "validated": True,
+        "validation_status": "passed",
+        "atol": ATOL,
+        "rtol": RTOL,
+        "outputs": expected_outputs,
+        "output_dims": [
+            int(representation.channels) for representation in contract.representations
+        ],
+        "layout": "BC",
+        "batch_validation": per_batch,
+        "max_abs_diff": worst_abs,
+        "max_rel_diff": worst_rel,
+        "validation_note": (
+            "CPU ONNX Runtime agrees with the CPU FP32 PyTorch reference for every "
+            f"declared CLS output at batches 1 and 2 within atol={ATOL}, rtol={RTOL}."
+        ),
+    }
+
+
+def _export_cls_features(
+    checkpoint_path: Path,
+    out_path: Path,
+    *,
+    imgsz: int | None = None,
+    opset: int = 18,
+    model_name: str = "vit_tiny_patch16_224",
+    feature_layers: str | None = None,
+    feature_norm: str | None = None,
+    feature_l2_normalize: bool | None = None,
+    feature_aggregation: str | None = None,
+    feature_norm_order: str | None = None,
+    feature_l2_normalize_order: str | None = None,
+    use_student: bool = False,
+    prepared: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Export a fixed-contract CLS feature graph and its report."""
+    from otuformer.vision.features import cls_feature_contract_sha256
+
+    checkpoint_path = Path(checkpoint_path)
+    if prepared is None:
+        prepared = _prepare_cls_feature_export(
+            checkpoint_path,
+            imgsz=imgsz,
+            model_name=model_name,
+            feature_layers=feature_layers,
+            feature_norm=feature_norm,
+            feature_l2_normalize=feature_l2_normalize,
+            feature_aggregation=feature_aggregation,
+            feature_norm_order=feature_norm_order,
+            feature_l2_normalize_order=feature_l2_normalize_order,
+            use_student=use_student,
+        )
+    model_name = prepared["model_name"]
+    architecture = prepared["architecture"]
+    size = int(prepared["size"])
+    contract = prepared["contract"]
+    forward = prepared["forward"]
+    module = prepared["module"]
+    output_names = [
+        cls_output_name(index) for index in range(len(contract.representations))
+    ]
+    output_dims = [
+        int(representation.channels) for representation in contract.representations
+    ]
+    out_dim = output_dims[0] if len(output_dims) == 1 else None
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path = out_path.parent / "export_report.json"
+    temp_onnx = out_path.with_name(f"{out_path.stem}.part{out_path.suffix}")
+    temp_data = temp_onnx.with_name(temp_onnx.name + ".data")
+    dummy = torch.randn(1, 3, size, size)
+    try:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            with torch.no_grad():
+                torch.onnx.export(
+                    module,
+                    dummy,
+                    str(temp_onnx),
+                    opset_version=opset,
+                    input_names=["input"],
+                    output_names=output_names,
+                    dynamic_axes={
+                        "input": {0: "batch"},
+                        **{name: {0: "batch"} for name in output_names},
+                    },
+                    dynamo=True,
+                )
+        if temp_data.exists():
+            proto = onnx.load(str(temp_onnx), load_external_data=True)
+            onnx.save(proto, str(temp_onnx), save_as_external_data=False)
+            temp_data.unlink()
+        _attach_cls_metadata(temp_onnx, contract)
+        round_trip = read_cls_feature_onnx_contract(temp_onnx)
+        if round_trip != contract:
+            raise ValueError(
+                "the exported graph metadata does not round-trip the CLS feature "
+                "contract"
+            )
+        validation = validate_cls_onnx_outputs(temp_onnx, forward, contract)
+    except Exception:
+        _remove_temp_files(temp_onnx, temp_data)
+        raise
+    report: dict[str, Any] = {
+        "output_kind": "embedding",
+        "model_name": model_name,
+        "input_shape": [1, 3, size, size],
+        "opset": opset,
+        "register_tokens": int(architecture.actual_register_tokens or 0),
+        "atol": ATOL,
+        "rtol": RTOL,
+        "onnx_path": str(out_path),
+        "metadata_key": EMBEDDING_FEATURE_ONNX_METADATA_KEY,
+        "schema_version": EMBEDDING_FEATURE_SCHEMA_VERSION,
+        "cls_feature_contract": contract.to_cls_json(),
+        "cls_feature_contract_sha256": cls_feature_contract_sha256(contract),
+        "output_names": output_names,
+        "output_dims": output_dims,
+        "out_dim": out_dim,
+        **validation,
+        "note": (
+            "Exports complete-block CLS features with a fixed, versioned feature "
+            "contract. No projector or patch pooling is applied, and the graph "
+            "cannot change layers, aggregation or normalization at extraction time."
         ),
     }
     _atomic_write_json(
@@ -796,9 +1332,7 @@ class OnnxSpatialForward:
         self.session = ort.InferenceSession(
             str(self.path), providers=["CPUExecutionProvider"]
         )
-        self.output_names = [
-            spatial_output_name(index) for index in range(len(self.contract.layers))
-        ]
+        self.output_names = spatial_output_names(self.contract)
         declared = [output.name for output in self.session.get_outputs()]
         if declared != self.output_names:
             raise ValueError(
@@ -837,7 +1371,9 @@ class OnnxSpatialForward:
             )
         produced = self.session.run(self.output_names, {"input": batch})
         outputs: list[np.ndarray] = []
-        for name, layer, array in zip(self.output_names, self.contract.layers, produced):
+        for name, layer, array in zip(
+            self.output_names, self.contract.representations, produced
+        ):
             expected_shape = (
                 batch.shape[0],
                 int(layer.grid_hw[0]),
@@ -860,6 +1396,84 @@ class OnnxSpatialForward:
 
     def close(self) -> None:  # pragma: no cover - ORT sessions own no handle here
         self.session = None
+
+
+
+class OnnxCLSFeatureForward:
+    """CPU ONNX Runtime adapter for a validated CLS feature graph.
+
+    Every declared output is requested by name and returned in representation
+    order; the graph's contract fixes layers, aggregation and normalization.
+    """
+
+    def __init__(self, path: Path) -> None:
+        import onnxruntime as ort
+
+        self.path = Path(path)
+        self.contract = read_cls_feature_onnx_contract(self.path)
+        self.session = ort.InferenceSession(
+            str(self.path), providers=["CPUExecutionProvider"]
+        )
+        self.output_names = [
+            cls_output_name(index)
+            for index in range(len(self.contract.representations))
+        ]
+        declared = [output.name for output in self.session.get_outputs()]
+        if declared != self.output_names:
+            raise ValueError(
+                f"graph outputs {declared} do not match the feature contract "
+                f"{self.output_names}"
+            )
+        graph_input = self.session.get_inputs()[0]
+        if graph_input.name != "input":
+            raise ValueError(
+                f"graph input must be named 'input', got {graph_input.name!r}"
+            )
+        if not isinstance(graph_input.shape[0], str):
+            raise ValueError(
+                "a CLS feature graph requires a dynamic batch dimension; this graph "
+                f"has a fixed batch ({graph_input.shape[0]})"
+            )
+        self.normalization = dict(self.contract.normalization)
+
+    @property
+    def representation_ids(self) -> tuple[str, ...]:
+        return self.contract.representation_paths
+
+    def __call__(self, images: np.ndarray) -> tuple[np.ndarray, ...]:
+        batch = np.asarray(images)
+        if batch.dtype != np.float32:
+            raise ValueError(f"CLS ONNX input must be float32, got {batch.dtype}")
+        expected = (
+            int(self.contract.input_hw[1]),
+            int(self.contract.input_hw[0]),
+        )
+        if batch.ndim != 4 or tuple(batch.shape[1:]) != (3, *expected):
+            raise ValueError(
+                f"CLS ONNX input must be BCHW (B, 3, {expected[1]}, {expected[0]}), "
+                f"got {batch.shape}"
+            )
+        produced = self.session.run(self.output_names, {"input": batch})
+        outputs: list[np.ndarray] = []
+        for name, representation, array in zip(
+            self.output_names, self.contract.representations, produced
+        ):
+            expected_shape = (batch.shape[0], int(representation.channels))
+            if tuple(array.shape) != expected_shape:
+                raise ValueError(
+                    f"graph output {name} has shape {tuple(array.shape)}, expected "
+                    f"{expected_shape}"
+                )
+            if array.dtype != np.float32 or not np.all(np.isfinite(array)):
+                raise ValueError(
+                    f"graph output {name} must be finite float32, got {array.dtype}"
+                )
+            outputs.append(np.asarray(array, dtype=np.float32))
+        return tuple(outputs)
+
+    def close(self) -> None:  # pragma: no cover - ORT sessions own no handle here
+        self.session = None
+
 
 
 def load_exported_onnx(onnx_path: Path):

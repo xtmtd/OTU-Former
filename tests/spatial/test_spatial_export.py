@@ -174,21 +174,34 @@ def test_embedding_export_keeps_its_single_graph(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "kwargs,match",
+    "kwargs",
     [
-        ({"feature_layers": "blocks.0"}, "spatial-only options"),
-        ({"feature_norm": "backbone"}, "spatial-only options"),
-        ({"feature_norm": "none"}, "spatial-only options"),
-        ({"feature_l2_normalize": False}, "spatial-only options"),
-        ({"feature_l2_normalize": True}, "spatial-only options"),
+        {"feature_layers": "blocks.0"},
+        {"feature_norm": "none"},
+        {"feature_l2_normalize": True},
+        {"feature_aggregation": "per-layer"},
     ],
 )
-def test_embedding_export_rejects_spatial_only_values(tmp_path, kwargs, match):
+def test_embedding_export_feature_controls_select_the_cls_graph(tmp_path, kwargs):
+    """Explicit controls opt into the CLS feature graph, not the legacy export."""
+    from otuformer.vision.export import read_cls_feature_onnx_contract
+
     checkpoint = tiny_checkpoint(tmp_path)
     out = tmp_path / "embedding" / "encoder.onnx"
-    with pytest.raises(ValueError, match=match):
-        export_to_onnx(checkpoint, out, imgsz=32, **kwargs)
-    assert not out.exists()
+    report = export_to_onnx(checkpoint, out, imgsz=32, **kwargs)
+    import json
+
+    contract = read_cls_feature_onnx_contract(out)
+    assert contract.kind == "cls"
+    assert report["metadata_key"] == "otuformer.embedding.features.v1"
+    assert report["cls_feature_contract_sha256"] == json.loads(
+        (out.parent / "export_report.json").read_text()
+    )["cls_feature_contract_sha256"]
+    # A feature graph is not a spatial graph.
+    from otuformer.vision.export import read_spatial_onnx_contract
+
+    with pytest.raises(ValueError, match="CLS feature graph"):
+        read_spatial_onnx_contract(out)
 
 
 def test_embedding_export_rejects_a_student_request_before_writing(tmp_path):
@@ -301,11 +314,12 @@ def test_export_cli_rejects_conflicts_before_clearing_output(tmp_path):
             str(out),
             "--overwrite",
             "--feature-norm",
-            "backbone",
+            "none",
+            "--feature-norm-order",
+            "after-aggregation",
         ],
     )
     assert result.exit_code != 0
-    assert "spatial-only" in result.output
     assert keep.read_text(encoding="utf-8") == "previous"
 
     result = runner.invoke(
@@ -461,3 +475,237 @@ def test_export_logs_the_explicit_branch_selector(tmp_path):
     command = re.search(r"Command: (.+)$", log, flags=re.M).group(1)
     assert "--feature-branch student" in command
     assert "--use-student" not in command
+
+
+# --- feature-aware fixed-contract graphs (design §13.6) ---
+
+CASES = [
+    ("cls", "per-layer", None, None),
+    ("cls", "concat", None, "after-aggregation"),
+    ("cls", "mean", "after-aggregation", "per-layer"),
+    ("spatial", "mean", "after-aggregation", "after-aggregation"),
+]
+
+
+@pytest.mark.parametrize("kind,aggregation,norm_order,l2_order", CASES)
+def test_feature_onnx_all_outputs_match_torch(
+    tmp_path, kind, aggregation, norm_order, l2_order
+):
+    import onnxruntime as ort
+
+    from otuformer.vision.export import (
+        OnnxCLSFeatureForward,
+        OnnxSpatialForward,
+        cls_output_name,
+        read_cls_feature_onnx_contract,
+    )
+    from otuformer.vision.features import CLSFeatureForward
+
+    checkpoint = tiny_checkpoint(tmp_path)
+    out = tmp_path / kind / "encoder.onnx"
+    report = export_to_onnx(
+        checkpoint,
+        out,
+        imgsz=32,
+        output_kind="spatial" if kind == "spatial" else "embedding",
+        feature_layers="blocks.0,blocks.11",
+        feature_aggregation=aggregation,
+        feature_norm_order=norm_order,
+        feature_l2_normalize=True,
+        feature_l2_normalize_order=l2_order,
+    )
+    assert report["validated"] is True
+    if kind == "cls":
+        contract = read_cls_feature_onnx_contract(out)
+        forward = OnnxCLSFeatureForward(out)
+        assert report["cls_feature_contract_sha256"]
+        assert report["output_names"] == [
+            cls_output_name(index) for index in range(len(contract.representations))
+        ]
+        assert report["output_dims"] == [
+            int(representation.channels)
+            for representation in contract.representations
+        ]
+        assert report["out_dim"] == (report["output_dims"][0] if len(report["output_dims"]) == 1 else None)
+    else:
+        contract = read_spatial_onnx_contract(out)
+        forward = OnnxSpatialForward(out)
+        assert report["spatial"]["schema_version"] == 2
+        assert report["spatial"]["metadata_key"] == "otuformer.spatial.v2"
+    session = ort.InferenceSession(str(out), providers=["CPUExecutionProvider"])
+    outputs = [item.name for item in session.get_outputs()]
+    declared = (
+        report["spatial"]["output_names"] if kind == "spatial" else report["output_names"]
+    )
+    assert outputs == declared
+    for batch in (1, 2):
+        generator = torch.Generator().manual_seed(77 + batch)
+        sample = torch.randn(batch, 3, 32, 32, generator=generator)
+        produced = session.run(outputs, {"input": sample.numpy()})
+        if kind == "spatial":
+            from otuformer.vision.export import _prepare_spatial_export
+
+            prepared = _prepare_spatial_export(
+                checkpoint,
+                imgsz=32,
+                model_name="vit_tiny_patch16_224",
+                feature_layers="blocks.0,blocks.11",
+                feature_norm=None,
+                feature_l2_normalize=True,
+                use_student=False,
+                feature_aggregation=aggregation,
+                feature_norm_order=norm_order,
+                feature_l2_normalize_order=l2_order,
+            )
+            reference = prepared["forward"](sample)
+            assert [tuple(t.shape) for t in reference] == [
+                tuple(array.shape) for array in produced
+            ]
+            for expected, actual in zip(reference, produced):
+                np.testing.assert_allclose(
+                    expected.detach().numpy(), actual, atol=1e-4, rtol=1e-3
+                )
+        else:
+            reference = [np.asarray(array) for array in forward(sample.numpy())]
+            produced = [np.asarray(array) for array in produced]
+            assert [tuple(array.shape) for array in produced] == [
+                tuple(array.shape) for array in reference
+            ]
+            for expected, actual in zip(reference, produced):
+                np.testing.assert_allclose(expected, actual, atol=1e-4, rtol=1e-3)
+        assert len(produced) == len(contract.representations)
+
+
+def test_feature_onnx_metadata_and_preflight(tmp_path):
+    from otuformer.vision.export import (
+        _attach_contract_metadata,
+        _attach_cls_metadata,
+        read_cls_feature_onnx_contract,
+        read_spatial_onnx_contract,
+    )
+    import onnx
+
+    checkpoint = tiny_checkpoint(tmp_path)
+    legacy = tmp_path / "legacy" / "encoder.onnx"
+    legacy_report = export_to_onnx(checkpoint, legacy, imgsz=32)
+    assert [item.name for item in onnx.load(str(legacy)).graph.output] == ["embedding"]
+    assert legacy_report["note"].startswith("Exports encoder + projector only")
+    assert "metadata_key" not in legacy_report
+    with pytest.raises(ValueError, match="no CLS feature contract"):
+        read_cls_feature_onnx_contract(legacy)
+
+    cls_out = tmp_path / "cls" / "encoder.onnx"
+    cls_report = export_to_onnx(
+        checkpoint, cls_out, imgsz=32,
+        feature_layers="blocks.5", feature_l2_normalize=True,
+    )
+    contract = read_cls_feature_onnx_contract(cls_out)
+    assert cls_report["metadata_key"] == "otuformer.embedding.features.v1"
+    assert cls_report["schema_version"] == 1
+    assert cls_report["cls_feature_contract"] == contract.to_cls_json()
+    assert cls_report["out_dim"] == 192
+    assert "projector" in cls_report["note"]
+
+    # The CLS key/envelope/contract triple is validated together.
+    def tampered_cls(**changes):
+        proto = onnx.load(str(cls_out))
+        entry = next(
+            item for item in proto.metadata_props
+            if item.key == "otuformer.embedding.features.v1"
+        )
+        payload = json.loads(entry.value)
+        payload.update(changes)
+        entry.value = json.dumps(payload)
+        path = tmp_path / "tampered-cls.onnx"
+        onnx.save(proto, str(path))
+        return path
+
+    with pytest.raises(ValueError, match="does not match version 1 fields|schema version"):
+        read_cls_feature_onnx_contract(tampered_cls(schema_version=2))
+    bad_contract = json.loads(
+        next(
+            item.value
+            for item in onnx.load(str(cls_out)).metadata_props
+            if item.key == "otuformer.embedding.features.v1"
+        )
+    )
+    bad_contract["contract"]["cls_feature_schema_version"] = 2
+    with pytest.raises(ValueError, match="unsupported CLS feature schema version"):
+        read_cls_feature_onnx_contract(tampered_cls(contract=bad_contract["contract"]))
+    forged = tmp_path / "forged.onnx"
+    proto = onnx.load(str(cls_out))
+    entry = next(
+        item for item in proto.metadata_props
+        if item.key == "otuformer.embedding.features.v1"
+    )
+    payload = json.loads(entry.value)
+    payload["outputs"] = payload["outputs"][:0]
+    entry.value = json.dumps(payload)
+    onnx.save(proto, str(forged))
+    with pytest.raises(ValueError, match="declares outputs"):
+        read_cls_feature_onnx_contract(forged)
+    # A spatial key and a CLS key on one graph are contradictory.
+    proto = onnx.load(str(cls_out))
+    proto.metadata_props.add().key = "otuformer.spatial.v1"
+    proto.metadata_props[-1].value = "{}"
+    both = tmp_path / "both.onnx"
+    onnx.save(proto, str(both))
+    with pytest.raises(ValueError, match="several feature contracts"):
+        read_cls_feature_onnx_contract(both)
+    with pytest.raises(ValueError, match="several feature contracts"):
+        read_spatial_onnx_contract(both)
+
+    # Spatial key/envelope pairs must agree.
+    spatial_out = tmp_path / "spatial" / "encoder.onnx"
+    export_to_onnx(
+        checkpoint, spatial_out, imgsz=32, output_kind="spatial",
+        feature_layers="blocks.0,blocks.11", feature_aggregation="mean",
+    )
+    v2_report = json.loads((spatial_out.parent / "export_report.json").read_text())
+    assert v2_report["spatial"]["metadata_key"] == "otuformer.spatial.v2"
+    assert v2_report["spatial"]["schema_version"] == 2
+
+    def rewrite_spatial(envelope):
+        proto = onnx.load(str(spatial_out))
+        entry = next(
+            item for item in proto.metadata_props
+            if item.key in ("otuformer.spatial.v1", "otuformer.spatial.v2")
+        )
+        payload = json.loads(entry.value)
+        payload["schema_version"] = envelope
+        entry.value = json.dumps(payload)
+        path = tmp_path / f"spatial-envelope-{envelope}.onnx"
+        onnx.save(proto, str(path))
+        return path
+
+    with pytest.raises(ValueError, match="needs envelope version 2"):
+        read_spatial_onnx_contract(rewrite_spatial(1))
+
+    # Single-source fusion is refused by the shared contract before writing.
+    with pytest.raises(ValueError, match="at least two distinct"):
+        export_to_onnx(
+            checkpoint, tmp_path / "single" / "encoder.onnx", imgsz=32,
+            feature_layers="blocks.5", feature_aggregation="mean",
+        )
+
+
+def test_feature_onnx_export_failure_cases(tmp_path, monkeypatch):
+    import otuformer.vision.export as export_module
+
+    checkpoint = tiny_checkpoint(tmp_path)
+    out = tmp_path / "cls" / "encoder.onnx"
+    first = export_to_onnx(checkpoint, out, imgsz=32, feature_layers="blocks.5")
+    assert first["validated"] is True
+    graph_before = out.read_bytes()
+    report_before = (out.parent / "export_report.json").read_bytes()
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError("numeric mismatch on purpose")
+
+    monkeypatch.setattr(export_module, "validate_cls_onnx_outputs", refuse)
+    with pytest.raises(ValueError, match="numeric mismatch"):
+        export_to_onnx(checkpoint, out, imgsz=32, feature_layers="blocks.0")
+    # The previous publication is untouched and no temporary graph remains.
+    assert out.read_bytes() == graph_before
+    assert (out.parent / "export_report.json").read_bytes() == report_before
+    assert not list(out.parent.glob("*.part*"))

@@ -1508,3 +1508,89 @@ def test_multilayer_cls_tables_and_auxiliaries(tmp_path):
         "blocks.11",
         "blocks.5",
     ]
+
+
+def test_cls_feature_graph_extraction_inherits_and_rejects_conflicts(tmp_path):
+    """A CLS feature graph fixes the representation; extraction only matches it."""
+    from otuformer.vision.export import export_to_onnx
+
+    images, selector = images_and_manifest(tmp_path)
+    bundle = bundle_for(images, selector)
+    checkpoint = tiny_checkpoint(tmp_path)
+    graph = tmp_path / "cls.onnx"
+    export_to_onnx(
+        checkpoint,
+        graph,
+        imgsz=32,
+        feature_layers="blocks.11,blocks.5",
+        feature_aggregation="mean",
+        feature_l2_normalize=True,
+        feature_l2_normalize_order="after-aggregation",
+    )
+
+    result = _extract_embeddings_result(
+        None,
+        images,
+        onnx_path=graph,
+        device="cpu",
+        records=bundle,
+        num_workers=0,
+        feature_layers="blocks.11,blocks.5",
+        feature_aggregation="mean",
+        feature_l2_normalize=True,
+        feature_l2_normalize_order="after-aggregation",
+    )
+    assert list(result.frames) == ["mean"]
+    assert result.frame is not None
+    assert result.effective["feature_output"] == "cls_feature_graph_output"
+    assert result.effective["cls_feature_contract_sha256"]
+
+    # The checkpoint path with the same request produces the same vectors.
+    torch_result = _extract_embeddings_result(
+        checkpoint,
+        images,
+        device="cpu",
+        records=bundle,
+        num_workers=0,
+        feature_layers="blocks.11,blocks.5",
+        feature_aggregation="mean",
+        feature_l2_normalize=True,
+        feature_l2_normalize_order="after-aggregation",
+    )
+    np.testing.assert_allclose(
+        result.frame.filter(like="dim_").to_numpy(),
+        torch_result.frame.filter(like="dim_").to_numpy(),
+        atol=1e-4,
+        rtol=1e-3,
+    )
+
+    for conflict in (
+        {"feature_aggregation": "concat"},
+        {"feature_layers": "blocks.5"},
+        {"feature_l2_normalize": False},
+        {"feature_l2_normalize_order": "per-layer"},
+    ):
+        with pytest.raises(ValueError, match="does not match|disabled"):
+            _extract_embeddings_result(
+                None,
+                images,
+                onnx_path=graph,
+                device="cpu",
+                records=bundle,
+                num_workers=0,
+                **conflict,
+            )
+
+    # A legacy embedding graph carries no raw CLS identity to inherit.
+    legacy = tmp_path / "legacy.onnx"
+    export_to_onnx(checkpoint, legacy, imgsz=32)
+    with pytest.raises(ValueError, match="no CLS feature contract"):
+        _extract_embeddings_result(
+            None,
+            images,
+            onnx_path=legacy,
+            device="cpu",
+            records=bundle,
+            num_workers=0,
+            feature_layers="blocks.5",
+        )
