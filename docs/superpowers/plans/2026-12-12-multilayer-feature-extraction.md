@@ -181,4 +181,36 @@ Review correction (2026-12-12): the operator selected fusion with at least two d
 
 ## Execution Record
 
-Not started. No implementation tests, graph export, schema change or feature acceptance evidence is claimed by this planning document.
+Executed 2026-12-12 on branch `OTU-Former-dense` by the worker session, in one local
+commit per task (never pushed; no version/tag/release):
+
+| Task | Commit | Focused gate |
+| --- | --- | --- |
+| 1 Shared representation math | `c3a3621` | `pytest tests/spatial/test_spatial_features.py tests/spatial/test_spatial_cam_parity.py tests/embedding/test_extractor.py` → 110 passed |
+| 2 Spatial codec and reader | `4e35681` | `pytest tests/spatial` → 510 passed |
+| 3 Checkpoint CLS multi-output | `0dd86f2` | `pytest tests/embedding tests/downstream/test_downstream_features.py tests/cli/test_cli_schema.py tests/docs/test_docs.py tests/docs/test_workflow_skill.py` → 333 passed |
+| 4 Fixed-contract feature ONNX | `8f35f91` | `pytest tests/vision/test_export.py tests/spatial/test_spatial_export.py tests/spatial/test_spatial_onnx.py tests/embedding/test_extractor.py tests/cli/test_cli_schema.py tests/docs/...` → 150 + 158 passed (two runs, not summed) |
+| 5 Fused spatial extraction | `2db96a2` | `pytest tests/spatial/test_spatial_{extract,evaluation,diagnostics,visualization,cli}.py tests/downstream/segment/test_segment_features.py tests/docs/...` → 300 passed |
+
+Operator authorizations used: the broader/full persisted-identity regression on the
+final candidate (granted before Task 2), and one local commit per completed task.
+Nothing here authorizes a push, version change, tag or release.
+
+**Final-candidate full regression.** `python -m pytest -q` on the working tree at
+`2db96a2` (clean, no untracked code) returned **4177 passed, 3 skipped, 1 failed in
+1725.65 s**. The single failure is
+`tests/downstream/segment/test_segment_crop_sheet.py::test_crop_modes_are_documented_in_user_guides_and_workflow_skill`:
+it requires `--save-object-crops` in `README.md`, and the previous documentation
+cleanup commit `c0df88c` removed the README paragraph that carried it
+(`git show c0df88c~1:README.md` has the flag; `c0df88c:README.md` does not). That
+failure is therefore pre-existing on the base candidate and unrelated to this plan's
+changes, which do not touch README or the segment crop flags. Compatibility
+acceptance stays **open** pending an operator decision on that README regression;
+no new documentation migration is claimed here.
+
+Environment and limits actually exercised: Python 3.11 conda env with CPU PyTorch
+2.9-class, ONNX/ORT CPU (`CPUExecutionProvider`) for the graph parity cases; no
+CUDA/MPS provider claim, no training run, no memory or wall-clock benchmark. No
+external consumer was exercised; older readers still cannot read schema-2 or
+`otuformer.embedding.features.v1` graphs, so per-layer/default export remains the
+interchange form.
