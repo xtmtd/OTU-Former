@@ -17,6 +17,7 @@ from typing import Any, Callable, NamedTuple
 from torch.utils.data import DataLoader
 from pathlib import Path
 import argparse
+import copy
 import json
 from otuformer.utils.logging import log_block
 from otuformer.utils.progress import progress
@@ -87,6 +88,9 @@ from .finetune_support import (
     _validate_finetune_resume,
     _validate_finetune_resume_source,
     _warn_pseudo_resume_drift,
+    finetune_lr_descriptors,
+    resolve_finetune_lr_controls,
+    saved_finetune_lr_descriptors,
     _weighted_ce,
     _UNLOADED,
     _write_pseudo_outputs,
@@ -94,6 +98,12 @@ from .finetune_support import (
     preflight_finetune_source,
     resolve_pseudo_ssl_source,
     take_finetune_handoff,
+)
+from otuformer.training.lr_ledger import (
+    apply_group_lr,
+    build_group_lr_state,
+    extend_group_lr_state,
+    validate_group_lr_state,
 )
 from otuformer.vision.model import (
     ArcFaceEmbeddingHead,
@@ -176,6 +186,27 @@ def run_finetune(
             ckpt, pseudo_data.get("source_config") or {}
         )
 
+    # The LR mode is settled before the output directory exists: an inactive or
+    # contradictory control must not clear a previous run first.
+    saved_lr_state = (
+        cfg.get("lr_schedule_state") if resume_path is not None else None
+    )
+    lr_schedule, lr_warmup_epochs = resolve_finetune_lr_controls(
+        schedule=getattr(args, "lr_schedule", None),
+        warmup_epochs=getattr(args, "warmup_epochs", None),
+        schedule_explicit=bool(getattr(args, "lr_schedule_explicit", False)),
+        warmup_explicit=bool(getattr(args, "warmup_epochs_explicit", False)),
+        saved_state=saved_lr_state,
+        resuming=resume_path is not None,
+    )
+    print(
+        f"LR schedule: {lr_schedule}"
+        + (
+            f" (warmup {lr_warmup_epochs:g} epoch(s))"
+            if lr_schedule == "warmup-cosine"
+            else ""
+        )
+    )
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     model_name = cfg.get("model_name", args.model_name)
@@ -603,6 +634,24 @@ def run_finetune(
         getattr(args, "weight_decay", 1e-4),
     )
 
+    updates_per_epoch = max(1, len(loader))
+    saved_lr_descriptors = None
+    if saved_lr_state is not None:
+        # Group identity/order and the update plan are proven before the
+        # optimizer state can be loaded into a different layout.
+        saved_lr_descriptors = saved_finetune_lr_descriptors(
+            saved_lr_state, optimizer, model, loss_fn
+        )
+        recorded_updates = int(
+            saved_lr_state["groups"][0]["ledger"]["updates_per_epoch"]
+        )
+        if recorded_updates != updates_per_epoch:
+            raise ValueError(
+                "resume requires the recorded DataLoader length of "
+                f"{recorded_updates} update(s) per epoch, got {updates_per_epoch}; "
+                "start a new run to change the batch schedule."
+            )
+
     use_cb_drw = long_tail == "cb-drw"
     cb_drw_record: dict[str, object] | None = None
     if use_cb_drw:
@@ -783,6 +832,28 @@ def run_finetune(
 
     # Global iteration counter (mirrors ref finetune_arcface `it` variable)
     global_step = int(ckpt.get("iteration", 0))
+    # The LR cursor is independent of that inherited counter and of the CB-DRW
+    # step index: it counts applied optimizer updates only.
+    if saved_lr_state is not None:
+        lr_state = dict(saved_lr_state)
+        validate_group_lr_state(lr_state, saved_lr_descriptors)
+        recorded_max_epochs = int(lr_state["groups"][0]["ledger"]["max_epochs"])
+        if int(args.finetune_epochs) > recorded_max_epochs:
+            lr_state = extend_group_lr_state(
+                lr_state, max_epochs=int(args.finetune_epochs)
+            )
+    else:
+        if resume_path is not None:
+            print(
+                "[Info] LR schedule: historical constant (no recorded LR state)."
+            )
+        lr_state = build_group_lr_state(
+            finetune_lr_descriptors(optimizer, model, loss_fn),
+            schedule=lr_schedule,
+            updates_per_epoch=updates_per_epoch,
+            max_epochs=int(args.finetune_epochs),
+            warmup_epochs=lr_warmup_epochs,
+        )
     _phase_done("loss, optimizer and recovery", phase)
 
     for epoch in range(start_epoch, args.finetune_epochs):
@@ -843,7 +914,11 @@ def run_finetune(
             compact_value = _compact_penalty_value(loss_fn)
             optimizer.zero_grad()
             loss.backward()
+            # Indexed immediately before the update; skipped batches never reach
+            # this point, so they cannot consume LR progress.
+            apply_group_lr(lr_state, optimizer)
             optimizer.step()
+            lr_state["completed_updates"] += 1
 
             usable += 1
             # One host value feeds the epoch total, the progress bar and the log
@@ -965,6 +1040,7 @@ def run_finetune(
                     "initialization_checkpoint_sha256": initialization_sha,
                     "train_manifest_sha256": manifest_sha,
                     "optimizer_groups": optimizer_layout,
+                    "lr_schedule_state": copy.deepcopy(lr_state),
                     "prototype_weight_decay": (
                         0.0 if optimizer_layout == "v080_prototype" else None
                     ),

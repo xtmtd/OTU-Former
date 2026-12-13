@@ -481,6 +481,26 @@ def finetune(
         ),
         rich_help_panel="Optimization",
     ),
+    lr_schedule: str = typer.Option(
+        "constant",
+        "--lr-schedule",
+        help=(
+            "Learning-rate trajectory timebase: 'constant' (default) holds each "
+            "group's resolved LR; 'warmup-cosine' uses linear warmup from 0.1x "
+            "then discrete cosine decay to 0.01x over the planned updates. A "
+            "resumed run keeps its saved mode."
+        ),
+        rich_help_panel="Optimization",
+    ),
+    warmup_epochs: float = typer.Option(
+        0.0,
+        "--warmup-epochs",
+        help=(
+            "Warmup length in epochs for --lr-schedule warmup-cosine; finite and "
+            "fractional values are allowed. Only explicit with warmup-cosine."
+        ),
+        rich_help_panel="Optimization",
+    ),
     weight_decay: float = typer.Option(
         1e-4,
         "--weight-decay",
@@ -624,6 +644,16 @@ def finetune(
     if explicit_ratio:
         # The deprecated control wins only when it is the one that was given.
         trainable_blocks = None
+    if lr_schedule not in ("constant", "warmup-cosine"):
+        raise typer.BadParameter(
+            "--lr-schedule must be 'constant' or 'warmup-cosine', got "
+            f"'{lr_schedule}'"
+        )
+    lr_explicit = frozenset(
+        key
+        for key in ("lr_schedule", "warmup_epochs")
+        if getattr(ctx.get_parameter_source(key), "name", None) == "COMMANDLINE"
+    )
     if resume and not Path(resume).is_file():
         raise typer.BadParameter(f"Resume checkpoint not found: {resume}")
     _validate_augmentation(augmentation, stage="finetune")
@@ -665,6 +695,7 @@ def finetune(
         pseudo_cli_identity,
         resolve_backbone_block_count,
         _resolve_trainable_blocks,
+        resolve_finetune_lr_controls,
         resolve_pseudo_ssl_source,
     )
     from otuformer.utils.checkpoint import load_checkpoint
@@ -885,6 +916,21 @@ def finetune(
                         f"--trainable-blocks={trainable_blocks} exceeds the "
                         f"{depth} transformer blocks of the resolved backbone."
                     )
+        # LR controls are settled before --overwrite can clear anything.
+        resolve_finetune_lr_controls(
+            schedule=lr_schedule,
+            warmup_epochs=warmup_epochs,
+            schedule_explicit="lr_schedule" in lr_explicit,
+            warmup_explicit="warmup_epochs" in lr_explicit,
+            saved_state=(
+                ((source_checkpoint or {}).get("config") or {}).get(
+                    "lr_schedule_state"
+                )
+                if resume
+                else None
+            ),
+            resuming=bool(resume),
+        )
     except (ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     requested_extract_size = _parse_size(extract_size, stage="--extract-size")
@@ -963,6 +1009,10 @@ def finetune(
             finetune_epochs=finetune_epochs,
             finetune_lr=finetune_lr,
             metric_head_lr=metric_head_lr,
+            lr_schedule=lr_schedule,
+            lr_schedule_explicit="lr_schedule" in lr_explicit,
+            warmup_epochs=warmup_epochs,
+            warmup_epochs_explicit="warmup_epochs" in lr_explicit,
             weight_decay=weight_decay,
             freeze_ratio=freeze_ratio,
             trainable_blocks=trainable_blocks,

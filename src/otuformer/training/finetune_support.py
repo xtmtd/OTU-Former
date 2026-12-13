@@ -1320,6 +1320,170 @@ _OPTIMIZER_LAYOUT_GROUPS = {
 }
 
 
+#: Finetune LR modes. A resume without recorded state is historical constant.
+FINETUNE_LR_SCHEDULES = ("constant", "warmup-cosine")
+
+
+def _stored_group_descriptor(group: Any) -> dict[str, Any]:
+    """Project one stored LR group onto its optimizer-ordered descriptor."""
+    if not isinstance(group, dict):
+        raise ValueError("each saved LR group must be a mapping")
+    missing = [key for key in ("name", "parameter_names", "base_lr") if key not in group]
+    if missing:
+        raise ValueError("saved LR group is missing " + ", ".join(missing))
+    return {
+        "name": group["name"],
+        "parameter_names": list(group["parameter_names"]),
+        "base_lr": group["base_lr"],
+    }
+
+
+def resolve_finetune_lr_controls(
+    *,
+    schedule: str | None,
+    warmup_epochs: float | int | None,
+    schedule_explicit: bool,
+    warmup_explicit: bool,
+    saved_state: Any,
+    resuming: bool,
+) -> tuple[str, float]:
+    """Resolve the effective finetune LR mode and warmup before any output.
+
+    Only an explicitly supplied option may conflict with the recorded policy;
+    the CLI default string is not a request. ``saved_state`` is the persisted
+    ``config.lr_schedule_state`` of a resumed run (``None`` when absent).
+    """
+    requested = "constant" if schedule is None else str(schedule)
+    if requested not in FINETUNE_LR_SCHEDULES:
+        raise ValueError(
+            f"unknown --lr-schedule {schedule!r}; expected "
+            f"{', '.join(FINETUNE_LR_SCHEDULES)}"
+        )
+    saved_schedule: str | None = None
+    saved_warmup: float | None = None
+    if saved_state is not None:
+        from otuformer.training.lr_ledger import validate_group_lr_state
+
+        if not isinstance(saved_state, dict):
+            raise ValueError("config.lr_schedule_state must be a mapping")
+        stored_groups = saved_state.get("groups")
+        if isinstance(stored_groups, (str, bytes)) or not stored_groups:
+            raise ValueError("config.lr_schedule_state must hold ordered groups")
+        descriptors = [_stored_group_descriptor(group) for group in stored_groups]
+        validate_group_lr_state(saved_state, descriptors)
+        schedules = {str(group["ledger"]["schedule"]) for group in stored_groups}
+        if len(schedules) != 1:
+            raise ValueError("saved LR groups disagree on their schedule")
+        saved_schedule = schedules.pop()
+        if saved_schedule not in FINETUNE_LR_SCHEDULES:
+            raise ValueError(f"unknown saved lr_schedule {saved_schedule!r}")
+        saved_warmup = float(
+            stored_groups[0]["ledger"]["segments"][0]["warmup_epochs"]
+        )
+        if schedule_explicit and requested != saved_schedule:
+            raise ValueError(
+                f"a resumed fine-tune keeps its saved --lr-schedule "
+                f"{saved_schedule!r}; got {requested!r}. Start a new run to "
+                "change the schedule."
+            )
+    elif resuming:
+        # Historical finetune runs had a constant LR and no ledger; switching
+        # that trajectory mid-run is not a resume.
+        saved_schedule = "constant"
+        saved_warmup = 0.0
+        if schedule_explicit and requested != saved_schedule:
+            raise ValueError(
+                "a resumed legacy fine-tune keeps its historical constant "
+                f"learning rate; got --lr-schedule {requested!r}. Start a new "
+                "run to change the schedule."
+            )
+    warmup = 0.0 if warmup_epochs is None else float(warmup_epochs)
+    if not math.isfinite(warmup) or warmup < 0:
+        raise ValueError(
+            f"--warmup-epochs must be finite and non-negative, got {warmup_epochs!r}"
+        )
+    effective = saved_schedule or requested
+    if effective == "constant":
+        if warmup_explicit and warmup != 0:
+            raise ValueError(
+                "--warmup-epochs cannot be combined with --lr-schedule "
+                "constant; constant mode has no warmup phase."
+            )
+        warmup = 0.0
+    elif (
+        saved_warmup is not None
+        and warmup_explicit
+        and not math.isclose(warmup, saved_warmup, rel_tol=1e-9, abs_tol=1e-12)
+    ):
+        raise ValueError(
+            f"a resumed fine-tune keeps its saved warmup {saved_warmup!r} "
+            f"epoch(s); got --warmup-epochs {warmup!r}."
+        )
+    return effective, warmup
+
+
+def _finetune_parameter_names(model: nn.Module, loss_fn: nn.Module) -> dict[int, str]:
+    """Canonical ``encoder.*``/``loss.*`` names for every optimizer parameter."""
+    names: dict[int, str] = {}
+    for name, parameter in model.named_parameters():
+        names[id(parameter)] = f"encoder.{name}"
+    for name, parameter in loss_fn.named_parameters():
+        names[id(parameter)] = f"loss.{name}"
+    return names
+
+
+def finetune_lr_descriptors(
+    optimizer: torch.optim.Optimizer, model: nn.Module, loss_fn: nn.Module
+) -> list[dict[str, Any]]:
+    """Ordered group descriptors with the constructed optimizer's base LRs."""
+    names = _finetune_parameter_names(model, loss_fn)
+    descriptors: list[dict[str, Any]] = []
+    for index, group in enumerate(optimizer.param_groups):
+        parameter_names = []
+        for parameter in group["params"]:
+            name = names.get(id(parameter))
+            if name is None:
+                raise ValueError(
+                    f"optimizer group {index} holds a parameter outside the "
+                    "model and loss"
+                )
+            parameter_names.append(name)
+        descriptors.append(
+            {
+                "name": f"group_{index}",
+                "parameter_names": parameter_names,
+                "base_lr": float(group["lr"]),
+            }
+        )
+    return descriptors
+
+
+def saved_finetune_lr_descriptors(
+    state: dict[str, Any],
+    optimizer: torch.optim.Optimizer,
+    model: nn.Module,
+    loss_fn: nn.Module,
+) -> list[dict[str, Any]]:
+    """Prove the saved group layout still names this optimizer, in order."""
+    names = _finetune_parameter_names(model, loss_fn)
+    stored_groups = state.get("groups") or []
+    if len(stored_groups) != len(optimizer.param_groups):
+        raise ValueError(
+            f"resume requires the recorded {len(stored_groups)} optimizer "
+            f"group(s), the resolved layout has {len(optimizer.param_groups)}"
+        )
+    descriptors: list[dict[str, Any]] = []
+    for index, (stored, group) in enumerate(zip(stored_groups, optimizer.param_groups)):
+        actual = [names.get(id(parameter)) for parameter in group["params"]]
+        if actual != list(stored["parameter_names"]):
+            raise ValueError(
+                f"resume requires optimizer group {index} to keep its recorded "
+                "parameter order; the resolved trainable set differs"
+            )
+        descriptors.append(_stored_group_descriptor(stored))
+    return descriptors
+
+
 def _finetune_optimizer_layout(
     checkpoint: dict[str, Any] | None,
     resume: bool,

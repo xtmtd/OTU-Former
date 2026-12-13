@@ -266,8 +266,6 @@ def _group_descriptors(groups: Sequence[Mapping[str, Any]]) -> list[dict[str, An
             parameter_names, Sequence
         ):
             raise ValueError(f"group {name!r} parameter_names must be a sequence")
-        if not parameter_names:
-            raise ValueError(f"group {name!r} must name at least one parameter")
         seen: set[str] = set()
         for parameter_name in parameter_names:
             if not isinstance(parameter_name, str) or not parameter_name:
