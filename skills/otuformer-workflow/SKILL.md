@@ -99,6 +99,12 @@ step at a time. Never run an analysis because this Skill was loaded.
     its exact settings at extraction. Omission preserves the existing vector path;
     never infer fusion or normalization the operator did not request, and read
     per-table statistics instead of assuming one global chain.
+12. **Keep representations and sources separate.** A spatial fused product
+    (`--feature-aggregation concat|mean`) stores only the final grid as schema 2
+    with its real sources as provenance; reads inherit it and cannot re-fuse.
+    Present PCA/query maps for the final output, attention per real source block,
+    and never offer fused grids to segmentation, which needs per-layer products.
+
 12. **Read metrics at their own level.** Use the English/Chinese metric reference
     in `https://github.com/xtmtd/OTU-Former/blob/main/docs/commands/extract.md`
     and its `.cn.md` twin. Embedding

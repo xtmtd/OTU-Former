@@ -582,6 +582,17 @@ def _prepare_checkpoint(
         layers,
         norm=str(values.get("feature_norm") or "backbone"),
         l2=bool(values.get("feature_l2_normalize")),
+        aggregation=str(values.get("feature_aggregation") or "per-layer"),
+        norm_order=(
+            values.get("feature_norm_order")
+            if "feature_norm_order" in explicit_options
+            else None
+        ),
+        l2_order=(
+            values.get("feature_l2_normalize_order")
+            if "feature_l2_normalize_order" in explicit_options
+            else None
+        ),
         model_identity={
             "architecture": architecture.model_name,
             "checkpoint_sha256": checkpoint_snapshot.sha256,
@@ -689,6 +700,28 @@ def _prepare_onnx(
                 f"--feature-layers {requested} does not match the graph's exported "
                 f"layers {list(contract.layer_paths)}"
             )
+    if "feature_aggregation" in explicit_options and str(
+        values.get("feature_aggregation")
+    ) != contract.aggregation:
+        raise SpatialRequestError(
+            f"--feature-aggregation {values.get('feature_aggregation')!r} does not "
+            f"match the graph's exported aggregation {contract.aggregation!r}"
+        )
+    if "feature_norm_order" in explicit_options and str(
+        values.get("feature_norm_order")
+    ) != contract.norm_order:
+        raise SpatialRequestError(
+            f"--feature-norm-order {values.get('feature_norm_order')!r} does not "
+            f"match the graph's exported order {contract.norm_order!r}"
+        )
+    if "feature_l2_normalize_order" in explicit_options and str(
+        values.get("feature_l2_normalize_order")
+    ) != contract.l2_order:
+        raise SpatialRequestError(
+            f"--feature-l2-normalize-order "
+            f"{values.get('feature_l2_normalize_order')!r} does not match the "
+            f"graph's exported order {contract.l2_order!r}"
+        )
     if "feature_norm" in explicit_options and str(
         values.get("feature_norm")
     ) != contract.norm:
@@ -1030,7 +1063,7 @@ def _base_view_views(
         trace=trace,
         features={
             path: np.asarray(outputs[index][position], dtype=np.float32)
-            for index, path in enumerate(contract.layer_paths)
+            for index, path in enumerate(contract.representation_paths)
         },
         pixel_geometric_coverage=coverage,
         pixel_sampling_valid=pixel_valid,
@@ -1587,7 +1620,7 @@ def _assemble_view(
     )
     features = {
         path: np.asarray(outputs[index][position], dtype=np.float32)
-        for index, path in enumerate(contract.layer_paths)
+        for index, path in enumerate(contract.representation_paths)
     }
     return SpatialView(
         image_key=image_key,

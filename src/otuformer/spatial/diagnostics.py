@@ -96,7 +96,7 @@ def diagnose_views(
         pixel_valid = np.asarray(view.pixel_sampling_valid, dtype=bool)
         patch_coverage = np.asarray(view.geometric_coverage, dtype=np.float64)
         patch_valid = np.asarray(view.patch_sampling_valid, dtype=bool)
-        for layer in contract.layer_paths:
+        for layer in contract.representation_paths:
             array = np.asarray(view.features[layer])
             if not np.all(np.isfinite(array)):
                 failures.append(f"{view.image_key}:{view.view_id}:{layer}")
@@ -167,7 +167,7 @@ def diagnose_views(
         ),
         "samples": len(samples),
         "views": view_count,
-        "layers": list(contract.layer_paths),
+        "layers": list(contract.representation_paths),
         "support_version": SPATIAL_SUPPORT_VERSION,
         "rows": len(rows),
         "counts": {

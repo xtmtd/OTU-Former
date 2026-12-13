@@ -840,7 +840,7 @@ def _resolve_layers(reader, requested) -> list[str]:
     if requested:
         return [str(layer) for layer in requested]
     contract = getattr(reader, "contract", None)
-    paths = list(getattr(contract, "layer_paths", ()) or ())
+    paths = list(getattr(contract, "representation_paths", None) or ())
     if paths:
         return paths
     for view in reader.iter_views():
@@ -858,6 +858,11 @@ def render_spatial_visualizations(
     """Render every requested map; return the manifest that records the run."""
     out_dir = Path(out_dir)
     layers = _resolve_layers(reader, settings.get("layers"))
+    # Map figures describe final representations; attention stays per real source
+    # block, because a fused output has no attention of its own.
+    attention_layers = list(
+        getattr(getattr(reader, "contract", None), "layer_paths", ()) or ()
+    ) or list(layers)
     cpus = int(settings.get("cpus", 12))
     workers = cpus if cpus > 0 else 1
     attention_maps = settings.get("attention_maps") or {}
@@ -917,17 +922,23 @@ def render_spatial_visualizations(
         for layer in layers:
             if layer not in view.features:
                 continue
-            weights = view_weights.get(layer)
-            for kind in ("pca", "query_similarity", "attention"):
+            for kind in ("pca", "query_similarity"):
                 if kind == "pca" and not settings.get("pca_map"):
                     continue
                 if kind == "query_similarity" and coordinates is None:
                     continue
-                if kind == "attention" and not settings.get("attention_map"):
-                    continue
                 for space in spaces:
                     entries.append(
-                        _run_one(kind, view, layer, space, masks, weights, mask_display)
+                        _run_one(kind, view, layer, space, masks, None, mask_display)
+                    )
+        if settings.get("attention_map"):
+            for layer in attention_layers:
+                weights = view_weights.get(layer)
+                for space in spaces:
+                    entries.append(
+                        _run_one(
+                            "attention", view, layer, space, masks, weights, mask_display
+                        )
                     )
         for value in view_weights.values():
             if isinstance(value, Path):
@@ -1048,7 +1059,7 @@ def render_spatial_visualizations(
                     layer: attention_maps.pop(
                         (view.image_key, view.view_id, layer), None
                     )
-                    for layer in layers
+                    for layer in attention_layers
                 }
                 pending.append(pool.submit(render_view, view, view_weights))
                 if len(pending) >= window:
@@ -1074,7 +1085,7 @@ def render_spatial_visualizations(
     attention_report = None
     if settings.get("attention_map"):
         layer_status = {}
-        for layer in layers:
+        for layer in attention_layers:
             available = layer in attention_available
             maps = [entry for entry in entries if entry["kind"] == "attention" and entry["layer"] == layer]
             reasons = list(dict.fromkeys(entry["reason"] for entry in maps if entry.get("reason")))
@@ -1122,10 +1133,12 @@ def render_spatial_visualizations(
             "map_space": map_space,
             "cpus": cpus,
             "layers": list(layers),
+            "attention_layers": list(attention_layers),
         },
         "resolved": {
             "workers": workers,
             "layers": list(layers),
+            "attention_layers": list(attention_layers),
             "map_space": spaces,
             "cpus_policy": (
                 "at most --cpus visualization workers; PyTorch CPU threads capped"

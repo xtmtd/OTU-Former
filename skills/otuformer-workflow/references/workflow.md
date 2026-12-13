@@ -138,6 +138,15 @@ per-layer outputs write `layers/blocks.<index>/embeddings.csv` with per-table
 metrics/UMAP/similarity and one shared image mapping; single, concat and mean keep
 `embeddings.csv`. Omission preserves existing behavior.
 
+For spatial extraction, `--feature-layers` names real complete blocks; the stored
+output is one grid per block (`per-layer`) or a single `concat`/`mean` grid of at
+least two blocks. Fused products are schema 2 with the final outputs identified as
+`concat`/`mean`, real sources kept as provenance and no per-source grids. Reads
+inherit the sealed representation, so an explicit aggregation/order change is
+rejected; diagnostics and correspondence run once per exported representation,
+PCA/query maps use the final grid, and attention stays per real source block.
+Segmentation accepts legacy-equivalent per-layer products only.
+
 Supplying `--label-csv` or any `--coco-*` option selects the shared v2 data path: the
 CSV is parsed once with strict string semantics (literal `NA`, `N/A`, `unknown`, `0`
 and leading zeros are preserved), it serves as selector, metadata and label source in

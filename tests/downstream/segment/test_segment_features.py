@@ -426,3 +426,52 @@ def test_native_augmentation_needs_online_encoding(tmp_path):
              "coco_instances": "c.json", "out_dir": "o", "augmentation": "native"},
         )
     assert "augmentation" in str(error.value) or "images" in str(error.value)
+
+
+def test_segment_rejects_fused_representation_preflight(tmp_path):
+    """A fused spatial product is refused before any model/head/output work."""
+    from otuformer.spatial.extractor import extract_spatial, prepare_spatial_request
+    from tests.spatial.support.helpers import base_values, write_checkpoint, write_images
+
+    images = write_images(tmp_path / "images")
+    checkpoint = write_checkpoint(tmp_path / "model.pt", image_size=32)
+    saved = tmp_path / "fused"
+    values = base_values(
+        tmp_path,
+        checkpoint=str(checkpoint),
+        input_images_dir=str(images),
+        feature_layers="blocks.0,blocks.1",
+        feature_aggregation="mean",
+    )
+    request = prepare_spatial_request(
+        {**values, "out_dir": str(saved)},
+        explicit_options=frozenset({"feature_layers", "feature_aggregation"}),
+    )
+    try:
+        result = extract_spatial(request)
+    finally:
+        request.close()
+    assert result["status"] == "completed"
+
+    with pytest.raises(SegmentFeatureError, match="per-layer block grids only"):
+        prepare_source(spatial_input=saved, feature_norm="backbone")
+
+    # A legacy-equivalent per-layer product stays accepted.
+    legacy = tmp_path / "legacy"
+    values = base_values(
+        tmp_path,
+        checkpoint=str(checkpoint),
+        input_images_dir=str(images),
+        feature_layers="blocks.0,blocks.1",
+    )
+    request = prepare_spatial_request(
+        {**values, "out_dir": str(legacy)},
+        explicit_options=frozenset({"feature_layers"}),
+    )
+    try:
+        result = extract_spatial(request)
+    finally:
+        request.close()
+    assert result["status"] == "completed"
+    with prepare_source(spatial_input=legacy, feature_norm="backbone") as cached:
+        assert cached.identity["mode"] == "spatial-product"

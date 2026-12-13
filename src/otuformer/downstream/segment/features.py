@@ -727,6 +727,19 @@ def _prepare_cached(
     except Exception as exc:  # noqa: BLE001 - one actionable feature error
         raise SegmentFeatureError(f"cannot open the spatial product: {exc}") from exc
     contract = reader.contract
+    if contract.aggregation != "per-layer" or list(
+        contract.representation_paths
+    ) != list(contract.layer_paths):
+        # A fused or reordered representation has no single source block to
+        # consume here. Refuse it before any model, head or output work rather
+        # than silently picking a source or recomputing features.
+        saved = sorted(contract.representation_paths)
+        reader.close()
+        raise SegmentFeatureError(
+            f"the spatial product stores {contract.aggregation!r} outputs {saved}; "
+            "segmentation consumes legacy-equivalent per-layer block grids only. "
+            "Extract with --feature-aggregation per-layer to use it here."
+        )
     paths = list(contract.layer_paths)
     resolved_layer = layer or paths[-1]
     if resolved_layer not in paths:

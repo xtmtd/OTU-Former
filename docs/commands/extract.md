@@ -580,6 +580,17 @@ of three spatial modes, resolved from the request only:
 | Spatial ONNX | exported spatial graph + images | Read only the graph-declared layers and contract; the graph fixes model, layers, normalization and size |
 | Spatial read | `--spatial-input` | Validate and reopen stored samples; diagnostics or compatible re-evaluation, written to a separate run directory |
 
+- **Representations.** `--feature-layers` names real complete blocks; the output
+  is each block's grid (`per-layer`) or the single `concat`/`mean` grid of at least
+  two blocks. Fused products are schema 2 with the final outputs identified as
+  `concat`/`mean` and the real sources kept as provenance; per-layer products stay
+  schema 1. Geometry, support, thresholds, query plans and correspondence
+  denominators are unchanged, so diagnostics and evaluation run once per exported
+  representation. PCA and query maps use the final grid; checkpoint attention
+  stays per real source block (`attention_layers`), and a graph/stored read has no
+  attention at all. A stored read inherits the sealed representation and rejects
+  any explicit aggregation/order change. Segmentation consumes only
+  legacy-equivalent per-layer products.
 - **Selection.** With `--input-data`, exactly its rows in CSV order select images.
   Without it, every supported image under the root is scanned recursively, so
   root-level and nested images are both included. COCO sources attach annotations

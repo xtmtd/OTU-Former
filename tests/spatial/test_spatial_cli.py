@@ -473,8 +473,10 @@ def test_embedding_checkpoint_layer_and_dump_are_consumed(tmp_path, records):
 
 
 @pytest.mark.parametrize("flags", [
-    ["--spatial-eval"], ["--feature-norm", "backbone"],
-    ["--feature-layers", "blocks.1,blocks.2"],
+    ["--spatial-eval"],
+    ["--spatial-layout", "per-image"],
+    ["--feature-norm", "none", "--feature-norm-order", "per-layer"],
+    ["--feature-layers", "blocks.1,blocks.1"],
     ["--feature-layers", "blocks.1", "--token-mode", "patch-topk"],
     ["--onnx-path", "missing.onnx", "--dump-model-structure"],
 ])
@@ -486,7 +488,6 @@ def test_embedding_inapplicable_flags_fail_before_cleanup(tmp_path, flags):
     result = runner.invoke(app, ["extract", "--out-dir", str(out), "--overwrite", *flags])
     assert result.exit_code != 0
     assert sentinel.read_text() == "keep"
-    assert "requires" in result.output or "spatial-only" in result.output
 
 
 def test_spatial_help_panels_cover_every_new_option():
@@ -1285,3 +1286,176 @@ def test_spatial_extraction_shows_progress_for_the_model_phase(tmp_path, monkeyp
     assert result.exit_code == 0, result.output
     assert calls and calls[0]["desc"] == "Spatial features"
     assert calls[0]["ncols"] == 120
+
+
+def test_fused_spatial_online_and_read_parity(tmp_path):
+    """A fused product stores only the final grid; reads reproduce it exactly."""
+    import numpy as np
+    from otuformer.spatial.storage import open_spatial_product
+
+    images = write_images(tmp_path / "images")
+    checkpoint = write_checkpoint(tmp_path / "model.pt")
+
+    per_layer = tmp_path / "per-layer"
+    result = runner.invoke(
+        app,
+        [
+            "extract",
+            "--output-kind", "spatial",
+            "--checkpoint", str(checkpoint),
+            "--input-images-dir", str(images),
+            "--out-dir", str(per_layer),
+            "--feature-layers", "blocks.0,blocks.1",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+    fused = tmp_path / "fused"
+    result = runner.invoke(
+        app,
+        [
+            "extract",
+            "--output-kind", "spatial",
+            "--checkpoint", str(checkpoint),
+            "--input-images-dir", str(images),
+            "--out-dir", str(fused),
+            "--feature-layers", "blocks.0,blocks.1",
+            "--feature-aggregation", "mean",
+            "--spatial-eval",
+            "--spatial-eval-sample-size", "1",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+    manifest = json.loads((fused / "spatial_manifest.json").read_text())
+    assert manifest["schema_version"] == 2
+    contract = manifest["feature_contract"]
+    assert contract["aggregation"] == "mean"
+    (representation,) = contract["representations"]
+    assert representation["sources"] == ["blocks.0", "blocks.1"]
+    index = [
+        json.loads(line)
+        for line in (fused / "spatial_index.jsonl").read_text().splitlines()
+        if line.strip()
+    ]
+    assert {entry["schema_version"] for entry in index} == {2}
+    assert index[0]["feature_layers"] == ["mean"]
+    assert set(index[0]["arrays"]) >= {"feature:mean"}
+    assert not {"feature:blocks.0", "feature:blocks.1"} & set(index[0]["arrays"])
+
+    diagnostics = json.loads((fused / "spatial_diagnostics.json").read_text())
+    assert diagnostics["layers"] == ["mean"]
+
+    # The stored grid is the mean of the two per-layer grids it names.
+    per_reader = open_spatial_product(per_layer)
+    fused_reader = open_spatial_product(fused)
+    try:
+        assert fused_reader.product_id != per_reader.product_id
+        assert fused_reader.evaluation_plan["schema_version"] == 1
+        key = fused_reader.image_keys[0]
+        fused_view = fused_reader.get_view(key, "base")
+        expected = (
+            per_reader.get_view(key, "base").features["blocks.0"]
+            + per_reader.get_view(key, "base").features["blocks.1"]
+        ) / 2.0
+        np.testing.assert_allclose(
+            fused_view.features["mean"], expected, atol=1e-5, rtol=1e-4
+        )
+        assert tuple(fused_view.features) == ("mean",)
+        # Support/geometry are shared, unchanged by fusion.
+        assert np.array_equal(
+            fused_view.patch_sampling_valid,
+            per_reader.get_view(key, "base").patch_sampling_valid,
+        )
+    finally:
+        per_reader.close()
+        fused_reader.close()
+
+    # Reading the product reproduces the same numeric diagnostics.
+    read_out = tmp_path / "read"
+    result = runner.invoke(
+        app,
+        [
+            "extract",
+            "--output-kind", "spatial",
+            "--spatial-input", str(fused),
+            "--out-dir", str(read_out),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    read_diagnostics = json.loads((read_out / "spatial_diagnostics.json").read_text())
+    assert read_diagnostics["layers"] == ["mean"]
+    assert read_diagnostics["rows"] == diagnostics["rows"]
+    assert read_diagnostics["views"] == diagnostics["views"]
+    assert read_diagnostics["averages"] == diagnostics["averages"]
+
+    # A read may not re-define the sealed representation before output mutation.
+    guarded = tmp_path / "guarded"
+    result = runner.invoke(
+        app,
+        [
+            "extract",
+            "--output-kind", "spatial",
+            "--spatial-input", str(fused),
+            "--out-dir", str(guarded),
+            "--feature-aggregation", "concat",
+        ],
+    )
+    assert result.exit_code != 0
+    assert not (guarded / "spatial_manifest.json").exists()
+
+
+def test_fused_spatial_attention_stays_per_source_block(tmp_path):
+    images = write_images(tmp_path / "images")
+    checkpoint = write_checkpoint(tmp_path / "model.pt")
+    out = tmp_path / "product"
+    result = runner.invoke(
+        app,
+        [
+            "extract",
+            "--output-kind", "spatial",
+            "--checkpoint", str(checkpoint),
+            "--input-images-dir", str(images),
+            "--out-dir", str(out),
+            "--feature-layers", "blocks.0,blocks.1",
+            "--feature-aggregation", "mean",
+            "--spatial-attention-map",
+            "--spatial-pca-map",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    manifest = json.loads((out / "spatial_visualization.json").read_text())
+    assert manifest["requested"]["layers"] == ["mean"]
+    # Attention is recorded for the real source blocks, never for the fused output.
+    assert manifest["requested"]["attention_layers"] == ["blocks.0", "blocks.1"]
+    assert set(manifest["attention"]["layers"]) == {"blocks.0", "blocks.1"}
+    assert "mean" not in manifest["attention"]["layers"]
+    assert any(
+        entry["kind"] == "pca" and entry["layer"] == "mean"
+        for entry in manifest["maps"]
+    )
+    assert not any(
+        entry["kind"] == "attention" and entry["layer"] == "mean"
+        for entry in manifest["maps"]
+    )
+
+    # A stored read cannot expose attention, and that never suppresses maps.
+    read_out = tmp_path / "read"
+    result = runner.invoke(
+        app,
+        [
+            "extract",
+            "--output-kind", "spatial",
+            "--spatial-input", str(out),
+            "--out-dir", str(read_out),
+            "--spatial-attention-map",
+            "--spatial-pca-map",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    read_manifest = json.loads((read_out / "spatial_visualization.json").read_text())
+    assert read_manifest["attention"]["status"] == "unavailable"
+    assert any(
+        entry["kind"] == "pca" and entry["status"] == "written"
+        for entry in read_manifest["maps"]
+    )

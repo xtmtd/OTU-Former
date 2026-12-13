@@ -229,7 +229,7 @@ def evaluate_spatial(
             reference = reader.get_view(image_key, pair["reference_view"])
             target = reader.get_view(image_key, pair["target_view"])
             for direction in DIRECTIONS:
-                for layer in reader.contract.layer_paths:
+                for layer in reader.contract.representation_paths:
                     rows.extend(
                         _evaluate_pair_direction(
                             reference,
@@ -243,7 +243,7 @@ def evaluate_spatial(
     summary = _aggregate(
         rows,
         plan=plan,
-        layer_paths=list(reader.contract.layer_paths),
+        layer_paths=list(reader.contract.representation_paths),
         selected=selected,
         evaluated=evaluated_keys,
         not_planned=not_planned,

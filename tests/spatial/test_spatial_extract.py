@@ -68,7 +68,7 @@ def test_explicit_embedding_only_options_reject_spatial_even_at_default(name):
 
 @pytest.mark.parametrize(
     "name",
-    ["feature_norm", "spatial_layout", "spatial_eval"],
+    ["spatial_layout", "spatial_eval"],
 )
 def test_explicit_spatial_only_options_reject_embedding(name):
     values = base_values(Path("/tmp"), output_kind="embedding")
