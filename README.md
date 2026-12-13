@@ -169,7 +169,7 @@ architectural responsibilities.
 | `otuformer diversity` | Compute community alpha diversity indices. | [docs/commands/diversity.md](docs/commands/diversity.md) |
 | `otuformer cam` | Generate GradCAM and other heatmaps. | [docs/commands/cam.md](docs/commands/cam.md) |
 | `otuformer export` | Export model to ONNX format. | [docs/commands/export.md](docs/commands/export.md) |
-| `otuformer downstream classify` | Train or resume an AdamW linear head, predict, retrieve, run kNN, calibrate rejection, or evaluate saved evidence. | [docs/commands/downstream-classify.md](docs/commands/downstream-classify.md) |
+| `otuformer downstream classify` | Train or resume an AdamW linear head over frozen features or the last N online blocks, predict, retrieve, run kNN, calibrate rejection, or evaluate saved evidence. | [docs/commands/downstream-classify.md](docs/commands/downstream-classify.md) |
 | `otuformer downstream measure` | Measure masks and parts: original geometry, optional dual-axis support diagnostics (default `none`), low KDE / rare-high histogram screening, separate joint/tail comparisons, region plots, skeleton paths and calibration. | [docs/commands/downstream-measure.md](docs/commands/downstream-measure.md) |
 | `otuformer downstream segment` | Find class-agnostic foreground candidates or train one frozen-backbone linear pixel head, then predict, export and evaluate saved masks offline. | [docs/commands/downstream-segment.md](docs/commands/downstream-segment.md) |
 

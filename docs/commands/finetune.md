@@ -134,6 +134,22 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **Type / default / values:** `float`; default `0.0001`.
 
+### `--lr-schedule`
+
+- **Purpose:** Learning-rate trajectory timebase: 'constant' (default) holds each group's resolved LR; 'warmup-cosine' uses linear warmup from 0.1x then discrete cosine decay to 0.01x over the planned updates. A resumed run keeps its saved mode.
+
+The planned updates are epochs x loader updates, and the same multiplier applies to every group, so the backbone/head and zero-decay prototype ratios are preserved. Updates are counted per actual optimizer step: batches skipped by SupCon do not consume LR progress, and an inherited SSL iteration counter is not LR progress. An extended epoch target appends a segment without altering prior segments or replaying warmup.
+
+- **Type / default / values:** `str`; default `constant`. Values: constant / warmup-cosine.
+
+### `--warmup-epochs`
+
+- **Purpose:** Warmup length in epochs for `--lr-schedule warmup-cosine`; finite and fractional values are allowed. Only explicit with warmup-cosine.
+
+The discrete kernel floors `warmup_epochs x updates_per_epoch` updates, so `0` is cosine decay without warmup. An explicit value is rejected with `--lr-schedule constant`, and a resume keeps the saved warmup.
+
+- **Type / default / values:** `float`; default `0.0`.
+
 ### `--freeze-ratio`
 
 - **Purpose:** Deprecated: fraction of backbone blocks to freeze (0.0=none, 1.0=all). Prefer --trainable-blocks; passing both is an error. Must match the saved value on --resume. It freezes `floor(blocks x ratio)` blocks and is the only way to resume a checkpoint that recorded no block count.

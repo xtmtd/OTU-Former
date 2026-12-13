@@ -155,9 +155,15 @@ Recognized normalization modules are LayerNorm, GroupNorm, BatchNorm, InstanceNo
 
 ### `--warmup-epochs`
 
-- **Purpose:** Warmup epochs before cosine LR decay.
+- **Purpose:** Warmup epochs before cosine LR decay. Only warmup-cosine uses it; an explicit value is rejected with --lr-schedule constant.
 
 - **Type / default / values:** `int`; default `3`.
+
+### `--lr-schedule`
+
+- **Purpose:** Student learning-rate trajectory: 'warmup-cosine' (default) keeps the historical linear warmup plus discrete cosine decay; 'constant' holds --learning-rate for every update and does not change the momentum or teacher-temperature schedules. A resumed run keeps its saved mode. The choice changes only the student LR: the teacher momentum, teacher-temperature and student-temperature schedules are identical in both modes. `--warmup-epochs` remains an integer count and an explicit value is rejected with `constant`; an omitted default of 3 is not an explicit request. A resumed run keeps its saved mode and rejects an explicit switch; unknown or contradictory saved schedule metadata fails before any output is written.
+
+- **Type / default / values:** `str`; default `warmup-cosine`. Values: warmup-cosine / constant.
 
 #### Views and augmentation
 

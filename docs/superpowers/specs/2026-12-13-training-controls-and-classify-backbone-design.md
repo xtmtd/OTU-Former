@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-13
 
-**Status:** Design and persisted-format proposal for review; not implemented. Behavior and approach were agreed in discussion, but exact formats and the proposed adapted-source initialization capability still require written approval. The operator authorized a linked plan review draft, not execution, document commits, schema migration, push, version changes, or release.
+**Status:** Implemented locally (2026-12-13). The operator approved the §6 persisted-format delta and the per-task commit policy, and authorized execution of the [implementation plan](../plans/2026-12-13-training-controls-and-classify-backbone.md). Behavior, formats and file mappings below are now implementation evidence for the named task gates; they are not a release statement. Nothing is pushed, tagged or version-bumped, the full suite was not rerun, and no external-reader, CUDA/MPS-equivalence or generalization claim follows. Operator acceptance of the final candidate remains open.
 
 ## 1. Intent and authority
 

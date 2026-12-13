@@ -389,3 +389,40 @@ def test_downstream_records_use_the_shared_envelope() -> None:
     for field in ("split", "held_out_test", "task_head", "calibration", "thresholds"):
         assert field in record, field
         assert record[field]["status"] == "not_provided"
+
+def test_training_controls_help_and_evaluate_boundary() -> None:
+    """Train exposes the four controls; evaluate exposes no inference inputs."""
+    train = _plain(RUNNER.invoke(app, ["downstream", "classify", "train", "--help"]).output)
+    for flag in (
+        "--lr-schedule",
+        "--warmup-epochs",
+        "--trainable-blocks",
+        "--backbone-learning-rate",
+    ):
+        assert flag in train, flag
+    assert "default: constant" in train.lower() or "constant" in train
+    # Defaults that matter for the documented contract.
+    train_params = {
+        parameter.name: parameter
+        for parameter in get_command(app).commands["downstream"].commands[
+            "classify"
+        ].commands["train"].params
+    }
+    assert train_params["trainable_blocks"].default == 0
+    assert train_params["lr_schedule"].default == "constant"
+    assert train_params["warmup_epochs"].default == 0.0
+    assert train_params["backbone_learning_rate"].default is None
+    assert train_params["backbone_learning_rate"].opts == ["--backbone-learning-rate"]
+
+    evaluate = _plain(
+        RUNNER.invoke(app, ["downstream", "classify", "evaluate", "--help"]).output
+    )
+    for flag in (
+        "--checkpoint",
+        "--input-images-dir",
+        "--head",
+        "--feature-branch",
+        "--trainable-blocks",
+        "--lr-schedule",
+    ):
+        assert flag not in evaluate, flag

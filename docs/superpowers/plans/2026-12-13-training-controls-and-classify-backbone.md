@@ -10,7 +10,7 @@
 
 **Spec:** [Training controls and classify adaptation](../specs/2026-12-13-training-controls-and-classify-backbone-design.md).
 
-**Status:** Review draft; not executed. The operator requested this plan after design corrections and approved separating implementation detail from the design. Written format approval and implementation authorization remain explicit gates. No current document commit, push, tag, version change, or release is authorized.
+**Status:** Executed locally in task order; per-task gates and evidence are recorded in Task 8. The operator approved the §6 format delta, the per-task commit policy and native execution. Push, tag, version change and release remain unauthorized, and operator acceptance of the final candidate is still open.
 
 ## Global Constraints
 

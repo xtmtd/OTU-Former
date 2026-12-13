@@ -239,14 +239,34 @@ model by themselves, and each has its own output directory and log.
 
 Frozen-feature image identification, one leaf per step. Confirm the feature
 source before proposing anything: `--checkpoint` with `--input-images-dir`
-(backbone frozen, final normalized CLS) or `--embeddings` tables plus one
-`--feature-id` shared by every role. The two modes never mix in one command.
+(final normalized CLS) or `--embeddings` tables plus one `--feature-id` shared by
+every role. The two modes never mix in one command.
 
-- `downstream classify train` — CPU AdamW linear head, selected by validation
-  accuracy by default or macro recall via `--monitor balanced-accuracy`. `head.pth`
-  is for inference; `head_latest.pth` and `head_epoch_NNNN.pth` are for resume.
-  Checkpoint-image augmentation re-encodes training images each epoch; do not
-  propose augmentation in embedding mode.
+`--checkpoint` accepts an SSL/metric checkpoint or a published `encoder.pth`
+final-CLS encoder product. The product has one fixed branch: omit
+`--feature-branch` instead of requesting teacher/student, and use it only for
+classify train/predict/calibrate/retrieve/knn or raw final-CLS `extract`. It is
+rejected by pretrain/finetune initialization, segment, spatial, CAM and ONNX
+export. A CSV exported from that encoder does not carry its binding, so it cannot
+satisfy a v2 head.
+
+- `downstream classify train` — CPU AdamW linear head over frozen features,
+  selected by validation accuracy by default or macro recall via
+  `--monitor balanced-accuracy`. `head.pth` is for inference; `head_latest.pth`
+  and `head_epoch_NNNN.pth` are for resume. Checkpoint-image augmentation
+  re-encodes training images each epoch; do not propose augmentation in
+  embedding mode.
+  Add `--trainable-blocks N` (default 0) to train the last N transformer blocks
+  online with the head in float32 on the encoder device; the whole encoder stays
+  in eval mode and only those blocks plus the head are trainable, with
+  `--backbone-learning-rate` defaulting to 0.1x `--learning-rate`. An online run
+  publishes `encoder.pth` plus a `head.pth` v2 bound to those bytes from the same
+  selected epoch; N=0 keeps the frozen float64 path and, over a published
+  encoder, writes a head bound to that unchanged input with no local copy.
+  `--lr-schedule constant|warmup-cosine` and fractional `--warmup-epochs` control
+  both groups; constant is the default and an explicit warmup is rejected with
+  it. Resume keeps the saved mode, snapshot version and trainable scope; a v1
+  snapshot continues as frozen and rejects the backbone controls.
 - `downstream classify predict` — applies the head and, only when asked, a
   rejection rule: one manual threshold, both as AND, or a saved `--calibration`
   artifact pinned to the head, feature identity and cosine gallery. A rejected

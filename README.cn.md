@@ -169,7 +169,7 @@ otuformer --install-completion
 | `otuformer diversity` | 计算群落 alpha 多样性指数。 | [docs/commands/diversity.cn.md](docs/commands/diversity.cn.md) |
 | `otuformer cam` | 生成 GradCAM 等热图。 | [docs/commands/cam.cn.md](docs/commands/cam.cn.md) |
 | `otuformer export` | 导出 ONNX 模型。 | [docs/commands/export.cn.md](docs/commands/export.cn.md) |
-| `otuformer downstream classify` | 训练或续训 AdamW 线性头，以及预测、检索、kNN、拒判校准和离线评估。 | [docs/commands/downstream-classify.cn.md](docs/commands/downstream-classify.cn.md) |
+| `otuformer downstream classify` | 在冻结特征或最后 N 个在线块上训练／续训 AdamW 线性头，以及预测、检索、kNN、拒判校准和离线评估。 | [docs/commands/downstream-classify.cn.md](docs/commands/downstream-classify.cn.md) |
 | `otuformer downstream measure` | 测量整虫与部位：原始几何、可选双轴支持诊断（默认 `none`）、低值 KDE／稀少高值直方图筛选、独立联合／尾群对照、区域图、骨架路径与标定。 | [docs/commands/downstream-measure.cn.md](docs/commands/downstream-measure.cn.md) |
 | `otuformer downstream segment` | 发现类别无关的前景候选，或训练一个冻结骨干的线性像素头，然后预测、导出并离线评估已保存掩膜。 | [docs/commands/downstream-segment.cn.md](docs/commands/downstream-segment.cn.md) |
 

@@ -275,6 +275,38 @@ recorded as unverified rather than assumed.
 - **Applies to:** `train`
 - **Type / default / values:** `float`; default `0.001`.
 
+### `--lr-schedule`
+
+- **Purpose:** Learning-rate trajectory: constant (default) or warmup-cosine (linear warmup from 0.1x, then discrete cosine decay to 0.01x). A resumed run keeps its saved mode. The choice never changes CB-DRW: its recorded horizon stays the original planned steps when the epoch target is extended. A resumed run keeps its saved mode.
+
+- **Applies to:** `train`
+- **Type / default / values:** `str`; default `constant`. Values: constant / warmup-cosine.
+
+### `--warmup-epochs`
+
+- **Purpose:** Warmup length in epochs for `--lr-schedule warmup-cosine`; finite, nonnegative and fractional. Rejected with constant.
+
+- **Applies to:** `train`
+- **Type / default / values:** `float`; default `0.0`.
+
+### `--trainable-blocks`
+
+- **Purpose:** Train the last N transformer blocks online together with the head. 0 (default) keeps the frozen CPU float64 feature path and requires `--checkpoint`; a fixed feature CSV cannot train the backbone.
+
+The frozen path extracts a checkpoint's features once per epoch and trains the linear head on CPU in float64. a checkpoint's features are extracted once (per epoch when augmented) and the linear head trains on CPU in float64. `N > 0` freezes every encoder parameter, then enables only the last N blocks, keeps the whole encoder in eval mode, and trains in float32 on the encoder device; patch embedding, position/CLS/register parameters, the final norm and any projector stay frozen. `N > 0` requires `--checkpoint` with `--input-images-dir` and rejects a fixed feature CSV. The final-normalized CLS readout is the training feature: no projector output and no extra L2 normalization. Validation re-encodes every epoch with the current encoder.
+
+- **Applies to:** `train`
+- **Type / default / values:** `int`; default `0`.
+
+### `--backbone-learning-rate`
+
+- **Purpose:** AdamW learning rate for the selected blocks. Defaults to 0.1x --learning-rate when --trainable-blocks > 0; rejected when it is 0.
+
+`--learning-rate` remains the head learning rate. It is rejected with `--trainable-blocks 0`, and a v1 snapshot continuation (frozen historical lineage) rejects it entirely. A new run with `N > 0` publishes `encoder.pth` and a head v2 bound to those exact bytes; `N = 0` publishes no local encoder.
+
+- **Applies to:** `train`
+- **Type / default / values:** `float`; default `none` (0.1x `--learning-rate` when `N > 0`).
+
 ### `--weight-decay`
 
 - **Purpose:** AdamW weight decay for the linear head. Must be finite and non-negative.

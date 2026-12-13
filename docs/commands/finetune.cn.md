@@ -134,6 +134,22 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **类型/默认值/取值:** `float`; 默认 `0.0001`。
 
+### `--lr-schedule`
+
+- **用途:** 学习率时间基准：'constant'（默认）保持每个分组解析出的学习率；'warmup-cosine' 从 0.1x 线性 warmup，再在计划更新数上做离散 cosine 衰减到 0.01x。续跑保持已保存的模式。
+
+计划更新数等于 epoch 数乘每 epoch 更新数，所有分组使用同一乘子，因此 backbone/head 与零权重衰减 prototype 的比例保持不变。更新只按真实优化步骤计数：SupCon 跳过的 batch 不消耗学习率进度，继承的 SSL iteration 也不是学习率进度。扩大 epoch 目标会追加区段，既不改变已有区段也不会重放 warmup。
+
+- **类型/默认值/取值:** `str`; 默认 `constant` · 取值： constant / warmup-cosine。
+
+### `--warmup-epochs`
+
+- **用途:** `--lr-schedule warmup-cosine` 的 warmup 长度（epoch），允许有限小数；只有 warmup-cosine 会使用它。
+
+离散核按 `warmup_epochs x 每 epoch 更新数` 向下取整，因此 `0` 表示没有 warmup 的 cosine 衰减。与 `--lr-schedule constant` 同时显式给出会被拒绝；续跑保持已保存的 warmup。
+
+- **类型/默认值/取值:** `float`; 默认 `0.0`。
+
 ### `--freeze-ratio`
 
 - **用途:** 已弃用：被冻结的骨干网络块比例（0.0=不冻结，1.0=全部），按 `floor(块数 x 比例)` 计算。请优先使用 `--trainable-blocks`；同时给出两者会报错。--resume 时必须与已保存值一致，且只有它能恢复未记录块数的检查点。

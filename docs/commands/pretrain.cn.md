@@ -155,9 +155,15 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 ### `--warmup-epochs`
 
-- **用途:** cosine 学习率衰减前的 warmup epoch 数。
+- **用途:** cosine 学习率衰减前的 warmup epoch 数。只有 warmup-cosine 会使用它；使用 `--lr-schedule constant` 时显式给出会被拒绝。
 
 - **类型/默认值/取值:** `int`; 默认 `3`。
+
+### `--lr-schedule`
+
+- **用途:** 学生网络学习率轨迹：`warmup-cosine`（默认）保留历史的从 0.1x 线性 warmup 加离散 cosine 衰减到 0.01x；`constant` 在每次更新都保持 `--learning-rate`。该选项只改变学生学习率：teacher 动量、teacher 温度与学生温度调度在两种模式下完全一致。`--warmup-epochs` 仍为整数 epoch；显式给出且使用 `constant` 时会被拒绝，而省略时的默认 3 不算显式请求。续跑保持已保存的模式并拒绝显式切换；未知或矛盾的已保存调度元数据会在写出任何输出之前失败。
+
+- **类型/默认值/取值:** `str`; 默认 `warmup-cosine` · 取值： warmup-cosine / constant。
 
 #### Views and augmentation
 
