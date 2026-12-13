@@ -19,6 +19,13 @@ ARCFACE_FAMILY_LOSSES = (
 )
 
 # ---------------------------------------------------------------------------
+# Torch encoder product discriminators. These are payload values, not ONNX
+# metadata keys; each producer and reader imports the one shared constant.
+# ---------------------------------------------------------------------------
+
+FINAL_CLS_ENCODER_FORMAT = "otuformer.encoder.final-cls.v1"
+
+# ---------------------------------------------------------------------------
 # Canonical finite values shared by option declarations, CLI/core validators,
 # and the read-only schema export. They live here (import-light, torch-free) so
 # the CLI and the schema never keep a second copy of an accepted value set.

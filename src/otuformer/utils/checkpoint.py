@@ -7,12 +7,67 @@ import io
 import random
 import re
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Mapping, NamedTuple
 
 import numpy as np
 import torch
 
-from otuformer.constants import SSL_HEAD_BY_METHOD, SSL_HEADS, SSL_METHODS
+from otuformer.constants import (
+    FINAL_CLS_ENCODER_FORMAT,
+    SSL_HEAD_BY_METHOD,
+    SSL_HEADS,
+    SSL_METHODS,
+)
+
+#: The final-CLS encoder product's fixed envelope. Every producer and reader
+#: imports ``FINAL_CLS_ENCODER_FORMAT`` rather than re-spelling the string.
+FINAL_CLS_PAYLOAD_FIELDS = frozenset(
+    {
+        "format",
+        "backbone_state_dict",
+        "config",
+        "feature_contract",
+        "adaptation",
+        "source",
+    }
+)
+FINAL_CLS_CONFIG_FIELDS = frozenset(
+    {
+        "model_name",
+        "image_size",
+        "register_tokens",
+        "added_register_tokens",
+        "position_identity",
+    }
+)
+FINAL_CLS_FEATURE_FIELDS = frozenset(
+    {
+        "width",
+        "image_size",
+        "layer",
+        "eval_transform",
+        "normalization",
+        "norm",
+        "l2_normalize",
+        "use_projector_output",
+    }
+)
+FINAL_CLS_ADAPTATION_FIELDS = frozenset(
+    {
+        "task",
+        "selected_epoch",
+        "run_id",
+        "trainable_blocks",
+        "block_names",
+        "source_branch",
+        "dtype",
+        "encoder_mode",
+    }
+)
+FINAL_CLS_SOURCE_REQUIRED_FIELDS = frozenset({"sha256", "lineage"})
+FINAL_CLS_SOURCE_OPTIONAL_FIELDS = frozenset({"position_history"})
+FINAL_CLS_LAYER = "backbone.final_norm.cls_token_0"
+FINAL_CLS_CAPABILITIES = ("classify", "extract-final-cls")
 
 ARCFACE_EMBEDDING_HEAD = "arcface_mlp_512"
 PROJECTION_EMBEDDING_HEAD = "projection_mlp_2048"
@@ -131,6 +186,7 @@ def resolve_checkpoint_embedding_head(checkpoint: dict, state_dict: dict) -> str
     from the projector shapes, so checkpoints whose metadata is missing or
     wrong still load the module the weights actually fit.
     """
+    _reject_final_cls_in_legacy_resolution(checkpoint, "embedding-head resolution")
     declared = checkpoint_config(checkpoint).get("embedding_head")
     if declared:
         if declared not in EMBEDDING_HEADS:
@@ -450,8 +506,11 @@ def resolve_checkpoint(
     """Resolve how to rebuild an encoder from a checkpoint.
 
     ``config`` wins over a ref-script ``args`` dict, which wins over the
-    projector shapes in the weights, which win over the caller's defaults.
+    projector shapes in the weights, which win over the caller's defaults. The
+    final-CLS encoder product is a new-format payload with no projector and is
+    rejected here so it never reaches the missing-projector fallback.
     """
+    _reject_final_cls_in_legacy_resolution(checkpoint, "checkpoint resolution")
     state_dict, source_key = resolve_checkpoint_state_dict(checkpoint, prefer_student)
     cfg = checkpoint_config(checkpoint)
     args = _legacy_args(checkpoint)
@@ -477,6 +536,302 @@ def resolve_checkpoint(
         ssl_identity=resolve_checkpoint_ssl_identity(checkpoint, state_dict),
         ssl_source_identity=resolve_checkpoint_ssl_source(checkpoint),
     )
+
+
+# -- final-CLS encoder product -------------------------------------------
+
+
+def _require_int(value: Any, name: str, *, minimum: int = 0) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ValueError(
+            f"final-CLS encoder {name} must be an integer >= {minimum}, got {value!r}"
+        )
+    return int(value)
+
+
+def _require_text(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"final-CLS encoder {name} must be a non-empty string")
+    return value
+
+
+def is_final_cls_payload(payload: Mapping[str, Any]) -> bool:
+    """True for the final-CLS encoder product (and only for it)."""
+    return (
+        isinstance(payload, Mapping)
+        and payload.get("format") == FINAL_CLS_ENCODER_FORMAT
+    )
+
+
+def validate_final_cls_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate the final-CLS encoder envelope without building a model.
+
+    Only structural, constructor-metadata and tensor-metadata checks live here;
+    the constructed backbone's key/shape agreement is the model-aware loader's
+    job. Unknown or missing required values fail instead of defaulting.
+    """
+    from otuformer.utils.position import validate_position_identity
+
+    if not isinstance(payload, Mapping):
+        raise ValueError("final-CLS encoder payload must be a mapping")
+    if payload.get("format") != FINAL_CLS_ENCODER_FORMAT:
+        raise ValueError(
+            f"unknown encoder product format {payload.get('format')!r}; expected "
+            f"{FINAL_CLS_ENCODER_FORMAT}"
+        )
+    if set(payload) != FINAL_CLS_PAYLOAD_FIELDS:
+        raise ValueError(
+            f"final-CLS encoder payload must hold exactly "
+            f"{sorted(FINAL_CLS_PAYLOAD_FIELDS)}, got {sorted(payload)}"
+        )
+
+    state = payload["backbone_state_dict"]
+    if not isinstance(state, Mapping) or not state:
+        raise ValueError(
+            "final-CLS encoder backbone_state_dict must be a non-empty mapping"
+        )
+    for key, value in state.items():
+        if not isinstance(key, str) or not key.startswith("backbone."):
+            raise ValueError(
+                f"final-CLS encoder tensor key {key!r} is not canonical; every "
+                "key needs the 'backbone.' prefix"
+            )
+        if "projector." in key or key.startswith("loss."):
+            raise ValueError(
+                f"final-CLS encoder stores a non-backbone tensor {key!r}; the "
+                "product carries no projector or loss weights"
+            )
+        if not isinstance(value, torch.Tensor):
+            raise ValueError(
+                f"final-CLS encoder tensor {key!r} is {type(value).__name__}, not a tensor"
+            )
+
+    config = payload["config"]
+    if not isinstance(config, Mapping) or set(config) != FINAL_CLS_CONFIG_FIELDS:
+        raise ValueError(
+            "final-CLS encoder config must hold exactly "
+            f"{sorted(FINAL_CLS_CONFIG_FIELDS)}, got "
+            f"{sorted(config) if isinstance(config, Mapping) else config!r}"
+        )
+    _require_text(config["model_name"], "config.model_name")
+    image_size = _require_int(config["image_size"], "config.image_size", minimum=1)
+    register_tokens = _require_int(config["register_tokens"], "config.register_tokens")
+    added = _require_int(
+        config["added_register_tokens"], "config.added_register_tokens"
+    )
+    if added > register_tokens:
+        raise ValueError(
+            "final-CLS encoder config.added_register_tokens "
+            f"{added} exceeds the actual register count {register_tokens}"
+        )
+    if added not in (0, 4):
+        raise ValueError(
+            "final-CLS encoder config.added_register_tokens must be 0 or 4, got "
+            f"{added}"
+        )
+    positions = state.get("backbone.pos_embed")
+    identity = config["position_identity"]
+    if positions is None:
+        if identity is not None:
+            raise ValueError(
+                "final-CLS encoder config.position_identity must be null: the "
+                "stored backbone has no learned absolute positional tensor"
+            )
+    else:
+        if identity is None:
+            raise ValueError(
+                "final-CLS encoder config.position_identity is required for a "
+                "stored absolute positional tensor"
+            )
+        identity = validate_position_identity(identity)
+        if identity["policy"] != "native-no-op":
+            raise ValueError(
+                "final-CLS encoder config.position_identity must describe the "
+                "materialized file state as a native no-op, not creation history"
+            )
+        target = identity["target_input_hw"]
+        if target != [image_size, image_size]:
+            raise ValueError(
+                "final-CLS encoder config.position_identity target "
+                f"{target} disagrees with config.image_size {image_size}"
+            )
+        if identity["native_input_hw"] != target:
+            raise ValueError(
+                "final-CLS encoder config.position_identity native/target inputs "
+                "must match for a materialized file"
+            )
+        if identity["native_grid_hw"] != identity["target_grid_hw"]:
+            raise ValueError(
+                "final-CLS encoder config.position_identity native/target grids "
+                "must match for a materialized file"
+            )
+
+    contract = payload["feature_contract"]
+    if not isinstance(contract, Mapping) or set(contract) != FINAL_CLS_FEATURE_FIELDS:
+        raise ValueError(
+            "final-CLS encoder feature_contract must hold exactly "
+            f"{sorted(FINAL_CLS_FEATURE_FIELDS)}"
+        )
+    width = _require_int(contract["width"], "feature_contract.width", minimum=1)
+    if contract["image_size"] != image_size:
+        raise ValueError(
+            "final-CLS encoder feature_contract.image_size "
+            f"{contract['image_size']!r} disagrees with config.image_size {image_size}"
+        )
+    if contract["layer"] != FINAL_CLS_LAYER:
+        raise ValueError(
+            f"final-CLS encoder feature_contract.layer must be {FINAL_CLS_LAYER!r}"
+        )
+    _require_text(contract["eval_transform"], "feature_contract.eval_transform")
+    if not isinstance(contract["normalization"], Mapping) or not contract["normalization"]:
+        raise ValueError(
+            "final-CLS encoder feature_contract.normalization must be a non-empty mapping"
+        )
+    if contract["norm"] != "backbone":
+        raise ValueError(
+            "final-CLS encoder feature_contract.norm must be 'backbone' (final norm only)"
+        )
+    for name in ("l2_normalize", "use_projector_output"):
+        if contract[name] is not False:
+            raise ValueError(
+                f"final-CLS encoder feature_contract.{name} must be false; the "
+                "product is the unnormalized final-normalized CLS"
+            )
+    for key in ("backbone.cls_token", "backbone.norm.weight"):
+        tensor = state.get(key)
+        if isinstance(tensor, torch.Tensor) and int(tensor.shape[-1]) != width:
+            raise ValueError(
+                f"final-CLS encoder feature_contract.width {width} disagrees with "
+                f"{key} channels {int(tensor.shape[-1])}"
+            )
+
+    adaptation = payload["adaptation"]
+    if (
+        not isinstance(adaptation, Mapping)
+        or set(adaptation) != FINAL_CLS_ADAPTATION_FIELDS
+    ):
+        raise ValueError(
+            "final-CLS encoder adaptation must hold exactly "
+            f"{sorted(FINAL_CLS_ADAPTATION_FIELDS)}"
+        )
+    if adaptation["task"] != "classify":
+        raise ValueError(
+            f"final-CLS encoder adaptation.task must be 'classify', got "
+            f"{adaptation['task']!r}"
+        )
+    _require_int(adaptation["selected_epoch"], "adaptation.selected_epoch")
+    _require_text(adaptation["run_id"], "adaptation.run_id")
+    _require_int(
+        adaptation["trainable_blocks"], "adaptation.trainable_blocks", minimum=1
+    )
+    block_names = adaptation["block_names"]
+    if isinstance(block_names, (str, bytes)) or not isinstance(block_names, (list, tuple)):
+        raise ValueError("final-CLS encoder adaptation.block_names must be a sequence")
+    if len(block_names) != adaptation["trainable_blocks"]:
+        raise ValueError(
+            "final-CLS encoder adaptation.block_names must name every trainable "
+            f"block ({adaptation['trainable_blocks']})"
+        )
+    for name in block_names:
+        _require_text(name, "adaptation.block_names entry")
+    _require_text(adaptation["source_branch"], "adaptation.source_branch")
+    if adaptation["dtype"] not in ("float32",):
+        raise ValueError(
+            f"final-CLS encoder adaptation.dtype must be 'float32', got "
+            f"{adaptation['dtype']!r}"
+        )
+    if adaptation["encoder_mode"] != "eval":
+        raise ValueError(
+            "final-CLS encoder adaptation.encoder_mode must be 'eval', got "
+            f"{adaptation['encoder_mode']!r}"
+        )
+
+    source = payload["source"]
+    if not isinstance(source, Mapping):
+        raise ValueError("final-CLS encoder source must be a mapping")
+    if not FINAL_CLS_SOURCE_REQUIRED_FIELDS <= set(source):
+        raise ValueError(
+            "final-CLS encoder source must hold at least "
+            f"{sorted(FINAL_CLS_SOURCE_REQUIRED_FIELDS)}, got {sorted(source)}"
+        )
+    extra = set(source) - FINAL_CLS_SOURCE_REQUIRED_FIELDS - FINAL_CLS_SOURCE_OPTIONAL_FIELDS
+    if extra:
+        raise ValueError(
+            f"final-CLS encoder source holds unknown field(s) {sorted(extra)}"
+        )
+    sha = source["sha256"]
+    if not isinstance(sha, str) or not _SHA256_HEX.match(sha.strip().lower()):
+        raise ValueError(
+            "final-CLS encoder source.sha256 must be 64 hexadecimal characters"
+        )
+    if not isinstance(source["lineage"], Mapping) or not source["lineage"]:
+        raise ValueError("final-CLS encoder source.lineage must be a non-empty mapping")
+    if "position_history" in source:
+        validate_position_identity(source["position_history"])
+
+    return {
+        "format": FINAL_CLS_ENCODER_FORMAT,
+        "backbone_state_dict": dict(state),
+        "config": dict(config),
+        "feature_contract": dict(contract),
+        "adaptation": dict(adaptation),
+        "source": dict(source),
+    }
+
+
+def require_final_cls_capability(
+    payload: Mapping[str, Any], capability: str
+) -> None:
+    """Gate a consumer on the final-CLS product's approved capabilities.
+
+    Legacy payloads have no product discriminator and are unaffected. A
+    recognized product is validated first, then limited to the capabilities this
+    topic approved; any other discriminator is rejected rather than treated as a
+    generic checkpoint.
+    """
+    if not isinstance(payload, Mapping):
+        return
+    declared = payload.get("format")
+    if declared is None:
+        return
+    if declared != FINAL_CLS_ENCODER_FORMAT:
+        raise ValueError(
+            f"unknown checkpoint product format {declared!r}; only "
+            f"{FINAL_CLS_ENCODER_FORMAT} is supported for this workflow"
+        )
+    validate_final_cls_payload(payload)
+    if capability not in FINAL_CLS_CAPABILITIES:
+        raise ValueError(
+            f"the final-CLS encoder product does not support the {capability!r} "
+            f"capability; allowed: {', '.join(FINAL_CLS_CAPABILITIES)}"
+        )
+
+
+def final_cls_encoder_binding(
+    payload: Mapping[str, Any], sha256: str
+) -> dict[str, Any]:
+    """The head-v2 binding for the encoder bytes a consumer actually read."""
+    validated = validate_final_cls_payload(payload)
+    if not isinstance(sha256, str) or not _SHA256_HEX.match(sha256.strip().lower()):
+        raise ValueError(
+            "encoder binding sha256 must be 64 hexadecimal characters"
+        )
+    return {
+        "sha256": sha256.strip().lower(),
+        "format": FINAL_CLS_ENCODER_FORMAT,
+        "selected_epoch": int(validated["adaptation"]["selected_epoch"]),
+        "run_id": validated["adaptation"]["run_id"],
+    }
+
+
+def _reject_final_cls_in_legacy_resolution(checkpoint: Any, where: str) -> None:
+    """Fail closed before any legacy weight/head inference can run."""
+    if is_final_cls_payload(checkpoint):
+        raise ValueError(
+            f"{where} cannot read the final-CLS encoder product "
+            f"({FINAL_CLS_ENCODER_FORMAT}); route it through the dedicated "
+            "final-CLS loader instead of legacy checkpoint inference."
+        )
 
 
 def reject_noncanonical_register_keys(state_dict: dict) -> None:
