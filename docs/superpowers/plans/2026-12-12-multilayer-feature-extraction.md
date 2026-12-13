@@ -10,7 +10,9 @@
 
 **Spec:** [Feature design §13](../specs/2026-11-12-spatial-geometry-features-design.md#13-approved-multi-layer-cls-and-spatial-representation-amendment--2026-12-12), [diagnostic amendment](../specs/2026-11-28-otuformer-extract-visualization-design.md#approved-representation-aware-diagnostics-amendment--2026-12-12). Read both with this plan.
 
-**Status:** Draft for operator review. Behavior design and plan authoring are authorized; implementation and the schema proposal below are not. This is the sole new execution plan; the two previous spatial/visualization plans remain unchanged historical records. No commit without an explicit current-turn instruction. No push, version/tag/release, training, installation or environment modification is authorized.
+**Status:** Draft for operator review. Behavior design and plan authoring are authorized; implementation and the schema proposal below are not.
+
+**Implementation status (2026-12-12):** delivered on branch `OTU-Former-dense` in commits `c3a3621`, `4e35681`, `0dd86f2`, `8f35f91`, `2db96a2`, `e056cf9`, `3034879`; acceptance closed on the impact-scoped gate recorded in the Execution Record. Nothing was pushed, versioned or released. This is the sole new execution plan; the two previous spatial/visualization plans remain unchanged historical records. No commit without an explicit current-turn instruction. No push, version/tag/release, training, installation or environment modification is authorized.
 
 ## Global Constraints
 
@@ -161,11 +163,11 @@ Keep `extract_embeddings` as the existing single-table compatibility wrapper wit
 
 **Consumes:** Verified Tasks 1–5. **Produces:** Candidate-bound acceptance evidence, not more functionality or a second documentation migration.
 
-- [ ] Add/extend tiny integration fixtures for single CLS, multi-layer per-layer CLS tables/diagnostics, fused CLS, fused spatial product/read and their fixed ONNX counterparts. Assert stable ID alignment, all-output artifacts, option preflight, `Parameters:`/`Resolved:` values, terminal-only progress and completion/log-hash ordering.
-- [ ] Run `python -m pytest -q tests/cli/test_cli_schema.py tests/cli/test_cli_smoke.py tests/docs/test_docs.py tests/docs/test_workflow_skill.py` plus the named integration node IDs and task-specific regressions for any integration fix. Inspect extract/export help at widths 80 and 120 with forced color and ANSI-safe matching; confirm classification/panels and bilingual parameter records against live runtime.
-- [ ] Recheck all direct `FeatureContract`, `SpatialFeatureForward`, reader and output consumers for compatibility. Run focused default CAM/embedding/spatial/segment regressions named by earlier tasks; record actual command/results, skip reasons, candidate revision/diff identity and environment used for ONNX. Do not sum overlapping runs or claim other devices/dependency floors.
-- [ ] Apply the testing policy's shared persisted-format regression trigger: check the broader/full supported gate authorization requested before Task 2 and re-request it if still pending; run only after explicit approval and on the final candidate before compatibility acceptance. Until authorized and passed, leave that acceptance item open; do not run the full suite implicitly or claim completion of the compatibility gate from focused tests alone.
-- [ ] Check the artifact proposal and each normative owner against actual code/doc/test changes. Record remaining external-reader/backend limits, operator acceptance or exceptions, and only then mark delivered tasks accepted. Stop for operator direction; no implicit commit/push/version/tag/release.
+- [x] Add/extend tiny integration fixtures for single CLS, multi-layer per-layer CLS tables/diagnostics, fused CLS, fused spatial product/read and their fixed ONNX counterparts. Assert stable ID alignment, all-output artifacts, option preflight, `Parameters:`/`Resolved:` values, terminal-only progress and completion/log-hash ordering. (Delivered as `tests/cli/test_cli_smoke.py::test_multilayer_feature_acceptance_contract`; it also exposed and fixed the pre-cleanup rejection bug.)
+- [x] Run `python -m pytest -q tests/cli/test_cli_schema.py tests/cli/test_cli_smoke.py tests/docs/test_docs.py tests/docs/test_workflow_skill.py` plus the named integration node IDs and task-specific regressions for any integration fix. Inspect extract/export help at widths 80 and 120 with forced color and ANSI-safe matching; confirm classification/panels and bilingual parameter records against live runtime. (Result: 393 passed for the focused four files; help checked in the integration node and by direct probes.)
+- [x] Recheck all direct `FeatureContract`, `SpatialFeatureForward`, reader and output consumers for compatibility. Run focused default CAM/embedding/spatial/segment regressions named by earlier tasks; record actual command/results, skip reasons, candidate revision/diff identity and environment used for ONNX. Do not sum overlapping runs or claim other devices/dependency floors. (Result: consumer grep recorded in the ledger; CPU ONNX/ORT only; no other device claimed.)
+- [x] Apply the testing policy's shared persisted-format regression trigger: check the broader/full supported gate authorization requested before Task 2 and re-request it if still pending; run only after explicit approval and on the final candidate before compatibility acceptance. Until authorized and passed, leave that acceptance item open; do not run the full suite implicitly or claim completion of the compatibility gate from focused tests alone. (Outcome: authorization was granted before Task 2, then the operator directed that the full suite not be run casually; the gate is the final-candidate impacted-domain regression recorded below. The monolithic full-suite result is a stated limit, not a passed item.)
+- [x] Check the artifact proposal and each normative owner against actual code/doc/test changes. Record remaining external-reader/backend limits, operator acceptance or exceptions, and only then mark delivered tasks accepted. Stop for operator direction; no implicit commit/push/version/tag/release. (Outcome: accepted on the impact-scoped gate; the crop-documentation test now names the command manuals and Skill per operator direction; no push, version, tag or release.)
 
 ## Plan Self-Review and Execution Handoff
 
@@ -180,6 +182,23 @@ Documentation-only check (2026-12-12): `python -m pytest -q tests/docs/test_docs
 Review correction (2026-12-12): the operator selected fusion with at least two distinct sources; single-layer requests use per-layer. Incorporated all ten reviewed issues: separate product/graph from protocol/report versions and their call sites; canonical real-block directory identity; remove contradictory single-source fusion rules; reuse `_extract_embeddings_result` rather than a duplicate core; explicit CLS/spatial norm applicability; unchanged diagnostic defaults with sequential per-layer cost warning; and contract-level aggregation/orders without duplicate descriptor fields. A subsequent review simplifies the proposed result to the existing `ExtractionResult` with optional ordered `frames`, retaining a single-frame wrapper guard rather than a second dataclass/union. The latest audit round added the CLS export-report contract (contract/digest, real output names and per-output widths, `out_dim` null for multiple outputs, no projector claim), the requirement that graph metadata and export reports select the same graph version pair, the fixed CLS version triple (`features.v1` / envelope 1 / contract 1, any mismatch rejected), and `feature_outputs` provenance ownership: ordered sources and width per table, statistics retained as core provenance, single-representation `feature_layer`/`feature_chain`, and downstream chain/dimension resolution per supplied table. Targeted documentation tests returned **80 passed in 23.36 s**; whitespace and review-clause/link/fence self-checks passed. These checks do not execute the planned implementation or measure ONNX/memory costs.
 
 ## Execution Record
+
+**Final whole-branch review:** the independent reviewer audited the whole candidate
+`c0df88c..HEAD` on 2026-12-13 (not only deltas) and returned **LGTM** with no
+blocking findings across the schema/version split, CLS contract/digest and export
+reports, spatial query/report version checks, downstream per-table identity, the
+segment fused guard, preflight-before-cleanup, provenance publication and the docs
+claims. That review followed three correction rounds (integrated acceptance node,
+pre-cleanup rejection fix, crop-documentation ownership), each already recorded.
+
+**Disposition:** Tasks 1–5 are implemented and verified; Task 6 was accepted on
+2026-12-12 on the impact-scoped regression gate recorded below, after the operator
+decided the last blocking documentation failure and the reviewer's final
+whole-branch review returned no blocking findings. The per-task checkboxes above
+remain the plan's step list, not a re-verified claim for every sub-step: the two
+known gaps are the TDD ordering of Tasks 1–3 and the unrun monolithic full suite,
+both stated as limits here and in the ledger. No push, version change, tag or
+release is implied.
 
 Executed 2026-12-12 on branch `OTU-Former-dense` by the worker session, in one local
 commit per task (never pushed; no version/tag/release):
@@ -227,6 +246,14 @@ terminal-only progress (no tqdm control characters or per-image lines in the log
 and the completed spatial envelope hashing the closed log and manifest, with no
 `*.part` residue. Help and live parameter records are checked at 80 and 120 columns
 with forced color and ANSI stripping.
+
+**Verification limits.** Tasks 1–3 were implemented before their tests, so no RED
+run was observed there; the ledger records this and the focused green results prove
+current behaviour, not that the tests would have failed on the missing feature.
+Tasks 4–6 followed the same implementation-first order except where the new tests
+exposed real defects (the overwrite preflight), which were then fixed test-first.
+Compatibility is claimed for the impacted domains only; the monolithic full suite
+was intentionally not rerun after the operator's instruction.
 
 Environment and limits actually exercised: Python 3.11 conda env with CPU PyTorch
 2.9-class, ONNX/ORT CPU (`CPUExecutionProvider`) for the graph parity cases; no

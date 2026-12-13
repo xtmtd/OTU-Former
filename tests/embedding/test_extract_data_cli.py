@@ -2460,8 +2460,14 @@ def test_cli_per_layer_diagnostics_are_per_table(tmp_path):
         ],
     )
     assert result.exit_code == 0, result.output
+    import re as _re
+
+    terminal = _re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert "[Info] CLS feature outputs (per-layer): blocks.11, blocks.5" in terminal
     for name in ("blocks.11", "blocks.5"):
         directory = out / "layers" / name
+        assert f"[Metrics] {name}:" in terminal
+        assert f"  {name}: " in terminal  # labelled metric value line
         metrics = pd.read_csv(directory / "metrics.csv")
         assert "metric" in metrics.columns and "value" in metrics.columns
         assert (directory / "umap.pdf").is_file()

@@ -1210,6 +1210,7 @@ def extract(
             torch.set_num_threads(cpus)
 
         explicit = _cli_explicit_options(ctx, ctx.params)
+        outputs: dict = {}
         feature_controls = {
             name: value
             for name, value in (
@@ -1296,14 +1297,23 @@ def extract(
                     ),
                 )
             }
+        table_labels = {
+            entry["table"]: identifier
+            for identifier, entry in (outputs or {}).items()
+            if isinstance(entry, dict)
+        }
         for relative, table in tables.items():
             table_path = out_dir / relative
             table_path.parent.mkdir(parents=True, exist_ok=True)
             write_csv(table, table_path)
-            print(f"Embeddings saved to: {table_path} ({len(table)} samples)")
+            print(
+                f"Embeddings saved to: {table_path} ({len(table)} samples, "
+                f"{table_labels.get(relative) or 'legacy embedding'})"
+            )
             _write_embedding_table_products(
                 table_path.parent,
                 table,
+                label=table_labels.get(relative),
                 label_csv=label_csv,
                 similarity_max_images=similarity_max_images,
                 similarity_heatmap_order=similarity_heatmap_order,
@@ -1463,6 +1473,7 @@ def _write_similarity_products(
     max_images: int,
     heatmap_order: str,
     heatmap_max_images: int,
+    label: str | None = None,
 ) -> dict:
     """Publish the auxiliary similarity products; never fail the extraction."""
     from otuformer.embedding.similarity import write_similarity_outputs
@@ -1483,28 +1494,39 @@ def _write_similarity_products(
             "samples": len(frame),
             "max_images": max_images,
         }
+    prefix = _table_label(label)
     if status["status"] == "written":
-        print(f"Similarity matrix saved to: {out_dir / status['matrix']['path']}")
+        print(
+            f"Similarity matrix saved to: {out_dir / status['matrix']['path']}"
+            f"{' (' + label + ')' if label else ''}"
+        )
         if status["heatmap"]["status"] == "written":
             print(
                 f"Similarity heatmap saved to: {out_dir / status['heatmap']['path']}"
+                f"{' (' + label + ')' if label else ''}"
             )
         else:
             print(f"[Info] Similarity heatmap skipped: {status['heatmap']['reason']}")
     elif status["status"] == "not_requested":
         print(
-            "[Info] Similarity matrix not requested; pass --similarity-max-images N "
-            "(positive) to enable it."
+            f"[Info] {prefix}Similarity matrix not requested; pass "
+            "--similarity-max-images N (positive) to enable it."
         )
     else:
-        print(f"[Info] Similarity products unavailable: {status['reason']}")
+        print(f"[Info] {prefix}Similarity products unavailable: {status['reason']}")
     return status
+
+
+def _table_label(label: str | None) -> str:
+    """Prefix a table's log lines with its representation id, when it has one."""
+    return f"{label}: " if label else ""
 
 
 def _write_embedding_table_products(
     directory: Path,
     df,
     *,
+    label: str | None = None,
     label_csv: Path | None,
     similarity_max_images: int,
     similarity_heatmap_order: str,
@@ -1522,12 +1544,14 @@ def _write_embedding_table_products(
     Each output table owns its own products, so a multi-layer run repeats this
     work once per representation instead of claiming one global diagnostic.
     """
+    prefix = _table_label(label)
     similarity_status = _write_similarity_products(
         directory,
         df,
         max_images=similarity_max_images,
         heatmap_order=similarity_heatmap_order,
         heatmap_max_images=similarity_heatmap_max_images,
+        label=label,
     )
     try:
         (directory / "similarity_status.json").write_text(
@@ -1587,21 +1611,25 @@ def _write_embedding_table_products(
             if labels is not None:
                 labels = labels[idx]
             print(
-                f"[Info] Visualization subsample: {len(idx)}/{n} samples (seed={seed})"
+                f"[Info] {prefix}Visualization subsample: {len(idx)}/{n} "
+                f"samples (seed={seed})"
             )
 
         if labels is not None and len(np.unique(labels)) >= 2:
-            print(f"[Metrics] Computing metrics on {len(embeddings)} samples ...")
+            print(
+                f"[Metrics] {prefix}Computing metrics on {len(embeddings)} "
+                "samples ..."
+            )
             metrics: dict[str, object] = {}
 
             try:
                 metrics.update(compute_recall_at_k(embeddings, labels))
             except Exception as e:
-                print(f"[Warning] Recall@K failed: {e}")
+                print(f"[Warning] {prefix}Recall@K failed: {e}")
             try:
                 metrics.update(compute_knn_accuracy(embeddings, labels))
             except Exception as e:
-                print(f"[Warning] kNN accuracy failed: {e}")
+                print(f"[Warning] {prefix}kNN accuracy failed: {e}")
             try:
                 probing = compute_linear_probing_metrics(embeddings, labels)
                 metrics["Linear_Probing_Acc"] = probing["Linear_Probing_Acc"]
@@ -1609,15 +1637,15 @@ def _write_embedding_table_products(
                     "Linear_Probing_Balanced_Acc"
                 ]
             except Exception as e:
-                print(f"[Warning] Linear probing failed: {e}")
+                print(f"[Warning] {prefix}Linear probing failed: {e}")
             try:
                 metrics["mAP"] = compute_map(embeddings, labels)
             except Exception as e:
-                print(f"[Warning] mAP failed: {e}")
+                print(f"[Warning] {prefix}mAP failed: {e}")
             try:
                 metrics.update(compute_clustering_metrics(embeddings, labels))
             except Exception as e:
-                print(f"[Warning] Clustering metrics failed: {e}")
+                print(f"[Warning] {prefix}Clustering metrics failed: {e}")
 
             metrics_path = directory / "metrics.csv"
             metrics_rows = [
@@ -1625,21 +1653,24 @@ def _write_embedding_table_products(
                 for k, v in metrics.items()
             ]
             pd.DataFrame(metrics_rows).to_csv(metrics_path, index=False)
-            print(f"[Metrics] Results saved to: {metrics_path}")
+            print(f"[Metrics] {prefix}Results saved to: {metrics_path}")
             for k, v in metrics.items():
                 if v != "" and v is not None:
                     try:
-                        print(f"  {k}: {float(v):.4f}")
+                        print(f"  {prefix}{k}: {float(v):.4f}")
                     except (TypeError, ValueError):
-                        print(f"  {k}: {v}")
+                        print(f"  {prefix}{k}: {v}")
         elif labels is not None:
-            print("[Info] Skipping supervised metrics: label-csv contains fewer than two classes.")
+            print(
+                f"[Info] {prefix}Skipping supervised metrics: label-csv contains "
+                "fewer than two classes."
+            )
 
         if disable_umap:
             pass
         elif len(embeddings) >= 10:
             umap_path = directory / "umap.pdf"
-            print(f"[UMAP] Generating UMAP projection -> {umap_path}")
+            print(f"[UMAP] {prefix}Generating UMAP projection -> {umap_path}")
             try:
                 run_umap(
                     embeddings,
@@ -1650,17 +1681,21 @@ def _write_embedding_table_products(
                     metric=umap_metric,
                     max_classes=visualize_class_number,
                 )
-                print(f"[UMAP] Saved to: {umap_path}")
+                print(f"[UMAP] {prefix}Saved to: {umap_path}")
             except Exception as e:
-                print(f"[Warning] UMAP failed: {e}")
+                print(f"[Warning] {prefix}UMAP failed: {e}")
         else:
-            print("[Info] Skipping UMAP: fewer than 10 samples after sampling.")
+            print(
+                f"[Info] {prefix}Skipping UMAP: fewer than 10 samples after "
+                "sampling."
+            )
 
 
 def _evaluate_records(
     bundle,
     frame,
     *,
+    label: str | None = None,
     sample_size: int,
     seed: int,
     enable_visualization: bool,
@@ -1710,10 +1745,11 @@ def _evaluate_records(
             for name, outcome in outcomes.items()
         ]
         pd.DataFrame(rows).to_csv(metrics_path, index=False)
-        print(f"[Metrics] Results saved to: {metrics_path}")
+        prefix = _table_label(label)
+        print(f"[Metrics] {prefix}Results saved to: {metrics_path}")
         for name, outcome in outcomes.items():
             if outcome.value is not None:
-                print(f"  {name}: {float(outcome.value):.4f}")
+                print(f"  {prefix}{name}: {float(outcome.value):.4f}")
 
     umap_path = None
     if not enable_visualization:
@@ -1728,10 +1764,13 @@ def _evaluate_records(
             "status": "not_applicable",
             "reason": "fewer than 10 samples after sampling",
         }
-        print("[Info] Skipping UMAP: fewer than 10 samples after sampling.")
+        print(
+            f"[Info] {_table_label(label)}Skipping UMAP: fewer than 10 samples "
+            "after sampling."
+        )
     else:
         umap_path = out_dir / "umap.pdf"
-        print(f"[UMAP] Generating UMAP projection -> {umap_path}")
+        print(f"[UMAP] {_table_label(label)}Generating UMAP projection -> {umap_path}")
         try:
             run_umap(
                 feats,
@@ -1744,7 +1783,7 @@ def _evaluate_records(
             )
             visualization = {"status": "written", "path": umap_path.name}
         except Exception as exc:  # noqa: BLE001 - visualization is optional
-            print(f"[Warning] UMAP failed: {exc}")
+            print(f"[Warning] {_table_label(label)}UMAP failed: {exc}")
             umap_path = None
             visualization = {"status": "failed", "reason": str(exc)[:200]}
 
@@ -2153,6 +2192,11 @@ def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict)
             parent = Path(relative).parent
             return out_dir if parent == Path(".") else out_dir / parent
 
+        table_labels = {
+            entry["table"]: identifier
+            for identifier, entry in outputs.items()
+            if isinstance(entry, dict)
+        }
         metrics_paths: list[Path] = []
         evaluations: dict[str, dict] = {}
         for relative, table in tables.items():
@@ -2161,6 +2205,7 @@ def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict)
             metrics_path, table_evaluation = _evaluate_records(
                 bundle,
                 table,
+                label=table_labels.get(relative),
                 sample_size=settings["metrics_sample_size"],
                 seed=settings["seed"],
                 # Metrics/UMAP are CSV-selected behaviour; COCO-only input never
@@ -2224,6 +2269,7 @@ def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict)
                 max_images=settings["similarity_max_images"],
                 heatmap_order=settings["similarity_heatmap_order"],
                 heatmap_max_images=settings["similarity_heatmap_max_images"],
+                label=table_labels.get(relative),
             )
             similarity_statuses[relative] = status
             created.extend(directory / name for name in status.get("files", ()))

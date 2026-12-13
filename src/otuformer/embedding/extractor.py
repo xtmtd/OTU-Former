@@ -1961,6 +1961,11 @@ def _extract_embeddings_result(
         effective["device"] = "cpu (onnxruntime)"
         effective["feature_output"] = "cls_feature_graph_output"
         effective["feature_aggregation"] = feature_contract.aggregation
+        print(
+            "[Info] CLS feature outputs "
+            f"({feature_contract.aggregation}): "
+            + ", ".join(feature_contract.representation_paths)
+        )
         effective["cls_feature_contract"] = feature_contract.to_cls_json()
         from otuformer.vision.features import cls_feature_contract_sha256
 
@@ -2112,6 +2117,11 @@ def _extract_embeddings_result(
             for identifier in feature_contract.representation_paths
         }
         effective["feature_aggregation"] = feature_contract.aggregation
+        print(
+            "[Info] CLS feature outputs "
+            f"({feature_contract.aggregation}): "
+            + ", ".join(feature_contract.representation_paths)
+        )
         effective["cls_feature_contract"] = feature_contract.to_cls_json()
         effective["cls_feature_contract_sha256"] = cls_feature_contract_sha256(
             feature_contract

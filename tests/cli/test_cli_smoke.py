@@ -7302,6 +7302,10 @@ def test_multilayer_feature_acceptance_contract(tmp_path):
     assert "\r" not in extract_log
     assert "it/s" not in extract_log and "%|" not in extract_log
     assert extract_log.count("metrics.csv") == 2
+    # Every per-table result line names the representation it belongs to.
+    assert extract_log.count("[Metrics] blocks.11:") == 1
+    assert extract_log.count("[Metrics] blocks.5:") == 1
+    assert "[Info] CLS feature outputs (per-layer): blocks.11, blocks.5" in extract_log
     assert "plate1/000.png" not in extract_log
 
     # 2. Fused CLS: root table, sole output, no layers directory.
@@ -7491,3 +7495,77 @@ def test_multilayer_feature_acceptance_contract(tmp_path):
                 "--feature-l2-normalize-order",
             ):
                 assert flag in plain, (command, columns, flag)
+
+
+def test_embedding_table_products_labels_every_line(tmp_path, capsys, monkeypatch):
+    """The ordinary table writer names the representation on every result line."""
+    import numpy as np
+    import pandas as pd
+
+    from otuformer.cli.extract import _write_embedding_table_products
+
+    directory = tmp_path / "layers" / "blocks.11"
+    directory.mkdir(parents=True)
+    generator = np.random.default_rng(3)
+    frame = pd.DataFrame(generator.normal(size=(10, 4)), columns=[f"dim_{i}" for i in range(4)])
+    frame.insert(0, "id", [f"img_{index}.png" for index in range(10)])
+    selector = tmp_path / "labels.csv"
+    selector.write_text(
+        "image,label\n"
+        + "".join(
+            f"img_{index}.png,{'NA' if index % 2 == 0 else '001'}\n"
+            for index in range(10)
+        ),
+        encoding="utf-8",
+    )
+    _write_embedding_table_products(
+        directory,
+        frame,
+        label="blocks.11",
+        label_csv=selector,
+        similarity_max_images=10,
+        similarity_heatmap_order="input",
+        similarity_heatmap_max_images=10,
+        metrics_sample_size=100,
+        seed=0,
+        visualize_class_number=10,
+        disable_umap=False,
+        umap_n_neighbors=5,
+        umap_min_dist=0.1,
+        umap_metric="euclidean",
+    )
+    printed = capsys.readouterr().out
+    assert "Similarity matrix saved to:" in printed
+    assert "(blocks.11)" in printed
+    assert "[Metrics] blocks.11: Results saved to:" in printed
+    assert "  blocks.11: " in printed  # a labelled metric value line
+    assert "[Metrics] blocks.11: Computing metrics" in printed
+    assert "[UMAP] blocks.11: Generating UMAP projection" in printed
+    assert "[UMAP] blocks.11: Saved to:" in printed
+
+    # The optional-failure path is labelled too, not just the success line.
+    import otuformer.embedding.evaluator as evaluator
+
+    def refuse(*_args, **_kwargs):
+        raise RuntimeError("umap unavailable")
+
+    monkeypatch.setattr(evaluator, "run_umap", refuse)
+    (tmp_path / "layers" / "blocks.5").mkdir(parents=True, exist_ok=True)
+    _write_embedding_table_products(
+        tmp_path / "layers" / "blocks.5",
+        frame,
+        label="blocks.5",
+        label_csv=selector,
+        similarity_max_images=0,
+        similarity_heatmap_order="input",
+        similarity_heatmap_max_images=0,
+        metrics_sample_size=100,
+        seed=0,
+        visualize_class_number=10,
+        disable_umap=False,
+        umap_n_neighbors=5,
+        umap_min_dist=0.1,
+        umap_metric="euclidean",
+    )
+    failed = capsys.readouterr().out
+    assert "[Warning] blocks.5: UMAP failed: umap unavailable" in failed
