@@ -103,14 +103,21 @@ def selection(
 def prepare_features(values: Mapping[str, Any]):
     """Read a feature source once and resolve its identity before execution."""
     if values.get("checkpoint"):
-        encoder = prepare_encoder(
-            Path(values["checkpoint"]), branch=str(values.get("feature_branch", "teacher")),
+        prepared_encoder = prepare_encoder(
+            Path(values["checkpoint"]),
+            branch=str(values.get("feature_branch", "teacher")),
             eval_transform=str(values.get("eval_transform", "center-crop")),
-            model_name="vit_tiny_patch16_224", image_size=None,
+            model_name="vit_tiny_patch16_224",
+            image_size=None,
+            branch_explicit=bool(values.get("_branch_explicit")),
         )
-        identity = encoder[-1].as_record()
+        identity = prepared_encoder.identity.as_record()
         identity["feature_id"] = values.get("feature_id")
-        return {"_encoder": encoder, "_feature_identity": identity}
+        return {
+            "_encoder": prepared_encoder,
+            "_feature_identity": identity,
+            "_encoder_binding": prepared_encoder.binding,
+        }
     entries = values["embeddings"]
     paths = entries if isinstance(entries, (list, tuple)) else [entries]
     table = load_feature_tables([Path(p) for p in paths])

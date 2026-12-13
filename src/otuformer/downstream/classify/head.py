@@ -33,7 +33,14 @@ CFG_DEFAULT_LEARNING_RATE = 0.001
 CFG_DEFAULT_WEIGHT_DECAY = 0.0001
 DRW_DEFAULT_FRACTIONS = (0.2, 0.1)
 
+#: Head v1 is the frozen-feature contract; v2 adds the encoder binding an
+#: adapted final-CLS source requires. The version follows the effective feature
+#: source kind, never the current run's trainable-block count.
 HEAD_FORMAT_VERSION = 1
+HEAD_FORMAT_VERSION_BOUND = 2
+FINAL_CLS_SOURCE_KIND = "final-cls-encoder"
+FINAL_CLS_BRANCH = "final-cls"
+ENCODER_BINDING_FIELDS = ("sha256", "format", "selected_epoch", "run_id")
 LONG_TAIL_MODES = ("none", "cb-drw")
 
 
@@ -125,6 +132,8 @@ class LinearHead:
     #: The train/validation role evidence the fit consumed, for later checks.
     fit_roles: dict[str, dict[str, Any]] = field(default_factory=dict)
     source_sha256: str = ""
+    #: The consumed final-CLS encoder binding for a head v2 (``None`` for v1).
+    encoder_binding: dict[str, Any] | None = None
 
     def logits(self, features: np.ndarray) -> np.ndarray:
         matrix = np.asarray(features, dtype=np.float64)
@@ -522,6 +531,38 @@ def fit_linear_head(
 # --------------------------------------------------------------- save / load
 
 
+def _encoder_binding_record(binding: Any) -> dict[str, Any]:
+    """Validate a head-v2 encoder binding and copy it."""
+    if not isinstance(binding, Mapping) or set(binding) != set(ENCODER_BINDING_FIELDS):
+        raise ValueError(
+            "head encoder binding must hold exactly "
+            f"{sorted(ENCODER_BINDING_FIELDS)}, got "
+            f"{sorted(binding) if isinstance(binding, Mapping) else binding!r}"
+        )
+    digest = binding["sha256"]
+    if (
+        not isinstance(digest, str)
+        or len(digest) != 64
+        or any(char not in "0123456789abcdef" for char in digest.lower())
+    ):
+        raise ValueError("head encoder binding sha256 must be 64 hexadecimal characters")
+    if not isinstance(binding["format"], str) or not binding["format"]:
+        raise ValueError("head encoder binding format must be a non-empty string")
+    epoch = binding["selected_epoch"]
+    if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 0:
+        raise ValueError(
+            f"head encoder binding selected_epoch must be a non-negative integer, got {epoch!r}"
+        )
+    if not isinstance(binding["run_id"], str) or not binding["run_id"]:
+        raise ValueError("head encoder binding run_id must be a non-empty string")
+    return {
+        "sha256": digest.lower(),
+        "format": binding["format"],
+        "selected_epoch": int(epoch),
+        "run_id": binding["run_id"],
+    }
+
+
 def save_head(
     path: Path,
     result: HeadFitResult,
@@ -529,6 +570,7 @@ def save_head(
     feature_identity: Any,
     label_schema: Sequence[str],
     fit_roles: Mapping[str, Mapping[str, Any]] | None = None,
+    encoder_binding: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write an independent head checkpoint and return its artifact record."""
     if tuple(label_schema) != result.classes:
@@ -537,6 +579,20 @@ def save_head(
             f"{list(label_schema)} != {list(result.classes)}"
         )
     identity = _identity_record(feature_identity)
+    adapted = identity.get("source_kind") == FINAL_CLS_SOURCE_KIND
+    if adapted and encoder_binding is None:
+        raise ValueError(
+            "an adapted final-CLS feature source requires its encoder binding; "
+            "a v2 head cannot be written without the consumed encoder identity"
+        )
+    if encoder_binding is not None and not adapted:
+        raise ValueError(
+            "an encoder binding requires source_kind="
+            f"{FINAL_CLS_SOURCE_KIND!r}; this feature source is not adapted"
+        )
+    binding_record = (
+        None if encoder_binding is None else _encoder_binding_record(encoder_binding)
+    )
     if identity.get("width") not in (None, result.weights.shape[1]):
         raise FeatureIdentityMismatch(
             f"feature identity declares width {identity['width']} but the fitted "
@@ -545,7 +601,9 @@ def save_head(
     import torch
 
     payload = {
-        "format_version": HEAD_FORMAT_VERSION,
+        "format_version": (
+            HEAD_FORMAT_VERSION_BOUND if binding_record is not None else HEAD_FORMAT_VERSION
+        ),
         "classes": list(result.classes),
         "linear": {
             "weight": torch.as_tensor(result.weights, dtype=torch.float64),
@@ -577,6 +635,7 @@ def save_head(
                 for row in result.history
             ],
         },
+        **({"encoder_binding": binding_record} if binding_record is not None else {}),
         "cb_drw": (
             {
                 "beta": result.cb_drw.beta,
@@ -606,12 +665,15 @@ def save_head(
     save_snapshot(path, payload)
     import hashlib
 
-    return {
+    record = {
         "path": path.name,
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "selected_epoch": result.selected_epoch,
         "classes": len(result.classes),
     }
+    if binding_record is not None:
+        record["encoder_sha256"] = binding_record["sha256"]
+    return record
 
 
 def _resolved_requested(requested: Mapping[str, Any]) -> dict[str, Any]:
@@ -633,6 +695,7 @@ def _resolved_requested(requested: Mapping[str, Any]) -> dict[str, Any]:
 IDENTITY_FIELDS = (
     "mode",
     "feature_id",
+    "source_kind",
     "width",
     "checkpoint_sha256",
     "branch",
@@ -645,6 +708,11 @@ IDENTITY_FIELDS = (
 )
 
 
+def same_source_kind(recorded: Mapping[str, Any], expected: Mapping[str, Any]) -> bool:
+    """Symmetric source-kind equality, including the legacy ``None`` side."""
+    return recorded.get("source_kind") == expected.get("source_kind")
+
+
 def _identity_record(identity: Any) -> dict[str, Any]:
     if hasattr(identity, "as_record"):
         return dict(identity.as_record())
@@ -655,6 +723,12 @@ def _identity_record(identity: Any) -> dict[str, Any]:
 
 def compatible_legacy_branch(recorded, expected) -> bool:
     """Only aliases proved by the consumed non-SSL checkpoint layout are safe."""
+    if (
+        recorded.get("source_kind") is not None
+        or expected.get("source_kind") is not None
+    ):
+        # An adapted source never participates in legacy branch aliases.
+        return False
     digest = expected.get("checkpoint_sha256")
     return bool(
         digest and recorded.get("checkpoint_sha256") == digest
@@ -664,7 +738,12 @@ def compatible_legacy_branch(recorded, expected) -> bool:
     )
 
 
-def load_head(path: Path, *, feature_identity: Any) -> LinearHead:
+def load_head(
+    path: Path,
+    *,
+    feature_identity: Any,
+    encoder_binding: Mapping[str, Any] | None = None,
+) -> LinearHead:
     """Load a head and refuse a different feature space or class schema."""
     import torch
 
@@ -685,10 +764,15 @@ def load_head(path: Path, *, feature_identity: Any) -> LinearHead:
     try:
         if not isinstance(payload, Mapping) or "format_version" not in payload:
             raise ValueError(f"{path} is not a downstream head checkpoint")
-        if type(payload["format_version"]) is not int or payload["format_version"] != HEAD_FORMAT_VERSION:
+        version = payload["format_version"]
+        if type(version) is not int or version not in (
+            HEAD_FORMAT_VERSION,
+            HEAD_FORMAT_VERSION_BOUND,
+        ):
             raise ValueError(
                 f"head format version {payload['format_version']} is not supported "
-                f"(expected {HEAD_FORMAT_VERSION}); retrain the head"
+                f"(expected {HEAD_FORMAT_VERSION} or {HEAD_FORMAT_VERSION_BOUND}); "
+                "retrain the head"
             )
         try:
             if not isinstance(payload["classes"], (list, tuple)):
@@ -708,6 +792,37 @@ def load_head(path: Path, *, feature_identity: Any) -> LinearHead:
             raise ValueError("downstream head classifier tensors must be finite")
         recorded = dict(payload["feature_identity"])
         expected = _identity_record(feature_identity)
+        # Source kind is a bidirectional type check: matching width alone never
+        # makes an adapted source interchangeable with a legacy one. It runs
+        # before the permissive source merge so a type conflict is never
+        # reported as ordinary field drift.
+        if not same_source_kind(recorded, expected):
+            raise FeatureIdentityMismatch(
+                "the head was fitted on a different feature source kind: "
+                f"recorded={recorded.get('source_kind')!r}, "
+                f"requested={expected.get('source_kind')!r}"
+            )
+        if version == HEAD_FORMAT_VERSION_BOUND:
+            if recorded.get("source_kind") != FINAL_CLS_SOURCE_KIND:
+                raise FeatureIdentityMismatch(
+                    "a head v2 must describe an adapted final-CLS feature source"
+                )
+            if encoder_binding is None:
+                raise FeatureIdentityMismatch(
+                    "a head v2 requires the encoder binding of the consumed "
+                    "final-CLS encoder bytes"
+                )
+            if _encoder_binding_record(payload.get("encoder_binding")) != (
+                _encoder_binding_record(encoder_binding)
+            ):
+                raise FeatureIdentityMismatch(
+                    "the head is bound to different encoder bytes"
+                )
+        elif encoder_binding is not None or recorded.get("source_kind") is not None:
+            raise FeatureIdentityMismatch(
+                "a head v1 cannot represent an adapted final-CLS feature source; "
+                "retrain the head from the encoder that produced these features"
+            )
         from .data import merge_feature_sources
 
         merge_feature_sources([recorded, expected])
@@ -737,6 +852,11 @@ def load_head(path: Path, *, feature_identity: Any) -> LinearHead:
             weights=weight.detach().numpy(),
             bias=bias.detach().numpy(),
             feature_identity=recorded,
+            encoder_binding=(
+                _encoder_binding_record(payload["encoder_binding"])
+                if version == HEAD_FORMAT_VERSION_BOUND
+                else None
+            ),
             settings=dict(payload["settings"]),
             validation=dict(payload["validation"]),
             fit_roles=dict(payload.get("fit_roles") or {}),

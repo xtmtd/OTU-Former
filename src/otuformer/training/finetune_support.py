@@ -1107,6 +1107,13 @@ def _classify_finetune_source(checkpoint: dict[str, Any]) -> str:
     or ref-script sources raise, because guessing a head or a loss from them is
     exactly what the v0.8.0 contract forbids.
     """
+    from otuformer.utils.checkpoint import is_final_cls_payload
+
+    if is_final_cls_payload(checkpoint):
+        raise ValueError(
+            "the final-CLS encoder product cannot initialize or resume a "
+            "fine-tune run; it carries no SSL/metric training state"
+        )
     if (
         "loss_func" in checkpoint
         or "model" in checkpoint

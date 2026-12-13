@@ -168,6 +168,7 @@ def resolve_checkpoint_state_dict(
     effect on fine-tune checkpoints (which store neither). The ref script
     writes ``model`` for its ArcFace fine-tune checkpoints.
     """
+    _reject_final_cls_in_legacy_resolution(checkpoint, "checkpoint state resolution")
     keys = ("student", *_WEIGHT_KEYS) if prefer_student else _WEIGHT_KEYS
     for key in keys:
         if key in checkpoint:

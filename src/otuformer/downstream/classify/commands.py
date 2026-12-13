@@ -260,6 +260,9 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         feature_identity=identity,
         label_schema=result.classes,
         fit_roles={"train": role_record(train), "val": role_record(val)},
+        # An adapted source binds the consumed encoder bytes; a legacy/CSV
+        # source keeps writing head v1 without a binding.
+        encoder_binding=values.get("_encoder_binding"),
     )
     artifacts = [
         head_record,
@@ -391,7 +394,11 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     input_selection = selection(values, "input_data", "input")
     features, settings = load_features(values, role_selection=input_selection)
     head_path = Path(values["head"])
-    head = values.get("_head") or load_head(head_path, feature_identity=feature_identity(values, features))
+    head = values.get("_head") or load_head(
+        head_path,
+        feature_identity=feature_identity(values, features),
+        encoder_binding=values.get("_encoder_binding"),
+    )
 
     from .recovery import cached_logits, cached_cosine
     policy: ThresholdPolicy | None = None
@@ -716,7 +723,9 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     known_features, settings = load_features(values, role_selection=known)
     head_path = Path(values["head"])
     head = values.get("_head") or load_head(
-        head_path, feature_identity=feature_identity(values, known_features)
+        head_path,
+        feature_identity=feature_identity(values, known_features),
+        encoder_binding=values.get("_encoder_binding"),
     )
     _check_calibration_classes(known, unknown, head.classes)
     method = str(values["score_method"])

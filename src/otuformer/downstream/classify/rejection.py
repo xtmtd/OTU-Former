@@ -659,6 +659,14 @@ def _require_same(
             merge_feature_sources([recorded, requested])
         except ValueError as exc:
             raise CalibrationError(str(exc)) from exc
+        # Bidirectional type check, including a missing legacy side: a requested
+        # legacy identity cannot drop recorded adapted provenance.
+        if recorded.get("source_kind") != requested.get("source_kind"):
+            raise CalibrationError(
+                "the calibration artifact was produced by a different feature "
+                f"source kind (recorded={recorded.get('source_kind')!r}, "
+                f"requested={requested.get('source_kind')!r})"
+            )
     mismatch = {
         key: (recorded.get(key), requested.get(key))
         for key in requested

@@ -14,7 +14,7 @@ import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic
-from typing import Any
+from typing import Any, NamedTuple
 
 import torch
 from torch.utils.data import DataLoader
@@ -22,14 +22,20 @@ from tqdm import tqdm
 
 from otuformer.embedding.record_dataset import RecordImageDataset
 from otuformer.utils.checkpoint import (
+    CheckpointArchitecture,
+    final_cls_encoder_binding,
+    is_final_cls_payload,
     load_checkpoint_bytes,
+    require_final_cls_capability,
     resolve_checkpoint,
+    validate_final_cls_payload,
 )
-from otuformer.vision.checkpoint import load_checkpoint_encoder
+from otuformer.vision.checkpoint import load_checkpoint_encoder, load_final_cls_encoder
 from otuformer.utils.device import resolve_device
 from otuformer.utils.size import resolve_training_image_size, validate_input_size
 
 from .data import FeatureTable, Selection
+from .head import FINAL_CLS_BRANCH, FINAL_CLS_SOURCE_KIND
 
 #: Backbone output used as the image-level feature.
 CLS_LAYER = "backbone.final_norm.cls_token_0"
@@ -51,9 +57,13 @@ class FeatureIdentity:
     feature_id: str | None = None
     width: int = 0
     legacy_branch_aliases: tuple[str, ...] = ()
+    #: ``None`` for a legacy/SSL/metric source; the type discriminator of an
+    #: adapted final-CLS source. Omitted from ``as_record`` when ``None`` so old
+    #: identity records keep their exact key set.
+    source_kind: str | None = None
 
     def as_record(self) -> dict[str, Any]:
-        return {
+        record = {
             "mode": self.mode,
             "checkpoint_sha256": self.checkpoint_sha256,
             "branch": self.branch,
@@ -67,6 +77,9 @@ class FeatureIdentity:
             "width": self.width,
             "legacy_branch_aliases": list(self.legacy_branch_aliases),
         }
+        if self.source_kind is not None:
+            record["source_kind"] = self.source_kind
+        return record
 
 
 @dataclass(frozen=True)
@@ -79,14 +92,48 @@ class FeatureBatch:
     settings: dict[str, Any] = field(default_factory=dict)
 
 
-def prepare_encoder(checkpoint, *, branch, eval_transform, model_name, image_size):
-    """Load one frozen encoder and resolve feature identity without inference."""
+#: Prepared encoder plus the exact bytes it was rebuilt from.
+class PreparedEncoder(NamedTuple):
+    encoder: torch.nn.Module
+    architecture: CheckpointArchitecture
+    recorded_size: int
+    #: Head-v2 binding for the consumed encoder file; ``None`` for legacy sources.
+    binding: dict[str, Any] | None
+    #: Kept last: ``prepared[-1]`` is the historical identity accessor.
+    identity: FeatureIdentity
+
+
+def prepare_encoder(
+    checkpoint,
+    *,
+    branch,
+    eval_transform,
+    model_name,
+    image_size,
+    branch_explicit: bool = False,
+):
+    """Load one frozen encoder and resolve feature identity without inference.
+
+    A final-CLS encoder product dispatches before the legacy teacher/student
+    branch guard: its single source is fixed, so an explicitly supplied branch
+    is a conflict rather than a default. An omitted branch resolves to
+    ``final-cls``.
+    """
     from otuformer.data.provenance import snapshot_bytes
 
     if branch not in ("teacher", "student"):
         raise ValueError(f"unknown checkpoint branch {branch!r}; choose 'teacher' or 'student'")
     data, snapshot = snapshot_bytes(checkpoint)
     payload = load_checkpoint_bytes(data)
+    if is_final_cls_payload(payload):
+        return _prepare_final_cls_encoder(
+            payload,
+            sha256=snapshot.sha256,
+            eval_transform=eval_transform,
+            image_size=image_size,
+            branch_explicit=branch_explicit,
+        )
+    require_final_cls_capability(payload, "classify")
     architecture = resolve_checkpoint(payload, model_name, prefer_student=branch == "student")
     if ("teacher" in payload or "student" in payload) and architecture.source_key != branch:
         raise ValueError(f"checkpoint has no requested SSL branch {branch!r}; available source is {architecture.source_key!r}")
@@ -109,7 +156,66 @@ def prepare_encoder(checkpoint, *, branch, eval_transform, model_name, image_siz
             and architecture.source_key in ("model_state_dict", "model")
         ) else (),
     )
-    return encoder, architecture, recorded_size, identity
+    return PreparedEncoder(encoder, architecture, recorded_size, None, identity)
+
+
+def _prepare_final_cls_encoder(
+    payload,
+    *,
+    sha256,
+    eval_transform,
+    image_size,
+    branch_explicit,
+):
+    """Rebuild the fixed `final-cls` source of a final-CLS encoder product."""
+    if branch_explicit:
+        raise ValueError(
+            "a final-CLS encoder product has one fixed source; omit "
+            "--feature-branch instead of requesting a teacher/student branch"
+        )
+    require_final_cls_capability(payload, "classify")
+    validated = validate_final_cls_payload(payload)
+    config = validated["config"]
+    size = int(config["image_size"])
+    if image_size is not None and int(image_size) != size:
+        raise ValueError(
+            "a final-CLS encoder product carries its own input size "
+            f"{size}; --image-size {image_size} would need a resampled lattice "
+            "that this product does not store"
+        )
+    encoder = load_final_cls_encoder(payload)
+    validate_input_size(size, encoder, config["model_name"])
+    encoder.eval().requires_grad_(False)
+    width = int(validated["feature_contract"]["width"])
+    identity = FeatureIdentity(
+        mode="checkpoint",
+        checkpoint_sha256=sha256,
+        branch=FINAL_CLS_BRANCH,
+        source_kind=FINAL_CLS_SOURCE_KIND,
+        model_name=str(config["model_name"]),
+        embedding_head=None,
+        image_size=size,
+        eval_transform=eval_transform,
+        width=width,
+        legacy_branch_aliases=(),
+    )
+    architecture = CheckpointArchitecture(
+        model_name=str(config["model_name"]),
+        embedding_dim=width,
+        embedding_head="",
+        state_dict=validated["backbone_state_dict"],
+        source_key=FINAL_CLS_BRANCH,
+        model_name_from_metadata=True,
+        actual_register_tokens=int(config["register_tokens"]),
+        added_register_tokens=int(config["added_register_tokens"]),
+    )
+    return PreparedEncoder(
+        encoder,
+        architecture,
+        size,
+        final_cls_encoder_binding(payload, sha256),
+        identity,
+    )
 
 
 def augmentation_config(profile, size):
@@ -184,10 +290,11 @@ def extract_final_cls(
         )
     checkpoint = Path(checkpoint)
     resolve = resolve_device(device)
-    encoder, architecture, recorded_size, identity = prepared or prepare_encoder(
+    prepared = prepared or prepare_encoder(
         checkpoint, branch=branch, eval_transform=eval_transform,
         model_name=model_name, image_size=image_size,
     )
+    encoder, architecture, recorded_size, _binding, identity = prepared
     size = identity.image_size
     encoder.to(resolve)
 

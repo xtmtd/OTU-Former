@@ -25,6 +25,10 @@ def _compatible_binding(recorded, current):
     old_feature = dict(recorded["feature_identity"])
     new_feature = dict(current["feature_identity"])
     merge_feature_sources([old_feature, new_feature])
+    # The source kind is compared symmetrically, including a missing (legacy)
+    # side: an adapted identity must never silently become a legacy one.
+    if old_feature.get("source_kind") != new_feature.get("source_kind"):
+        return False
     for key in ("source", "source_verification", "legacy_branch_aliases"):
         old_feature.pop(key, None)
         new_feature.pop(key, None)

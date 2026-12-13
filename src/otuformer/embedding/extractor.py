@@ -22,10 +22,13 @@ from otuformer.training.dataset import (
 )
 from otuformer.vision.model import OTUFormerEncoder, native_register_count
 from otuformer.utils.checkpoint import (
+    is_final_cls_payload,
+    require_final_cls_capability,
+    validate_final_cls_payload,
     load_checkpoint,
     resolve_checkpoint,
 )
-from otuformer.vision.checkpoint import load_checkpoint_encoder
+from otuformer.vision.checkpoint import load_checkpoint_encoder, load_final_cls_encoder
 from otuformer.utils.device import resolve_device
 from otuformer.utils.progress import progress
 from otuformer.constants import (
@@ -892,6 +895,46 @@ def detect_batch_mode(images_dir: Path) -> bool:
     return False
 
 
+def _load_final_cls_model(
+    ckpt: dict[str, Any],
+    device: torch.device,
+    *,
+    use_student: bool,
+    effective: dict[str, Any] | None,
+) -> tuple[torch.nn.Module, int]:
+    """Load the final-CLS encoder product for raw final-CLS extraction only."""
+    require_final_cls_capability(ckpt, "extract-final-cls")
+    if use_student:
+        raise ValueError(
+            "a final-CLS encoder product has one fixed source; omit the "
+            "teacher/student branch request instead"
+        )
+    validated = validate_final_cls_payload(ckpt)
+    config = validated["config"]
+    size = int(config["image_size"])
+    model = load_final_cls_encoder(ckpt)
+    validate_input_size(size, model, str(config["model_name"]))
+    model.eval().to(device)
+    print("[Info] Loaded the final-CLS encoder product (backbone only, raw CLS)")
+    if effective is not None:
+        effective["checkpoint"] = {
+            "source_key": "final-cls",
+            "model_name": str(config["model_name"]),
+            "model_name_from_metadata": True,
+            "embedding_head": None,
+            "embedding_dim": int(validated["feature_contract"]["width"]),
+            "checkpoint_image_size": size,
+            "register_tokens": {
+                "actual": int(config["register_tokens"]),
+                "added": int(config["added_register_tokens"]),
+            },
+            "requested_student": False,
+            "source_kind": "final-cls-encoder",
+            "encoder_format": validated["format"],
+        }
+    return model, size
+
+
 def _load_model(
     checkpoint_path: Path,
     model_name: str,
@@ -920,6 +963,10 @@ def _load_model(
     supported for reading; see :mod:`otuformer.utils.checkpoint`.
     """
     ckpt = payload if payload is not None else load_checkpoint(checkpoint_path)
+    if is_final_cls_payload(ckpt):
+        return _load_final_cls_model(
+            ckpt, device, use_student=use_student, effective=effective
+        )
     architecture = resolve_checkpoint(ckpt, model_name, prefer_student=use_student)
     checkpoint_size = resolve_training_image_size(ckpt)
     model, architecture = load_checkpoint_encoder(
@@ -2072,6 +2119,18 @@ def _extract_embeddings_result(
     validate_input_size(
         requested_size, model, getattr(model, "model_name", model_name)
     )
+    from otuformer.vision.checkpoint import FinalCLSEncoder
+
+    if isinstance(model, FinalCLSEncoder):
+        # The product carries no projector, no intermediate layers and no
+        # alternate token mode: only the raw final CLS is extractable.
+        if token_mode != "cls" or use_projector_output or feature_layers:
+            raise ValueError(
+                "the final-CLS encoder product supports only raw final CLS "
+                "extraction: use --token-mode cls without --use-projector-output "
+                "or --feature-layers"
+            )
+        effective["feature_output"] = "final_cls_raw"
     feature_contract = None
     if explicit_features:
         from otuformer.vision.features import (
