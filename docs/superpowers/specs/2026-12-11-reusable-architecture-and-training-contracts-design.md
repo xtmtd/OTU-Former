@@ -1,6 +1,6 @@
 # Reusable Training Contracts
 
-**Status: Design of record** (operator accepted 2026-12-12). This document owns shared training behavior contracts; module ownership and placement rules remain with the master design (§2.2–§3). It does not prescribe a migration schedule or authorize implementation changes; those belong in the active project plan and the affected feature designs.
+**Status: Design of record.** Baseline approved 2026-12-12; Augmentation contracts amendment approved 2026-12-13.
 
 ## Purpose and Scope
 
@@ -27,6 +27,20 @@ The master design remains the concise authority for the project-wide layer model
 - For this SSL downstream convention, prefer explicit counts in new interfaces. Retain old controls only as documented compatibility paths with deterministic resolution and resume identity.
 - Persist the resolved trainable block set/count or fixed feature identity in new run metadata as applicable. A resumed run must reconstruct the exact trainable parameter set or feature contract before optimizer state is loaded; reject mismatches with an actionable error.
 - Arbitrary or non-contiguous layer selection requires a separate task-driven design, including optimizer, checkpoint, and resume semantics; it is not part of this convention.
+
+### Augmentation contracts
+
+**Amendment status:** Approved 2026-12-13.
+
+- Augmentation profiles are task-scoped. Define their expanded geometric/photometric settings and the version or identity needed for reproducibility and recovery; a shared profile name does not establish identical transformations across tasks.
+- State the biological invariances explicitly, including view/marker identity, rotation/reflection, diagnostic colors, and specimen retention. Do not infer orientation invariance from a workflow name or add transformations merely to make profiles look consistent.
+- Separate stochastic training views from deterministic validation/inference preprocessing. Sharing a contract does not authorize changing a scientific recipe.
+- Apply sampled geometry consistently to every coupled input and target: RGB, categorical labels, valid/coverage regions, coordinate traces, and paired views as applicable. Specify interpolation, ignore/padding, and correspondence rules; keep SSL multi-view and weak-teacher details with their recipe owner.
+- Image augmentation requires original images and online encoding. Fixed feature tables or caches cannot acquire image-space augmentation after extraction; each workflow states which input paths support it.
+- Record seeds, sample/epoch identity, worker behavior, and the RNG state needed for continuation. Configuration traceability is not a promise of bitwise replay across devices or library versions.
+- Before optimizer loading or output mutation, reject explicit recipe conflicts and incompatible expanded configurations on resume. Keep initialization and resume inheritance task-specific; do not silently replace historical recipes with a new profile default.
+
+Concrete transforms, supported profiles and task-specific geometry remain with their feature/recipe owners, including the [training augmentation design](2026-09-07-otuformer-training-augmentation-design.md) and [segmentation design](2026-12-04-downstream-segmentation-design.md). This shared contract neither unifies those recipes nor authorizes runtime or persisted-format changes by itself.
 
 ### Long-tail handling
 
