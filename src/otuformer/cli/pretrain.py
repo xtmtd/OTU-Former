@@ -470,7 +470,22 @@ def pretrain(
     warmup_epochs: int = typer.Option(
         3,
         "--warmup-epochs",
-        help="Warmup epochs before cosine LR decay.",
+        help=(
+            "Warmup epochs before cosine LR decay. Only warmup-cosine uses it; "
+            "an explicit value is rejected with --lr-schedule constant."
+        ),
+        rich_help_panel="Optimization and teacher",
+    ),
+    lr_schedule: str = typer.Option(
+        "warmup-cosine",
+        "--lr-schedule",
+        help=(
+            "Student learning-rate trajectory: 'warmup-cosine' (default) keeps "
+            "the historical linear warmup plus discrete cosine decay; "
+            "'constant' holds --learning-rate for every update and does not "
+            "change the momentum or teacher-temperature schedules. A resumed "
+            "run keeps its saved mode."
+        ),
         rich_help_panel="Optimization and teacher",
     ),
     teacher_momentum: float = typer.Option(
@@ -658,10 +673,17 @@ def pretrain(
     model_name_explicit = _source_is_commandline(
         ctx.get_parameter_source("model_name")
     )
+    if lr_schedule not in ("warmup-cosine", "constant"):
+        raise typer.BadParameter(
+            "--lr-schedule must be 'warmup-cosine' or 'constant', got "
+            f"'{lr_schedule}'"
+        )
     requested_mask_ratio = _parse_mask_ratio(mask_ratio)
     explicit_sources = {
         name: _source_is_commandline(ctx.get_parameter_source(name))
         for name in (
+            "lr_schedule",
+            "warmup_epochs",
             "patch_loss",
             "masking_strategy",
             "mask_ratio",
@@ -777,6 +799,9 @@ def pretrain(
         lr=lr,
         weight_decay=weight_decay,
         warmup_epochs=warmup_epochs,
+        warmup_epochs_explicit=explicit_sources["warmup_epochs"],
+        lr_schedule=lr_schedule,
+        lr_schedule_explicit=explicit_sources["lr_schedule"],
         augmentation=augmentation,
         orientation_policy=orientation_policy,
         global_crop_size=requested_global_crop_size,
@@ -871,6 +896,13 @@ def pretrain(
 
     try:
         # One resolution feeds the preflight, the run and the saved recipe.
+        # The LR mode is settled first: an inactive or contradictory control
+        # must fail before --overwrite can clear anything.
+        from otuformer.training.pretrain_recipe import (
+            preflight_pretrain_lr_controls,
+        )
+
+        preflight_pretrain_lr_controls(ns, resume_state)
         settings = pretrain_loop_module.resolve_pretrain_settings(
             ns, resume_state, initialization=prepared_initialization
         )

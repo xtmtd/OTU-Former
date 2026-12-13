@@ -420,6 +420,11 @@ def _cosine_scheduler(
     )
 
 
+#: Pretrain LR modes. Historical unversioned records are warmup-cosine.
+PRETRAIN_LR_SCHEDULES = ("warmup-cosine", "constant")
+PRETRAIN_LR_SCHEDULE_VERSION = 1
+
+
 def _validate_pretrain_epoch_target(
     requested_epochs: int | None,
     completed_epochs: int,
@@ -471,11 +476,25 @@ def _build_pretrain_schedules(
     _validate_pretrain_epoch_target(
         args.max_epochs, completed_epochs, schedule_state, original_max_epochs
     )
-    final_lr = float(args.lr) * 0.01
+    lr_schedule = preflight_pretrain_lr_controls(args, schedule_state)
+    if lr_schedule == "constant":
+        final_lr = float(args.lr)
+    else:
+        final_lr = float(args.lr) * 0.01
     if schedule_state is None:
         total_steps = max(1, args.max_epochs * steps_per_epoch)
-        warmup_steps = int(max(0, args.warmup_epochs) * steps_per_epoch)
+        if lr_schedule == "constant":
+            warmup_steps = 0
+            lr = np.full(total_steps, float(args.lr), dtype=np.float32)
+        else:
+            warmup_steps = int(max(0, args.warmup_epochs) * steps_per_epoch)
+            lr = _cosine_scheduler(
+                args.lr, final_lr, args.max_epochs, steps_per_epoch,
+                warmup_epochs=args.warmup_epochs, start_warmup_value=args.lr * 0.1,
+            )
         metadata = {
+            "version": 1,
+            "lr_schedule": lr_schedule,
             "original_max_epochs": args.max_epochs,
             "total_steps": total_steps,
             "steps_per_epoch": steps_per_epoch,
@@ -483,10 +502,7 @@ def _build_pretrain_schedules(
             "last_lr": float(args.lr),
             "final_lr": final_lr,
         }
-        lr = _cosine_scheduler(
-            args.lr, final_lr, args.max_epochs, steps_per_epoch,
-            warmup_epochs=args.warmup_epochs, start_warmup_value=args.lr * 0.1,
-        )
+        # Teacher and momentum trajectories stay task-owned and mode-independent.
         momentum = _cosine_scheduler(
             args.teacher_momentum, args.teacher_momentum_end,
             args.max_epochs, steps_per_epoch,
@@ -504,11 +520,14 @@ def _build_pretrain_schedules(
         if args.max_epochs == original_epochs:
             if steps_per_epoch != original_spe:
                 raise ValueError("same-plan resume requires the original DataLoader length.")
-            lr = _cosine_scheduler(
-                args.lr, float(schedule_state["final_lr"]), original_epochs,
-                original_spe, warmup_epochs=float(schedule_state["warmup_steps"]) / original_spe,
-                start_warmup_value=args.lr * 0.1,
-            )
+            if lr_schedule == "constant":
+                lr = np.full(original_steps, float(args.lr), dtype=np.float32)
+            else:
+                lr = _cosine_scheduler(
+                    args.lr, float(schedule_state["final_lr"]), original_epochs,
+                    original_spe, warmup_epochs=float(schedule_state["warmup_steps"]) / original_spe,
+                    start_warmup_value=args.lr * 0.1,
+                )
             momentum = _cosine_scheduler(
                 args.teacher_momentum, args.teacher_momentum_end, original_epochs, original_spe
             )
@@ -518,18 +537,27 @@ def _build_pretrain_schedules(
                 args.teacher_temp_end,
                 _teacher_temp_warmup_ratio(args),
             )
-            metadata = dict(schedule_state)
+            metadata = {**schedule_state, "version": 1, "lr_schedule": lr_schedule}
         else:
             extension_steps = (args.max_epochs - completed_epochs) * steps_per_epoch
-            extension_lr = _cosine_scheduler(
-                float(schedule_state["last_lr"]), float(schedule_state["final_lr"]),
-                1, extension_steps,
-            )
-            lr = np.concatenate([np.full(global_step, float(schedule_state["last_lr"])), extension_lr])
+            if lr_schedule == "constant":
+                lr = np.full(
+                    global_step + extension_steps,
+                    float(schedule_state["last_lr"]),
+                    dtype=np.float32,
+                )
+            else:
+                extension_lr = _cosine_scheduler(
+                    float(schedule_state["last_lr"]), float(schedule_state["final_lr"]),
+                    1, extension_steps,
+                )
+                lr = np.concatenate([np.full(global_step, float(schedule_state["last_lr"])), extension_lr])
             momentum = np.full(len(lr), args.teacher_momentum_end, dtype=np.float32)
             teacher_temp = np.full(len(lr), args.teacher_temp_end, dtype=np.float32)
             metadata = {
                 **schedule_state,
+                "version": 1,
+                "lr_schedule": lr_schedule,
                 "steps_per_epoch": steps_per_epoch,
                 "total_steps": len(lr),
                 "last_lr": float(schedule_state["last_lr"]),
@@ -538,6 +566,105 @@ def _build_pretrain_schedules(
         raise ValueError("Checkpoint iteration exceeds the available pretrain schedule.")
     student_temp = np.full(len(lr), float(args.student_temp), dtype=np.float32)
     return lr, momentum, student_temp, teacher_temp, metadata
+
+
+def _saved_pretrain_lr_schedule(schedule_state: dict[str, Any]) -> str:
+    """Read the saved pretrain LR mode, rejecting malformed or contradictory state."""
+    version = schedule_state.get("version")
+    saved = schedule_state.get("lr_schedule")
+    if saved is None:
+        # Historical unversioned records are warmup-cosine; a version without a
+        # mode is malformed rather than silently historical.
+        if version is not None and (isinstance(version, bool) or version != 1):
+            raise ValueError(
+                f"pretrain schedule.version must be 1, got {version!r}"
+            )
+        return "warmup-cosine"
+    if saved not in PRETRAIN_LR_SCHEDULES:
+        raise ValueError(
+            f"unknown saved pretrain lr_schedule {saved!r}; expected "
+            f"{PRETRAIN_LR_SCHEDULES}"
+        )
+    if isinstance(version, bool) or version != PRETRAIN_LR_SCHEDULE_VERSION:
+        raise ValueError(
+            f"pretrain schedule.version must be {PRETRAIN_LR_SCHEDULE_VERSION} "
+            f"for a recorded lr_schedule, got {version!r}"
+        )
+    last_lr = schedule_state.get("last_lr")
+    final_lr = schedule_state.get("final_lr")
+    warmup_steps = schedule_state.get("warmup_steps")
+    if saved == "constant":
+        if warmup_steps not in (None, 0):
+            raise ValueError(
+                "saved pretrain constant schedule requires warmup_steps=0, got "
+                f"{warmup_steps!r}"
+            )
+        if (
+            isinstance(last_lr, (int, float))
+            and isinstance(final_lr, (int, float))
+            and not math.isclose(float(last_lr), float(final_lr), rel_tol=1e-12)
+        ):
+            raise ValueError(
+                "saved pretrain constant schedule requires final_lr == last_lr, "
+                f"got {final_lr!r} != {last_lr!r}"
+            )
+    elif (
+        isinstance(last_lr, (int, float))
+        and isinstance(final_lr, (int, float))
+        and float(final_lr) > float(last_lr)
+    ):
+        raise ValueError(
+            "saved pretrain warmup-cosine schedule requires final_lr <= last_lr, "
+            f"got {final_lr!r} > {last_lr!r}"
+        )
+    return saved
+
+
+def resolve_pretrain_lr_schedule(
+    schedule_state: dict[str, Any] | None,
+    *,
+    requested: str | None,
+    requested_explicit: bool,
+    warmup_epochs: int,
+    warmup_explicit: bool,
+) -> str:
+    """Resolve one pretrain LR mode before any output or optimizer mutation."""
+    if requested is not None and requested not in PRETRAIN_LR_SCHEDULES:
+        raise ValueError(
+            f"unknown --lr-schedule {requested!r}; expected "
+            f"{', '.join(PRETRAIN_LR_SCHEDULES)}"
+        )
+    saved = None
+    if isinstance(schedule_state, dict):
+        saved = _saved_pretrain_lr_schedule(schedule_state)
+        if requested_explicit and requested != saved:
+            raise ValueError(
+                f"a resumed pretrain run keeps its saved --lr-schedule {saved!r}; "
+                f"got {requested!r}. Start a new run to change the schedule."
+            )
+    effective = saved if saved is not None else (requested or "warmup-cosine")
+    if effective == "constant":
+        if warmup_explicit:
+            raise ValueError(
+                "--warmup-epochs cannot be combined with --lr-schedule constant; "
+                "constant mode has no warmup phase."
+            )
+        if int(warmup_epochs) < 0:
+            raise ValueError(f"--warmup-epochs must be non-negative, got {warmup_epochs!r}")
+    return effective
+
+
+def preflight_pretrain_lr_controls(
+    args: argparse.Namespace, schedule_state: dict[str, Any] | None
+) -> str:
+    """Resolve this invocation's LR mode from CLI explicitness and saved state."""
+    return resolve_pretrain_lr_schedule(
+        schedule_state,
+        requested=getattr(args, "lr_schedule", None),
+        requested_explicit=bool(getattr(args, "lr_schedule_explicit", False)),
+        warmup_epochs=getattr(args, "warmup_epochs", 0),
+        warmup_explicit=bool(getattr(args, "warmup_epochs_explicit", False)),
+    )
 
 
 def _teacher_temp_warmup_ratio(args: argparse.Namespace) -> float:
