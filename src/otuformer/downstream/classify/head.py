@@ -9,6 +9,7 @@ a backbone.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import asdict, dataclass, field
 from fractions import Fraction
 from pathlib import Path
@@ -17,6 +18,13 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 import torch
 
+from otuformer.training.lr_ledger import (
+    LR_SCHEDULES,
+    apply_group_lr,
+    build_group_lr_state,
+    extend_group_lr_state,
+    validate_group_lr_state,
+)
 from otuformer.training.class_weights import (
     CB_DRW_MAX_CLASS_WEIGHT,
     CB_DRW_BETA,
@@ -99,7 +107,10 @@ class HeadFitResult:
     support_bands: dict[str, dict[str, Any]]
     requested: dict[str, Any]
     effective: dict[str, Any]
-    cb_drw: CbDrwRecord | None = None
+    cb_drw: CbDrwRecord | None
+    #: The selected epoch's backbone for an online adapted fit (``None`` when
+    #: the encoder is frozen, which publishes no local encoder copy).
+    best_backbone: dict[str, torch.Tensor] | None = None
 
     def predict(self, features: np.ndarray) -> list[str]:
         logits = self.logits(features)
@@ -250,6 +261,77 @@ def _support_band_recalls(
 # ----------------------------------------------------------------------- fit
 
 
+
+def _final_cls_features(encoder, images):
+    """The raw final-normalized CLS readout of the current encoder."""
+    backbone = getattr(encoder, "backbone", encoder)
+    features = backbone.forward_features(images)
+    if isinstance(features, dict):
+        features = features["x"]
+    return features[:, 0]
+
+
+def _capture_device_rng(device: torch.device) -> dict[str, Any]:
+    """Torch CPU state plus the active accelerator state where applicable."""
+    state: dict[str, Any] = {"cpu": torch.random.get_rng_state().clone()}
+    if device.type == "cuda":
+        state["cuda"] = [item.clone() for item in torch.cuda.get_rng_state_all()]
+    elif device.type == "mps":
+        state["mps"] = torch.mps.get_rng_state().clone()
+    return state
+
+
+def _restore_device_rng(state: Mapping[str, Any], device: torch.device) -> None:
+    if "cpu" not in state:
+        raise ValueError("saved device RNG state is missing the CPU generator")
+    torch.random.set_rng_state(state["cpu"])
+    if device.type == "cuda" and "cuda" in state:
+        torch.cuda.set_rng_state_all(state["cuda"])
+    elif device.type == "mps" and "mps" in state:
+        torch.mps.set_rng_state(state["mps"])
+
+
+def _lr_parameter_names(linear, online_encoder) -> dict[int, str]:
+    """Canonical names for the classify LR groups' parameters."""
+    names = {id(linear.weight): "head.weight", id(linear.bias): "head.bias"}
+    if online_encoder is not None:
+        for name, parameter in online_encoder.named_parameters():
+            names[id(parameter)] = name
+    return names
+
+
+def _saved_lr_layout(state, optimizer, linear, online_encoder):
+    """Prove a recorded group layout still names this optimizer, in order."""
+    stored = state.get("groups")
+    if isinstance(stored, (str, bytes)) or not stored:
+        raise ValueError("saved LR state must hold ordered groups")
+    if len(stored) != len(optimizer.param_groups):
+        raise ValueError(
+            f"resume requires the recorded {len(stored)} optimizer group(s), "
+            f"the resolved layout has {len(optimizer.param_groups)}"
+        )
+    names = _lr_parameter_names(linear, online_encoder)
+    descriptors = []
+    for index, (group, parameter_group) in enumerate(
+        zip(stored, optimizer.param_groups)
+    ):
+        actual = [names.get(id(parameter)) for parameter in parameter_group["params"]]
+        if actual != list(group["parameter_names"]):
+            raise ValueError(
+                f"resume requires optimizer group {index} to keep its recorded "
+                "trainable parameter set"
+            )
+        descriptors.append(
+            {
+                "name": group["name"],
+                "parameter_names": list(group["parameter_names"]),
+                "base_lr": float(group["base_lr"]),
+            }
+        )
+    validate_group_lr_state(state, descriptors)
+    return descriptors
+
+
 def fit_linear_head(
     train_features,
     train_labels: Sequence[str],
@@ -264,6 +346,9 @@ def fit_linear_head(
     on_snapshot: Callable[[dict[str, Any]], None] | None = None,
     snapshot_interval: int = 1,
     epoch_features: Callable[[int], np.ndarray] | None = None,
+    online_encoder: torch.nn.Module | None = None,
+    train_batches: Callable[[int, Sequence[int]], Any] | None = None,
+    val_batches: Callable[[], Any] | None = None,
 ) -> HeadFitResult:
     """Fit one affine head over frozen features and select the best epoch.
 
@@ -275,6 +360,15 @@ def fit_linear_head(
     if long_tail not in LONG_TAIL_MODES:
         raise ValueError(
             f"--long-tail must be one of: {', '.join(LONG_TAIL_MODES)}; got {long_tail!r}"
+        )
+    online = online_encoder is not None
+    if online and (train_batches is None or val_batches is None):
+        raise ValueError(
+            "online fitting needs both a training and a validation batch source"
+        )
+    if online and (epoch_features is not None or steps_override is not None):
+        raise ValueError(
+            "online fitting cannot use precomputed features or a steps override"
         )
     val_matrix = np.asarray(val_features, dtype=np.float64)
     train_matrix = None if epoch_features is not None else np.asarray(train_features, dtype=np.float64)
@@ -343,19 +437,113 @@ def fit_linear_head(
     targets = torch.tensor([class_indices[label] for label in train_labels])
     train_tensor = None if train_matrix is None else torch.from_numpy(train_matrix)
     val_tensor = torch.from_numpy(val_matrix)
-    with torch.random.fork_rng(devices=[]), torch.no_grad():
-        linear = torch.nn.Linear(train_shape[1], len(classes), dtype=torch.float64)
-        linear.weight.zero_()
-        linear.bias.zero_()
-    optimizer = torch.optim.AdamW(linear.parameters(), lr=learning_rate, weight_decay=weight_decay)
+    lr_schedule = str(requested.get("lr_schedule") or "constant")
+    if lr_schedule not in LR_SCHEDULES:
+        raise ValueError(f"unknown --lr-schedule {lr_schedule!r}")
+    warmup_epochs = float(requested.get("warmup_epochs", 0.0) or 0.0)
+    if not np.isfinite(warmup_epochs) or warmup_epochs < 0:
+        raise ValueError("--warmup-epochs must be finite and non-negative")
+    backbone_learning_rate = requested.get("backbone_learning_rate")
+    device = torch.device("cpu")
+    if online:
+        device = next(online_encoder.parameters()).device
+        head_parameters = [
+            parameter for parameter in online_encoder.parameters() if parameter.requires_grad
+        ]
+        if not head_parameters:
+            raise ValueError(
+                "online fitting needs at least one trainable encoder block; "
+                "--trainable-blocks 0 keeps the frozen feature path"
+            )
+        with torch.no_grad():
+            linear = torch.nn.Linear(
+                train_shape[1], len(classes), dtype=torch.float32, device=device
+            )
+            linear.weight.zero_()
+            linear.bias.zero_()
+        if backbone_learning_rate is None:
+            raise ValueError(
+                "online fitting requires --backbone-learning-rate"
+            )
+        backbone_names = [
+            name
+            for name, parameter in online_encoder.named_parameters()
+            if parameter.requires_grad
+        ]
+        optimizer = torch.optim.AdamW(
+            [
+                {"params": list(linear.parameters()), "lr": learning_rate},
+                {"params": head_parameters, "lr": float(backbone_learning_rate)},
+            ],
+            weight_decay=weight_decay,
+        )
+        lr_descriptors = [
+            {
+                "name": "head",
+                "parameter_names": ["head.weight", "head.bias"],
+                "base_lr": learning_rate,
+            },
+            {
+                "name": "backbone",
+                "parameter_names": backbone_names,
+                "base_lr": float(backbone_learning_rate),
+            },
+        ]
+    else:
+        with torch.random.fork_rng(devices=[]), torch.no_grad():
+            linear = torch.nn.Linear(train_shape[1], len(classes), dtype=torch.float64)
+            linear.weight.zero_()
+            linear.bias.zero_()
+        optimizer = torch.optim.AdamW(
+            linear.parameters(), lr=learning_rate, weight_decay=weight_decay
+        )
+        lr_descriptors = [
+            {
+                "name": "head",
+                "parameter_names": ["head.weight", "head.bias"],
+                "base_lr": learning_rate,
+            }
+        ]
+    # One scalar LR ledger per optimizer group, independent of the CB-DRW step
+    # index. A recorded ledger wins on resume; a missing one is the historical
+    # constant trajectory.
+    saved_lr_state = (
+        resume_state.get("lr_schedule_state") if resume_state is not None else None
+    )
+    if saved_lr_state is not None:
+        lr_state = dict(saved_lr_state)
+        lr_descriptors = _saved_lr_layout(lr_state, optimizer, linear, online_encoder)
+        recorded_max = int(lr_state["groups"][0]["ledger"]["max_epochs"])
+        if max_epochs > recorded_max:
+            lr_state = extend_group_lr_state(lr_state, max_epochs=max_epochs)
+        lr_schedule = str(lr_state["groups"][0]["ledger"]["schedule"])
+    else:
+        lr_state = build_group_lr_state(
+            lr_descriptors,
+            schedule=lr_schedule,
+            updates_per_epoch=steps_per_epoch,
+            max_epochs=max_epochs,
+            warmup_epochs=warmup_epochs,
+        )
+    # The frozen historical path is exactly constant-LR: apply the ledger only
+    # where the schedule can differ from the constructed optimizer LR.
+    apply_ledger = online or lr_schedule != "constant"
     cross_entropy = torch.nn.CrossEntropyLoss(reduction="none")
     history: list[EpochRecord] = []
     selected: EpochRecord | None = None
     # The selected epoch's parameters and reweighting state, snapshotted when it
     # wins: returning the last epoch's arrays would persist epoch N's metrics
     # beside epoch max_epochs-1's weights (design §5.1).
-    best_weights = linear.weight.detach().numpy().copy()
-    best_bias = linear.bias.detach().numpy().copy()
+    best_weights = linear.weight.detach().to(torch.float64).numpy().copy()
+    best_bias = linear.bias.detach().to(torch.float64).numpy().copy()
+    best_backbone = (
+        {
+            key: value.detach().to("cpu").clone()
+            for key, value in online_encoder.backbone.state_dict().items()
+        }
+        if online
+        else None
+    )
     best_steps = 0
     best_lambda = 0.0
     completed_steps = 0
@@ -382,6 +570,15 @@ def fit_linear_head(
         completed_steps = resume_state["completed_steps"]
         total_steps = resume_state["total_steps"]
         stale_epochs = 0 if resume_state["stop_reason"] == "patience" else resume_state["stale_epochs"]
+        if online:
+            online_encoder.backbone.load_state_dict(
+                resume_state["backbone"], strict=True
+            )
+            best_backbone = {
+                key: value.detach().to("cpu").clone()
+                for key, value in resume_state["best_backbone"].items()
+            }
+            _restore_device_rng(resume_state["device_rng"], device)
     from otuformer.utils.progress import progress
 
     for epoch in progress(range(len(history) + 1, max_epochs + 1), desc="Classify train", unit="epoch"):
@@ -392,27 +589,77 @@ def fit_linear_head(
             train_tensor = torch.from_numpy(matrix)
         order = rng.permutation(len(train_labels))
         epoch_losses: list[float] = []
-        for start in range(0, len(order), batch_size):
-            batch = order[start : start + batch_size]
-            optimizer.zero_grad(set_to_none=True)
-            labels = targets[batch]
-            per_row = cross_entropy(linear(train_tensor[batch]), labels)
-            if use_cb_drw:
-                last_lambda = drw_lambda(completed_steps, total_steps, fractions=schedule_fractions)
-                class_weights = 1.0 + last_lambda * (target_weights - 1.0)
-                used_non_uniform_any |= float(np.ptp(class_weights)) > 0.0
-                class_weights = torch.from_numpy(class_weights)
-                r_bar = cb_drw_r_bar(class_weights, training_counts)
-                loss = weighted_ce(per_row, labels, class_weights, r_bar)
-            else:
-                loss = per_row.mean()
-            epoch_losses.append(loss.item())
-            loss.backward()
-            optimizer.step()
-            completed_steps += 1
+        if online:
+            # The encoder stays in eval mode everywhere (dropout/stochastic
+            # depth/buffers) while its selected blocks receive gradients.
+            online_encoder.eval()
+            for images, batch_positions in train_batches(epoch, order):
+                batch = torch.as_tensor(list(batch_positions), dtype=torch.long)
+                labels = targets[batch].to(device)
+                optimizer.zero_grad(set_to_none=True)
+                features = _final_cls_features(online_encoder, images.to(device))
+                per_row = cross_entropy(linear(features.to(torch.float32)), labels)
+                if use_cb_drw:
+                    last_lambda = drw_lambda(
+                        completed_steps, total_steps, fractions=schedule_fractions
+                    )
+                    class_weights = 1.0 + last_lambda * (target_weights - 1.0)
+                    used_non_uniform_any |= float(np.ptp(class_weights)) > 0.0
+                    cpu_weights = torch.from_numpy(class_weights)
+                    r_bar = cb_drw_r_bar(cpu_weights, training_counts)
+                    loss = weighted_ce(
+                        per_row,
+                        labels,
+                        cpu_weights.to(device=per_row.device, dtype=per_row.dtype),
+                        r_bar,
+                    )
+                else:
+                    loss = per_row.mean()
+                epoch_losses.append(loss.item())
+                loss.backward()
+                if apply_ledger:
+                    apply_group_lr(lr_state, optimizer)
+                optimizer.step()
+                lr_state["completed_updates"] += 1
+                completed_steps += 1
+            predictions = []
+            with torch.no_grad():
+                for images, _positions in val_batches():
+                    features = _final_cls_features(online_encoder, images.to(device))
+                    logits = linear(features.to(torch.float32))
+                    predictions.extend(
+                        classes[i] for i in logits.argmax(dim=1).tolist()
+                    )
+            if len(predictions) != len(val_labels):
+                raise ValueError(
+                    "online validation produced "
+                    f"{len(predictions)} row(s) for {len(val_labels)} label(s)"
+                )
+        else:
+            for start in range(0, len(order), batch_size):
+                batch = order[start : start + batch_size]
+                optimizer.zero_grad(set_to_none=True)
+                labels = targets[batch]
+                per_row = cross_entropy(linear(train_tensor[batch]), labels)
+                if use_cb_drw:
+                    last_lambda = drw_lambda(completed_steps, total_steps, fractions=schedule_fractions)
+                    class_weights = 1.0 + last_lambda * (target_weights - 1.0)
+                    used_non_uniform_any |= float(np.ptp(class_weights)) > 0.0
+                    class_weights = torch.from_numpy(class_weights)
+                    r_bar = cb_drw_r_bar(class_weights, training_counts)
+                    loss = weighted_ce(per_row, labels, class_weights, r_bar)
+                else:
+                    loss = per_row.mean()
+                epoch_losses.append(loss.item())
+                loss.backward()
+                if apply_ledger:
+                    apply_group_lr(lr_state, optimizer)
+                optimizer.step()
+                lr_state["completed_updates"] += 1
+                completed_steps += 1
 
-        with torch.no_grad():
-            predictions = [classes[i] for i in linear(val_tensor).argmax(dim=1).tolist()]
+            with torch.no_grad():
+                predictions = [classes[i] for i in linear(val_tensor).argmax(dim=1).tolist()]
         accuracy = float(np.mean([p == t for p, t in zip(predictions, val_labels)]))
         balanced = _balanced_accuracy(predictions, val_labels, classes)
         bands = _support_band_recalls(
@@ -441,8 +688,13 @@ def fit_linear_head(
             best_score = score
             stale_epochs = 0
             selected = record
-            best_weights = linear.weight.detach().numpy().copy()
-            best_bias = linear.bias.detach().numpy().copy()
+            best_weights = linear.weight.detach().to(torch.float64).numpy().copy()
+            best_bias = linear.bias.detach().to(torch.float64).numpy().copy()
+            if online:
+                best_backbone = {
+                    key: value.detach().to("cpu").clone()
+                    for key, value in online_encoder.backbone.state_dict().items()
+                }
             best_steps = completed_steps
             best_lambda = last_lambda
             # The selected checkpoint's update history, not the run end.
@@ -454,7 +706,7 @@ def fit_linear_head(
         if on_epoch is not None:
             on_epoch(record)
         if on_snapshot is not None and (epoch % snapshot_interval == 0 or stop_reason == "patience" or epoch == max_epochs):
-            on_snapshot(dict(
+            state = dict(
                 epoch=epoch, completed_steps=completed_steps, total_steps=total_steps,
                 linear=linear.state_dict(), optimizer=optimizer.state_dict(),
                 rng=rng.bit_generator.state, history=[asdict(row) for row in history],
@@ -463,7 +715,20 @@ def fit_linear_head(
                 used_non_uniform_any=used_non_uniform_any, best_non_uniform=best_non_uniform,
                 stale_epochs=stale_epochs,
                 stop_reason=stop_reason if stop_reason == "patience" or epoch == max_epochs else None,
-            ))
+                numeric_mode="online-float32" if online else "frozen-cpu-float64",
+                lr_schedule_state=copy.deepcopy(lr_state),
+                augmentation_state=dict(requested.get("augmentation_state") or {}),
+            )
+            if online:
+                state["backbone"] = {
+                    key: value.detach().to("cpu").clone()
+                    for key, value in online_encoder.backbone.state_dict().items()
+                }
+                state["best_backbone"] = {
+                    key: value.to("cpu").clone() for key, value in best_backbone.items()
+                }
+                state["device_rng"] = _capture_device_rng(device)
+            on_snapshot(state)
         if stop_reason == "patience":
             break
 
@@ -525,6 +790,7 @@ def fit_linear_head(
         requested=requested,
         effective=effective,
         cb_drw=cb_drw,
+        best_backbone=best_backbone,
     )
 
 

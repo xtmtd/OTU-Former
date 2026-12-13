@@ -12,7 +12,7 @@ from uuid import uuid4
 import numpy as np
 import torch
 
-from otuformer.constants import DOWNSTREAM_FIT_OPTIONS
+from otuformer.constants import DOWNSTREAM_FIT_OPTIONS, DOWNSTREAM_FIT_OPTIONS_V2
 from otuformer.utils.io import write_json_atomic
 
 from .head import EpochRecord, compatible_legacy_branch
@@ -48,6 +48,104 @@ def _merge_binding(recorded, current):
 
 LATEST = "head_latest.pth"
 RUN_ID = "training_run.json"
+#: Snapshot versions. A fresh run writes v2; a v1 continuation keeps writing v1
+#: with its historical shape, and a v2 continuation writes v2.
+SNAPSHOT_VERSION = 1
+SNAPSHOT_VERSION_CURRENT = 2
+V1_FIT_FIELDS = {
+    "epoch", "completed_steps", "total_steps", "linear", "optimizer", "rng",
+    "history", "selected_epoch", "best_score", "best_weight", "best_bias",
+    "best_non_uniform", "used_non_uniform_any", "stale_epochs", "stop_reason",
+}
+V2_ONLINE_FIT_FIELDS = {"backbone", "best_backbone", "device_rng"}
+V2_FIT_FIELDS = V1_FIT_FIELDS | {
+    "numeric_mode", "lr_schedule_state", "augmentation_state",
+}
+NUMERIC_MODES = ("frozen-cpu-float64", "online-float32")
+AUGMENTATION_STATE_FIELDS = {
+    "version", "profile", "config", "eval_transform", "image_size", "seed",
+    "rng_policy", "num_workers",
+}
+AUGMENTATION_RNG_POLICY = "classify-sample-epoch-sha256-torch-v1"
+
+
+def fit_state_for_version(state, version):
+    """Project one fit state onto the snapshot version's exact field set."""
+    if version == SNAPSHOT_VERSION_CURRENT:
+        missing = V2_FIT_FIELDS - set(state)
+        if missing:
+            raise ValueError(
+                f"a v2 snapshot requires {sorted(missing)}"
+            )
+        projected = {key: value for key, value in state.items() if key in V2_FIT_FIELDS}
+        if projected["numeric_mode"] == "online-float32":
+            missing = V2_ONLINE_FIT_FIELDS - set(state)
+            if missing:
+                raise ValueError(
+                    f"an online v2 snapshot requires {sorted(missing)}"
+                )
+            projected.update(
+                {key: state[key] for key in V2_ONLINE_FIT_FIELDS}
+            )
+        return projected
+    if version == SNAPSHOT_VERSION:
+        missing = V1_FIT_FIELDS - set(state)
+        if missing:
+            raise ValueError(f"a v1 snapshot requires {sorted(missing)}")
+        return {key: value for key, value in state.items() if key in V1_FIT_FIELDS}
+    raise ValueError(f"unsupported training snapshot version {version!r}")
+
+
+def validate_augmentation_state(
+    state,
+    *,
+    expected_profile,
+    expected_size,
+    expected_transform,
+    expected_seed,
+    num_workers,
+):
+    """Validate a v2 classify augmentation recipe against the current builder."""
+    from otuformer.downstream.classify.features import augmentation_config
+
+    current_config = augmentation_config(expected_profile, int(expected_size))
+
+    if not isinstance(state, dict) or set(state) != AUGMENTATION_STATE_FIELDS:
+        raise ValueError(
+            "fit.augmentation_state must hold exactly "
+            f"{sorted(AUGMENTATION_STATE_FIELDS)}"
+        )
+    if isinstance(state["version"], bool) or state["version"] != 1:
+        raise ValueError("unsupported augmentation_state version")
+    if state["rng_policy"] != AUGMENTATION_RNG_POLICY:
+        raise ValueError(
+            f"unknown augmentation RNG policy {state['rng_policy']!r}; expected "
+            f"{AUGMENTATION_RNG_POLICY!r}"
+        )
+    if state["profile"] != expected_profile:
+        raise ValueError(
+            f"augmentation profile {state['profile']!r} does not match the "
+            f"resolved {expected_profile!r} profile"
+        )
+    if int(state["image_size"]) != int(expected_size):
+        raise ValueError("augmentation_state image_size does not match the resolved image size")
+    if state["eval_transform"] != expected_transform:
+        raise ValueError(
+            f"augmentation_state eval_transform {state['eval_transform']!r} does "
+            f"not match the resolved {expected_transform!r}"
+        )
+    if int(state["seed"]) != int(expected_seed):
+        raise ValueError("augmentation_state seed does not match the resolved seed")
+    if state["config"] != current_config:
+        raise ValueError(
+            "the expanded augmentation recipe differs from the saved one; "
+            "rejecting the resume instead of silently training a new recipe"
+        )
+    if int(state["num_workers"]) != int(num_workers):
+        raise ValueError(
+            "augmentation_state num_workers differs from this invocation; "
+            "image batches would be produced by a different pipeline"
+        )
 
 
 def prepare_resume(path, out_dir, settings, explicit, binding):
@@ -56,19 +154,30 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
     try:
         data = path.read_bytes()
         snapshot = torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)
-        if not isinstance(snapshot, dict) or snapshot.get("training_snapshot_version") != 1:
-            raise ValueError("expected a downstream training snapshot, not an inference head")
+        version = (
+            snapshot.get("training_snapshot_version")
+            if isinstance(snapshot, dict)
+            else None
+        )
+        if version not in (SNAPSHOT_VERSION, SNAPSHOT_VERSION_CURRENT):
+            raise ValueError(
+                "expected a downstream training snapshot, not an inference head"
+            )
         required_snapshot = {"run_id", "binding", "settings", "fit", "lineage"}
         if not required_snapshot.issubset(snapshot):
             raise ValueError(f"incomplete snapshot fields: {sorted(required_snapshot - snapshot.keys())}")
         binding = _merge_binding(snapshot["binding"], binding)
         fit = snapshot["fit"]
         saved = snapshot["settings"]
-        required_fit = {
-            "epoch", "completed_steps", "total_steps", "linear", "optimizer", "rng",
-            "history", "selected_epoch", "best_score", "best_weight", "best_bias",
-            "best_non_uniform", "used_non_uniform_any", "stale_epochs", "stop_reason",
-        }
+        required_fit = set(V1_FIT_FIELDS)
+        if version == SNAPSHOT_VERSION_CURRENT:
+            required_fit |= {
+                "numeric_mode", "lr_schedule_state", "augmentation_state",
+            }
+            if fit.get("numeric_mode") not in NUMERIC_MODES:
+                raise ValueError("invalid v2 numeric mode")
+            if fit.get("numeric_mode") == "online-float32":
+                required_fit |= V2_ONLINE_FIT_FIELDS
         if not isinstance(fit, dict) or not required_fit.issubset(fit):
             missing = required_fit - fit.keys() if isinstance(fit, dict) else required_fit
             raise ValueError(f"incomplete fit state: {sorted(missing)}")
@@ -76,7 +185,12 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
             raise ValueError("invalid linear state dictionary")
         if not torch.isfinite(torch.as_tensor(fit["best_score"])):
             raise ValueError("invalid best score")
-        if not isinstance(saved, dict) or not set(DOWNSTREAM_FIT_OPTIONS).issubset(saved):
+        fit_options = (
+            DOWNSTREAM_FIT_OPTIONS_V2
+            if version == SNAPSHOT_VERSION_CURRENT
+            else DOWNSTREAM_FIT_OPTIONS
+        )
+        if not isinstance(saved, dict) or not set(fit_options).issubset(saved):
             raise ValueError("incomplete saved fit settings")
         if not isinstance(snapshot["run_id"], str) or not snapshot["run_id"]:
             raise ValueError("invalid run identity")
@@ -95,6 +209,54 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
                 raise ValueError("non-finite linear state")
         rng = np.random.default_rng()
         rng.bit_generator.state = fit["rng"]
+        if version == SNAPSHOT_VERSION_CURRENT:
+            from otuformer.training.lr_ledger import validate_group_lr_state
+
+            lr_state = fit["lr_schedule_state"]
+            if not isinstance(lr_state, dict):
+                raise ValueError("invalid v2 LR schedule state")
+            groups = lr_state.get("groups") or []
+            descriptors = [
+                {
+                    "name": group["name"],
+                    "parameter_names": list(group["parameter_names"]),
+                    "base_lr": group["base_lr"],
+                }
+                for group in groups
+                if isinstance(group, dict) and {"name", "parameter_names", "base_lr"} <= set(group)
+            ]
+            if len(descriptors) != len(groups):
+                raise ValueError("invalid v2 LR group record")
+            validate_group_lr_state(lr_state, descriptors)
+            recorded_size = binding["feature_identity"].get("image_size")
+            state_size = (
+                fit["augmentation_state"].get("image_size")
+                if isinstance(fit["augmentation_state"], dict)
+                else None
+            )
+            validate_augmentation_state(
+                fit["augmentation_state"],
+                expected_profile=saved["augmentation"],
+                expected_size=(
+                    int(recorded_size)
+                    if recorded_size is not None
+                    else int(state_size or 0)
+                ),
+                expected_transform=str(settings.get("eval_transform", "center-crop")),
+                expected_seed=int(saved["seed"]),
+                num_workers=int(settings.get("num_workers", 0) or 0),
+            )
+            if fit["numeric_mode"] == "online-float32":
+                for name in V2_ONLINE_FIT_FIELDS:
+                    value = fit[name]
+                    if not isinstance(value, dict) and name != "device_rng":
+                        raise ValueError(f"invalid v2 {name} state")
+                if not isinstance(fit["backbone"], dict) or not fit["backbone"]:
+                    raise ValueError("invalid v2 current backbone state")
+                if not isinstance(fit["best_backbone"], dict) or set(fit["best_backbone"]) != set(fit["backbone"]):
+                    raise ValueError("invalid v2 best backbone state")
+                if "cpu" not in fit["device_rng"]:
+                    raise ValueError("invalid v2 device RNG state")
         if fit["completed_steps"] != history[-1].completed_steps or fit["completed_steps"] < 1:
             raise ValueError("invalid optimizer update count")
         if fit["stop_reason"] not in (None, "max_epochs", "patience") or fit["stale_epochs"] < 0:
@@ -102,7 +264,12 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
         optimizer = fit["optimizer"]
         if not isinstance(optimizer, dict) or not isinstance(optimizer.get("param_groups"), list):
             raise ValueError("invalid AdamW state")
-        if len(optimizer["param_groups"]) != 1:
+        online_snapshot = (
+            version == SNAPSHOT_VERSION_CURRENT
+            and fit.get("numeric_mode") == "online-float32"
+        )
+        expected_groups = 2 if online_snapshot else 1
+        if len(optimizer["param_groups"]) != expected_groups:
             raise ValueError("invalid AdamW parameter groups")
         group = optimizer["param_groups"][0]
         required = {"params", "lr", "betas", "eps", "weight_decay", "amsgrad"}
@@ -111,12 +278,13 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
         betas = group["betas"]
         if (not isinstance(betas, (list, tuple)) or len(betas) != 2
                 or any(not isinstance(beta, (int, float)) or not 0 <= beta < 1 for beta in betas)
-                or not isinstance(group["params"], list) or len(group["params"]) != 2):
+                or not isinstance(group["params"], list)
+                or len(group["params"]) != (2 if not online_snapshot else 2)):
             raise ValueError("invalid AdamW parameter group settings")
-        params = group["params"]
-        if set(params) != set(optimizer["state"]):
-            raise ValueError("missing AdamW state for a linear parameter")
-        for index, tensor in zip(params, (fit["linear"]["weight"], fit["linear"]["bias"])):
+        params = [item for parameter_group in optimizer["param_groups"] for item in parameter_group["params"]]
+        if len(set(params)) != len(params) or set(params) != set(optimizer["state"]):
+            raise ValueError("missing AdamW state for a trainable parameter")
+        for index, tensor in zip(group["params"], (fit["linear"]["weight"], fit["linear"]["bias"])):
             moments = optimizer["state"][index]
             if not {"step", "exp_avg", "exp_avg_sq"}.issubset(moments):
                 raise ValueError("incomplete AdamW moments")
@@ -125,7 +293,30 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
             for name in ("exp_avg", "exp_avg_sq"):
                 if moments[name].shape != tensor.shape or not torch.isfinite(moments[name]).all():
                     raise ValueError("invalid AdamW moment")
-        inherited = {name: saved[name] for name in DOWNSTREAM_FIT_OPTIONS}
+        if online_snapshot:
+            for parameter_group in optimizer["param_groups"][1:]:
+                for index in parameter_group["params"]:
+                    moments = optimizer["state"].get(index)
+                    if not isinstance(moments, dict) or not {"step", "exp_avg", "exp_avg_sq"}.issubset(moments):
+                        raise ValueError("incomplete AdamW moments")
+                    if moments["step"].item() != fit["completed_steps"]:
+                        raise ValueError("invalid AdamW step")
+                    for name in ("exp_avg", "exp_avg_sq"):
+                        if not torch.isfinite(moments[name]).all():
+                            raise ValueError("invalid AdamW moment")
+        if version == SNAPSHOT_VERSION:
+            # A v1 continuation always resolves the historical frozen path.
+            if int(settings.get("trainable_blocks") or 0) > 0:
+                raise ValueError(
+                    "a v1 snapshot continuation requires --trainable-blocks 0; "
+                    "resume cannot add backbone training to a frozen run."
+                )
+            if "backbone_learning_rate" in explicit:
+                raise ValueError(
+                    "a v1 snapshot continuation rejects --backbone-learning-rate; "
+                    "it records no backbone optimizer group."
+                )
+        inherited = {name: saved[name] for name in fit_options}
         if "max_epochs" in explicit:
             inherited["max_epochs"] = settings["max_epochs"]
         if inherited["max_epochs"] <= epoch:
@@ -134,7 +325,7 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
             raise ValueError("the saved epoch target is complete; set a larger --max-epochs to continue")
         if inherited["max_epochs"] < saved["max_epochs"]:
             raise ValueError("--max-epochs cannot shorten the saved target")
-        for name in explicit.intersection(DOWNSTREAM_FIT_OPTIONS) - {"max_epochs", "save_every_epochs"}:
+        for name in explicit.intersection(fit_options) - {"max_epochs", "save_every_epochs"}:
             if name == "early_stopping_patience" and fit["stop_reason"] == "patience":
                 inherited[name] = settings[name]
             elif settings[name] != saved[name]:
@@ -164,6 +355,7 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
             if run.get("latest_epoch") != epoch or run.get("latest_sha256") != hashlib.sha256(data).hexdigest():
                 raise ValueError("latest snapshot does not match the latest published epoch and content; resume into a new output directory")
         return dict(settings=inherited, fit=fit, binding=binding, in_place=in_place,
+                    snapshot_version=version,
                     run_id=snapshot["run_id"] if in_place else uuid4().hex,
                     lineage={"path": str(path), "sha256": hashlib.sha256(data).hexdigest(),
                              "source_run_id": snapshot["run_id"], "epoch": epoch,

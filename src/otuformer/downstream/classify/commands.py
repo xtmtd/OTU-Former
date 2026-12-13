@@ -15,11 +15,12 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from otuformer.constants import DOWNSTREAM_FIT_OPTIONS
+from otuformer.constants import DOWNSTREAM_FIT_OPTIONS, DOWNSTREAM_FIT_OPTIONS_V2
 
 from .artifacts import sha256_file, write_csv_table, write_json, write_rows
 from .context import (
     CALIBRATION_FILE,
+    ENCODER_FILE,
     EVIDENCE_FILE,
     declared_feature_identity,
     HEAD_FILE,
@@ -39,6 +40,13 @@ from .context import (
 )
 from .data import check_role_pair
 from .features import augmentation_config
+from .snapshots import (
+    AUGMENTATION_RNG_POLICY,
+    SNAPSHOT_VERSION_CURRENT,
+    fit_state_for_version,
+)
+from otuformer.training.lr_ledger import LR_SCHEDULES
+
 from .head import EpochRecord, fit_linear_head, load_head, save_head
 from .neighbors import gallery_scores, predict_knn, rank_gallery
 from .records import build_downstream_record, write_record
@@ -173,6 +181,240 @@ def training_binding(identity, train, val):
     }
 
 
+
+def _checked_stage(out_dir: Path, name: str) -> tuple[Path, Path]:
+    """Resolve a deployment destination and its fixed ``.part`` sibling."""
+    root = Path(out_dir).resolve()
+    target = out_dir / name
+    part = out_dir / f"{name}.part"
+    for candidate in (target, part):
+        if candidate.is_symlink():
+            raise ValueError(
+                f"refusing to publish through the symlink {candidate}; "
+                "deployment products stay inside the run directory"
+            )
+        if candidate.resolve(strict=False).parent != root:
+            raise ValueError(
+                f"deployment product {candidate} resolves outside the run directory"
+            )
+    return target, part
+
+
+def _selected_encoder_payload(
+    result,
+    prepared,
+    *,
+    identity,
+    run_id,
+    trainable_blocks,
+    block_names,
+    image_size,
+    eval_transform,
+):
+    """Serialize the selected epoch's backbone as a final-CLS encoder product."""
+    from otuformer.vision.checkpoint import build_final_cls_payload
+    from otuformer.vision.model import OTUFormerEncoder
+    from otuformer.utils.position import adapt_absolute_position, encoder_position_identity
+
+    if result.best_backbone is None:
+        raise ValueError("an online fit must expose its selected backbone state")
+    architecture = prepared.architecture
+    encoder = OTUFormerEncoder(
+        model_name=architecture.model_name,
+        out_dim=int(identity["width"]),
+        pretrained=False,
+        img_size=int(image_size),
+        reg_tokens=4 if int(architecture.added_register_tokens or 0) else None,
+    )
+    encoder.backbone.load_state_dict(result.best_backbone, strict=True)
+    position_identity = encoder_position_identity(prepared.encoder)
+    if position_identity is None:
+        # Verify and record the file's own materialized lattice; a native
+        # request is a verified no-op and never interpolates twice.
+        position_identity = adapt_absolute_position(
+            encoder,
+            native_input_hw=(int(image_size), int(image_size)),
+            target_input_hw=(int(image_size), int(image_size)),
+        )
+    from otuformer.embedding.extractor import _transform_normalization
+    from otuformer.training.dataset import build_eval_transform
+
+    width = int(identity["width"])
+    input_sha = str(identity.get("checkpoint_sha256") or "")
+    source_kind = identity.get("source_kind")
+    return build_final_cls_payload(
+        encoder,
+        config={
+            "model_name": str(architecture.model_name),
+            "image_size": int(image_size),
+            "register_tokens": int(architecture.actual_register_tokens or 0),
+            "added_register_tokens": int(architecture.added_register_tokens or 0),
+            "position_identity": position_identity,
+        },
+        feature_contract={
+            "width": width,
+            "image_size": int(image_size),
+            "layer": "backbone.final_norm.cls_token_0",
+            "eval_transform": eval_transform,
+            "normalization": _transform_normalization(
+                build_eval_transform(eval_transform, int(image_size))
+            ),
+            "norm": "backbone",
+            "l2_normalize": False,
+            "use_projector_output": False,
+        },
+        adaptation={
+            "task": "classify",
+            "selected_epoch": int(result.selected_epoch),
+            "run_id": run_id,
+            "trainable_blocks": int(trainable_blocks),
+            "block_names": list(block_names),
+            "source_branch": (
+                "final-cls" if source_kind == "final-cls-encoder"
+                else str(architecture.source_key)
+            ),
+            "dtype": "float32",
+            "encoder_mode": "eval",
+        },
+        source={
+            "sha256": input_sha,
+            "lineage": {
+                "source_kind": source_kind or "legacy-checkpoint",
+                "checkpoint_sha256": input_sha,
+                "source_key": str(architecture.source_key),
+            },
+        },
+    )
+
+
+def _publish_deployment(
+    out_dir: Path,
+    *,
+    result,
+    identity,
+    online,
+    trainable_blocks,
+    block_names,
+    prepared,
+    run_id,
+    image_size,
+    eval_transform,
+    train,
+    val,
+    input_binding,
+):
+    """Stage, validate and publish the deployment pair (encoder then head)."""
+    from otuformer.utils.checkpoint import final_cls_encoder_binding
+    from .snapshots import save_snapshot
+
+    head_identity = dict(identity)
+    if not online:
+        head_record = save_head(
+            out_dir / HEAD_FILE,
+            result,
+            feature_identity=head_identity,
+            label_schema=result.classes,
+            fit_roles={"train": role_record(train), "val": role_record(val)},
+            # N=0 over an adapted input binds that protected external file; a
+            # legacy/declared-CSV source keeps writing v1 without a binding.
+            encoder_binding=input_binding,
+        )
+        return {"head": head_record, "encoder": None}
+
+    encoder_target, encoder_part = _checked_stage(out_dir, ENCODER_FILE)
+    head_target, head_part = _checked_stage(out_dir, HEAD_FILE)
+    encoder_payload = _selected_encoder_payload(
+        result,
+        prepared,
+        identity=identity,
+        run_id=run_id,
+        trainable_blocks=trainable_blocks,
+        block_names=block_names,
+        image_size=image_size,
+        eval_transform=eval_transform,
+    )
+    import torch
+
+    torch.save(encoder_payload, encoder_part)
+    encoder_digest = sha256_file(encoder_part)
+    binding = final_cls_encoder_binding(encoder_payload, encoder_digest)
+    head_identity.update(
+        mode="checkpoint",
+        checkpoint_sha256=encoder_digest,
+        branch="final-cls",
+        source_kind="final-cls-encoder",
+        embedding_head=None,
+        image_size=int(image_size),
+    )
+    head_record = save_head(
+        head_part,
+        result,
+        feature_identity=head_identity,
+        label_schema=result.classes,
+        fit_roles={"train": role_record(train), "val": role_record(val)},
+        encoder_binding=binding,
+    )
+    # Publish the encoder first: a crash before the head rename leaves no
+    # silently mixed pair, and the head's binding cannot verify a missing file.
+    encoder_part.replace(encoder_target)
+    head_part.replace(head_target)
+    head_record = {
+        **head_record,
+        "path": HEAD_FILE,
+        "sha256": sha256_file(head_target),
+        "encoder_sha256": binding["sha256"],
+    }
+    encoder_record = {
+        "path": ENCODER_FILE,
+        "sha256": encoder_digest,
+        "sha256_verified": sha256_file(encoder_target) == encoder_digest,
+    }
+    return {"head": head_record, "encoder": encoder_record}
+
+def validate_training_controls(values: Mapping[str, Any], explicit) -> None:
+    """Reject inactive or contradictory classify training controls before output."""
+    import math
+
+    schedule = str(values.get("lr_schedule") or "constant").lower()
+    if schedule not in LR_SCHEDULES:
+        raise ValueError(
+            f"--lr-schedule must be constant or warmup-cosine, got {schedule!r}"
+        )
+    warmup = values.get("warmup_epochs")
+    warmup = 0.0 if warmup is None else float(warmup)
+    if not math.isfinite(warmup) or warmup < 0:
+        raise ValueError("--warmup-epochs must be finite and non-negative")
+    if schedule == "constant" and "warmup_epochs" in set(explicit) and warmup != 0:
+        raise ValueError(
+            "--warmup-epochs cannot be combined with --lr-schedule constant; "
+            "constant mode has no warmup phase."
+        )
+    blocks = values.get("trainable_blocks")
+    blocks = 0 if blocks is None else int(blocks)
+    if blocks < 0:
+        raise ValueError("--trainable-blocks must be non-negative")
+    backbone_lr = values.get("backbone_learning_rate")
+    if backbone_lr is not None and blocks == 0:
+        raise ValueError(
+            "--backbone-learning-rate requires --trainable-blocks > 0; the "
+            "frozen head path trains no encoder parameter."
+        )
+    if backbone_lr is not None and (
+        not math.isfinite(float(backbone_lr)) or float(backbone_lr) <= 0
+    ):
+        raise ValueError("--backbone-learning-rate must be finite and positive")
+    if blocks > 0:
+        if values.get("embeddings"):
+            raise ValueError(
+                "--trainable-blocks > 0 needs --checkpoint with "
+                "--input-images-dir; a fixed feature CSV cannot train the backbone."
+            )
+        if not values.get("checkpoint") or not values.get("input_images_dir"):
+            raise ValueError(
+                "--trainable-blocks > 0 requires --checkpoint and --input-images-dir."
+            )
+
+
 def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     out_dir = Path(out_dir)
     train = selection(values, "train_data", "train")
@@ -180,28 +422,115 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     check_role_pair(train, val)
 
     resume = values.get("_resume")
-    fit_settings = resume["settings"] if resume else {name: values.get(name) for name in DOWNSTREAM_FIT_OPTIONS}
+    fit_settings = (
+        resume["settings"]
+        if resume
+        else {name: values.get(name) for name in DOWNSTREAM_FIT_OPTIONS_V2}
+    )
+    snapshot_version = (
+        resume["snapshot_version"] if resume else SNAPSHOT_VERSION_CURRENT
+    )
+    trainable_blocks = int(fit_settings.get("trainable_blocks") or 0)
+    online = trainable_blocks > 0
+    if online and fit_settings.get("backbone_learning_rate") is None:
+        # Recorded resolved value: the default is part of the saved recipe.
+        fit_settings = {
+            **fit_settings,
+            "backbone_learning_rate": 0.1 * float(fit_settings["learning_rate"]),
+        }
+    if online:
+        prepared_encoder = values.get("_encoder")
+        if prepared_encoder is None or values.get("embeddings"):
+            raise ValueError(
+                "--trainable-blocks > 0 needs --checkpoint with --input-images-dir: "
+                "a fixed feature table cannot train the backbone"
+            )
     if resume and resume["in_place"]:
         for name in (RUN_RECORD_FILE, HEAD_FILE, "head.pt", "training.json", "validation.json", TRAINING_CURVES_FILE):
             (out_dir / name).unlink(missing_ok=True)
     run_id = begin_run(out_dir, resume)
     run_values = {**values, **fit_settings}
-    val_table, val_settings = load_features(run_values, role_selection=val)
     profile = fit_settings["augmentation"]
     encode_epoch = None
     train_matrix = None
-    identity = feature_identity(values, val_table)
-    if profile == "none":
-        train_table, train_settings = load_features(run_values, role_selection=train)
-        train_matrix = rows_for(train_table, train)
-        identity = feature_identity(values, train_table)
-    else:
-        config = augmentation_config(profile, val_settings["effective_image_size"])
-        train_settings = {**val_settings, "augmentation": config, "training_rows_per_epoch": train.row_count}
+    val_table = None
+    train_table = None
+    block_names: list[str] = []
+    if online:
+        from .features import CLS_LAYER, enable_last_blocks, online_batches
 
-        def encode_epoch(epoch):
-            table, _ = load_features(run_values, role_selection=train, epoch=epoch)
-            return rows_for(table, train)
+        encoder = prepared_encoder.encoder
+        block_names = enable_last_blocks(encoder, trainable_blocks)
+        size = int(prepared_encoder.identity.image_size)
+        identity = prepared_encoder.identity.as_record()
+        identity["feature_id"] = values.get("feature_id")
+        identity["image_size"] = size
+        eval_transform = str(values.get("eval_transform", "center-crop"))
+        train_batch_size = int(fit_settings["batch_size"] or 32)
+        run_values["seed"] = int(fit_settings["seed"])
+        worker_count = int(values.get("num_workers", 0) or 0)
+
+        def make_train_batches():
+            def batches(epoch, indices):
+                return online_batches(
+                    train,
+                    indices,
+                    image_size=size,
+                    augmentation=profile,
+                    seed=int(fit_settings["seed"]),
+                    epoch=epoch,
+                    batch_size=train_batch_size,
+                    num_workers=worker_count,
+                    eval_transform=eval_transform,
+                )
+
+            return batches
+
+        def make_val_batches():
+            def batches():
+                return online_batches(
+                    val,
+                    range(len(val.ids)),
+                    image_size=size,
+                    augmentation="none",
+                    seed=int(fit_settings["seed"]),
+                    epoch=0,
+                    batch_size=train_batch_size,
+                    num_workers=worker_count,
+                    eval_transform=eval_transform,
+                )
+
+            return batches
+
+        train_batches = make_train_batches()
+        val_batches = make_val_batches()
+        val_settings = {
+            "checkpoint_image_size": size,
+            "effective_image_size": size,
+            "feature_mode": "online",
+            "online": True,
+            "trainable_blocks": trainable_blocks,
+            "block_names": block_names,
+        }
+        train_settings = dict(val_settings)
+        width = int(identity["width"])
+        train_features = np.zeros((len(train.ids), width), dtype=np.float64)
+        val_features = np.zeros((len(val.ids), width), dtype=np.float64)
+    else:
+        val_table, val_settings = load_features(run_values, role_selection=val)
+        identity = feature_identity(values, val_table)
+        if profile == "none":
+            train_table, train_settings = load_features(run_values, role_selection=train)
+            train_matrix = rows_for(train_table, train)
+            identity = feature_identity(values, train_table)
+        else:
+            config = augmentation_config(profile, val_settings["effective_image_size"])
+            train_settings = {**val_settings, "augmentation": config, "training_rows_per_epoch": train.row_count}
+            def encode_epoch(epoch):
+                table, _ = load_features(run_values, role_selection=train, epoch=epoch)
+                return rows_for(table, train)
+        train_features = train_matrix
+        val_features = rows_for(val_table, val)
 
     binding = values.get("_training_binding") or training_binding(identity, train, val)
     check_role_pair(train, val)
@@ -212,6 +541,18 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             "training and validation need labelled rows present in the feature table"
         )
 
+    image_size = int(identity.get("image_size") or 0)
+    augmentation_state = {
+        "version": 1,
+        "profile": profile,
+        "config": augmentation_config(profile, image_size),
+        "eval_transform": str(values.get("eval_transform", "center-crop")),
+        "image_size": image_size,
+        "seed": int(fit_settings["seed"]),
+        "rng_policy": AUGMENTATION_RNG_POLICY,
+        "num_workers": int(values.get("num_workers", 0) or 0),
+    }
+    fit_input = {**fit_settings, "augmentation_state": augmentation_state}
     epoch_path = out_dir / EPOCH_METRICS_FILE
     epoch_handle, append_epoch = _open_epoch_metrics(epoch_path)
     if resume:
@@ -229,8 +570,14 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
 
     def publish(state):
         epoch = state["epoch"]
-        payload = dict(training_snapshot_version=1, run_id=run_id, binding=binding,
-                       settings=fit_settings, fit=state, lineage=resume["lineage"] if resume else None)
+        payload = dict(
+            training_snapshot_version=snapshot_version,
+            run_id=run_id,
+            binding=binding,
+            settings=fit_settings,
+            fit=fit_state_for_version(state, snapshot_version),
+            lineage=resume["lineage"] if resume else None,
+        )
         name = f"head_epoch_{epoch:04d}.pth"
         save_snapshot(out_dir / name, payload)
         save_snapshot(out_dir / LATEST, payload)
@@ -239,32 +586,43 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
 
     try:
         result = fit_linear_head(
-            train_matrix,
+            train_features,
             train_labels,
-            rows_for(val_table, val),
+            val_features,
             val_labels,
-            fit_settings,
+            fit_input,
             long_tail=fit_settings["long_tail"],
             on_epoch=write_epoch,
             resume_state=resume["fit"] if resume else None,
             on_snapshot=publish,
             snapshot_interval=fit_settings["save_every_epochs"],
             epoch_features=encode_epoch,
+            online_encoder=prepared_encoder.encoder if online else None,
+            train_batches=train_batches if online else None,
+            val_batches=val_batches if online else None,
         )
     finally:
         epoch_handle.close()
 
-    head_record = save_head(
-        out_dir / HEAD_FILE,
-        result,
-        feature_identity=identity,
-        label_schema=result.classes,
-        fit_roles={"train": role_record(train), "val": role_record(val)},
-        # An adapted source binds the consumed encoder bytes; a legacy/CSV
-        # source keeps writing head v1 without a binding.
-        encoder_binding=values.get("_encoder_binding"),
+    published = _publish_deployment(
+        out_dir,
+        result=result,
+        identity=identity,
+        online=online,
+        trainable_blocks=trainable_blocks,
+        block_names=block_names,
+        prepared=values.get("_encoder"),
+        run_id=run_id,
+        image_size=image_size,
+        eval_transform=str(values.get("eval_transform", "center-crop")),
+        train=train,
+        val=val,
+        input_binding=values.get("_encoder_binding"),
     )
+    head_record = published["head"]
+    encoder_record = published["encoder"]
     artifacts = [
+        *(([encoder_record] if encoder_record is not None else [])),
         head_record,
         *(_log_artifact(out_dir, out_dir / name) for name in [RUN_ID, *snapshots, LATEST]),
         write_json(

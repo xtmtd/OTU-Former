@@ -14,7 +14,7 @@ import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic
-from typing import Any, NamedTuple
+from typing import Any, Iterable, NamedTuple, Sequence
 
 import torch
 from torch.utils.data import DataLoader
@@ -377,6 +377,82 @@ def extract_final_cls(
     return FeatureBatch(
         selection=selection, table=reference, identity=identity, settings=settings
     )
+
+
+def enable_last_blocks(encoder: torch.nn.Module, count: int) -> list[str]:
+    """Freeze every encoder parameter, then unfreeze only the last N blocks.
+
+    Returns the canonical block names, so a resumed run can prove the same
+    trainable set. ``0`` freezes the whole encoder; the classifier is fitted
+    separately and is never part of this scope.
+    """
+    backbone = getattr(encoder, "backbone", encoder)
+    blocks = getattr(backbone, "blocks", None)
+    if blocks is None:
+        raise ValueError(
+            "the resolved checkpoint has no transformer blocks; "
+            "--trainable-blocks needs a supported ViT backbone"
+        )
+    count = int(count)
+    if count < 0:
+        raise ValueError(f"--trainable-blocks must be non-negative, got {count}")
+    if count > len(blocks):
+        raise ValueError(
+            f"--trainable-blocks={count} exceeds the {len(blocks)} transformer "
+            "blocks of the resolved backbone"
+        )
+    for parameter in encoder.parameters():
+        parameter.requires_grad_(False)
+    names: list[str] = []
+    for index in range(len(blocks) - count, len(blocks)):
+        for parameter in blocks[index].parameters():
+            parameter.requires_grad_(True)
+        names.append(f"backbone.blocks.{index}")
+    return names
+
+
+def online_batches(
+    selection: Selection,
+    indices: Sequence[int],
+    *,
+    image_size: int,
+    augmentation: str,
+    seed: int,
+    epoch: int,
+    batch_size: int,
+    num_workers: int,
+    eval_transform: str,
+) -> Iterable[tuple[torch.Tensor, Sequence[int]]]:
+    """Yield ``(images, original indices)`` for one ordered epoch batch plan.
+
+    Order is preserved (``shuffle=False``) and no feature is cached: the caller
+    re-encodes every batch with the current encoder. Image randomness is keyed
+    by sample/epoch inside ``AugmentedImageDataset``, so worker count does not
+    change the pixels each sample receives.
+    """
+    from torch.utils.data import DataLoader, Subset
+
+    positions = [int(index) for index in indices]
+    if not positions:
+        return
+    dataset = (
+        RecordImageDataset(selection.records_bundle(), image_size, eval_transform=eval_transform)
+        if augmentation == "none"
+        else AugmentedImageDataset(selection, image_size, augmentation, seed, epoch)
+    )
+    loader = DataLoader(
+        Subset(dataset, positions),
+        batch_size=int(batch_size),
+        shuffle=False,
+        drop_last=False,
+        num_workers=int(num_workers),
+    )
+    offset = 0
+    for batch in loader:
+        images = batch[0]
+        chunk = positions[offset : offset + len(images)]
+        offset += len(images)
+        yield images, chunk
 
 
 def build_feature_table(

@@ -21,6 +21,11 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
 
     from itertools import combinations
 
+    from .commands import validate_training_controls
+
+    if operation == "train":
+        validate_training_controls(values, explicit)
+
     from .commands import _calibration_artifact, _head_identity, _role_reuse_checks
     from .context import gallery_identity, prepare_features, selection
     from .data import check_role_pair, merge_feature_sources

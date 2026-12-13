@@ -153,6 +153,13 @@ DOWNSTREAM_FIT_OPTIONS = (
     "augmentation", "save_every_epochs", "device",
 )
 
+#: Training controls a v2 classify snapshot records in addition to the
+#: historical v1 settings. A v1 continuation keeps the historical set.
+DOWNSTREAM_FIT_CONTROL_OPTIONS = (
+    "lr_schedule", "warmup_epochs", "trainable_blocks", "backbone_learning_rate",
+)
+DOWNSTREAM_FIT_OPTIONS_V2 = DOWNSTREAM_FIT_OPTIONS + DOWNSTREAM_FIT_CONTROL_OPTIONS
+
 # Supplemental numeric bounds checked by shared validators, not by the parser.
 MASK_RATIO_BOUNDS = (0.0, 1.0)  # exclusive on both ends; "auto" is allowed
 PSEUDO_SIMILARITY_BOUNDS = (-1.0, 1.0)  # inclusive
