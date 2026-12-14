@@ -408,25 +408,94 @@ def _tiny_encoder(monkeypatch, **kwargs):
     return encoder, double
 
 
-def test_pretrain_forward_returns_grid_and_final_four_from_one_execution(monkeypatch):
-    encoder, backbone = _tiny_encoder(monkeypatch)
+def test_pretrain_forward_captures_requested_blocks_in_request_order(monkeypatch):
+    encoder, backbone = _tiny_encoder(monkeypatch, depth=12)
     encoder.validate_pretrain_backbone(require_intermediates=True)
     x = torch.randn(2, 3, 32, 32)
     mask = torch.zeros(2, 16, dtype=torch.bool)
     mask[:, :3] = True
     mask_token = torch.randn(1, 1, 16)
-
-    before = backbone.patch_embed.calls
-    out = encoder.forward_pretrain(
-        x, mask=mask, mask_token=mask_token, return_intermediates=True
-    )
+    seen: dict[int, torch.Tensor] = {}
+    handles = [
+        backbone.blocks[index].register_forward_hook(
+            lambda _module, _inputs, output, index=index: seen.__setitem__(
+                index, output
+            )
+        )
+        for index in (1, 5, 9, 11)
+    ]
+    try:
+        before = backbone.patch_embed.calls
+        out = encoder.forward_pretrain(
+            x, mask=mask, mask_token=mask_token, capture_blocks=(1, 5, 9, 11)
+        )
+    finally:
+        for handle in handles:
+            handle.remove()
 
     assert backbone.patch_embed.calls - before == 1
     assert out.grid_size == (4, 4)
-    assert len(out.final_four) == 4
+    assert len(out.captured) == 4
+    for captured, index in zip(out.captured, (1, 5, 9, 11)):
+        # Captured values are the raw block outputs, before the final norm.
+        torch.testing.assert_close(captured, seen[index])
+        assert captured.shape == (2, 1 + 16, 16)
     assert out.tokens.shape == (2, 1 + 16, 16)
-    assert out.tokens.shape == out.final_four[-1].shape
+    assert out.tokens.shape == out.captured[-1].shape
     assert out.cls.shape == (2, 8)
+    assert encoder.forward_pretrain(x).captured is None
+    assert len(encoder.forward_pretrain(x, capture_blocks=(0,)).captured) == 1
+
+
+def test_pretrain_capture_rejects_unordered_or_out_of_range_blocks(monkeypatch):
+    encoder, backbone = _tiny_encoder(monkeypatch)
+    x = torch.randn(1, 3, 32, 32)
+    before = backbone.patch_embed.calls
+
+    for request in ((3, 1), (1, 1), (-1,), (4,), (True,), ("0",)):
+        with pytest.raises(ValueError):
+            encoder.forward_pretrain(x, capture_blocks=request)
+    assert backbone.patch_embed.calls == before
+
+
+def test_pretrain_capture_keeps_autograd_and_reads_masked_input(monkeypatch):
+    encoder, backbone = _tiny_encoder(monkeypatch)
+    x = torch.randn(1, 3, 32, 32)
+
+    out = encoder.forward_pretrain(x, capture_blocks=(3,))
+    assert out.captured[-1].requires_grad
+    out.captured[-1].sum().backward()
+    assert backbone.blocks[3].fc.weight.grad is not None
+    assert backbone.blocks[3].fc.weight.grad.abs().sum() > 0
+
+    encoder.zero_grad()
+    mask = torch.zeros(1, 16, dtype=torch.bool)
+    mask[:, :4] = True
+    mask_token = torch.randn(1, 1, 16)
+    masked = encoder.forward_pretrain(
+        x, mask=mask, mask_token=mask_token, capture_blocks=(3,)
+    )
+    assert masked.captured[-1].shape == out.captured[-1].shape
+    assert not torch.allclose(masked.captured[-1], out.captured[-1])
+
+
+def test_pretrain_capture_runs_each_block_once(monkeypatch):
+    encoder, backbone = _tiny_encoder(monkeypatch)
+    calls = [0] * len(backbone.blocks)
+    handles = [
+        block.register_forward_pre_hook(
+            lambda _module, _inputs, index=index: calls.__setitem__(
+                index, calls[index] + 1
+            )
+        )
+        for index, block in enumerate(backbone.blocks)
+    ]
+    try:
+        encoder.forward_pretrain(torch.randn(1, 3, 32, 32), capture_blocks=(0, 2))
+    finally:
+        for handle in handles:
+            handle.remove()
+    assert calls == [1] * len(backbone.blocks)
 
 
 def test_masked_forward_replaces_only_selected_patch_embeddings(monkeypatch):
@@ -1195,12 +1264,14 @@ def _run_tiny_pretrain(
 
     real_forward = _REAL_FORWARD_PRETRAIN
 
-    def spy_forward(self, x, *, mask=None, mask_token=None, return_intermediates=False):
+    def spy_forward(self, x, *, mask=None, mask_token=None, capture_blocks=None):
         observations["forwards"].append(
             {
                 "tag": getattr(self, "tag", "?"),
                 "masked": mask is not None,
-                "intermediates": return_intermediates,
+                "capture_blocks": (
+                    None if capture_blocks is None else tuple(capture_blocks)
+                ),
                 "batch": int(x.shape[0]),
                 "mask": None if mask is None else mask.clone(),
             }
@@ -1210,7 +1281,7 @@ def _run_tiny_pretrain(
             x,
             mask=mask,
             mask_token=mask_token,
-            return_intermediates=return_intermediates,
+            capture_blocks=capture_blocks,
         )
 
     monkeypatch.setattr(
@@ -2228,7 +2299,9 @@ def test_relational_teacher_routing_weak_with_ordinary_center(tmp_path, monkeypa
     # 2 weak + 2 ordinary (patch targets and the ordinary center population)
     assert len(teacher_forwards) == 4
     # the weak forwards never need intermediates, so patch targets cannot use them
-    assert [f["intermediates"] for f in teacher_forwards].count(True) == 2
+    assert [
+        f["capture_blocks"] is not None for f in teacher_forwards
+    ].count(True) == 2
 
     # Exactly one center update, from two ordinary views, using c_k-centred and
     # L2-normalized features (the historical population).

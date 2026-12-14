@@ -80,6 +80,7 @@ from .loss import (
     selected_patch_cosine_loss,
     _validate_patch_mask,
 )
+from otuformer.vision.features import block_indices, resolve_block_preset
 from otuformer.vision.model import (
     OTUFormerEncoder,
     PatchObjective,
@@ -1327,7 +1328,16 @@ def run_pretrain(
                     )
 
             teacher_tokens: list[torch.Tensor] = []
-            teacher_final_four: list[list[torch.Tensor] | None] = []
+            teacher_blocks: list[list[torch.Tensor] | None] = []
+            # A+ reads the four trailing complete blocks; the resolved preset
+            # replaces this literal selection in the patch-target change.
+            capture_blocks = (
+                block_indices(
+                    resolve_block_preset("last4", len(teacher.backbone.blocks))
+                )
+                if patch_mode == "masked-feature"
+                else None
+            )
             center_before = teacher.center
             # Detached pre-center A/B teacher observations, cached for a
             # success-only queue commit; nothing is stored before the step wins.
@@ -1345,7 +1355,7 @@ def run_pretrain(
                 ordinary_outputs = [
                     teacher.forward_pretrain(
                         gv,
-                        return_intermediates=patch_mode == "masked-feature",
+                        capture_blocks=capture_blocks,
                     )
                     for gv in global_views[: 2 if need_ordinary_both else 1]
                 ]
@@ -1392,7 +1402,7 @@ def run_pretrain(
                         # prototype layer and bypasses the legacy center path.
                         teacher_global.append(t_out.cls)
                     teacher_tokens.append(t_out.tokens)
-                    teacher_final_four.append(t_out.final_four)
+                    teacher_blocks.append(t_out.captured)
 
             temp_student = float(temp_student_schedule[iter_idx])
             temp_teacher = float(teacher_temp_schedule[iter_idx])
@@ -1482,7 +1492,7 @@ def run_pretrain(
                         # averaging and normalizing commute with the selection.
                         layers = [
                             final_norm(block[:, prefix:][mask])
-                            for block in teacher_final_four[index]
+                            for block in teacher_blocks[index]
                         ]
                         target = F.normalize(
                             torch.stack(layers).mean(dim=0), dim=-1

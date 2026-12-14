@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Sequence
 
 import timm
 import torch
@@ -17,12 +17,17 @@ PATCH_TARGET_LAYERS = 4
 
 @dataclass
 class PretrainForward:
-    """Outputs of the training-only single-pass ViT forward."""
+    """Outputs of the training-only single-pass ViT forward.
+
+    ``captured`` holds the requested complete-block outputs in request order,
+    taken before the backbone's final token norm. The caller owns detachment,
+    prefix removal, normalization and aggregation.
+    """
 
     cls: torch.Tensor
     tokens: torch.Tensor
     grid_size: tuple[int, int]
-    final_four: list[torch.Tensor] | None = None
+    captured: list[torch.Tensor] | None = None
 
 
 class ProjectionHead(nn.Module):
@@ -448,13 +453,39 @@ class OTUFormerEncoder(nn.Module):
         fill = mask_token.to(dtype=tokens.dtype, device=tokens.device)
         return torch.where(mask.unsqueeze(-1), fill.expand_as(tokens), tokens)
 
+    def _resolve_capture_blocks(
+        self, capture_blocks: Sequence[int] | None
+    ) -> tuple[int, ...]:
+        """Validate the requested block indices before any forward work."""
+        if capture_blocks is None:
+            return ()
+        depth = len(self.backbone.blocks)
+        requested: list[int] = []
+        for index in capture_blocks:
+            if isinstance(index, bool) or not isinstance(index, int):
+                raise ValueError(
+                    f"capture_blocks entries must be integers, got {index!r}"
+                )
+            if not 0 <= index < depth:
+                raise ValueError(
+                    f"capture block index {index} is outside [0, {depth}) for "
+                    f"backbone '{self.model_name}'"
+                )
+            if requested and index <= requested[-1]:
+                raise ValueError(
+                    "capture_blocks must be strictly increasing, got "
+                    f"{tuple(capture_blocks)!r}"
+                )
+            requested.append(index)
+        return tuple(requested)
+
     def forward_pretrain(
         self,
         x: torch.Tensor,
         *,
         mask: torch.Tensor | None = None,
         mask_token: torch.Tensor | None = None,
-        return_intermediates: bool = False,
+        capture_blocks: Sequence[int] | None = None,
     ) -> PretrainForward:
         """Single-pass training forward that can replace patch embeddings.
 
@@ -462,8 +493,11 @@ class OTUFormerEncoder(nn.Module):
         optional mask replacement, prefix + positional embedding, patch drop,
         pre-normalization, blocks, final norm. The mask token is injected here
         rather than on the general encoder so read-only consumers never need it.
+        ``capture_blocks`` returns the named complete-block outputs in request
+        order, before the final norm, from this same pass.
         """
         backbone = self.backbone
+        requested = self._resolve_capture_blocks(capture_blocks)
         patches = backbone.patch_embed(x)
         if patches.dim() == 4:
             # timm's dynamic-size ViT keeps the NHWC grid; preserve it so
@@ -493,12 +527,11 @@ class OTUFormerEncoder(nn.Module):
         tokens = backbone.patch_drop(tokens)
         tokens = backbone.norm_pre(tokens)
 
-        final_four: list[torch.Tensor] | None = [] if return_intermediates else None
-        capture_from = len(backbone.blocks) - PATCH_TARGET_LAYERS
+        captured: list[torch.Tensor] | None = [] if requested else None
         for index, block in enumerate(backbone.blocks):
             tokens = block(tokens)
-            if final_four is not None and index >= capture_from:
-                final_four.append(tokens)
+            if captured is not None and index in requested:
+                captured.append(tokens)
 
         tokens = backbone.norm(tokens)
         cls_emb = self.projector(tokens[:, 0])
@@ -506,7 +539,7 @@ class OTUFormerEncoder(nn.Module):
             cls=cls_emb,
             tokens=tokens,
             grid_size=grid_size,
-            final_four=final_four,
+            captured=captured,
         )
 
 
