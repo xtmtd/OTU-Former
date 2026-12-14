@@ -1,12 +1,40 @@
 # Reusable Training Contracts
 
-**Status: Design of record.** Baseline approved 2026-12-12; Augmentation contracts amendment approved 2026-12-13.
+**Status: Design of record.** The baseline was approved on 2026-12-12, the augmentation amendment on 2026-12-13, and the shared feature contracts on 2026-12-14.
 
 ## Purpose and Scope
 
-Use these conventions when adding or changing supported training workflows. The goal is consistent, maintainable development without forcing tasks with different semantics into one implementation. The downstream feature-mode and trainable-block guidance below applies to SSL-initialized downstream workflows; it does not prescribe pretraining behavior or change `finetune`.
+Use these conventions when adding or changing supported training workflows. The shared feature contracts apply wherever `pretrain`, `finetune`, `extract`, or a downstream task reads the corresponding representation. The SSL downstream training conventions apply only to SSL-initialized downstream workflows. Each workflow retains its own objectives, freezing policy, and optimization semantics.
 
 The master design remains the concise authority for the project-wide layer model and package placement rules; this document does not restate or supersede those rules. CLI manuals describe user-facing command behavior; they are not alternate policy sources.
+
+## Shared Feature Contracts
+
+These rules govern features a workflow elects to support. They do not select algorithms, add runtime options, change existing defaults, require every consumer to support every representation, or authorize an implementation or persisted-format change. Existing workflow defaults remain in force.
+
+### Feature sources and readout
+
+- Specify three choices independently. Which outputs are read? How are they combined? Which parameters can the loss update? Reading non-adjacent blocks is compatible with a frozen encoder or a trainable suffix. Training the last four blocks alone implies no four-layer readout.
+- Resolve layer selections against the actual backbone depth. Preserve the ordered source identities and their indexing convention. For example, the 3rd, 6th, 9th, and 12th complete blocks of a 12-block ViT are `blocks.2`, `blocks.5`, `blocks.8`, and `blocks.11`. A layer count alone cannot distinguish these from the final four. Define rounding and reject invalid or ambiguous selections before use.
+- Identify the encoder branch, representation kind, and exact read position. Distinguish a patch embedding from the output of `blocks.0`, a block CLS token from a projected metric embedding, and a spatial grid from prefix tokens. Specify whether the final backbone norm has already run. A new source needs its own supported semantics before it can be selected.
+- Reuse the existing block selection, capture, and tensor aggregation behavior in `vision` where the semantics match. Prefer one backbone pass per input view and branch for the requested outputs. Preserve the training gradient path, teacher detachment, masking, and separate views required by the objective.
+
+### Fixed aggregation and learned fusion
+
+- Define the ordered inputs, widths, and normalization stages, including whether each operation runs per source or after aggregation. Preserve source order and channel boundaries for concatenation. Require compatible shapes for a mean. A mean cannot supply separate layer inputs to a later decoder.
+- Identify the axis of each reduction. Combining layers at each patch position preserves the grid. Pooling positions into an image vector removes that grid. When a workflow uses both, specify their order and the normalization applied to each input and output.
+- For spatial features, specify the grid, coordinate frame, valid support, and any alignment or resampling. Block depth and spatial resolution are independent. A decoder that constructs a pyramid from same-grid features must define the geometry of each output scale.
+- Distinguish fixed operations such as `per-layer`, `mean`, and `concat` from learned projections or progressive fusion. A learned projection after a fixed concatenation belongs to the fitted model. Identify who owns its weights, training state, and inference path. Reuse of module code across tasks does not imply interchangeable fitted weights. Learned layer weighting and CLS combined with pooled patches remain research candidates; a workflow that adopts either defines these rules before they become normative.
+- For learned layer weighting, define the source order, weight normalization, and which dimensions share weights. Require compatible inputs at the point of combination. Bind fitted weights to their source identities and preserve them with the fitted model, even when the encoder is frozen.
+- When both online and exported inputs are supported for the same representation, require compatible feature identity and numerical semantics at the point of consumption. Validate preprocessing, checkpoint and branch identity, selected sources, normalization, aggregation, and geometry as applicable. A frozen encoder can still feed a trainable fusion module. A fixed product cannot provide gradients to its source encoder.
+
+### Workflow responsibilities and compatibility
+
+- **Pretraining** owns its teacher targets. Specify the source view and branch, selected positions and layers, aggregation stage, target space, and gradient and update rules. Continuous feature regression and prototype prediction may share source selection. For prototype targets, define where the head, centering, temperature, and probability conversion occur. Averaging features before a nonlinear head, logits, or probabilities gives different objectives. Auxiliary structure supervision needs a separate definition of valid pairs, reduction, and training state.
+- **Global tasks** may share CLS readout, layer aggregation, and patch pooling. When combining CLS with pooled patches, identify each branch's sources, output width, and position in the combined vector. Exclude prefix tokens from patch pooling. Define how padding, partial coverage, and empty support are handled. Distinguish geometric validity from foreground selection and record any required masks or fitted pooling weights.
+- `finetune` owns its metric head and the representation used for distance comparisons. Classification owns its classifier and input feature identity. Preserve the distinction between the backbone output and each fitted output in supported extraction, prediction, and export paths. Do not assume distance thresholds transfer to a changed representation.
+- **Spatial tasks** own their decoder, output geometry, and supervision. A task may consume one grid, combine several grids once, or fuse them in stages at one or more resolutions. Share learned components when real consumers require the same semantics. Keep task-specific heads and output interpretation with their owners.
+- Record the resolved feature contract and fitted component identities needed to reconstruct each supported training, validation, prediction, extraction, and export path. Keep training-only targets separate from inference requirements. On resume, validate the resolved sources, processing order, fitted state, and trainable parameter set before optimizer loading or output mutation. Interpret missing historical fields using the original recipe. In particular, the existing `masked-feature` target uses the final four blocks and `ibot` uses the final block. Neither legacy recipe implies a new selection policy.
 
 ## Training Workflow Contracts
 
@@ -21,12 +49,13 @@ The master design remains the concise authority for the project-wide layer model
 
 - A downstream task initialized from SSL weights may consume task-compatible online features or compatible fixed features exported by `extract`. These are distinct input paths; neither implies the other is implemented for every task.
 - A task documents the feature forms it accepts (for example, image-level CLS embeddings or spatial block grids), supported layer/branch and normalization choices, preprocessing/geometry requirements, and identity checks. A feature's matching width or filename alone does not establish compatibility. Do not require every task to consume every exported form, fuse layers, or treat representations as interchangeable without task-specific evidence.
-- For an applicable SSL-initialized downstream workflow that trains the backbone, use the convention `trainable_blocks=N`: the task-owned head/decoder remains trainable and the last N transformer blocks may also be trained; zero means no transformer blocks are trainable. Reject counts greater than the available blocks. This is the default for applicable SSL downstream workflows; a task may document a justified exception when its architecture or method does not fit.
-- Fixed-feature training uses the compatible exported representation and trains the task-owned head/decoder without backbone updates. State workflow-specific constraints explicitly, including online versus precomputed extraction, read-layer reachability, task head behavior, and separate optimizer learning rates where applicable.
+- New SSL-initialized downstream interfaces should express backbone training as an explicit block count (`trainable_blocks=N`) by default. Document any exception required by the task architecture or method. Each workflow defines its own default value for N. Both `downstream classify train` and `downstream segment semantic train` default to `0` (frozen backbone).
+- The task head or decoder remains trainable. Zero leaves all transformer blocks frozen. A positive N selects the last N transformer blocks for training. Reject negative counts and counts exceeding the backbone depth.
+- Fixed-feature training uses the compatible exported representation and trains the task-owned head/decoder and any supported learned fusion module without backbone updates. State workflow-specific constraints explicitly, including online versus precomputed extraction, read-layer reachability, task head behavior, and separate optimizer learning rates where applicable.
 - Do not infer identical optimization semantics merely because two workflows use the same block count or both consume fixed features.
-- For this SSL downstream convention, prefer explicit counts in new interfaces. Retain old controls only as documented compatibility paths with deterministic resolution and resume identity.
+- Retain old controls only as documented compatibility paths with deterministic resolution and resume identity.
 - Persist the resolved trainable block set/count or fixed feature identity in new run metadata as applicable. A resumed run must reconstruct the exact trainable parameter set or feature contract before optimizer state is loaded; reject mismatches with an actionable error.
-- Arbitrary or non-contiguous layer selection requires a separate task-driven design, including optimizer, checkpoint, and resume semantics; it is not part of this convention.
+- Arbitrary or non-contiguous **unfreezing** requires a separate task-driven design covering optimizer, checkpoint, and resume semantics. This restriction concerns updates to backbone parameters. Readout follows the shared feature contracts above. Reject configurations where selected outputs leave requested trainable blocks unreachable from the loss.
 
 ### Augmentation contracts
 
@@ -79,7 +108,7 @@ Concrete transforms, supported profiles and task-specific geometry remain with t
 ## Relationship to Other Documents
 
 - The master architecture design owns the concise package/layer model, placement rules, and dependency direction; the documentation conventions own README and CLI help. This document does not replace those rules.
-- The [spatial feature-reading design](2026-11-12-spatial-geometry-features-design.md) owns spatial feature products. The [artifact and table contracts design, X-06](2026-12-10-artifact-and-table-contracts-design.md#scope-and-existing-owners) covers the embedding artifact family; the [v1 product design](2026-03-29-otuformer-v1-product-design.md#13-extract) records the `embeddings.csv` columns. The [extract command guide](../../commands/extract.md) documents the user-facing command contract. Feature identity requirements are stated in the Training Workflow Contracts above.
+- The [spatial feature-reading design](2026-11-12-spatial-geometry-features-design.md) owns spatial feature products. The [artifact and table contracts design, X-06](2026-12-10-artifact-and-table-contracts-design.md#scope-and-existing-owners) covers the embedding artifact family; the [v1 product design](2026-03-29-otuformer-v1-product-design.md#13-extract) records the `embeddings.csv` columns. The [extract command guide](../../commands/extract.md) documents the user-facing command contract. The [shared feature contracts](#shared-feature-contracts) define common readout and identity requirements. The [SSL downstream conventions](#ssl-downstream-feature-and-backbone-training-modes) govern backbone updates for applicable tasks.
 - The artifact-contract design owns persisted artifact schemas and compatibility policy.
 - The development testing policy owns test selection, regression triggers, device boundaries, and evidence requirements.
 - Project plans own task scope, file-level migration proposals, sequencing, approval gates, and acceptance records.
