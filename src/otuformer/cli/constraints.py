@@ -628,12 +628,6 @@ def validate_pretrain_patch_applicability(
                 "--patch-target-preset is not applicable to "
                 f"patch_loss='{mode}'; omit it or choose masked-feature/ibot."
             )
-        if mode == "masked-feature" and preset == "last":
-            raise ValueError(
-                "--patch-target-preset 'last' is not applicable to "
-                "patch_loss='masked-feature', which needs four source blocks; "
-                "use last4 or distributed4."
-            )
     if mode == "none":
         for option, supplied in (
             ("--mask-ratio", ratio_explicit),

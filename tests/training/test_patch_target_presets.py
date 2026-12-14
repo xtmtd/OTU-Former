@@ -51,8 +51,9 @@ def test_preset_defaults_and_applicability_by_mode() -> None:
     assert ibot["patch_target_preset"] == "last"
     assert ibot["patch_target_block_paths"] is None
 
-    with pytest.raises(ValueError, match="four source blocks"):
-        _resolve_patch_config(_args(patch_target_preset="last"), None)
+    # masked-feature may also select the single final block.
+    single = _resolve_patch_config(_args(patch_target_preset="last"), None)
+    assert single["patch_target_preset"] == "last"
     for mode in ("none", "consistency"):
         with pytest.raises(ValueError, match="not applicable"):
             _resolve_patch_config(
@@ -104,11 +105,10 @@ def test_resolve_patch_target_sources_matches_preset_and_depth() -> None:
             {"patch_loss": "ibot", "patch_target_preset": "distributed4"},
             depth=3,
         )
-    with pytest.raises(ValueError, match="four source blocks"):
-        resolve_patch_target_sources(
-            {"patch_loss": "masked-feature", "patch_target_preset": "last"},
-            depth=12,
-        )
+    assert resolve_patch_target_sources(
+        {"patch_loss": "masked-feature", "patch_target_preset": "last"},
+        depth=12,
+    ) == ("blocks.11",)
     with pytest.raises(ValueError, match="unresolved"):
         resolve_patch_target_sources(
             {"patch_loss": "ibot", "patch_target_preset": None}, depth=12

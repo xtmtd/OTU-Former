@@ -248,3 +248,26 @@ def test_multilayer_ibot_updates_center_once_per_step(tmp_path, monkeypatch):
     center = ckpt["patch_objective"]["patch_center"]
     assert torch.isfinite(center).all()
     assert float(center.abs().sum()) > 0.0
+
+
+def test_masked_feature_last_single_source_end_to_end(tmp_path, monkeypatch):
+    out_dir = _run(
+        tmp_path, monkeypatch, "_mflast", patch_target_preset="last"
+    )
+    ckpt = _load(out_dir, 1)
+    config = ckpt["config"]
+    assert config["patch_target_preset"] == "last"
+    assert config["patch_target_block_paths"] == [f"blocks.{DEPTH - 1}"]
+    # The historical four-block marker is unchanged; only the preset decides.
+    assert config["patch_target_layers"] == 4
+
+    resumed = _run(
+        tmp_path,
+        monkeypatch,
+        "_mflast_resume",
+        max_epochs=2,
+        resume=str(out_dir / "SSL_epoch_0001.pth"),
+    )
+    resumed_config = _load(resumed, 2)["config"]
+    assert resumed_config["patch_target_preset"] == "last"
+    assert resumed_config["patch_target_block_paths"] == [f"blocks.{DEPTH - 1}"]

@@ -178,11 +178,6 @@ def _validate_saved_patch_target_metadata(
             "Cannot resume: the checkpoint records patch_target_preset="
             f"{preset!r}; choose from: {', '.join(PATCH_TARGET_PRESETS)}."
         )
-    if mode == "masked-feature" and preset == "last":
-        raise ValueError(
-            "Cannot resume: patch_loss='masked-feature' needs four source blocks; "
-            "the checkpoint records patch_target_preset='last'."
-        )
     if not isinstance(paths, (list, tuple)):
         raise ValueError(
             "Cannot resume: the checkpoint records patch_target_preset="
@@ -203,13 +198,13 @@ def _validate_saved_patch_target_metadata(
 def needs_intermediate_capture(patch_config: Mapping[str, object]) -> bool:
     """Whether this recipe must capture intermediate complete blocks.
 
-    ``masked-feature`` always needs them; ``ibot`` only for the multi-source
-    presets. ``last`` still has its source identity validated elsewhere.
+    Only multi-source presets need them; ``last`` reads the final-normalized
+    tokens for both objectives and still has its source identity validated.
     """
     mode = str(patch_config.get("patch_loss", "none"))
-    if mode == "masked-feature":
-        return True
-    return mode == "ibot" and patch_config.get("patch_target_preset") != "last"
+    return mode in _PATCH_TARGET_MODES and (
+        patch_config.get("patch_target_preset") != "last"
+    )
 
 
 def resolve_patch_target_sources(
@@ -235,11 +230,6 @@ def resolve_patch_target_sources(
         raise ValueError(
             f"patch target preset {preset!r} is unresolved for "
             f"patch_loss={mode!r}; choose from: {', '.join(PATCH_TARGET_PRESETS)}."
-        )
-    if mode == "masked-feature" and preset == "last":
-        raise ValueError(
-            "patch_loss='masked-feature' needs four source blocks; use "
-            "'last4' or 'distributed4'."
         )
     resolved = resolve_block_preset(preset, depth)
     if saved is not None:
@@ -560,12 +550,6 @@ def _resolve_requested_patch_target_preset(
             )
         return None
     if mode == "masked-feature":
-        if preset == "last":
-            raise ValueError(
-                "patch_target_preset='last' is not applicable to "
-                "patch_loss='masked-feature': it needs four source blocks, so "
-                "use 'last4' or 'distributed4'."
-            )
         return preset or "last4"
     return preset or "last"
 

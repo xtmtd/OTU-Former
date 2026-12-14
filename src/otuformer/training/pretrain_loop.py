@@ -1508,15 +1508,24 @@ def run_pretrain(
                     )
                     step_masks.append(mask)
                     with torch.no_grad():
-                        # Gather each pointwise block to the selected rows first:
-                        # averaging and normalizing commute with the selection.
-                        layers = [
-                            final_norm(block[:, prefix:][mask])
-                            for block in teacher_blocks[index]
-                        ]
-                        target = F.normalize(
-                            torch.stack(layers).mean(dim=0), dim=-1
-                        )
+                        if teacher_blocks[index] is None:
+                            # 'last' is the same operation with one source: the
+                            # final-normalized last-block patch tokens are the
+                            # per-source vector, so no mean and no capture.
+                            target = F.normalize(
+                                teacher_tokens[index][:, prefix:][mask], dim=-1
+                            )
+                        else:
+                            # Gather each pointwise block to the selected rows
+                            # first: averaging and normalizing commute with the
+                            # selection.
+                            layers = [
+                                final_norm(block[:, prefix:][mask])
+                                for block in teacher_blocks[index]
+                            ]
+                            target = F.normalize(
+                                torch.stack(layers).mean(dim=0), dim=-1
+                            )
                     masked_out = student.forward_pretrain(
                         gv, mask=mask, mask_token=objective.mask_token
                     )

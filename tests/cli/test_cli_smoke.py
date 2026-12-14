@@ -2435,7 +2435,6 @@ def test_pretrain_patch_target_preset_is_recorded_and_mode_checked(tmp_path, mon
 
     for extra in (
         ("--patch-loss", "consistency", "--patch-target-preset", "last4"),
-        ("--patch-loss", "masked-feature", "--patch-target-preset", "last"),
         ("--patch-loss", "bot", "--patch-target-preset", "last4"),
         ("--patch-loss", "ibot", "--patch-target-preset", "trailing"),
     ):

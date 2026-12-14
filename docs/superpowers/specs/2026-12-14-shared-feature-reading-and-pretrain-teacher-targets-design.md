@@ -1,6 +1,6 @@
 # Shared Feature Reading and Pretrain Teacher Targets Design
 
-**Status: Design approved 2026-12-14.** The operator approved this written design on 2026-12-14 after confirming the topic scope and preset names in discussion. Approval covers the design only: it does not authorize implementation, experiments, dependency changes, or persisted-format changes, and the persisted-field proposal still needs the artifact-contract owner's approval.
+**Status: Design approved 2026-12-14; preset scope amended 2026-12-14 on operator request (masked-feature may also select `last`).** The operator approved this written design on 2026-12-14 after confirming the topic scope and preset names in discussion. Approval covers the design only: it does not authorize implementation, experiments, dependency changes, or persisted-format changes, and the persisted-field proposal still needs the artifact-contract owner's approval.
 
 ## 1. Intent
 
@@ -13,7 +13,8 @@ The first runtime consumers in this topic are `masked-feature` and `ibot`. `fine
 - Reuse the complete-block selection and source-identity semantics already established for multi-layer `extract`.
 - Define requested block outputs in a shared order; each caller captures them during its existing forward without repeating the backbone pass or silently detaching tensors.
 - Support three named layer presets: `last`, `last4`, and `distributed4`.
-- Let `masked-feature` choose `last4` (existing behavior) or `distributed4`.
+- Let `masked-feature` choose `last` (single final block), `last4` (existing
+  behavior) or `distributed4`.
 - Let `ibot` choose `last` (existing behavior), `last4`, or `distributed4`.
 - Preserve each patch objective's own target construction, head, loss, temperature, centering, EMA, and update semantics.
 - Preserve legacy resume behavior: an existing `masked-feature` target recorded as four trailing blocks remains `last4`; existing `ibot` remains `last`.
@@ -43,7 +44,7 @@ The first runtime consumers in this topic are `masked-feature` and `ibot`. `fine
 - `distributed4` resolves the one-based layer numbers `(k * D + 3) // 4` for `k = 1, 2, 3, 4`, converted to zero-based block paths. For every valid depth `D >= 4`, this yields four ordered blocks; depth below 4 is invalid. Examples: depth 12 -> `blocks.2, blocks.5, blocks.8, blocks.11`; depth 24 -> `blocks.5, blocks.11, blocks.17, blocks.23`.
 - Preserve requested/recipe order in capture, aggregation, and metadata. Never infer `distributed4` from a saved layer count of four.
 - `last4` continues to mean trailing four complete blocks; it is not a learned range and is independent of `trainable_blocks`.
-- `masked-feature` requires exactly four source blocks: `last4` or `distributed4`. The `last` preset is invalid for `masked-feature`.
+- `masked-feature` and `ibot` accept the same presets: `last`, `last4`, or `distributed4`. A single-source preset reduces the target operation to one source (no mean) and requests no intermediate capture; `last4` and `distributed4` require `D >= 4`.
 
 ### 5.2 Capture behavior
 
@@ -63,7 +64,12 @@ The first runtime consumers in this topic are `masked-feature` and `ibot`. `fine
 
 ### 6.1 `masked-feature`
 
-**Selection choices:** `last4` (the existing default) and `distributed4`.
+**Selection choices:** `last` (single final block), `last4` (the existing default), and `distributed4`.
+
+When `last` is selected, capture no intermediate block and use the teacher's
+final-normalized last-block patch tokens directly as the per-source vector, i.e.
+the same operation with one source instead of four; the L2 normalization,
+detachment and masked-position selection below are unchanged.
 
 For each existing teacher global view:
 
@@ -113,7 +119,7 @@ The plan must cover, at minimum:
 - Both new target fields are in the patch-config read allowlist and resume-comparison set. Omitted options inherit them; explicit conflicts fail before optimizer loading; legacy configs with neither field map to the preserved recipes; partial metadata is rejected.
 - The resolved preset controls capability checks and capture requirements in the preflight probe, actual student/teacher validation, and ordinary teacher forward. `masked-feature` always requires intermediate outputs; iBOT requires them only for `last4` and `distributed4`. Insufficient depth fails before output mutation. Preset selection adds no trainable parameters; optimizer-layout validation only needs to confirm that the parameter groups remain unchanged.
 - Shared preset resolution and ordered source identities, while preserving extract's hook capture and pretrain's explicit block-loop capture. Verify source order, caller-owned prefix handling, one-forward behavior, and autograd connectivity when enabled.
-- `masked-feature last4` parity with the current target construction and `distributed4` selected-layer target construction.
+- `masked-feature last4` parity with the current target construction, `distributed4` selected-layer target construction, and `last` single-source parity with the final-normalized last-block target.
 - `ibot last` parity with the current target construction; `last4` and `distributed4` target means pass through one existing teacher head, with center and EMA updates unchanged.
 - Resume inheritance and explicit mismatch rejection before optimizer load/output mutation for new and legacy records.
 - Targeted documentation/schema checks and an impact-scoped regression gate selected under the testing policy. Training efficacy experiments are deferred until after implementation, as requested.

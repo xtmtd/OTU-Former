@@ -4157,3 +4157,29 @@ def test_preflight_rejects_a_preset_the_backbone_cannot_supply(
             model_name="tiny-vit-deep3",
         )
     assert not (tmp_path / "out_shallow").exists()
+
+
+def test_masked_feature_last_uses_one_source_without_capture(tmp_path, monkeypatch):
+    obs, targets = _run_with_targets(
+        tmp_path,
+        monkeypatch,
+        "_mflast",
+        model_name="tiny-vit-deep8",
+        patch_target_preset="last",
+    )
+    forwards = _teacher_forwards(obs)
+    # One final-normalized source needs no intermediate capture.
+    assert all(f["capture_blocks"] is None for f in forwards)
+    teacher = obs["encoders"][1]
+    prefix = teacher.backbone.num_prefix_tokens
+    assert len(targets) == 2
+    for index, target in enumerate(targets):
+        mask = obs["masks"][index]["mask"]
+        expected = torch.nn.functional.normalize(
+            forwards[index]["tokens"][:, prefix:][mask], dim=-1
+        )
+        torch.testing.assert_close(target, expected)
+    config = _load_ckpt(obs)["config"]
+    assert config["patch_target_preset"] == "last"
+    assert config["patch_target_block_paths"] == ["blocks.7"]
+    assert config["patch_target_layers"] == 4

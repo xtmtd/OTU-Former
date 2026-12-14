@@ -839,8 +839,8 @@ def test_pretrain_documents_patch_target_preset() -> None:
     # Per-objective defaults, the masked-feature restriction and the legacy
     # mapping are the parts a reader cannot infer from the option name.
     assert "defaults to last4 for masked-feature and last for ibot" in english
-    assert "masked-feature accepts only the four-block presets" in english
+    assert "Not applicable to none/consistency" in english
     assert "patch_target_layers: 4" in english
     assert "默认 `last4`" in chinese
-    assert "拒绝 `last`" in chinese
+    assert "接受同一组预设" in chinese
     assert "patch_target_layers: 4" in chinese
