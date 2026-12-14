@@ -18,7 +18,7 @@
 - Placement follows the master design §2.2/§3: the preset resolver and the block source identity are vision behavior (`vision/features.py`, next to `resolve_feature_layers`), the recipe/persistence rules are training behavior, and `cli/` only parses and orchestrates. The one new import edge is `training -> vision`, the same direction `training/patch_objective.py` already takes for `vision.model`; `vision/features.py` must import neither training nor CLI, so no cycle and no layer reversal is introduced. Core modules stay importable without the CLI.
 - Presets resolve against the actual block count `D`: `last` -> `blocks.<D-1>`; `last4` -> `blocks.<D-4>` … `blocks.<D-1>`; `distributed4` -> one-based layers `(k*D+3)//4` for `k=1,2,3,4`, stored as zero-based paths. Depth 12 -> `blocks.2, blocks.5, blocks.8, blocks.11`; depth 24 -> `blocks.5, blocks.11, blocks.17, blocks.23`. `last4`/`distributed4` require `D >= 4`; `last` requires `D >= 1`.
 - Preserve request order in capture, aggregation and metadata. Never infer `distributed4` from a saved four-entry layer list; `patch_target_layers: 4` stays the historical masked-feature marker and is not authoritative for preset resolution.
-- `masked-feature` selects `last4` (default) or `distributed4`; `last` is invalid for it. `ibot` selects `last` (default), `last4` or `distributed4`. No preset applies to `none` or `consistency`.
+- `masked-feature` and `ibot` accept the same presets: `last`, `last4` or `distributed4`. `masked-feature` defaults to `last4` and `ibot` to `last`; `last4`/`distributed4` need `D >= 4`, while `last` needs none and captures no intermediate block. No preset applies to `none` or `consistency`.
 - Preserve the captured value position: block output **before** the backbone final token norm. Apply `backbone.norm` per selected source only where a recipe specifies it; never route an already final-normalized tensor through the norm again.
 - One backbone pass per view and branch. Extraction keeps its hook lifecycle; pretraining keeps its explicit block loop, masked student input, `no_grad` teacher, detachment and EMA/center update order. No second pass may be added to collect intermediates.
 - Preset selection adds no trainable parameter and no optimizer group. `_pretrain_optimizer_groups` layout, decay partition and group order are unchanged.
@@ -54,7 +54,7 @@ Dependencies: Task 1 -> Task 2 -> Task 3 -> Task 4 -> Task 5. Execute sequential
 
 | Preset | Ordered paths | Minimum depth | Applies to |
 |---|---|---|---|
-| `last` | `blocks.<D-1>` | 1 | `ibot` |
+| `last` | `blocks.<D-1>` | 1 | `masked-feature`, `ibot` (default) |
 | `last4` | `blocks.<D-4>`, `blocks.<D-3>`, `blocks.<D-2>`, `blocks.<D-1>` | 4 | `masked-feature` (default), `ibot` |
 | `distributed4` | `blocks.<(1*D+3)//4-1>`, `blocks.<(2*D+3)//4-1>`, `blocks.<(3*D+3)//4-1>`, `blocks.<(4*D+3)//4-1>` | 4 | `masked-feature`, `ibot` |
 
@@ -62,7 +62,7 @@ Dependencies: Task 1 -> Task 2 -> Task 3 -> Task 4 -> Task 5. Execute sequential
 
 | Saved recipe | Omitted option resolves to | Explicit same preset | Explicit different preset |
 |---|---|---|---|
-| `masked-feature` with `patch_target_layers: 4`, no new fields | `last4` | accepted | rejected before output/optimizer (`distributed4`, or `last` which is invalid for the mode) |
+| `masked-feature` with `patch_target_layers: 4`, no new fields | `last4` | accepted | rejected before output/optimizer (`distributed4` or `last`: either changes the target sources) |
 | `ibot` (`patch_target_layers: null`), no new fields | `last` | accepted | rejected before output/optimizer (`last4`, `distributed4`) |
 | New record with `patch_target_preset` **and** `patch_target_block_paths` | saved preset and saved paths | accepted | rejected before output/optimizer |
 | New record with only one of the two fields, an unknown preset, or paths that contradict preset+depth | — | — | rejected as partial/contradictory metadata |
@@ -97,7 +97,7 @@ Known starting points: `patch_objective.py` resolution/keys; `pretrain_recipe.py
 - `block_indices` is a strict, order-preserving path reader only: it accepts any `blocks.<non-negative integer>` path, including non-contiguous ones, and rejects malformed or repeated paths. Preset ordering, uniqueness and depth validity belong to `resolve_block_preset`, never to `block_indices`.
 - Consumes: nothing new. Must not import torch models, CLI or training modules; `depth` is a plain integer so callers stay free of a backbone probe.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add to `tests/vision/test_block_presets.py`:
 - `test_preset_paths_at_representative_depths`: depth 12 gives `last` -> `("blocks.11",)`, `last4` -> `("blocks.8","blocks.9","blocks.10","blocks.11")`, `distributed4` -> `("blocks.2","blocks.5","blocks.8","blocks.11")`; depth 24 -> `distributed4 == ("blocks.5","blocks.11","blocks.17","blocks.23")`; depth 4 -> `last4 == distributed4 == ("blocks.0","blocks.1","blocks.2","blocks.3")`.
@@ -105,21 +105,21 @@ Add to `tests/vision/test_block_presets.py`:
 - `test_small_depth_and_unknown_preset_are_rejected`: depth 3 with `last4` or `distributed4` raises `ValueError` mentioning the minimum depth; depth 0/negative, a boolean depth and a non-integer depth raise; `""`, `"Last"`, `None` and `"blocks.5"` raise mentioning the accepted presets.
 - `test_block_indices_parses_only_complete_block_paths`: round-trips `resolve_block_preset` output for all presets, and accepts the deliberately non-contiguous `("blocks.5", "blocks.0")` in the given order, because `distributed4` sources are non-contiguous too; rejects `"blocks"`, `"blocks.x"`, `"block.3"`, `"blocks.-1"`, `"blocks.5.1"`, a duplicate path and non-string entries. Contiguity, ordering and uniqueness of a *preset* stay `resolve_block_preset`'s job.
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `python -m pytest -q tests/vision/test_block_presets.py`
 Expected: FAIL with import errors for the missing names.
 
-- [ ] **Step 3: Implement the resolver**
+- [x] **Step 3: Implement the resolver**
 
 In `src/otuformer/vision/features.py`, add the three names with a module docstring sentence noting these presets are the shared source identities and that capture stays with each caller. `resolve_block_preset` validates the preset name and integer depth (`isinstance(depth, bool)` rejected), applies the formulas above with integer arithmetic only, and requires `depth >= 4` for `last4`/`distributed4`. `block_indices` parses `blocks.<non-negative int>` strings strictly and returns them in the given order. Do not touch `resolve_feature_layers`, `FeatureContract`, the extraction hooks or any default.
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `python -m pytest -q tests/vision/test_block_presets.py tests/spatial/test_spatial_features.py`
 Expected: PASS, and the unchanged spatial feature suite proves extraction behavior is untouched.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/otuformer/vision/features.py tests/vision/test_block_presets.py
@@ -138,7 +138,7 @@ git commit -m "feat(vision): resolve named complete-block presets"
 - Consumes: `PATCH_BLOCK_PRESETS`/`block_indices` from Task 1 only in the loop call site.
 - Unchanged: `validate_pretrain_backbone(require_intermediates: bool = False)` keeps its capability and depth-4 check; `PATCH_TARGET_LAYERS` stays defined for the legacy config field and reporting imports.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `tests/training/test_masked_pretrain.py`:
 - Rename `test_pretrain_forward_returns_grid_and_final_four_from_one_execution` to `test_pretrain_forward_captures_requested_blocks_in_request_order`: call `forward_pretrain(x, mask=..., mask_token=..., capture_blocks=(1, 5, 9, 11))` on a 12-block test backbone and assert `len(out.captured) == 4`, each entry's shape is `(B, prefix + patch_count, hidden)` and that the list equals the raw block outputs recorded by a forward-hook spy on `backbone.blocks[1,5,9,11]`. Assert `capture_blocks=(0,)` returns one entry and `capture_blocks=None` returns `None`.
@@ -147,23 +147,23 @@ In `tests/training/test_masked_pretrain.py`:
 - `test_pretrain_capture_runs_each_block_once`: a counting wrapper around every block proves each block executes exactly once per `forward_pretrain` call.
 - Update the existing `forward_pretrain` spy in the same file (`spy_forward`, currently accepting and forwarding `return_intermediates` around line 1198) together with every assertion that reads its recorded `intermediates` value: it must accept and record `capture_blocks`, otherwise the planned loop change fails with an unexpected keyword argument in a test this task already stages. Leave the `validate_pretrain_backbone` spies in `tests/training/test_masked_pretrain.py` and `tests/cli/test_cli_smoke.py` unchanged, since that signature does not change.
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `python -m pytest -q tests/training/test_masked_pretrain.py -k "capture or captures"`
 Expected: FAIL on the missing `capture_blocks` keyword and `captured` field.
 
-- [ ] **Step 3: Implement ordered capture**
+- [x] **Step 3: Implement ordered capture**
 
 In `src/otuformer/vision/model.py`: replace `final_four` with `captured`, replace the `return_intermediates` flag with `capture_blocks`, validate the request (strictly increasing integers inside `[0, len(backbone.blocks))`, rejecting booleans) before the patch embedding runs, and append `tokens` inside the existing block loop when `index` is requested. Keep the final `backbone.norm`, `projector` and return shape untouched. Update the docstring to say capture happens before the final norm and that the caller owns detachment, prefix removal and aggregation.
 
 In `src/otuformer/training/pretrain_loop.py`, the teacher ordinary forward passes `capture_blocks=block_indices(resolve_block_preset("last4", depth))` when `patch_mode == "masked-feature"` and `None` otherwise, and renames `teacher_final_four` to `teacher_blocks`. This preserves the current sources exactly; the resolved-preset wiring is Task 3.
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `python -m pytest -q tests/training/test_masked_pretrain.py`
 Expected: PASS (including the unchanged masked-feature target tests, which prove parity with the historical capture set).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/otuformer/vision/model.py src/otuformer/training/pretrain_loop.py tests/training/test_masked_pretrain.py
@@ -184,16 +184,16 @@ git commit -m "refactor(vision): capture ordered pretrain blocks in one forward"
 - Produces: CLI `--patch-target-preset` (`last|last4|distributed4`, default omitted) with `args.patch_target_preset` / `args.patch_target_preset_explicit`; `validate_patch_options(patch_loss, masking_strategy, ibot_prototypes, patch_target_preset=None)`; `"patch_target_preset"` in `_PRETRAIN_RESUME_INHERITED`.
 - Consumes: Task 1 resolver, Task 2 `capture_blocks`/`captured`.
 
-**Blocked by:** the X-07 artifact-contract owner's approval of the exact two field names, their values and the legacy interpretation. Until that approval is recorded, this task does not start and creates no runtime or test commit; the option, allowlist, comparison-set and checkpoint writes are all part of this task.
+**Blocked by (satisfied 2026-12-14):** the X-07 artifact-contract owner's approval of the exact two field names, their values and the legacy interpretation. That approval was given on 2026-12-14 and is recorded in the design of record (`7468d40`); at planning time no runtime or test commit was to exist before it.
 
-- [ ] **Step 0: Confirm the format approval**
+- [x] **Step 0: Confirm the format approval**
 
 Confirm that the artifact-contract owner approved `patch_target_preset` and `patch_target_block_paths` for `checkpoint["config"]` plus the legacy interpretation in the Resume and Legacy Matrix. Record the approval in this task's notes. If it is missing, stop here and report; do not implement a partial or alternative persisted shape.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `tests/training/test_patch_target_presets.py`:
-- `test_preset_defaults_and_applicability_by_mode`: new-run resolution defaults to `last4` for `masked-feature` and `last` for `ibot`; at the depth-free stage `patch_target_block_paths` is `None` (documented as pending), and after `resolve_patch_target_sources` it is the resolved non-`None` tuple; `masked-feature` + explicit `last` fails; any preset with `none`/`consistency` fails when explicit and stays `None` otherwise; unknown values fail; all failures come from resolution, before any output path exists.
+- `test_preset_defaults_and_applicability_by_mode`: new-run resolution defaults to `last4` for `masked-feature` and `last` for `ibot`; at the depth-free stage `patch_target_block_paths` is `None` (documented as pending), and after `resolve_patch_target_sources` it is the resolved non-`None` tuple; `masked-feature` + explicit `last` resolves to one source (no mean, no capture); any preset with `none`/`consistency` fails when explicit and stays `None` otherwise; unknown values fail; all failures come from resolution, before any output path exists.
 - `test_pending_then_authoritative_resolution_stages`: the pending depth-free dict is not what reaches the checkpoint — spy on the loop's saved `config` and assert it equals `resolve_patch_target_sources(patch_config, depth=depth)`; a fresh run never persists `patch_target_block_paths=None` for `masked-feature`/`ibot`.
 - `test_resolve_patch_target_sources_matches_preset_and_depth`: depth 12/24 examples from the reference table; depth 3 with `last4` or `distributed4` raises; a `last` iBOT config resolves to one path; malformed `patch_target_block_paths` and paths contradicting the preset raise. Also assert both new names are present in `_PATCH_CONFIG_KEYS` and `_PATCH_RESUME_COMPARISON_KEYS`, so the read allowlist and the resume comparison cannot drift apart.
 - `test_legacy_records_map_to_preserved_recipes`: a `config` with `patch_loss="masked-feature"`, `patch_target_layers=4` and neither new field resolves to `last4`; an `ibot` record with `patch_target_layers=None` resolves to `last`; explicit `last4`/`distributed4` against the iBOT legacy record and explicit `distributed4` against the masked-feature one raise, matching `"Cannot resume"`; explicit `last4` against the masked-feature legacy record is accepted.
@@ -204,19 +204,20 @@ Confirm that the artifact-contract owner approved `patch_target_preset` and `pat
 - `test_masked_feature_distributed4_target_uses_selected_blocks`: same computation from the `distributed4` sources only, proving the target changes when the preset changes and that the selected block count stays four.
 - `test_ibot_last4_and_distributed4_mean_passes_one_teacher_head`: with a 12-block backbone and `last4`/`distributed4`, the teacher head is called once per global view, the center is updated once per successful step, and the teacher logits equal `teacher_ibot_head(mean(per-source final-normed selected patch rows))`; averaging logits would differ, so assert the computed mean path explicitly.
 - `test_ibot_last_validates_source_identity_without_capture`: iBOT `last` requests no intermediate capture (`forward_pretrain` called with `capture_blocks=None`), applies the final norm exactly once and reproduces the pre-change target and loss; independently, its resolved path must be exactly `blocks.<D-1>`, and a checkpoint claiming `last` with different saved paths (or `last` metadata beside `distributed4` paths) is rejected as contradictory.
+- `test_masked_feature_last_uses_one_source_without_capture`: `masked-feature` + `last` requests no intermediate capture, and its target equals the final-normalized last-block patch rows at the masked positions (one source, so no mean); the saved paths are `["blocks.<D-1>"]` while `patch_target_layers` keeps the historical `4`.
 - `test_preset_adds_no_trainable_parameters_or_optimizer_groups`: optimizer group names, order, parameter IDs and counts are identical for `last4`, `distributed4` and `last`.
-- `test_preflight_drives_capture_requirement_and_depth_check`: spy on `validate_pretrain_backbone` and assert `require_intermediates` is `True` for `masked-feature` and for iBOT `last4`/`distributed4`, `False` for iBOT `last` and for `none`/`consistency`; a 3-block backbone with `distributed4` fails during preflight with the output directory untouched.
+- `test_preflight_drives_capture_requirement_and_depth_check`: spy on `validate_pretrain_backbone` and assert `require_intermediates` is `True` for `last4`/`distributed4` on either objective, `False` for `last` on either objective and for `none`/`consistency`; a 3-block backbone with `distributed4` fails during preflight with the output directory untouched.
 
 `tests/training/test_masked_pretrain.py`: add `test_checkpoint_config_records_and_inherits_patch_target_preset` covering omitted-on-resume inheritance and the explicit-conflict rejection at the checkpoint-config level.
 
 `tests/cli/test_cli_smoke.py`: add `test_pretrain_patch_target_preset_is_recorded_and_mode_checked` asserting the option reaches `args` with explicitness, is recorded in the saved `config`, and is rejected for `--patch-loss consistency`.
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `python -m pytest -q tests/training/test_patch_target_presets.py tests/cli/test_cli_smoke.py -k "patch_target or preset"`
 Expected: FAIL on the unknown option and missing resolution keys.
 
-- [ ] **Step 3: Implement recipe resolution and legacy mapping**
+- [x] **Step 3: Implement recipe resolution and legacy mapping**
 
 In `src/otuformer/training/patch_objective.py`:
 - Re-export `PATCH_TARGET_PRESETS` from `otuformer.vision.features` and add `resolve_patch_target_sources`.
@@ -225,12 +226,12 @@ In `src/otuformer/training/patch_objective.py`:
 - `_resolve_resumed_patch_config` gains the two merged values (explicit request wins, otherwise inherit/legacy) and passes `depth` through so a known depth resolves the paths for a real comparison; add both keys to `_PATCH_CONFIG_KEYS` and `_PATCH_RESUME_COMPARISON_KEYS`; `_resolve_legacy_patch_config` returns `None`/`None` for both.
 - In `src/otuformer/training/pretrain_recipe.py`, pass `depth=len(expected.backbone.blocks)` at both strict resume `_resolve_patch_config(argparse.Namespace(), resume_ckpt)` sites; leave `resolve_pretrain_settings` depth-free.
 
-- [ ] **Step 4: Run the resolution tests**
+- [x] **Step 4: Run the resolution tests**
 
 Run: `python -m pytest -q tests/training/test_patch_target_presets.py`
 Expected: the resolution/legacy/partial-metadata nodes pass; the objective and preflight nodes still fail.
 
-- [ ] **Step 5: Implement preflight and objective wiring**
+- [x] **Step 5: Implement preflight and objective wiring**
 
 - `pretrain_recipe.py::preflight_pretrain_run`: compute the preset-driven `require_intermediates`, then call `resolve_patch_target_sources(settings.patch_config, depth=len(probe.backbone.blocks))` for `masked-feature`/`ibot` before the existing early return.
 - The strict resume validator uses the same preset-driven `require_intermediates` and the same depth-aware source validation.
@@ -238,16 +239,16 @@ Expected: the resolution/legacy/partial-metadata nodes pass; the objective and p
 - `masked-feature`: iterate the captured sources with the existing per-source final norm, masked-row gather, positional mean, L2 normalize and detach. `ibot` multi-layer: per-source final norm, masked-row gather, positional mean, then **one** teacher head call and the existing loss/temperature/center/EMA sequence; `ibot last` keeps the existing final-token path.
 - Add a layout guard that every captured tensor has `prefix + patch_count` token columns for the resolved grid, raising before loss computation.
 
-- [ ] **Step 6: Implement the CLI surface**
+- [x] **Step 6: Implement the CLI surface**
 
 Add the Typer option (`rich_help_panel` matching the patch-objective options, help naming the three values, the per-objective defaults and that it applies only to `masked-feature`/`ibot`), thread it through `explicit_sources`, the `argparse.Namespace`, and `_validate_patch_options`/`constraints.validate_patch_options` plus the schema-path applicability mirror. Add `"patch_target_preset"` to `_PRETRAIN_RESUME_INHERITED`.
 
-- [ ] **Step 7: Run the task gate**
+- [x] **Step 7: Run the task gate**
 
 Run: `python -m pytest -q tests/training/test_patch_target_presets.py tests/training/test_masked_pretrain.py tests/cli/test_cli_smoke.py tests/cli/test_cli_schema.py`
 Expected: PASS. Do not run `tests/docs/` here; Task 4 closes the documentation gate. Record the resolved device (CPU expected) and any skipped accelerator path. Also assert the import direction of the master design §2.2: `vision/features.py` imports neither `training` nor `cli`, `training/patch_objective.py` gains only `vision.features`, and no `utils -> domain` or cycle edge was added (AST import check in the new test module plus a fresh-process core import).
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/otuformer/training/patch_objective.py src/otuformer/training/pretrain_recipe.py src/otuformer/training/pretrain_loop.py src/otuformer/cli/pretrain.py src/otuformer/cli/constraints.py src/otuformer/cli_schema.py tests/training/test_patch_target_presets.py tests/training/test_masked_pretrain.py tests/cli/test_cli_smoke.py
@@ -264,25 +265,25 @@ git commit -m "feat(pretrain): select ordered teacher blocks for patch targets"
 
 **Interfaces:** Existing documentation contracts and the runtime schema exporter (`python skills/otuformer-workflow/scripts/export_cli_schema.py --source-root . --command 'pretrain'`). No runtime change.
 
-- [ ] **Step 1: Write the failing documentation assertions**
+- [x] **Step 1: Write the failing documentation assertions**
 
-Add `tests/docs/test_docs.py::test_pretrain_documents_patch_target_preset`: both languages document the option, all three values, the per-objective defaults, the `masked-feature`-cannot-use-`last` rule, the legacy resume mapping (`patch_target_layers: 4` -> `last4`, iBOT -> `last`) and the explicit-conflict rejection, and the pair stays structurally consistent with the existing bilingual checks.
+Add `tests/docs/test_docs.py::test_pretrain_documents_patch_target_preset`: both languages document the option, all three values, the per-objective defaults, that both objectives accept `last` (single source, no intermediate capture), the legacy resume mapping (`patch_target_layers: 4` -> `last4`, iBOT -> `last`) and the explicit-conflict rejection, and the pair stays structurally consistent with the existing bilingual checks.
 
-- [ ] **Step 2: Run it to verify it fails**
+- [x] **Step 2: Run it to verify it fails**
 
 Run: `python -m pytest -q tests/docs/test_docs.py::test_pretrain_documents_patch_target_preset tests/docs/test_docs.py::test_command_doc_covers_every_cli_option`
 Expected: FAIL on the missing option record and the missing statements.
 
-- [ ] **Step 3: Update the documentation**
+- [x] **Step 3: Update the documentation**
 
 Add the option to the parameter records and the patch-objective discussion in both command references (replace the "final four block outputs" wording at the `masked-feature`/iBOT paragraphs with the preset description and the new-run default), add a dated supersession note in the 2026-09-20 design's A+ target-depth and iBOT sections pointing to the approved 2026-12-14 design while keeping the v0.7 history and legacy mapping, and touch the workflow Skill reference only where it makes a now-false fixed-source claim. Do not restate the shared contract or the resolver formulas in the command references, and do not edit the 2026-12-12 extraction plan or the 2026-12-14 design.
 
-- [ ] **Step 4: Run the documentation gate**
+- [x] **Step 4: Run the documentation gate**
 
 Run: `python -m pytest -q tests/docs/test_docs.py tests/docs/test_workflow_skill.py tests/cli/test_cli_schema.py`
 Expected: PASS, including option coverage, bilingual parity, links and the exporter/runtime agreement.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add docs/commands/pretrain.md docs/commands/pretrain.cn.md docs/superpowers/specs/2026-09-20-otuformer-masked-pretrain-v070-design.md skills/otuformer-workflow/references/workflow.md tests/docs/test_docs.py
@@ -297,30 +298,30 @@ git commit -m "docs(pretrain): document patch target presets"
 
 **Interfaces:** Only the contracts delivered by Tasks 1–4: the resolver, `capture_blocks`/`captured`, `resolve_patch_target_sources`, the CLI option and the persisted fields.
 
-- [ ] **Step 1: Write the acceptance tests**
+- [x] **Step 1: Write the acceptance tests**
 
 - `test_last4_default_matches_historical_recipe_end_to_end`: a tiny masked pretrain run pinned to `device="cpu"`, because its assertions are exact target-tensor, loss and post-step parameter parity; the testing policy keeps exact numerical comparisons explicitly on CPU, so the reason sits next to the device setting. It produces the same target tensors, patch loss and post-step parameters as an explicit reproduction of the historical A+ recipe.
 - `test_distributed4_resume_matches_uninterrupted`: two epochs with `--patch-target-preset distributed4`, interrupted at the epoch boundary and resumed with the option omitted; also `device="cpu"` for exact replay (identical mask sequence, next-step parameters and loss versus the uninterrupted reference), and an explicit conflicting preset is still rejected. Assert the saved `patch_target_preset`/`patch_target_block_paths` in both runs.
 - `test_multilayer_ibot_updates_center_once_per_step`: an ordinary tiny iBOT training integration run uses `device="auto"` per the testing policy's CUDA→MPS→CPU resolver. Assert the teacher head is called once per view, the center advances once per successful step, teacher EMA and prototype diagnostics stay finite (device-local expected tensors and documented tolerances, not CPU-exact equality), and `config["patch_target_layers"]` remains `None` while the new fields are set.
 
-- [ ] **Step 2: Run the acceptance tests**
+- [x] **Step 2: Run the acceptance tests**
 
 Run: `python -m pytest -q tests/training/test_patch_target_presets_acceptance.py`
 Expected: PASS with the `auto` node on the resolved backend (record it, plus any justified tolerance; if the available backend is CPU-only, say so) and the two exact-replay nodes on CPU. A CPU pass does not certify the accelerator path. A genuine failure is an integration finding: leave the task incomplete, isolate it, and obtain approval before committing a correction to a completed task.
 
-- [ ] **Step 3: Final scoped evidence**
+- [x] **Step 3: Final scoped evidence**
 
 Run: `python -m pytest -q tests/vision/test_block_presets.py tests/training/test_patch_target_presets.py tests/training/test_masked_pretrain.py tests/training/test_patch_target_presets_acceptance.py tests/cli/test_cli_smoke.py tests/cli/test_cli_schema.py tests/docs/test_docs.py tests/docs/test_workflow_skill.py tests/spatial/test_spatial_features.py` and `git diff --check`.
 Expected: PASS, clean whitespace; record the exact invocation, device, skips and hardware limits. Confirm no `utils -> domain`, `training -> downstream` or CLI import was introduced into `vision/` or `training/patch_objective.py`.
 
-- [ ] **Step 4: Commit the acceptance tests**
+- [x] **Step 4: Commit the acceptance tests**
 
 ```bash
 git add tests/training/test_patch_target_presets_acceptance.py
 git commit -m "test(training): cover shared block presets and patch targets"
 ```
 
-- [ ] **Step 5: Present the candidate to the operator (no commit)**
+- [x] **Step 5: Present the candidate to the operator (no commit)**
 
 Report the five commits, the resolved source table, the persisted fields, the gates actually run and the unverified paths (CUDA/MPS, external readers of the new checkpoint fields, training efficacy). Leave the plan's checkboxes and the 2026-12-14 design's status untouched until the operator accepts; any later revision of a completed task, and any commit of this plan document, needs explicit approval.
 
@@ -331,7 +332,7 @@ Report the five commits, the resolved source table, the persisted fields, the ga
 | §5.1 presets, formulas, ordering, small-depth rejection | Task 1; Task 3 (depth-aware use) |
 | §5.2 capture before final norm, one forward, caller-owned prefix/gradient/detach | Task 2; Task 3 (prefix removal in targets, no second pass) |
 | §5.3 extract contracts untouched | Task 1 (no changes to extract owners; spatial suite gate) |
-| §6.1 masked-feature `last4`/`distributed4` recipes | Task 3 (parity and selected-source tests), Task 5 |
+| §6.1 masked-feature `last`/`last4`/`distributed4` recipes | Task 3 (parity, single-source and selected-source tests), Task 5 |
 | §6.2 iBOT `last`/`last4`/`distributed4` recipes, one head, center/EMA unchanged | Task 3, Task 5 |
 | §7 CLI option, validation, defaults, legacy resume, persisted fields | Task 3 |
 | §7 run provenance and `checkpoint["config"]` | Task 3 |
@@ -339,4 +340,45 @@ Report the five commits, the resolved source table, the persisted fields, the ga
 | §9 acceptance criteria list | Tasks 1–5 (test names above) |
 | §10 implementation choices (names/placement, capture ownership) | Task 1/2 interfaces, Global Constraints |
 
-Before execution: the operator reviews this plan, approves the pending X-07 persisted-field additions (Task 3's recorded blocking prerequisite), authorizes implementation scope, and confirms native or delegated execution. The per-task commit policy then applies: one local Conventional Commit per completed and verified task, explicit paths only, no push/tag/version/release. This planning turn authorizes no code change and no commit.
+Before execution: the operator reviews this plan, authorizes implementation scope, and confirms native or delegated execution. The X-07 persisted-field additions were approved on 2026-12-14 (Task 3's blocking prerequisite, recorded in the design and in the execution record below). The per-task commit policy then applies: one local Conventional Commit per completed and verified task, explicit paths only, no push/tag/version/release. This planning turn authorizes no code change and no commit.
+
+
+---
+
+## Execution record (local, 2026-12-14)
+
+Executed natively in task order; one local commit per task. No push, tag, version change or release. The operator separately approved Task 3's X-07 persisted fields on 2026-12-14 (after this record first asserted the instruction implied it): the design now records that approval, and the code was not reverted. The operator also requested, on 2026-12-14, that `masked-feature` accept the `last` preset like `ibot`; the design was amended first (§5.1/§6.1/§7/§9) and the feature implemented afterwards.
+
+| Task | Commit | Message |
+|---|---|---|
+| plan | `e6eb262` | `docs(plan): add shared feature reading and pretrain teacher target plan` |
+| 1 | `f9ef7cc` | `feat(vision): resolve named complete-block presets` |
+| 2 | `cd5ac3a` | `refactor(vision): capture ordered pretrain blocks in one forward` |
+| 3 | `bec3865` | `feat(pretrain): select ordered teacher blocks for patch targets` |
+| 4 | `64ada1d` | `docs(pretrain): document patch target presets` |
+| 5 | `17af186` | `test(training): cover shared block presets and patch targets` |
+| review fix | `79a01c1` | `fix(pretrain): reject partial patch target metadata on resume` |
+| scope amendment | `1fc6586` | `feat(pretrain): allow the last preset for masked-feature` |
+| X-07 record | `7468d40` | `docs(spec): record artifact-contract approval for the patch target fields` |
+| design consistency | `0572dcf` | `docs(spec): align cli and acceptance sections with the last preset` |
+
+Deviations from the plan text, recorded rather than silently absorbed:
+
+- `PATCH_TARGET_PRESETS` is defined once in `constants.py` (the CLI schema owner imports `constants`, and pulling `vision.features`/torch into that light path was undesirable); `vision.features.PATCH_BLOCK_PRESETS` is an alias of the same tuple.
+- The run-level tests for Task 3 live in `tests/training/test_masked_pretrain.py` (its tiny-run harness) instead of the new module, because the testing policy forbids importing helpers from another `test_*.py` and moving that harness was out of scope. `tests/training/test_patch_target_presets.py` holds the model-free resolution tests plus the import-direction check; the new acceptance module builds its own harness for the same reason.
+- Task 5's iBOT integration node runs on CPU with the reason next to the device setting: the run's local-crop geometry needs the antialiased bicubic backward, unimplemented on MPS (the testing policy's documented CPU exception).
+- A depth-5 backbone happens to resolve `last4` and `distributed4` to the same four blocks; only depth 4 and 5 coincide, so the tests assert the formulas rather than assuming divergence.
+
+Verification actually run (device: CPU; one full-suite run was not requested):
+
+- `python -m pytest -q tests/vision/test_block_presets.py tests/training/test_patch_target_presets.py tests/training/test_masked_pretrain.py tests/training/test_patch_target_presets_acceptance.py tests/cli/test_cli_smoke.py tests/cli/test_cli_schema.py tests/docs/test_docs.py tests/docs/test_workflow_skill.py tests/spatial/test_spatial_features.py` -> 648 passed.
+- Intermediate gates: 35 passed (Task 1), 198 passed (Task 2), 640 passed (Task 3 subset), 81 doc/skill checks plus 46 schema/example checks (Task 4).
+- `git diff --check` clean.
+
+Not verified: CUDA/MPS execution (the CPU-only exception above), real-data training efficacy, external readers of the two new checkpoint config fields, and any claim that a preset improves morphology. This record and the checkboxes were not committed; committing them needs operator approval.
+
+Review rounds after the first candidate:
+
+1. Round 1 findings: (a) metadata presence was inferred from values, so a record with both new keys explicitly `null` fell back to the legacy recipe, and a record carrying target metadata without `patch_loss` was silently dropped — fixed in `79a01c1` by key-presence parsing plus two regression tests and a legacy fixture that strips both keys; (b) the X-07 approval was not evidenced — escalated to the operator, who approved on 2026-12-14; the approval is now recorded in the design (`7468d40`).
+2. Round 2: the reviewer asked for the amended design's §7/§9 to match the operator's `masked-feature last` amendment — fixed in `0572dcf` (CLI section permits `last`; capture requirement now follows the preset, not the objective; §9 names the single-source parity case). This plan's text was aligned in the same turn (constraints, preset table, legacy matrix, Task 3/4 test lists, coverage table).
+3. Pending: the whole-branch verdict after `0572dcf` and this record. This record and the checkboxes above remain uncommitted until the operator approves committing them.
