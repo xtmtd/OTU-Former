@@ -873,6 +873,61 @@ def resolve_feature_layers(
     return tuple(resolved)
 
 
+PATCH_BLOCK_PRESETS = ("last", "last4", "distributed4")
+"""Named ordered complete-block source selections shared by consumers."""
+
+
+def resolve_block_preset(preset: str, depth: int) -> tuple[str, ...]:
+    """Resolve a named layer preset to ordered complete-block paths.
+
+    A preset names source identity only. Each caller still captures those
+    blocks in its own forward and owns prefix removal, normalization and
+    aggregation.
+    """
+    if isinstance(depth, bool) or not isinstance(depth, int) or depth < 1:
+        raise ValueError(
+            f"backbone depth must be a positive integer, got {depth!r}"
+        )
+    if preset not in PATCH_BLOCK_PRESETS:
+        raise ValueError(
+            f"unknown layer preset {preset!r}; choose from: "
+            f"{', '.join(PATCH_BLOCK_PRESETS)}"
+        )
+    if preset == "last":
+        return (f"blocks.{depth - 1}",)
+    if depth < 4:
+        raise ValueError(
+            f"layer preset {preset!r} needs at least 4 transformer blocks, "
+            f"but the backbone has {depth}"
+        )
+    if preset == "last4":
+        return tuple(f"blocks.{index}" for index in range(depth - 4, depth))
+    # distributed4: one-based layers (k * depth + 3) // 4 for k = 1, 2, 3, 4.
+    return tuple(f"blocks.{(k * depth + 3) // 4 - 1}" for k in range(1, 5))
+
+
+def block_indices(paths: Sequence[str]) -> tuple[int, ...]:
+    """Read ``blocks.<index>`` paths as zero-based indices, preserving order.
+
+    Only parsing lives here: any order, including non-contiguous sources, is
+    valid. Preset ordering and uniqueness belong to ``resolve_block_preset``.
+    """
+    indices: list[int] = []
+    for path in paths:
+        if not isinstance(path, str):
+            raise ValueError(f"block path must be text, got {path!r}")
+        prefix, _, suffix = path.partition(".")
+        if prefix != "blocks" or not suffix.isdigit():
+            raise ValueError(
+                f"invalid block path {path!r}; expected 'blocks.<index>'"
+            )
+        index = int(suffix)
+        if index in indices:
+            raise ValueError(f"block path {path!r} is listed twice")
+        indices.append(index)
+    return tuple(indices)
+
+
 def _patch_size(backbone: torch.nn.Module) -> tuple[int, int]:
     patch_embed = getattr(backbone, "patch_embed", None)
     if patch_embed is None:
