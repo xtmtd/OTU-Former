@@ -1,6 +1,6 @@
 # Reusable Training Contracts
 
-**Status: Design of record.** The baseline was approved on 2026-12-12, the augmentation amendment on 2026-12-13, and the shared feature contracts on 2026-12-14.
+**Status: Design of record.** The baseline was approved on 2026-12-12, the augmentation amendment on 2026-12-13, and the shared feature contracts — including the preset-consistency and block-output source-contract amendments — on 2026-12-14.
 
 ## Purpose and Scope
 
@@ -16,8 +16,9 @@ These rules govern features a workflow elects to support. They do not select alg
 
 - Specify three choices independently. Which outputs are read? How are they combined? Which parameters can the loss update? Reading non-adjacent blocks is compatible with a frozen encoder or a trainable suffix. Training the last four blocks alone implies no four-layer readout.
 - Resolve layer selections against the actual backbone depth. Preserve the ordered source identities and their indexing convention. For example, the 3rd, 6th, 9th, and 12th complete blocks of a 12-block ViT are `blocks.2`, `blocks.5`, `blocks.8`, and `blocks.11`. A layer count alone cannot distinguish these from the final four. Define rounding and reject invalid or ambiguous selections before use.
+- When workflows adopt the same named layer preset, its meaning must resolve consistently to ordered complete-block sources across those consumers. Each feature or training design owns its applicable preset definitions and resolution rules, and may delegate them to a shared resolver owned by an approved design; a consumer may support only the presets that fit its task. Shared names do not require a new CLI option or change workflow defaults.
 - Identify the encoder branch, representation kind, and exact read position. Distinguish a patch embedding from the output of `blocks.0`, a block CLS token from a projected metric embedding, and a spatial grid from prefix tokens. Specify whether the final backbone norm has already run. A new source needs its own supported semantics before it can be selected.
-- Reuse the existing block selection, capture, and tensor aggregation behavior in `vision` where the semantics match. Prefer one backbone pass per input view and branch for the requested outputs. Preserve the training gradient path, teacher detachment, masking, and separate views required by the objective.
+- Reuse the existing block selection, capture, and tensor aggregation behavior in `vision` where the semantics match. A shared block-output source contract identifies the ordered complete-block outputs each caller must capture during its own forward. It does not require a shared capture implementation or lifecycle, and does not define the forward topology, train/eval mode, gradient context, detachment, prefix removal, normalization, or aggregation. Those remain defined by each consumer's approved feature or training contract; capture must preserve them. Prefer one backbone pass per input view and branch for the requested outputs. Preserve the training gradient path, teacher detachment, masking, and separate views required by the objective.
 
 ### Fixed aggregation and learned fusion
 
