@@ -916,3 +916,58 @@ def test_deployment_staging_is_validated_before_cleanup(tmp_path):
         prepare("train", resumed, explicit=frozenset({"max_epochs"}))
     assert published_head.is_file()
     assert victim.read_text() == "keep me too"
+
+
+def test_malformed_cursor_and_saved_controls_fail_before_mutation(tmp_path):
+    ckpt = _checkpoint(tmp_path)
+    train_csv, val_csv, images = _dataset(tmp_path)
+    _train(tmp_path, _values(tmp_path, ckpt, train_csv, val_csv, images, name="cursor"))
+    snapshot = _snapshot(tmp_path / "cursor")
+    from otuformer.downstream.classify.snapshots import prepare_resume
+
+    resumed = _values(
+        tmp_path, ckpt, train_csv, val_csv, images, name="cursor", max_epochs=2
+    )
+
+    def rejected(mutate, match):
+        broken = copy.deepcopy(snapshot)
+        mutate(broken)
+        path = tmp_path / "broken.pth"
+        torch.save(broken, path)
+        with pytest.raises(ValueError, match=match):
+            prepare_resume(
+                path,
+                tmp_path / "cursor",
+                resumed,
+                frozenset({"max_epochs"}),
+                snapshot["binding"],
+            )
+
+    rejected(
+        lambda s: s["fit"]["lr_schedule_state"].__setitem__(
+            "completed_updates", 1.5
+        ),
+        "completed_updates",
+    )
+    rejected(
+        lambda s: s["fit"]["lr_schedule_state"].__setitem__(
+            "completed_updates", True
+        ),
+        "completed_updates",
+    )
+    rejected(
+        lambda s: s["settings"].__setitem__("trainable_blocks", 1.5),
+        "trainable_blocks",
+    )
+    rejected(
+        lambda s: s["settings"].__setitem__("trainable_blocks", True),
+        "trainable_blocks",
+    )
+    rejected(
+        lambda s: s["settings"].__setitem__("lr_schedule", "exponential"),
+        "lr_schedule",
+    )
+    rejected(
+        lambda s: s["settings"].__setitem__("warmup_epochs", float("nan")),
+        "warmup_epochs",
+    )

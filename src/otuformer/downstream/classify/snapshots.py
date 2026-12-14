@@ -62,6 +62,15 @@ V2_FIT_FIELDS = V1_FIT_FIELDS | {
     "numeric_mode", "lr_schedule_state", "augmentation_state",
 }
 NUMERIC_MODES = ("frozen-cpu-float64", "online-float32")
+
+
+def _exact_int(value: Any, name: str, *, minimum: int = 0) -> int:
+    """Read a persisted integer without coercing floats, booleans or strings."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ValueError(
+            f"{name} must be an integer >= {minimum}, got {value!r}"
+        )
+    return int(value)
 AUGMENTATION_STATE_FIELDS = {
     "version", "profile", "config", "eval_transform", "image_size", "seed",
     "rng_policy", "num_workers",
@@ -228,7 +237,9 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
             if len(descriptors) != len(groups):
                 raise ValueError("invalid v2 LR group record")
             validate_group_lr_state(lr_state, descriptors)
-            if int(lr_state["completed_updates"]) != int(fit["completed_steps"]):
+            if _exact_int(
+                lr_state["completed_updates"], "LR schedule completed_updates"
+            ) != _exact_int(fit["completed_steps"], "completed_steps"):
                 raise ValueError(
                     "the LR cursor and the recorded optimizer update count disagree"
                 )
@@ -305,7 +316,10 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
                 raise ValueError(
                     "the saved LR groups and optimizer groups disagree in count"
                 )
-            cursor = int((fit.get("lr_schedule_state") or {})["completed_updates"])
+            cursor = _exact_int(
+                (fit.get("lr_schedule_state") or {})["completed_updates"],
+                "LR schedule completed_updates",
+            )
             for index, (lr_group, parameter_group) in enumerate(
                 zip(lr_groups, optimizer["param_groups"])
             ):
@@ -366,6 +380,26 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
                 )
         inherited = {name: saved[name] for name in fit_options}
         if version == SNAPSHOT_VERSION_CURRENT:
+            from otuformer.training.lr_ledger import LR_SCHEDULES
+
+            _exact_int(
+                inherited.get("trainable_blocks"),
+                "saved trainable_blocks",
+            )
+            if inherited.get("lr_schedule") not in LR_SCHEDULES:
+                raise ValueError(
+                    "saved lr_schedule must be one of "
+                    f"{LR_SCHEDULES}, got {inherited.get('lr_schedule')!r}"
+                )
+            warmup = inherited.get("warmup_epochs")
+            if isinstance(warmup, bool) or not isinstance(warmup, (int, float)):
+                raise ValueError(
+                    f"saved warmup_epochs must be a number, got {warmup!r}"
+                )
+            if not np.isfinite(float(warmup)) or float(warmup) < 0:
+                raise ValueError(
+                    f"saved warmup_epochs must be finite and non-negative, got {warmup!r}"
+                )
             # Omitted controls inherit the saved values, so the mode is compared
             # with the effective scope, not the raw call-site default.
             effective_online = int(inherited.get("trainable_blocks") or 0) > 0

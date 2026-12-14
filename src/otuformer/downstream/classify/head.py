@@ -570,7 +570,7 @@ def fit_linear_head(
         completed_steps = resume_state["completed_steps"]
         total_steps = resume_state["total_steps"]
         stale_epochs = 0 if resume_state["stop_reason"] == "patience" else resume_state["stale_epochs"]
-        if not apply_ledger and int(lr_state["completed_updates"]) > 0:
+        if not apply_ledger and lr_state["completed_updates"] > 0:
             # Never rewriting the LR is not the same as never checking it: a
             # loaded optimizer whose applied LR contradicts the recorded ledger
             # fails before any update.
