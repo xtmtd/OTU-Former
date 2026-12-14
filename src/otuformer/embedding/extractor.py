@@ -913,6 +913,7 @@ def _load_final_cls_model(
     config = validated["config"]
     size = int(config["image_size"])
     model = load_final_cls_encoder(ckpt)
+    model.feature_contract = dict(validated["feature_contract"])
     validate_input_size(size, model, str(config["model_name"]))
     model.eval().to(device)
     print("[Info] Loaded the final-CLS encoder product (backbone only, raw CLS)")
@@ -2124,6 +2125,13 @@ def _extract_embeddings_result(
     if isinstance(model, FinalCLSEncoder):
         # The product carries no projector, no intermediate layers and no
         # alternate token mode: only the raw final CLS is extractable.
+        recorded = getattr(model, "feature_contract", {})
+        if eval_transform != recorded.get("eval_transform"):
+            raise ValueError(
+                "the final-CLS encoder product records the preprocessing "
+                f"{recorded.get('eval_transform')!r}; got --eval-transform "
+                f"{eval_transform!r}"
+            )
         if token_mode != "cls" or use_projector_output or feature_layers:
             raise ValueError(
                 "the final-CLS encoder product supports only raw final CLS "

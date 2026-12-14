@@ -521,3 +521,398 @@ def test_output_publication_and_input_protection(tmp_path):
     # A legacy source keeps head v1 and no binding.
     assert head["format_version"] == 1
     assert "encoder_binding" not in head
+
+
+def test_frozen_resume_rejects_optimizer_lr_drift(tmp_path):
+    ckpt = _checkpoint(tmp_path)
+    train_csv, val_csv, images = _dataset(tmp_path)
+    _train(tmp_path, _values(tmp_path, ckpt, train_csv, val_csv, images, name="drift"))
+    snapshot = _snapshot(tmp_path / "drift")
+    assert snapshot["fit"]["numeric_mode"] == "frozen-cpu-float64"
+    # A tampered applied LR must fail against the recorded constant ledger
+    # during semantic preflight: before optimizer loading and before in-place
+    # cleanup can delete the published head.
+    tampered = copy.deepcopy(snapshot)
+    group = tampered["fit"]["optimizer"]["param_groups"][0]
+    assert group["lr"] == pytest.approx(0.001)
+    group["lr"] = 0.7
+    path = tmp_path / "drift" / "head_latest.pth"
+    torch.save(tampered, path)
+    # Regenerate the verified-latest marker so the in-place path is exercised.
+    import hashlib
+
+    marker = json.loads((tmp_path / "drift" / "training_run.json").read_text())
+    marker.update(latest_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    (tmp_path / "drift" / "training_run.json").write_text(json.dumps(marker))
+    published_head = tmp_path / "drift" / HEAD_FILE
+    assert published_head.is_file()
+
+    from otuformer.downstream.classify.operations import prepare
+
+    in_place = _values(
+        tmp_path,
+        ckpt,
+        train_csv,
+        val_csv,
+        images,
+        name="drift",
+        max_epochs=2,
+        resume=str(path),
+    )
+    with pytest.raises(ValueError, match="applied LR"):
+        prepare("train", in_place, explicit=frozenset({"max_epochs"}))
+    assert published_head.is_file(), "preflight must run before in-place cleanup"
+
+
+def test_v1_resume_rejects_explicit_schedule_switch(tmp_path):
+    ckpt = _checkpoint(tmp_path)
+    train_csv, val_csv, images = _dataset(tmp_path)
+    _train(tmp_path, _values(tmp_path, ckpt, train_csv, val_csv, images, name="v1s"))
+    snapshot = _snapshot(tmp_path / "v1s")
+    v1 = copy.deepcopy(snapshot)
+    v1["training_snapshot_version"] = 1
+    for key in ("lr_schedule_state", "numeric_mode", "augmentation_state"):
+        v1["fit"].pop(key)
+    v1["settings"] = {
+        key: value
+        for key, value in snapshot["settings"].items()
+        if key
+        not in ("lr_schedule", "warmup_epochs", "trainable_blocks", "backbone_learning_rate")
+    }
+    path = tmp_path / "v1s" / "head_latest.pth"
+    torch.save(v1, path)
+    from otuformer.downstream.classify.snapshots import prepare_resume
+
+    cases = (
+        ({"lr_schedule": "warmup-cosine"}, frozenset({"lr_schedule"}), "constant"),
+        ({"warmup_epochs": 1.0}, frozenset({"warmup_epochs"}), "warmup"),
+    )
+    for overrides, explicit, match in cases:
+        values = _values(
+            tmp_path, ckpt, train_csv, val_csv, images, name="v1s", max_epochs=2
+        )
+        values.update(overrides)
+        with pytest.raises(ValueError, match=match):
+            prepare_resume(path, tmp_path / "v1s", values, explicit, v1["binding"])
+
+
+def test_online_training_uses_the_requested_device(tmp_path, monkeypatch):
+    import torch
+
+    import otuformer.downstream.classify.commands as commands_module
+
+    ckpt = _checkpoint(tmp_path)
+    train_csv, val_csv, images = _dataset(tmp_path)
+    calls = []
+    import otuformer.utils.device as device_module
+
+    real = device_module.resolve_device
+
+    def spy(request):
+        calls.append(request)
+        return real(request)
+
+    monkeypatch.setattr(device_module, "resolve_device", spy)
+    _train(
+        tmp_path,
+        _values(
+            tmp_path,
+            ckpt,
+            train_csv,
+            val_csv,
+            images,
+            name="device",
+            trainable_blocks=1,
+            device="cpu",
+        ),
+    )
+    assert calls, "the online path must resolve --device instead of assuming CPU"
+    snapshot = _snapshot(tmp_path / "device")
+    assert snapshot["fit"]["numeric_mode"] == "online-float32"
+    assert snapshot["fit"]["backbone"]["cls_token"].device.type == "cpu"
+
+
+def test_excessive_block_count_preserves_an_existing_output(tmp_path):
+    from typer.testing import CliRunner
+
+    from otuformer.cli.main import app
+
+    ckpt = _checkpoint(tmp_path)
+    train_csv, val_csv, images = _dataset(tmp_path)
+    out_dir = tmp_path / "existing"
+    out_dir.mkdir()
+    sentinel = out_dir / "prior-result.txt"
+    sentinel.write_text("keep me")
+    result = CliRunner().invoke(
+        app,
+        [
+            "downstream", "classify", "train",
+            "--checkpoint", str(ckpt),
+            "--input-images-dir", str(images),
+            "--train-data", str(train_csv),
+            "--val-data", str(val_csv),
+            "--trainable-blocks", "13",
+            "--out-dir", str(out_dir),
+            "--overwrite",
+        ],
+    )
+    assert result.exit_code != 0
+    assert "trainable-blocks" in result.output
+    assert sentinel.read_text() == "keep me"
+    assert sorted(path.name for path in out_dir.iterdir()) == ["prior-result.txt"]
+
+
+def test_interrupted_publication_is_rejected_and_recoverable(tmp_path, monkeypatch):
+    import pathlib
+
+    ckpt = _checkpoint(tmp_path)
+    train_csv, val_csv, images = _dataset(tmp_path)
+    real_replace = pathlib.Path.replace
+    state = {"fired": False}
+
+    def crash_before_head(self, target):
+        if pathlib.Path(target).name == HEAD_FILE and not state["fired"]:
+            state["fired"] = True
+            raise RuntimeError("injected crash between the encoder and head renames")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(pathlib.Path, "replace", crash_before_head)
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _train(
+            tmp_path,
+            _values(
+                tmp_path,
+                ckpt,
+                train_csv,
+                val_csv,
+                images,
+                name="crash",
+                trainable_blocks=1,
+            ),
+        )
+    crash_dir = tmp_path / "crash"
+    assert (crash_dir / ENCODER_FILE).is_file()
+    assert not (crash_dir / HEAD_FILE).exists()
+    # The stale staging file is not a product and the training snapshot survives.
+    assert (crash_dir / f"{HEAD_FILE}.part").is_file()
+    assert (crash_dir / "head_latest.pth").is_file()
+
+    # A missing head, or one bound to other encoder bytes, never loads.
+    from otuformer.downstream.classify.features import prepare_encoder
+    from otuformer.downstream.classify.head import FeatureIdentityMismatch, load_head
+
+    prepared = prepare_encoder(
+        crash_dir / ENCODER_FILE,
+        branch="teacher",
+        eval_transform="center-crop",
+        model_name=MODEL,
+        image_size=None,
+    )
+    with pytest.raises(FileNotFoundError):
+        load_head(
+            crash_dir / HEAD_FILE,
+            feature_identity=prepared.identity,
+            encoder_binding=prepared.binding,
+        )
+    foreign = tmp_path / "foreign.pth"
+    _train(
+        tmp_path,
+        _values(tmp_path, ckpt, train_csv, val_csv, images, name="foreign", trainable_blocks=1),
+    )
+    import shutil
+
+    shutil.copy(tmp_path / "foreign" / HEAD_FILE, crash_dir / HEAD_FILE)
+    with pytest.raises(FeatureIdentityMismatch, match="encoder bytes"):
+        load_head(
+            crash_dir / HEAD_FILE,
+            feature_identity=prepared.identity,
+            encoder_binding=prepared.binding,
+        )
+
+    # Recovery: the verified training snapshot republishes a matched pair.
+    resumed = _values(
+        tmp_path,
+        ckpt,
+        train_csv,
+        val_csv,
+        images,
+        name="recovered",
+        max_epochs=2,
+        trainable_blocks=1,
+    )
+    resumed["resume"] = str(crash_dir / "head_latest.pth")
+    _train(tmp_path, resumed, frozenset({"max_epochs"}))
+    recovered = tmp_path / "recovered"
+    head = torch.load(recovered / HEAD_FILE, map_location="cpu", weights_only=True)
+    import hashlib
+
+    digest = hashlib.sha256((recovered / ENCODER_FILE).read_bytes()).hexdigest()
+    assert head["encoder_binding"]["sha256"] == digest
+    load_head(
+        recovered / HEAD_FILE,
+        feature_identity=prepare_encoder(
+            recovered / ENCODER_FILE,
+            branch="teacher",
+            eval_transform="center-crop",
+            model_name=MODEL,
+            image_size=None,
+        ).identity,
+        encoder_binding={"sha256": digest, "format": head["encoder_binding"]["format"],
+                         "selected_epoch": head["encoder_binding"]["selected_epoch"],
+                         "run_id": head["encoder_binding"]["run_id"]},
+    )
+    assert not list(recovered.glob("*.part"))
+
+
+def test_saved_lr_layout_is_checked_before_optimizer_loading(tmp_path):
+    ckpt = _checkpoint(tmp_path)
+    train_csv, val_csv, images = _dataset(tmp_path)
+    values = _values(
+        tmp_path, ckpt, train_csv, val_csv, images, name="scope", trainable_blocks=1
+    )
+    _train(tmp_path, values)
+    snapshot = _snapshot(tmp_path / "scope")
+    ledger = snapshot["fit"]["lr_schedule_state"]
+    assert [group["name"] for group in ledger["groups"]] == ["head", "backbone"]
+
+    # Reorder the recorded backbone parameters: the saved scope no longer
+    # describes the resolved trainable set.
+    tampered = copy.deepcopy(snapshot)
+    tampered["fit"]["lr_schedule_state"]["groups"][1]["parameter_names"].reverse()
+    tampered["fit"]["lr_schedule_state"]["completed_updates"] = snapshot["fit"][
+        "completed_steps"
+    ]
+    path = tmp_path / "tampered_scope.pth"
+    torch.save(tampered, path)
+
+    from otuformer.downstream.classify.operations import prepare
+
+    resumed = _values(
+        tmp_path,
+        ckpt,
+        train_csv,
+        val_csv,
+        images,
+        name="scope",
+        max_epochs=2,
+        trainable_blocks=1,
+    )
+    resumed["resume"] = str(path)
+    with pytest.raises(ValueError, match="trainable parameter set"):
+        prepare("train", resumed, explicit=frozenset({"max_epochs"}))
+
+    # A cursor/history disagreement is rejected too, before loading.
+    cursor = copy.deepcopy(snapshot)
+    cursor["fit"]["lr_schedule_state"]["completed_updates"] = 0
+    torch.save(cursor, path)
+    from otuformer.downstream.classify.snapshots import prepare_resume
+
+    with pytest.raises(ValueError, match="LR cursor"):
+        prepare_resume(path, tmp_path / "scope", resumed, frozenset({"max_epochs"}), snapshot["binding"])
+
+
+def test_omitted_n_online_resume_inherits_the_saved_scope(tmp_path):
+    ckpt = _checkpoint(tmp_path)
+    train_csv, val_csv, images = _dataset(tmp_path)
+    _train(
+        tmp_path,
+        _values(tmp_path, ckpt, train_csv, val_csv, images, name="scope_inherit", trainable_blocks=1),
+    )
+    from otuformer.downstream.classify.operations import prepare
+
+    # The CLI default N=0 is not an explicit request: the saved online scope and
+    # numeric mode are inherited.
+    resumed = _values(
+        tmp_path,
+        ckpt,
+        train_csv,
+        val_csv,
+        images,
+        name="scope_inherit",
+        max_epochs=2,
+        resume=str(tmp_path / "scope_inherit" / "head_latest.pth"),
+    )
+    prepared = prepare("train", resumed, explicit=frozenset({"max_epochs"}))
+    assert prepared["_resume"]["settings"]["trainable_blocks"] == 1
+    _train(tmp_path, resumed, frozenset({"max_epochs"}))
+    latest = _snapshot(tmp_path / "scope_inherit")
+    assert latest["fit"]["numeric_mode"] == "online-float32"
+    assert "backbone" in latest["fit"]
+
+    # An explicitly conflicting scope still fails before loading.
+    conflict = _values(
+        tmp_path,
+        ckpt,
+        train_csv,
+        val_csv,
+        images,
+        name="scope_inherit",
+        max_epochs=3,
+        trainable_blocks=0,
+        resume=str(tmp_path / "scope_inherit" / "head_latest.pth"),
+    )
+    with pytest.raises(ValueError, match="trainable-blocks"):
+        prepare("train", conflict, explicit=frozenset({"max_epochs", "trainable_blocks"}))
+
+
+def test_deployment_staging_is_validated_before_cleanup(tmp_path):
+    ckpt = _checkpoint(tmp_path)
+    train_csv, val_csv, images = _dataset(tmp_path)
+    # Fresh overwrite run: a symlinked encoder staging sibling must be refused
+    # before the existing output directory is cleared.
+    out_dir = tmp_path / "guarded"
+    out_dir.mkdir()
+    sentinel = out_dir / "prior-result.txt"
+    sentinel.write_text("keep me")
+    victim = tmp_path / "victim.pth"
+    victim.write_text("keep me too")
+    (out_dir / f"{ENCODER_FILE}.part").symlink_to(victim)
+
+    from typer.testing import CliRunner
+
+    from otuformer.cli.main import app
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "downstream", "classify", "train",
+            "--checkpoint", str(ckpt),
+            "--input-images-dir", str(images),
+            "--train-data", str(train_csv),
+            "--val-data", str(val_csv),
+            "--trainable-blocks", "1",
+            "--out-dir", str(out_dir),
+            "--overwrite",
+        ],
+    )
+    assert result.exit_code != 0
+    assert "symlink" in result.output
+    assert sentinel.read_text() == "keep me"
+    assert victim.read_text() == "keep me too"
+
+    # In-place resume: the same guard must run before the published head is
+    # deleted for the next epoch.
+    _train(
+        tmp_path,
+        _values(tmp_path, ckpt, train_csv, val_csv, images, name="inplace", trainable_blocks=1),
+    )
+    inplace_dir = tmp_path / "inplace"
+    published_head = inplace_dir / HEAD_FILE
+    (inplace_dir / f"{HEAD_FILE}.part").symlink_to(victim)
+    resumed = _values(
+        tmp_path,
+        ckpt,
+        train_csv,
+        val_csv,
+        images,
+        name="inplace",
+        max_epochs=2,
+        trainable_blocks=1,
+        resume=str(inplace_dir / "head_latest.pth"),
+    )
+    from otuformer.downstream.classify.operations import prepare
+
+    with pytest.raises(ValueError, match="symlink"):
+        prepare("train", resumed, explicit=frozenset({"max_epochs"}))
+    assert published_head.is_file()
+    assert victim.read_text() == "keep me too"

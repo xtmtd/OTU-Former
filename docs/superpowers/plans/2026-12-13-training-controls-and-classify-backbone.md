@@ -15,7 +15,7 @@
 ## Global Constraints
 
 - Follow the [master design §2.2/§2.3/§3](../specs/2026-03-29-otuformer-design.md), [training contracts](../specs/2026-12-11-reusable-architecture-and-training-contracts-design.md), [artifact contracts](../specs/2026-12-10-artifact-and-table-contracts-design.md), [testing policy](../specs/2026-11-07-development-testing-policy.md), [documentation conventions](../specs/2026-09-29-otuformer-documentation-conventions-design.md), [run logging](../specs/2026-12-10-cli-output-and-run-logging-design.md), and [workflow Skill owner](../specs/2026-09-30-otuformer-workflow-skill-design.md). Link to these owners rather than duplicating their general rules.
-- Preserve defaults: pretrain warmup-cosine/warmup 3 integer epochs; finetune/classify/segment constant. New finetune/classify warmup defaults to 0 and accepts finite nonnegative fractional epochs.
+- Preserve defaults: pretrain warmup-cosine/warmup 3 epochs; finetune/classify/segment constant. Finetune/classify warmup defaults to 0. All four training leaves accept finite nonnegative fractional `--warmup-epochs` (pretrain amendment approved 2026-12-13); the conversion floors to whole updates and caps at the planned horizon.
 - Preserve finetune block-only freeze semantics, default N=4, legacy ratios, loss/prototype groups and resume restrictions. N=0 is not head-only. No new pretrain/finetune early stopping.
 - Classify N=0 retains CPU float64 frozen-feature training. N>0 enables only the last N encoder blocks, keeps every encoder module eval, and trains float32 on the encoder device; head LR remains `--learning-rate`, backbone default is 0.1 times head LR.
 - Reuse the exact discrete cosine kernel, not an endpoint-inclusive substitute; warmup starts at 0.1B and cosine targets 0.01B. Do not change teacher or CB-DRW trajectories, augmentation pixels, or biological invariances.
@@ -202,7 +202,7 @@ External readers are unknown. Accept new-reader requirements only after format a
 
 **Interfaces:** Retain `_build_pretrain_schedules(args, schedule_state, *, steps_per_epoch, global_step, completed_epochs, original_max_epochs=None, teacher_temp_warmup_ratio=0.7)` and its existing five-tuple return. Add `args.lr_schedule` and explicit-source tracking through current preflight/recipe resolution. Only its top-level `schedule` gains `version=1`, `lr_schedule`; no group ledger or duplicate pretrain LR envelope.
 
-- [x] **Red:** Add `test_default_warmup_cosine_is_unchanged`, `test_constant_changes_only_lr`, `test_constant_omitted_warmup_does_not_use_default_three`, `test_explicit_warmup_with_constant_fails_before_output`, `test_legacy_schedule_resume_and_extension_unchanged`, and `test_unknown_or_conflicting_schedule_fails_before_restore`. Compare momentum/student-temperature/teacher-temperature arrays exactly between modes for identical teacher settings. Assert pretrain warmup remains integer, no new early-stopping option.
+- [x] **Red:** Add `test_default_warmup_cosine_is_unchanged`, `test_constant_changes_only_lr`, `test_constant_omitted_warmup_does_not_use_default_three`, `test_explicit_warmup_with_constant_fails_before_output`, `test_legacy_schedule_resume_and_extension_unchanged`, and `test_unknown_or_conflicting_schedule_fails_before_restore`. Compare momentum/student-temperature/teacher-temperature arrays exactly between modes for identical teacher settings. Assert pretrain warmup stays finitely fractional (integer requests produce identical update counts, a tiny fraction may floor to zero, non-finite/negative/boolean values fail), and no new early-stopping option.
 - [x] Run `python -m pytest -q tests/training/test_pretrain_lr_controls.py`; record the intended unsupported-option/metadata failures.
 - [x] **Green:** Add `--lr-schedule` with warmup-cosine default. Use existing parameter-source detection to separate omitted default warmup from explicit warmup. Build constant LR arrays and retain existing teacher array construction/extension. Preserve historical resume restrictions and validate mode/version before output/optimizer mutation.
 - [x] Run `python -m pytest -q tests/training/test_pretrain_lr_controls.py tests/training/test_dino_resume.py::test_dino_same_plan_resume_matches_uninterrupted tests/training/test_dino_resume.py::test_dino_extension_does_not_reinitialize_or_refreeze`; require pass.
@@ -328,3 +328,46 @@ Verification actually run (device: CPU):
 - Task 8: `tests/downstream/test_training_controls_acceptance.py` (3 passed); `tests/utils`, `tests/vision`, `tests/embedding` (512 passed); `git diff --check` clean.
 
 Known limits of this evidence: CPU-only; no CUDA/MPS run, convergence, memory or wall-clock measurement; no full-suite run; external readers of the new formats are unknown; the version stays `0.12.0`. Deviations from the written plan: none in behavior or format; the plan status line was updated in the Task 7 documentation commit, and worker-count drift on a v2 augmentation resume is rejected outright (the plan allowed acceptance only with demonstrated pixel parity, which is the stricter choice).
+
+
+### Review follow-up (rounds 2-3, local only)
+
+Seven blocking findings from the independent review were addressed before
+acceptance; they are recorded here because they change the evidence scope:
+
+1. Semantic prepare now proves more before any mutation: the serialized
+   optimizer groups' applied LRs are compared with the recorded ledger
+   (`completed_updates - 1`, or the base at cursor 0) inside `prepare_resume`;
+   the saved LR group names/order/base LRs are compared with the effective
+   trainable set; the effective (inherited, not raw-default) trainable-block
+   count is bounded by the resolved backbone; and the mode-owned deployment
+   destinations plus their fixed `.part` siblings are checked for symlinks or
+   escapes. The post-load verifier remains as defense in depth.
+2. The shared ledger reader now enforces exact non-boolean integer indices,
+   finite positive scalars, kernel/schedule consistency, the epoch-horizon
+   identity, and one normalized trajectory across groups (schedule, kernel,
+   segment boundaries, warmup, and start/target/warmup/final anchors scaled by
+   each group's base LR, with float32 tolerance for extension anchors).
+3. A v1 continuation rejects an explicit non-constant schedule and any explicit
+   warmup; an omitted online run resumes online, while an explicit conflicting
+   trainable-block count is still rejected.
+4. The published product's preprocessing is enforced: the pure validator limits
+   `eval_transform` and requires the exact RGB mean/std record, and the classify
+   and extract readers reject a conflicting request or drift against the actual
+   builder.
+5. Publication interruption is tested by raising at the head-target rename:
+   missing and foreign heads are rejected, and a resume from the verified
+   `head_latest.pth` republishes a matched pair. This covers deterministic
+   boundary injection plus branch recovery from a verified snapshot; it does
+   **not** claim in-place repair or a new journal.
+6. Operator-approved amendment in the same window: pretrain
+   `--warmup-epochs` accepts finite nonnegative fractional epochs (default 3,
+   warmup-cosine default, `floor(warmup x updates per epoch)` capped by the
+   horizon, saved warmup replayed on resume, teacher/EMA schedules untouched).
+7. Documentation/help wording for the new controls was aligned with the
+   documentation-conventions owner across pretrain/finetune/classify.
+
+Evidence after the follow-up: `tests/cli`, `tests/downstream`,
+`tests/vision`, `tests/embedding`, the checkpoint-utils suite and the four LR
+suites in one run = 2004 passed, 3 skipped, CPU only. `git diff --check` clean.
+No push, tag, version change or release; operator acceptance remains open.

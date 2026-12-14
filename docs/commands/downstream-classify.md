@@ -277,37 +277,39 @@ recorded as unverified rather than assumed.
 
 ### `--lr-schedule`
 
-- **Purpose:** Learning-rate trajectory: constant (default) or warmup-cosine (linear warmup from 0.1x, then discrete cosine decay to 0.01x). A resumed run keeps its saved mode. The choice never changes CB-DRW: its recorded horizon stays the original planned steps when the epoch target is extended. A resumed run keeps its saved mode.
+- **Purpose:** Learning-rate schedule: constant (default) or warmup-cosine. warmup-cosine warms up linearly from 0.1x then decays on the discrete cosine kernel to 0.01x; the same trajectory applies to both groups. CB-DRW keeps its own horizon. A resumed run keeps its saved mode.
 
 - **Applies to:** `train`
 - **Type / default / values:** `str`; default `constant`. Values: constant / warmup-cosine.
 
+- **Constraints / effects:** An explicit switch fails. Extending `--max-epochs` appends an LR segment but leaves the recorded CB-DRW horizon unchanged.
+
 ### `--warmup-epochs`
 
-- **Purpose:** Warmup length in epochs for `--lr-schedule warmup-cosine`; finite, nonnegative and fractional. Rejected with constant.
+- **Purpose:** Warmup length in epochs for --lr-schedule warmup-cosine; finite and fractional. Rejected with constant.
 
 - **Applies to:** `train`
 - **Type / default / values:** `float`; default `0.0`.
 
 ### `--trainable-blocks`
 
-- **Purpose:** Train the last N transformer blocks online together with the head. 0 (default) keeps the frozen CPU float64 feature path and requires `--checkpoint`; a fixed feature CSV cannot train the backbone.
-
-The frozen path extracts a checkpoint's features once per epoch and trains the linear head on CPU in float64. a checkpoint's features are extracted once (per epoch when augmented) and the linear head trains on CPU in float64. `N > 0` freezes every encoder parameter, then enables only the last N blocks, keeps the whole encoder in eval mode, and trains in float32 on the encoder device; patch embedding, position/CLS/register parameters, the final norm and any projector stay frozen. `N > 0` requires `--checkpoint` with `--input-images-dir` and rejects a fixed feature CSV. The final-normalized CLS readout is the training feature: no projector output and no extra L2 normalization. Validation re-encodes every epoch with the current encoder.
+- **Purpose:** Train the last N transformer blocks online with the head; 0 (default) keeps the frozen CPU float64 feature path. N > 0 requires --checkpoint with --input-images-dir.
 
 - **Applies to:** `train`
 - **Type / default / values:** `int`; default `0`.
 
+- **Constraints / effects:** N > 0 freezes every encoder parameter and then enables only the last N blocks; the whole encoder stays in eval mode, and patch embedding, position/CLS/register parameters, the final norm and any projector stay frozen. Training is float32 on the encoder device over the raw final-normalized CLS readout, with validation re-encoded every epoch. A fixed feature CSV cannot train the backbone, and N is validated during semantic preflight before any cleanup.
+
 ### `--backbone-learning-rate`
 
-- **Purpose:** AdamW learning rate for the selected blocks. Defaults to 0.1x --learning-rate when --trainable-blocks > 0; rejected when it is 0.
-
-`--learning-rate` remains the head learning rate. It is rejected with `--trainable-blocks 0`, and a v1 snapshot continuation (frozen historical lineage) rejects it entirely. A new run with `N > 0` publishes `encoder.pth` and a head v2 bound to those exact bytes; `N = 0` publishes no local encoder.
+- **Purpose:** AdamW learning rate for the selected blocks; default 0.1x --learning-rate. Rejected with --trainable-blocks 0.
 
 - **Applies to:** `train`
 - **Type / default / values:** `float`; default `none` (0.1x `--learning-rate` when `N > 0`).
 
-### `--weight-decay`
+- **Constraints / effects:** `--learning-rate` remains the classifier-head rate. A v1 snapshot continuation rejects this option. A new run with `N > 0` publishes `encoder.pth` and a head v2 bound to those exact bytes from the same selected epoch; `N = 0` publishes no local encoder and, over a published encoder, binds the head to that unchanged input.
+
+### `--weight-decay`### `--weight-decay`
 
 - **Purpose:** AdamW weight decay for the linear head. Must be finite and non-negative.
 

@@ -13,6 +13,7 @@ import numpy as np
 import torch
 
 from otuformer.constants import (
+    EVAL_TRANSFORM_CHOICES,
     FINAL_CLS_ENCODER_FORMAT,
     SSL_HEAD_BY_METHOD,
     SSL_HEADS,
@@ -683,11 +684,37 @@ def validate_final_cls_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError(
             f"final-CLS encoder feature_contract.layer must be {FINAL_CLS_LAYER!r}"
         )
-    _require_text(contract["eval_transform"], "feature_contract.eval_transform")
-    if not isinstance(contract["normalization"], Mapping) or not contract["normalization"]:
+    if contract["eval_transform"] not in EVAL_TRANSFORM_CHOICES:
         raise ValueError(
-            "final-CLS encoder feature_contract.normalization must be a non-empty mapping"
+            "final-CLS encoder feature_contract.eval_transform must be one of "
+            f"{EVAL_TRANSFORM_CHOICES}, got {contract['eval_transform']!r}"
         )
+    normalization = contract["normalization"]
+    if not isinstance(normalization, Mapping) or set(normalization) != {"mean", "std"}:
+        raise ValueError(
+            "final-CLS encoder feature_contract.normalization must hold exactly "
+            "the RGB 'mean' and 'std' channels"
+        )
+    for name in ("mean", "std"):
+        channels = normalization[name]
+        if not isinstance(channels, (list, tuple)) or len(channels) != 3:
+            raise ValueError(
+                f"final-CLS encoder normalization.{name} must hold three channels"
+            )
+        for value in channels:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(
+                    f"final-CLS encoder normalization.{name} must hold numbers, "
+                    f"got {value!r}"
+                )
+            if not np.isfinite(float(value)):
+                raise ValueError(
+                    f"final-CLS encoder normalization.{name} must be finite"
+                )
+        if name == "std" and any(float(value) <= 0 for value in channels):
+            raise ValueError(
+                "final-CLS encoder normalization.std must be strictly positive"
+            )
     if contract["norm"] != "backbone":
         raise ValueError(
             "final-CLS encoder feature_contract.norm must be 'backbone' (final norm only)"

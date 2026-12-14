@@ -228,6 +228,10 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
             if len(descriptors) != len(groups):
                 raise ValueError("invalid v2 LR group record")
             validate_group_lr_state(lr_state, descriptors)
+            if int(lr_state["completed_updates"]) != int(fit["completed_steps"]):
+                raise ValueError(
+                    "the LR cursor and the recorded optimizer update count disagree"
+                )
             recorded_size = binding["feature_identity"].get("image_size")
             state_size = (
                 fit["augmentation_state"].get("image_size")
@@ -293,6 +297,36 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
             for name in ("exp_avg", "exp_avg_sq"):
                 if moments[name].shape != tensor.shape or not torch.isfinite(moments[name]).all():
                     raise ValueError("invalid AdamW moment")
+        if version == SNAPSHOT_VERSION_CURRENT:
+            from otuformer.training.lr_ledger import lr_at
+
+            lr_groups = (fit.get("lr_schedule_state") or {}).get("groups") or []
+            if len(lr_groups) != len(optimizer["param_groups"]):
+                raise ValueError(
+                    "the saved LR groups and optimizer groups disagree in count"
+                )
+            cursor = int((fit.get("lr_schedule_state") or {})["completed_updates"])
+            for index, (lr_group, parameter_group) in enumerate(
+                zip(lr_groups, optimizer["param_groups"])
+            ):
+                ledger = lr_group["ledger"]
+                expected = (
+                    lr_at(ledger, cursor - 1)
+                    if cursor > 0
+                    else float(ledger["segments"][0]["start_lr"])
+                )
+                applied = parameter_group.get("lr")
+                if isinstance(applied, bool) or not isinstance(applied, (int, float)):
+                    raise ValueError(
+                        f"invalid applied LR in optimizer group {index}"
+                    )
+                if not np.isclose(
+                    float(applied), float(expected), rtol=1e-6, atol=0.0
+                ):
+                    raise ValueError(
+                        f"optimizer group {index} carries the applied LR "
+                        f"{applied!r}, but the LR ledger records {expected!r}"
+                    )
         if online_snapshot:
             for parameter_group in optimizer["param_groups"][1:]:
                 for index in parameter_group["params"]:
@@ -316,7 +350,30 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
                     "a v1 snapshot continuation rejects --backbone-learning-rate; "
                     "it records no backbone optimizer group."
                 )
+            if "lr_schedule" in explicit and str(
+                settings.get("lr_schedule") or "constant"
+            ) != "constant":
+                raise ValueError(
+                    "a v1 snapshot continuation keeps the historical constant "
+                    "learning rate; start a new run to change the schedule."
+                )
+            if "warmup_epochs" in explicit and float(
+                settings.get("warmup_epochs") or 0.0
+            ) > 0:
+                raise ValueError(
+                    "a v1 snapshot continuation has no warmup phase; "
+                    "--warmup-epochs is inactive."
+                )
         inherited = {name: saved[name] for name in fit_options}
+        if version == SNAPSHOT_VERSION_CURRENT:
+            # Omitted controls inherit the saved values, so the mode is compared
+            # with the effective scope, not the raw call-site default.
+            effective_online = int(inherited.get("trainable_blocks") or 0) > 0
+            if (fit["numeric_mode"] == "online-float32") != effective_online:
+                raise ValueError(
+                    "the saved numeric/device mode does not match the effective "
+                    f"trainable-block scope ({fit['numeric_mode']!r})"
+                )
         if "max_epochs" in explicit:
             inherited["max_epochs"] = settings["max_epochs"]
         if inherited["max_epochs"] <= epoch:

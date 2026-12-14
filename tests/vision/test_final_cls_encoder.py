@@ -73,7 +73,10 @@ def _payload(encoder=None, *, size=SIZE, **overrides):
         "image_size": size,
         "layer": "backbone.final_norm.cls_token_0",
         "eval_transform": "center-crop",
-        "normalization": {"mean": [0.485, 0.456, 0.406], "std": [0.229, 0.224, 0.225]},
+        "normalization": {
+            "mean": [0.485, 0.456, 0.406],
+            "std": [0.229, 0.224, 0.225],
+        },
         "norm": "backbone",
         "l2_normalize": False,
         "use_projector_output": False,

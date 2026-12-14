@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 
 import pandas as pd
@@ -71,7 +72,10 @@ def _payload(encoder=None):
             "image_size": SIZE,
             "layer": CLS_LAYER,
             "eval_transform": "center-crop",
-            "normalization": {"mean": [0.485], "std": [0.229]},
+            "normalization": {
+            "mean": [0.485, 0.456, 0.406],
+            "std": [0.229, 0.224, 0.225],
+        },
             "norm": "backbone",
             "l2_normalize": False,
             "use_projector_output": False,
@@ -333,3 +337,44 @@ def test_unsupported_product_fails_before_output(tmp_path):
     assert result.exit_code != 0
     assert not out_dir.exists()
     json.dumps(result.output)  # the failure text stays a plain message
+
+
+def test_product_recipe_cannot_be_redefined(tmp_path):
+    payload = _payload()
+    path = _write(tmp_path / "encoder.pth", payload)
+
+    def prepare(eval_transform="center-crop"):
+        from otuformer.downstream.classify.features import prepare_encoder
+
+        return prepare_encoder(
+            path,
+            branch="teacher",
+            eval_transform=eval_transform,
+            model_name=MODEL,
+            image_size=None,
+        )
+
+    assert prepare().identity.eval_transform == "center-crop"
+    with pytest.raises(ValueError, match="records the preprocessing"):
+        prepare("whole-specimen-pad")
+
+    invented = copy.deepcopy(payload)
+    invented["feature_contract"]["eval_transform"] = "invented-recipe"
+    torch.save(invented, path)
+    with pytest.raises(ValueError, match="eval_transform"):
+        prepare()
+
+    wrong_norm = copy.deepcopy(payload)
+    wrong_norm["feature_contract"]["normalization"] = {
+        "mean": [10, 20, 30],
+        "std": [2, 3, 4],
+    }
+    torch.save(wrong_norm, path)
+    with pytest.raises(ValueError, match="records normalization"):
+        prepare()
+
+    flat_norm = copy.deepcopy(payload)
+    flat_norm["feature_contract"]["normalization"] = {"mean": [0.485], "std": [0.229]}
+    torch.save(flat_norm, path)
+    with pytest.raises(ValueError, match="three channels"):
+        prepare()

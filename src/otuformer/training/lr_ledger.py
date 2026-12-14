@@ -23,6 +23,7 @@ __all__ = [
     "build_group_lr_state",
     "validate_group_lr_state",
     "apply_group_lr",
+    "verify_group_lr",
     "extend_group_lr_state",
 ]
 
@@ -59,6 +60,13 @@ def _positive_int(value: Any, name: str) -> int:
     return int(value)
 
 
+def _nonnegative_int(value: Any, name: str) -> int:
+    """Exact integer index: floats, booleans and strings are not coerced."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer, got {value!r}")
+    return int(value)
+
+
 def _segment_schedule(segment: Mapping[str, Any]) -> np.ndarray:
     length = _positive_int(segment["length"], "segment length")
     if segment["kernel"] == CONSTANT_KERNEL:
@@ -81,6 +89,15 @@ def _segment_schedule(segment: Mapping[str, Any]) -> np.ndarray:
     )
 
 
+def _finite_lr(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a number, got {value!r}")
+    number = float(value)
+    if not np.isfinite(number):
+        raise ValueError(f"{name} must be finite, got {value!r}")
+    return number
+
+
 def _validate_ledger(ledger: Mapping[str, Any]) -> None:
     if not isinstance(ledger, Mapping) or set(ledger) != _LEDGER_FIELDS:
         raise ValueError(
@@ -89,12 +106,26 @@ def _validate_ledger(ledger: Mapping[str, Any]) -> None:
         )
     if ledger["schedule"] not in LR_SCHEDULES:
         raise ValueError(f"unknown LR schedule {ledger['schedule']!r}")
+    kernel_version = ledger["kernel_version"]
+    if kernel_version not in (COSINE_KERNEL, CONSTANT_KERNEL):
+        raise ValueError(f"unknown LR kernel_version {kernel_version!r}")
+    expected_kernel = (
+        CONSTANT_KERNEL if ledger["schedule"] == "constant" else COSINE_KERNEL
+    )
+    if kernel_version != expected_kernel:
+        raise ValueError(
+            f"LR ledger kernel_version {kernel_version!r} contradicts schedule "
+            f"{ledger['schedule']!r}"
+        )
+    _positive_int(ledger["max_epochs"], "max_epochs")
+    if _finite_lr(ledger["final_lr"], "final_lr") <= 0:
+        raise ValueError(f"final_lr must be positive, got {ledger['final_lr']!r}")
     updates_per_epoch = _positive_int(ledger["updates_per_epoch"], "updates_per_epoch")
     previous_end = 0
     for segment in ledger["segments"]:
         if not isinstance(segment, Mapping):
             raise ValueError("each ledger segment must be a mapping")
-        first = int(segment["first_update"])
+        first = _nonnegative_int(segment["first_update"], "first_update")
         length = _positive_int(segment["length"], "segment length")
         if first != previous_end:
             raise ValueError(
@@ -104,10 +135,87 @@ def _validate_ledger(ledger: Mapping[str, Any]) -> None:
         previous_end = first + length
         if first % updates_per_epoch:
             raise ValueError("ledger segments must start on an epoch boundary")
-    if int(ledger["next_update"]) != previous_end:
+        if segment.get("kernel") != kernel_version:
+            raise ValueError(
+                f"LR ledger segment kernel {segment.get('kernel')!r} contradicts "
+                f"kernel_version {kernel_version!r}"
+            )
+        for name in ("start_lr", "target_lr", "start_warmup_value"):
+            if _finite_lr(segment[name], name) <= 0:
+                raise ValueError(f"segment {name} must be positive, got {segment[name]!r}")
+        warmup_epochs = _finite_lr(segment["warmup_epochs"], "warmup_epochs")
+        if warmup_epochs < 0:
+            raise ValueError(
+                f"segment warmup_epochs must be non-negative, got {warmup_epochs!r}"
+            )
+        segment_updates = _positive_int(
+            segment["updates_per_epoch"], "segment updates_per_epoch"
+        )
+        if segment_updates != updates_per_epoch:
+            raise ValueError(
+                "segment updates_per_epoch "
+                f"{segment_updates} contradicts the ledger {updates_per_epoch}"
+            )
+        if kernel_version == CONSTANT_KERNEL:
+            if float(segment["start_lr"]) != float(segment["target_lr"]):
+                raise ValueError("constant segments require start_lr == target_lr")
+            if float(segment["start_lr"]) != float(ledger["final_lr"]):
+                raise ValueError(
+                    "constant segments require start_lr == the ledger final_lr"
+                )
+        elif not np.isclose(
+            float(segment["target_lr"]),
+            float(ledger["final_lr"]),
+            rtol=1e-6,
+            atol=0.0,
+        ):
+            raise ValueError(
+                "every cosine segment must target the ledger final_lr, got "
+                f"{segment['target_lr']!r} vs {ledger['final_lr']!r}"
+            )
+        if kernel_version != CONSTANT_KERNEL:
+            warmup_updates = segment.get("warmup_updates")
+            if isinstance(warmup_updates, bool) or not isinstance(warmup_updates, int):
+                raise ValueError(
+                    "cosine segments require an integer warmup_updates, got "
+                    f"{warmup_updates!r}"
+                )
+            if not 0 <= warmup_updates <= length:
+                raise ValueError(
+                    f"segment warmup_updates {warmup_updates} is outside [0,{length}]"
+                )
+            # The resolved warmup anchor is the kernel's own 0.1x start; a
+            # warmup-free appended segment instead starts at its own LR.
+            start_lr = float(segment["start_lr"])
+            allowed = (
+                (start_lr * 0.1,)
+                if warmup_updates > 0
+                else (start_lr * 0.1, start_lr)
+            )
+            if not any(
+                np.isclose(
+                    float(segment["start_warmup_value"]),
+                    expected,
+                    rtol=1e-6,
+                    atol=0.0,
+                )
+                for expected in allowed
+            ):
+                raise ValueError(
+                    "segment start_warmup_value "
+                    f"{segment['start_warmup_value']!r} does not match the resolved "
+                    f"warmup anchor {allowed}"
+                )
+    if _nonnegative_int(ledger["next_update"], "next_update") != previous_end:
         raise ValueError(
             f"LR ledger next_update {ledger['next_update']} does not match the "
             f"scheduled end {previous_end}"
+        )
+    expected_total = int(ledger["max_epochs"]) * updates_per_epoch
+    if previous_end != expected_total:
+        raise ValueError(
+            f"LR ledger next_update {previous_end} does not match the epoch plan "
+            f"{ledger['max_epochs']} x {updates_per_epoch} = {expected_total}"
         )
 
 
@@ -355,6 +463,7 @@ def validate_group_lr_state(
         )
     horizon: int | None = None
     updates_per_epoch: int | None = None
+    ledgers: list[dict[str, Any]] = []
     for stored_group, descriptor in zip(stored, descriptors):
         if not isinstance(stored_group, Mapping) or set(stored_group) != _GROUP_FIELDS:
             raise ValueError(
@@ -391,6 +500,7 @@ def validate_group_lr_state(
             raise ValueError(
                 f"LR group {descriptor['name']!r} base_lr and its ledger start_lr differ"
             )
+        ledgers.append(ledger)
         if updates_per_epoch is None:
             updates_per_epoch = int(ledger["updates_per_epoch"])
             horizon = int(ledger["next_update"])
@@ -399,14 +509,17 @@ def validate_group_lr_state(
         elif int(ledger["next_update"]) != horizon:
             raise ValueError("LR groups disagree on their scheduled horizons")
     assert horizon is not None and updates_per_epoch is not None
+    _validate_shared_trajectory(stored, ledgers)
     if completed > horizon:
         raise ValueError(
             f"completed_updates {completed} is beyond the scheduled horizon {horizon}"
         )
 
 
-def apply_group_lr(state: Mapping[str, Any], optimizer: torch.optim.Optimizer) -> None:
-    """Set every group LR for the current cursor without consuming an update."""
+def _group_plan(
+    state: Mapping[str, Any], optimizer: torch.optim.Optimizer, *, allow_completed: bool
+) -> list[float]:
+    """Validate layout and applied LR; return each group's next scheduled LR."""
     stored = state.get("groups") if isinstance(state, Mapping) else None
     if isinstance(stored, (str, bytes)) or not isinstance(stored, Sequence):
         raise ValueError("LR schedule state groups must be an ordered sequence")
@@ -434,7 +547,7 @@ def apply_group_lr(state: Mapping[str, Any], optimizer: torch.optim.Optimizer) -
             )
         ledger = group["ledger"]
         horizon = int(ledger["next_update"])
-        if completed >= horizon:
+        if not allow_completed and completed >= horizon:
             raise ValueError(
                 f"LR horizon completed at {horizon} update(s); extend the LR "
                 "schedule before another optimizer update"
@@ -447,7 +560,68 @@ def apply_group_lr(state: Mapping[str, Any], optimizer: torch.optim.Optimizer) -
                     f"optimizer group {index} carries the applied LR {applied!r}, "
                     f"but the LR ledger records {expected!r} at update {completed - 1}"
                 )
-        planned.append(lr_at(ledger, completed))
+        if completed < horizon:
+            planned.append(lr_at(ledger, completed))
+    return planned
+
+
+def verify_group_lr(
+    state: Mapping[str, Any], optimizer: torch.optim.Optimizer
+) -> None:
+    """Check layout and applied LR without setting the next learning rate."""
+    _group_plan(state, optimizer, allow_completed=True)
+
+
+
+def _validate_shared_trajectory(stored: Sequence[Any], ledgers: Sequence[Mapping[str, Any]]) -> None:
+    """Require every group to share one normalized LR trajectory.
+
+    Segment boundaries, kernel, epoch plan, warmup and the final multiplier are
+    shared, and each segment's start/target/warmup anchors scale exactly with
+    the group's own base LR. A group with the same shape but a different warmup
+    or final multiplier is malformed state, not a valid multi-group schedule.
+    """
+    reference = ledgers[0]
+    reference_base = float(stored[0]["base_lr"])
+    for index, ledger in enumerate(ledgers[1:], start=1):
+        base_lr = float(stored[index]["base_lr"])
+        if ledger["schedule"] != reference["schedule"]:
+            raise ValueError("LR groups disagree on their schedule")
+        if ledger["kernel_version"] != reference["kernel_version"]:
+            raise ValueError("LR groups disagree on their kernel_version")
+        if int(ledger["max_epochs"]) != int(reference["max_epochs"]):
+            raise ValueError("LR groups disagree on max_epochs")
+        left = reference["segments"]
+        right = ledger["segments"]
+        if len(left) != len(right):
+            raise ValueError("LR groups disagree on their segment count")
+        for position, (first, second) in enumerate(zip(left, right)):
+            for name in ("first_update", "length", "warmup_epochs", "warmup_updates"):
+                if name in first or name in second:
+                    if first.get(name) != second.get(name):
+                        raise ValueError(
+                            f"LR group {index} segment {position} disagrees on {name}"
+                        )
+            for name in ("start_lr", "target_lr", "start_warmup_value"):
+                left_ratio = float(first[name]) / reference_base
+                right_ratio = float(second[name]) / base_lr
+                # Extension anchors come from float32-scheduled samples, so the
+                # shared ratio is preserved up to that kernel's precision.
+                if not np.isclose(left_ratio, right_ratio, rtol=1e-6, atol=0.0):
+                    raise ValueError(
+                        f"LR group {index} segment {position} does not preserve the "
+                        f"shared {name} ratio"
+                    )
+        final_ratio = float(ledger["final_lr"]) / base_lr
+        reference_final = float(reference["final_lr"]) / reference_base
+        if not np.isclose(final_ratio, reference_final, rtol=1e-6, atol=0.0):
+            raise ValueError(
+                f"LR group {index} does not preserve the shared final-LR multiplier"
+            )
+
+def apply_group_lr(state: Mapping[str, Any], optimizer: torch.optim.Optimizer) -> None:
+    """Set every group LR for the current cursor without consuming an update."""
+    planned = _group_plan(state, optimizer, allow_completed=False)
     for parameter_group, learning_rate in zip(optimizer.param_groups, planned):
         parameter_group["lr"] = learning_rate
 

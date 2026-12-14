@@ -367,3 +367,116 @@ def test_scalar_dependency_closure_has_no_reverse_import():
     for name in imported:
         parts = name.split(".")
         assert not {"downstream", "cli"} & set(parts), (name, forbidden)
+
+
+def test_corrupted_scalar_ledgers_fail_closed():
+    ledger = build_lr_ledger(
+        schedule="warmup-cosine",
+        base_lr=0.001,
+        updates_per_epoch=2,
+        max_epochs=1,
+        warmup_epochs=0.5,
+    )
+
+    def rejected(mutate, match):
+        broken = json.loads(json.dumps(ledger))
+        mutate(broken)
+        with pytest.raises(ValueError, match=match):
+            lr_at(broken, 0)
+
+    rejected(lambda b: b["segments"][0].__setitem__("target_lr", float("nan")), "target_lr")
+    rejected(lambda b: b.__setitem__("final_lr", float("nan")), "final_lr")
+    rejected(lambda b: b["segments"][0].__setitem__("start_lr", -1.0), "start_lr")
+    rejected(
+        lambda b: b["segments"][0].__setitem__("start_warmup_value", float("inf")),
+        "start_warmup_value",
+    )
+    rejected(lambda b: b["segments"][0].__setitem__("warmup_updates", 0.5), "warmup_updates")
+    rejected(lambda b: b["segments"][0].__setitem__("warmup_updates", True), "warmup_updates")
+    rejected(lambda b: b["segments"][0].__setitem__("warmup_updates", 99), "warmup_updates")
+    rejected(lambda b: b.__setitem__("kernel_version", "mystery-v9"), "kernel_version")
+    rejected(lambda b: b.__setitem__("schedule", "constant"), "kernel_version")
+    rejected(lambda b: b["segments"][0].__setitem__("kernel", "mystery"), "kernel")
+    rejected(lambda b: b["segments"][0].__setitem__("updates_per_epoch", 3), "updates_per_epoch")
+    rejected(lambda b: b.__setitem__("max_epochs", 0), "max_epochs")
+    rejected(lambda b: b.__setitem__("max_epochs", 3), "epoch plan")
+    rejected(lambda b: b.__setitem__("next_update", 6), "next_update")
+    rejected(lambda b: b["segments"][0].__setitem__("start_lr", 0.0), "start_lr")
+
+    constant = build_lr_ledger(
+        schedule="constant", base_lr=0.01, updates_per_epoch=2, max_epochs=1
+    )
+    tampered = json.loads(json.dumps(constant))
+    tampered["segments"][0]["target_lr"] = 0.5
+    with pytest.raises(ValueError, match="constant"):
+        lr_at(tampered, 0)
+
+
+def test_ledger_integer_indices_and_shared_trajectory_are_strict():
+    ledger = build_lr_ledger(
+        schedule="warmup-cosine",
+        base_lr=0.001,
+        updates_per_epoch=4,
+        max_epochs=1,
+        warmup_epochs=0.5,
+    )
+    for name, value in (("first_update", 0.9), ("next_update", 4.9), ("first_update", True)):
+        broken = json.loads(json.dumps(ledger))
+        key = name
+        if key == "first_update":
+            broken["segments"][0][key] = value
+        else:
+            broken[key] = value
+        with pytest.raises(ValueError, match="integer"):
+            lr_at(broken, 0)
+
+    def groups(warmup_updates, final_factor=0.01, warmup_epochs=0.5):
+        built = []
+        for name, base in (("head", 0.001), ("backbone", 0.0001)):
+            state = build_lr_ledger(
+                schedule="warmup-cosine",
+                base_lr=base,
+                updates_per_epoch=4,
+                max_epochs=2,
+                warmup_epochs=warmup_epochs,
+            )
+            state["segments"][0]["warmup_updates"] = warmup_updates
+            state["segments"][0]["target_lr"] = base * final_factor
+            state["final_lr"] = base * final_factor
+            built.append(
+                {
+                    "name": name,
+                    "parameter_names": ["p"] if name == "head" else ["q"],
+                    "base_lr": base,
+                    "ledger": state,
+                }
+            )
+        return {
+            "version": 1,
+            "completed_updates": 0,
+            "groups": built,
+        }
+
+    shared = groups(2)
+    validate_group_lr_state(
+        shared,
+        [{key: group[key] for key in ("name", "parameter_names", "base_lr")} for group in shared["groups"]],
+    )
+    asymmetric_warmup = groups(2)
+    asymmetric_warmup["groups"][1]["ledger"]["segments"][0]["warmup_updates"] = 4
+    descriptors = [
+        {key: group[key] for key in ("name", "parameter_names", "base_lr")}
+        for group in asymmetric_warmup["groups"]
+    ]
+    with pytest.raises(ValueError, match="disagrees on warmup_updates"):
+        validate_group_lr_state(asymmetric_warmup, descriptors)
+    # A group with a different final multiplier is not the same schedule.
+    asymmetric_final = groups(2)
+    asymmetric_final["groups"][1]["ledger"]["final_lr"] = 0.0001 * 0.5
+    asymmetric_final["groups"][1]["ledger"]["segments"][0]["target_lr"] = 0.0001 * 0.5
+    descriptors = [
+        {key: group[key] for key in ("name", "parameter_names", "base_lr")}
+        for group in asymmetric_final["groups"]
+    ]
+    with pytest.raises(ValueError, match="shared target_lr ratio|final-LR multiplier"):
+        validate_group_lr_state(asymmetric_final, descriptors)

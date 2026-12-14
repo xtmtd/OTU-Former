@@ -130,7 +130,7 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
             )
             prepared["_calibration"] = artifact
     if operation == "train":
-        from .commands import training_binding
+        from .commands import preflight_training_scope, training_binding
         from .snapshots import prepare_resume
 
         binding = training_binding(identity, roles["train_data"], roles["val_data"])
@@ -140,6 +140,31 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
             binding = prepared["_resume"]["binding"]
             prepared["_training_binding"] = binding
             prepared["_feature_identity"] = binding["feature_identity"]
+            # The recorded LR groups must describe this invocation's trainable
+            # set before cleanup or optimizer loading.
+            preflight_training_scope(values, prepared)
+        # Omitted controls inherit the saved values, so the effective scope
+        # (never the raw call-site default) drives the remaining checks.
+        effective_blocks = int(
+            (prepared.get("_resume") or {}).get("settings", {}).get(
+                "trainable_blocks", values.get("trainable_blocks")
+            )
+            or 0
+        )
+        if effective_blocks > 0:
+            backbone = getattr(prepared["_encoder"].encoder, "backbone", None)
+            blocks = getattr(backbone, "blocks", None)
+            available = 0 if blocks is None else len(blocks)
+            if effective_blocks > available:
+                raise ValueError(
+                    f"--trainable-blocks={effective_blocks} exceeds the "
+                    f"{available} transformer blocks of the resolved backbone"
+                )
+        from .commands import validate_deployment_destinations
+
+        validate_deployment_destinations(
+            Path(values["out_dir"]), online=effective_blocks > 0
+        )
     prepared["_prepared_roles"] = roles
     if batch_binding is not None:
         prepared["_batch_binding"] = batch_binding

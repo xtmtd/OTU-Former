@@ -534,8 +534,8 @@ def fit_linear_head(
     # The selected epoch's parameters and reweighting state, snapshotted when it
     # wins: returning the last epoch's arrays would persist epoch N's metrics
     # beside epoch max_epochs-1's weights (design §5.1).
-    best_weights = linear.weight.detach().to(torch.float64).numpy().copy()
-    best_bias = linear.bias.detach().to(torch.float64).numpy().copy()
+    best_weights = linear.weight.detach().to("cpu", torch.float64).numpy().copy()
+    best_bias = linear.bias.detach().to("cpu", torch.float64).numpy().copy()
     best_backbone = (
         {
             key: value.detach().to("cpu").clone()
@@ -570,6 +570,13 @@ def fit_linear_head(
         completed_steps = resume_state["completed_steps"]
         total_steps = resume_state["total_steps"]
         stale_epochs = 0 if resume_state["stop_reason"] == "patience" else resume_state["stale_epochs"]
+        if not apply_ledger and int(lr_state["completed_updates"]) > 0:
+            # Never rewriting the LR is not the same as never checking it: a
+            # loaded optimizer whose applied LR contradicts the recorded ledger
+            # fails before any update.
+            from otuformer.training.lr_ledger import verify_group_lr
+
+            verify_group_lr(lr_state, optimizer)
         if online:
             online_encoder.backbone.load_state_dict(
                 resume_state["backbone"], strict=True
@@ -688,8 +695,8 @@ def fit_linear_head(
             best_score = score
             stale_epochs = 0
             selected = record
-            best_weights = linear.weight.detach().to(torch.float64).numpy().copy()
-            best_bias = linear.bias.detach().to(torch.float64).numpy().copy()
+            best_weights = linear.weight.detach().to("cpu", torch.float64).numpy().copy()
+            best_bias = linear.bias.detach().to("cpu", torch.float64).numpy().copy()
             if online:
                 best_backbone = {
                     key: value.detach().to("cpu").clone()
@@ -756,7 +763,8 @@ def fit_linear_head(
 
     effective = {
         "seed": seed,
-        "device": "cpu",
+        "device": str(device),
+        "numeric_mode": "online-float32" if online else "frozen-cpu-float64",
         "optimizer": "adamw",
         "monitor": monitor,
         "best_score": best_score,

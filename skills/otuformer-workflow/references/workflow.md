@@ -102,6 +102,14 @@ predates these options: it is assumed to be 0.7/True with a warning, and an
 explicit nondefault is rejected, so a run from the temporary hard-coded 0.3
 temperature experiment cannot be continued exactly.
 
+`--lr-schedule` selects the student LR trajectory: `warmup-cosine` (the pretrain
+default) keeps the historical 0.1x warmup and discrete cosine decay, while
+`constant` holds `--learning-rate`; momentum and teacher-temperature schedules
+are unchanged either way. `--warmup-epochs` accepts a finite fractional epoch
+count (floored to updates, capped by the plan, and legally zero for a tiny
+fraction), is rejected with `constant`, and a resumed run replays its saved
+warmup and schedule mode.
+
 ## finetune
 
 Metric-learning fine-tuning from a pretrained checkpoint. Typical artifacts:
@@ -114,6 +122,10 @@ options (`--subcenters`, `--compact-weight`, pseudo-label options) apply only to
 their own loss modes; omitted options stay omitted so the resumed checkpoint
 keeps its recorded settings. Pseudo-label feedback preserves the original SSL
 provenance and must not be turned into an automatic multi-round loop.
+`--lr-schedule` defaults to `constant`; `warmup-cosine` with fractional
+`--warmup-epochs` warms every group from 0.1x before the discrete cosine decay,
+so group ratios and the loss/prototype policy are unchanged. A resumed run keeps
+its saved mode, and SupCon-skipped batches do not consume LR progress.
 
 ## extract
 
@@ -256,17 +268,18 @@ satisfy a v2 head.
   and `head_epoch_NNNN.pth` are for resume. Checkpoint-image augmentation
   re-encodes training images each epoch; do not propose augmentation in
   embedding mode.
-  Add `--trainable-blocks N` (default 0) to train the last N transformer blocks
-  online with the head in float32 on the encoder device; the whole encoder stays
-  in eval mode and only those blocks plus the head are trainable, with
-  `--backbone-learning-rate` defaulting to 0.1x `--learning-rate`. An online run
-  publishes `encoder.pth` plus a `head.pth` v2 bound to those bytes from the same
-  selected epoch; N=0 keeps the frozen float64 path and, over a published
-  encoder, writes a head bound to that unchanged input with no local copy.
-  `--lr-schedule constant|warmup-cosine` and fractional `--warmup-epochs` control
-  both groups; constant is the default and an explicit warmup is rejected with
-  it. Resume keeps the saved mode, snapshot version and trainable scope; a v1
-  snapshot continues as frozen and rejects the backbone controls.
+  `--trainable-blocks N` (default 0) trains the last N transformer blocks online
+  with the head in float32 on the encoder device; the whole encoder stays in eval
+  mode and only those blocks plus the head are trainable, with
+  `--backbone-learning-rate` defaulting to 0.1x `--learning-rate` and rejected
+  when N is 0. An online run publishes `encoder.pth` plus a `head.pth` v2 bound
+  to those bytes from the same selected epoch; N=0 keeps the frozen float64 path
+  and, over a published encoder, binds the head to that unchanged input with no
+  local copy. `--lr-schedule` is constant (default) or warmup-cosine, with
+  fractional `--warmup-epochs` for the latter; the same trajectory applies to both
+  groups. Resume keeps the saved mode, snapshot version and trainable scope; a v1
+  snapshot continues as frozen and rejects the backbone controls and any schedule
+  switch.
 - `downstream classify predict` — applies the head and, only when asked, a
   rejection rule: one manual threshold, both as AND, or a saved `--calibration`
   artifact pinned to the head, feature identity and cosine gallery. A rejected

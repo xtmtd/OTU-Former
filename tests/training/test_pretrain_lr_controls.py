@@ -63,7 +63,9 @@ def test_default_warmup_cosine_is_unchanged():
     np.testing.assert_array_equal(student_temp, np.full(8, 0.1, dtype=np.float32))
     assert metadata["version"] == 1
     assert metadata["lr_schedule"] == "warmup-cosine"
-    assert metadata["warmup_steps"] == 12
+    # Warmup longer than the plan is clamped to the planned horizon; the LR
+    # array itself is unchanged because the kernel already caps its warmup.
+    assert metadata["warmup_steps"] == 8
     assert metadata["final_lr"] == pytest.approx(0.00001)
     # Historical field set is retained; only the two identity fields are new.
     assert set(metadata) == {
@@ -200,3 +202,77 @@ def test_unknown_or_conflicting_schedule_fails_before_restore():
 
     with pytest.raises(ValueError, match="lr-schedule"):
         _build(_args(lr_schedule="exponential"))
+
+
+def test_fractional_warmup_uses_floored_updates():
+    lr, _, _, _, metadata = _build(
+        _args(warmup_epochs=0.5), steps_per_epoch=4
+    )
+    np.testing.assert_array_equal(
+        lr,
+        cosine_schedule(0.001, 0.00001, 2, 4, warmup_epochs=0.5, start_warmup_value=0.0001),
+    )
+    assert metadata["warmup_steps"] == 2
+    # An integer request still means exactly the same warmup updates.
+    integer_lr, _, _, _, integer_metadata = _build(
+        _args(warmup_epochs=1), steps_per_epoch=4
+    )
+    assert integer_metadata["warmup_steps"] == 4
+    np.testing.assert_array_equal(
+        integer_lr,
+        cosine_schedule(0.001, 0.00001, 2, 4, warmup_epochs=1, start_warmup_value=0.0001),
+    )
+
+
+def test_tiny_fraction_may_warm_up_for_zero_updates():
+    lr, _, _, _, metadata = _build(_args(warmup_epochs=0.1), steps_per_epoch=4)
+    assert metadata["warmup_steps"] == 0
+    np.testing.assert_array_equal(
+        lr,
+        cosine_schedule(0.001, 0.00001, 2, 4, warmup_epochs=0.0, start_warmup_value=0.0001),
+    )
+
+
+def test_fractional_warmup_resume_keeps_the_saved_steps():
+    # A saved fractional warmup is replayed through its recorded update count,
+    # never recomputed from today's option default.
+    legacy = dict(LEGACY, warmup_steps=2, total_steps=8, steps_per_epoch=4, max_epochs=2)
+    lr, _, _, _, metadata = _build(_args(warmup_epochs=3), legacy, steps_per_epoch=4)
+    expected = cosine_schedule(
+        0.001, 0.00001, 2, 4, warmup_epochs=0.5, start_warmup_value=0.0001
+    )
+    np.testing.assert_array_equal(lr, expected)
+    assert metadata["warmup_steps"] == 2
+
+
+def test_warmup_rejects_nonfinite_negative_and_boolean_values():
+    for value in (float("nan"), float("inf"), -0.5, True):
+        with pytest.raises(ValueError, match="warmup-epochs"):
+            _build(_args(warmup_epochs=value))
+    with pytest.raises(ValueError, match="warmup-epochs"):
+        preflight_pretrain_lr_controls(_args(warmup_epochs=float("nan")), None)
+
+
+def test_cli_accepts_fractional_warmup_and_rejects_nonfinite(tmp_path):
+    from typer.testing import CliRunner
+
+    from otuformer.cli.main import app
+
+    runner = CliRunner()
+    base = [
+        "pretrain",
+        "--train-data", str(tmp_path / "images.csv"),
+        "--input-images-dir", str(tmp_path),
+        "--out-dir", str(tmp_path / "out"),
+    ]
+    # 0.5 is a valid count; this invocation is rejected only by the constant
+    # conflict, not by the value itself.
+    result = runner.invoke(app, [*base, "--lr-schedule", "constant", "--warmup-epochs", "0.5"])
+    assert result.exit_code != 0
+    assert "cannot be combined" in result.output
+    assert not (tmp_path / "out").exists()
+
+    result = runner.invoke(app, [*base, "--warmup-epochs", "nan"])
+    assert result.exit_code != 0
+    assert "finite" in result.output
+    assert not (tmp_path / "out").exists()

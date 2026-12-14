@@ -263,37 +263,39 @@ otuformer downstream classify predict \
 
 ### `--lr-schedule`
 
-- **用途:** 两个优化器分组的学习率轨迹：`constant`（默认）保持各分组的解析学习率；`warmup-cosine` 在计划更新数上使用共享的离散核（从 0.1x 线性 warmup，再 cosine 衰减到 0.01x）。该选择不改变 CB-DRW：扩大 epoch 目标时，其已记录的 horizon 仍是原计划步数。续跑保持已保存的模式。
+- **用途:** 学习率调度：constant（默认）或 warmup-cosine。warmup-cosine 从 0.1x 线性 warmup，再按离散 cosine 核衰减到 0.01x；两个分组使用同一轨迹。CB-DRW 保留自己的 horizon。续跑保持已保存的模式。
 
 - **适用:** `train`
 - **类型/默认值/取值:** `str`; 默认 `constant` · 取值： constant / warmup-cosine。
 
+- **约束/影响:** 显式切换会失败。扩大 `--max-epochs` 会追加学习率区段，但已记录的 CB-DRW horizon 不变。
+
 ### `--warmup-epochs`
 
-- **用途:** `--lr-schedule warmup-cosine` 的 warmup 长度（epoch），允许有限小数。与 `constant` 同时显式给出会被拒绝。
+- **用途:** `--lr-schedule warmup-cosine` 的 warmup 长度（epoch），允许有限小数。与 `constant` 同时给出会被拒绝。
 
 - **适用:** `train`
 - **类型/默认值/取值:** `float`; 默认 `0.0`。
 
 ### `--trainable-blocks`
 
-- **用途:** 在线训练最后 N 个 Transformer block 与头。0（默认）保持冻结的 CPU float64 特征路径，并要求 `--checkpoint`；固定特征 CSV 不能训练骨干网络。
-
-冻结路径每 epoch 抽取一次 checkpoint 特征，并在 CPU 上以 float64 训练线性头。`N > 0` 先冻结编码器全部参数，再只启用最后 N 个 block，整个编码器保持 eval 模式，并在编码器设备上以 float32 训练；patch embedding、position/CLS/register 参数、final norm 与 projector 保持冻结。`N > 0` 需要 `--checkpoint` 与 `--input-images-dir`，并拒绝固定特征 CSV。训练特征是 final-normalized CLS 原始读出：不使用 projector 输出，也不额外做 L2 归一化。验证每个 epoch 都用当前编码器重新编码。
+- **用途:** 在线训练最后 N 个 Transformer block 与头；0（默认）保持冻结的 CPU float64 特征路径。N > 0 需要 `--checkpoint` 与 `--input-images-dir`。
 
 - **适用:** `train`
 - **类型/默认值/取值:** `int`; 默认 `0`。
 
+- **约束/影响:** N > 0 先冻结编码器全部参数，再只启用最后 N 个 block；整个编码器保持 eval 模式，patch embedding、position/CLS/register 参数、final norm 与 projector 保持冻结。训练在编码器设备上以 float32 使用 final-normalized CLS 原始读出，验证每个 epoch 重新编码。固定特征 CSV 不能训练骨干网络；N 在语义预检阶段、任何清理之前验证。
+
 ### `--backbone-learning-rate`
 
-- **用途:** 选中 block 的 AdamW 学习率。`--trainable-blocks > 0` 时默认为 `--learning-rate` 的 0.1 倍；为 0 时会被拒绝。
-
-`--learning-rate` 仍是头部学习率。与 `--trainable-blocks 0` 同时给出会被拒绝，v1 快照续跑（冻结历史谱系）也会整体拒绝它。`N > 0` 的新运行会发布 `encoder.pth` 以及与这些字节绑定的 head v2；`N = 0` 不发布本地编码器副本。
+- **用途:** 选中 block 的 AdamW 学习率；默认为 `--learning-rate` 的 0.1 倍。与 `--trainable-blocks 0` 同时给出会被拒绝。
 
 - **适用:** `train`
 - **类型/默认值/取值:** `float`; 默认 `none`（`N > 0` 时为 `--learning-rate` 的 0.1 倍）。
 
-### `--weight-decay`
+- **约束/影响:** `--learning-rate` 仍是分类头学习率。v1 快照续跑会拒绝该选项。`N > 0` 的新运行发布 `encoder.pth` 以及与这些字节绑定、同一选中 epoch 的 head v2；`N = 0` 不发布本地编码器副本，若输入本身是发布的编码器，则头部绑定该不变的输入文件。
+
+### `--weight-decay`### `--weight-decay`
 
 - **用途:** 线性头的 AdamW 权重衰减，须为有限非负数。
 

@@ -136,19 +136,19 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 ### `--lr-schedule`
 
-- **Purpose:** Learning-rate trajectory timebase: 'constant' (default) holds each group's resolved LR; 'warmup-cosine' uses linear warmup from 0.1x then discrete cosine decay to 0.01x over the planned updates. A resumed run keeps its saved mode.
-
-The planned updates are epochs x loader updates, and the same multiplier applies to every group, so the backbone/head and zero-decay prototype ratios are preserved. Updates are counted per actual optimizer step: batches skipped by SupCon do not consume LR progress, and an inherited SSL iteration counter is not LR progress. An extended epoch target appends a segment without altering prior segments or replaying warmup.
+- **Purpose:** Learning-rate schedule: constant (default) or warmup-cosine. constant holds each group's resolved LR; warmup-cosine warms up linearly from 0.1x then decays on the discrete cosine kernel to 0.01x over the planned updates. One multiplier applies to every group, so group ratios are preserved. A resumed run keeps its saved mode.
 
 - **Type / default / values:** `str`; default `constant`. Values: constant / warmup-cosine.
 
+- **Constraints / effects:** An explicit switch fails. Planned updates are epochs x loader updates, and the backbone/head and zero-decay prototype ratios stay fixed. Updates are counted per actual optimizer step: batches skipped by SupCon do not consume LR progress, and an inherited SSL iteration is not LR progress. An extended epoch target appends a segment without altering prior segments or replaying warmup.
+
 ### `--warmup-epochs`
 
-- **Purpose:** Warmup length in epochs for `--lr-schedule warmup-cosine`; finite and fractional values are allowed. Only explicit with warmup-cosine.
-
-The discrete kernel floors `warmup_epochs x updates_per_epoch` updates, so `0` is cosine decay without warmup. An explicit value is rejected with `--lr-schedule constant`, and a resume keeps the saved warmup.
+- **Purpose:** Warmup length in epochs for --lr-schedule warmup-cosine; finite and fractional. Rejected with constant.
 
 - **Type / default / values:** `float`; default `0.0`.
+
+- **Constraints / effects:** The discrete kernel floors `warmup_epochs x updates_per_epoch` updates, so `0` is cosine decay without warmup; a resume keeps the saved warmup.
 
 ### `--freeze-ratio`
 

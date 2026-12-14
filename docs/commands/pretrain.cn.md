@@ -134,12 +134,12 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 ### `--learning-rate`
 
-- **用途:** warmup/cosine 调度之前的基础学习率。
+- **用途:** 学生网络基础学习率；`--lr-schedule` 以它为起点构建逐次更新的轨迹。
 - **兼容别名:** `--lr`
 
 - **类型/默认值/取值:** `float`; 默认 `0.0005`。
 
-### `--weight-decay`
+### `--weight-decay`### `--weight-decay`
 
 - **用途:** AdamW 权重衰减系数。
 
@@ -155,15 +155,19 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 ### `--warmup-epochs`
 
-- **用途:** cosine 学习率衰减前的 warmup epoch 数。只有 warmup-cosine 会使用它；使用 `--lr-schedule constant` 时显式给出会被拒绝。
+- **用途:** cosine 衰减前的 warmup 长度（epoch），允许有限小数，仅 warmup-cosine 使用。按 floor(warmup_epochs x 每 epoch 更新数) 换算，因此极小的值可能预热 0 次更新。与 `--lr-schedule constant` 同时给出会被拒绝。
 
-- **类型/默认值/取值:** `int`; 默认 `3`。
+- **类型/默认值/取值:** `float`; 默认 `3`。
+
+- **约束/影响:** 换算结果以计划更新总数为上限；续跑按已保存的 warmup 更新数重放，不重新计算。动量与 teacher 温度调度不受影响。
 
 ### `--lr-schedule`
 
-- **用途:** 学生网络学习率轨迹：`warmup-cosine`（默认）保留历史的从 0.1x 线性 warmup 加离散 cosine 衰减到 0.01x；`constant` 在每次更新都保持 `--learning-rate`。该选项只改变学生学习率：teacher 动量、teacher 温度与学生温度调度在两种模式下完全一致。`--warmup-epochs` 仍为整数 epoch；显式给出且使用 `constant` 时会被拒绝，而省略时的默认 3 不算显式请求。续跑保持已保存的模式并拒绝显式切换；未知或矛盾的已保存调度元数据会在写出任何输出之前失败。
+- **用途:** 学习率调度：warmup-cosine（默认）或 constant。warmup-cosine 保留历史的 0.1x 线性 warmup 与离散 cosine 衰减到 0.01x；constant 全程保持 `--learning-rate`。只改变学生学习率；动量和 teacher 温度调度不变。续跑保持已保存的模式。
 
 - **类型/默认值/取值:** `str`; 默认 `warmup-cosine` · 取值： warmup-cosine / constant。
+
+- **约束/影响:** 显式切换调度，或未知／矛盾的已保存调度元数据，都会在写出任何输出之前失败。
 
 #### Views and augmentation
 

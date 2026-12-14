@@ -134,12 +134,12 @@ The regularizer applies to both pretrain methods and is chosen independently of 
 
 ### `--learning-rate`
 
-- **Purpose:** Base learning rate before warmup/cosine scheduling.
+- **Purpose:** Base student learning rate; --lr-schedule builds the per-update trajectory from it.
 - **Aliases:** `--lr`
 
 - **Type / default / values:** `float`; default `0.0005`.
 
-### `--weight-decay`
+### `--weight-decay`### `--weight-decay`
 
 - **Purpose:** AdamW weight decay coefficient.
 
@@ -155,15 +155,19 @@ Recognized normalization modules are LayerNorm, GroupNorm, BatchNorm, InstanceNo
 
 ### `--warmup-epochs`
 
-- **Purpose:** Warmup epochs before cosine LR decay. Only warmup-cosine uses it; an explicit value is rejected with --lr-schedule constant.
+- **Purpose:** Warmup length in epochs before the cosine decay; finite and fractional, warmup-cosine only. Converted as floor(warmup_epochs x updates per epoch), so a very small value may warm up for zero updates. Rejected with --lr-schedule constant.
 
-- **Type / default / values:** `int`; default `3`.
+- **Type / default / values:** `float`; default `3`.
+
+- **Constraints / effects:** The converted warmup is capped by the planned update horizon, and a resume replays the saved warmup update count instead of recomputing it. Momentum and teacher-temperature schedules are unaffected.
 
 ### `--lr-schedule`
 
-- **Purpose:** Student learning-rate trajectory: 'warmup-cosine' (default) keeps the historical linear warmup plus discrete cosine decay; 'constant' holds --learning-rate for every update and does not change the momentum or teacher-temperature schedules. A resumed run keeps its saved mode. The choice changes only the student LR: the teacher momentum, teacher-temperature and student-temperature schedules are identical in both modes. `--warmup-epochs` remains an integer count and an explicit value is rejected with `constant`; an omitted default of 3 is not an explicit request. A resumed run keeps its saved mode and rejects an explicit switch; unknown or contradictory saved schedule metadata fails before any output is written.
+- **Purpose:** Learning-rate schedule: warmup-cosine (default) or constant. warmup-cosine keeps the historical 0.1x linear warmup and discrete cosine decay to 0.01x; constant holds --learning-rate. Only the student LR changes; momentum and teacher-temperature schedules are unchanged. A resumed run keeps its saved mode.
 
 - **Type / default / values:** `str`; default `warmup-cosine`. Values: warmup-cosine / constant.
+
+- **Constraints / effects:** An explicit schedule switch, or unknown and contradictory saved schedule metadata, fails before any output is written.
 
 #### Views and augmentation
 

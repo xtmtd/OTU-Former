@@ -78,6 +78,8 @@ PARAM_CLASSIFICATION: dict[str, str] = {
     "disable_embedding_metrics": "operational",
     "overwrite": "operational",
     # control: validated and recorded by its own flow
+    "lr_schedule": "control",
+    "warmup_epochs": "control",
     "train_data": "control",
     "input_images_dir": "control",
     "checkpoint": "control",
@@ -485,10 +487,12 @@ def finetune(
         "constant",
         "--lr-schedule",
         help=(
-            "Learning-rate trajectory timebase: 'constant' (default) holds each "
-            "group's resolved LR; 'warmup-cosine' uses linear warmup from 0.1x "
-            "then discrete cosine decay to 0.01x over the planned updates. A "
-            "resumed run keeps its saved mode."
+            "Learning-rate schedule: constant (default) or warmup-cosine. "
+            "constant holds each group's resolved LR; warmup-cosine warms up "
+            "linearly from 0.1x then decays on the discrete cosine kernel to "
+            "0.01x over the planned updates. One multiplier applies to every "
+            "group, so group ratios are preserved. A resumed run keeps its "
+            "saved mode."
         ),
         rich_help_panel="Optimization",
     ),
@@ -497,7 +501,7 @@ def finetune(
         "--warmup-epochs",
         help=(
             "Warmup length in epochs for --lr-schedule warmup-cosine; finite and "
-            "fractional values are allowed. Only explicit with warmup-cosine."
+            "fractional. Rejected with constant."
         ),
         rich_help_panel="Optimization",
     ),

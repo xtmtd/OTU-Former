@@ -49,7 +49,10 @@ def _payload():
             "image_size": SIZE,
             "layer": CLS_LAYER,
             "eval_transform": "center-crop",
-            "normalization": {"mean": [0.485], "std": [0.229]},
+            "normalization": {
+            "mean": [0.485, 0.456, 0.406],
+            "std": [0.229, 0.224, 0.225],
+        },
             "norm": "backbone",
             "l2_normalize": False,
             "use_projector_output": False,
@@ -141,4 +144,18 @@ def test_unsupported_extract_modes_are_rejected(tmp_path):
     with pytest.raises(ValueError, match="raw final CLS"):
         extract_embeddings(
             path, images, model_name=MODEL, device="cpu", use_projector_output=True
+        )
+
+
+def test_extract_rejects_a_conflicting_preprocessing_request(tmp_path):
+    path = tmp_path / "encoder.pth"
+    torch.save(_payload(), path)
+    images = _images(tmp_path)
+    with pytest.raises(ValueError, match="records the preprocessing"):
+        extract_embeddings(
+            path,
+            images,
+            model_name=MODEL,
+            device="cpu",
+            eval_transform="whole-specimen-pad",
         )

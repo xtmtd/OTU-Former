@@ -103,6 +103,23 @@ class PreparedEncoder(NamedTuple):
     identity: FeatureIdentity
 
 
+
+def _verify_product_normalization(contract, size: int) -> None:
+    """Require the recorded RGB normalization to be the reader's own recipe."""
+    from otuformer.embedding.extractor import _transform_normalization
+    from otuformer.training.dataset import build_eval_transform
+
+    actual = _transform_normalization(
+        build_eval_transform(str(contract["eval_transform"]), int(size))
+    )
+    if actual != dict(contract["normalization"]):
+        raise ValueError(
+            "the final-CLS encoder product records normalization "
+            f"{dict(contract['normalization'])!r} but this codebase's "
+            f"{contract['eval_transform']!r} recipe is {actual!r}"
+        )
+
+
 def prepare_encoder(
     checkpoint,
     *,
@@ -176,7 +193,16 @@ def _prepare_final_cls_encoder(
     require_final_cls_capability(payload, "classify")
     validated = validate_final_cls_payload(payload)
     config = validated["config"]
+    contract = validated["feature_contract"]
     size = int(config["image_size"])
+    if eval_transform != contract["eval_transform"]:
+        raise ValueError(
+            "the final-CLS encoder product records the preprocessing "
+            f"{contract['eval_transform']!r}; got --eval-transform "
+            f"{eval_transform!r}. Its feature contract cannot be redefined by a "
+            "request."
+        )
+    _verify_product_normalization(contract, size)
     if image_size is not None and int(image_size) != size:
         raise ValueError(
             "a final-CLS encoder product carries its own input size "
@@ -195,7 +221,7 @@ def _prepare_final_cls_encoder(
         model_name=str(config["model_name"]),
         embedding_head=None,
         image_size=size,
-        eval_transform=eval_transform,
+        eval_transform=contract["eval_transform"],
         width=width,
         legacy_branch_aliases=(),
     )

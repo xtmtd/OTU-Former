@@ -487,7 +487,11 @@ def _build_pretrain_schedules(
             warmup_steps = 0
             lr = np.full(total_steps, float(args.lr), dtype=np.float32)
         else:
-            warmup_steps = int(max(0, args.warmup_epochs) * steps_per_epoch)
+            # floor(warmup_epochs x updates per epoch), capped by the planned
+            # horizon so the recorded plan can always be resumed.
+            warmup_steps = min(
+                int(float(args.warmup_epochs) * steps_per_epoch), total_steps
+            )
             lr = _cosine_scheduler(
                 args.lr, final_lr, args.max_epochs, steps_per_epoch,
                 warmup_epochs=args.warmup_epochs, start_warmup_value=args.lr * 0.1,
@@ -625,7 +629,7 @@ def resolve_pretrain_lr_schedule(
     *,
     requested: str | None,
     requested_explicit: bool,
-    warmup_epochs: int,
+    warmup_epochs: float,
     warmup_explicit: bool,
 ) -> str:
     """Resolve one pretrain LR mode before any output or optimizer mutation."""
@@ -642,6 +646,17 @@ def resolve_pretrain_lr_schedule(
                 f"a resumed pretrain run keeps its saved --lr-schedule {saved!r}; "
                 f"got {requested!r}. Start a new run to change the schedule."
             )
+    # The option is a finite nonnegative epoch count; the kernel floors it to
+    # whole optimizer updates. Booleans and non-numeric values are not counts.
+    if isinstance(warmup_epochs, bool) or not isinstance(warmup_epochs, (int, float)):
+        raise ValueError(
+            f"--warmup-epochs must be a finite non-negative number, got {warmup_epochs!r}"
+        )
+    warmup = float(warmup_epochs)
+    if not math.isfinite(warmup) or warmup < 0:
+        raise ValueError(
+            f"--warmup-epochs must be finite and non-negative, got {warmup_epochs!r}"
+        )
     effective = saved if saved is not None else (requested or "warmup-cosine")
     if effective == "constant":
         if warmup_explicit:
@@ -649,8 +664,6 @@ def resolve_pretrain_lr_schedule(
                 "--warmup-epochs cannot be combined with --lr-schedule constant; "
                 "constant mode has no warmup phase."
             )
-        if int(warmup_epochs) < 0:
-            raise ValueError(f"--warmup-epochs must be non-negative, got {warmup_epochs!r}")
     return effective
 
 

@@ -415,6 +415,89 @@ def validate_training_controls(values: Mapping[str, Any], explicit) -> None:
             )
 
 
+
+
+def validate_deployment_destinations(out_dir: Path, *, online: bool) -> None:
+    """Check the mode-owned deployment targets and staging siblings early.
+
+    Runs from semantic prepare, before in-place cleanup or overwrite: a
+    symlinked or escaping head/encoder destination (or its fixed ``.part``)
+    must not be discovered only during publication.
+    """
+    names = [HEAD_FILE, ENCODER_FILE] if online else [HEAD_FILE]
+    for name in names:
+        _checked_stage(out_dir, name)
+
+def preflight_training_scope(values: Mapping[str, Any], prepared: Mapping[str, Any]) -> None:
+    """Prove a resumed v2 LR ledger still describes this trainable set.
+
+    Runs from semantic prepare, before in-place cleanup or optimizer loading:
+    the recorded group names/order, their resolved base LRs and the group count
+    must match the scope this invocation would actually train.
+    """
+    import math
+
+    resume = prepared.get("_resume") or values.get("_resume")
+    if not resume:
+        return
+    state = (resume.get("fit") or {}).get("lr_schedule_state")
+    if not isinstance(state, dict):
+        return
+    groups = state.get("groups") or []
+    settings = resume.get("settings") or {}
+    head_lr = float(settings.get("learning_rate"))
+    blocks = int(settings.get("trainable_blocks") or 0)
+    expected = [
+        {
+            "name": "head",
+            "parameter_names": ["head.weight", "head.bias"],
+            "base_lr": head_lr,
+        }
+    ]
+    if blocks > 0:
+        encoder = prepared["_encoder"].encoder
+        backbone_blocks = list(encoder.backbone.blocks)
+        selected = {
+            id(parameter)
+            for block in backbone_blocks[len(backbone_blocks) - blocks :]
+            for parameter in block.parameters()
+        }
+        backbone_names = [
+            name
+            for name, parameter in encoder.named_parameters()
+            if id(parameter) in selected
+        ]
+        backbone_lr = settings.get("backbone_learning_rate")
+        expected.append(
+            {
+                "name": "backbone",
+                "parameter_names": backbone_names,
+                "base_lr": (
+                    head_lr * 0.1 if backbone_lr is None else float(backbone_lr)
+                ),
+            }
+        )
+    if len(groups) != len(expected):
+        raise ValueError(
+            f"resume requires the recorded {len(groups)} LR group(s); this "
+            f"invocation trains {len(expected)}"
+        )
+    for stored, wanted in zip(groups, expected):
+        if stored.get("name") != wanted["name"] or list(
+            stored.get("parameter_names") or []
+        ) != wanted["parameter_names"]:
+            raise ValueError(
+                "resume requires the recorded trainable parameter set; the "
+                f"saved {wanted['name']!r} group does not match this invocation"
+            )
+        if not math.isclose(
+            float(stored["base_lr"]), float(wanted["base_lr"]), rel_tol=1e-9
+        ):
+            raise ValueError(
+                f"resume requires the recorded {wanted['name']!r} base LR "
+                f"{wanted['base_lr']!r}, the ledger records {stored['base_lr']!r}"
+            )
+
 def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     out_dir = Path(out_dir)
     train = selection(values, "train_data", "train")
@@ -459,7 +542,10 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     if online:
         from .features import CLS_LAYER, enable_last_blocks, online_batches
 
-        encoder = prepared_encoder.encoder
+        from otuformer.utils.device import resolve_device
+
+        resolved_device = resolve_device(str(values.get("device") or "auto"))
+        encoder = prepared_encoder.encoder.to(resolved_device)
         block_names = enable_last_blocks(encoder, trainable_blocks)
         size = int(prepared_encoder.identity.image_size)
         identity = prepared_encoder.identity.as_record()

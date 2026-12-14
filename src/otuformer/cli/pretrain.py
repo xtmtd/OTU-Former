@@ -447,7 +447,10 @@ def pretrain(
         5e-4,
         "--learning-rate",
         "--lr",
-        help="Base learning rate before warmup/cosine scheduling.",
+        help=(
+            "Base student learning rate; --lr-schedule builds the per-update "
+            "trajectory from it."
+        ),
         rich_help_panel="Optimization and teacher",
     ),
     weight_decay: float = typer.Option(
@@ -467,12 +470,14 @@ def pretrain(
         ),
         rich_help_panel="Optimization and teacher",
     ),
-    warmup_epochs: int = typer.Option(
-        3,
+    warmup_epochs: float = typer.Option(
+        3.0,
         "--warmup-epochs",
         help=(
-            "Warmup epochs before cosine LR decay. Only warmup-cosine uses it; "
-            "an explicit value is rejected with --lr-schedule constant."
+            "Warmup length in epochs before the cosine decay; finite and "
+            "fractional, warmup-cosine only. Converted as floor(warmup_epochs x "
+            "updates per epoch), so a very small value may warm up for zero "
+            "updates. Rejected with --lr-schedule constant."
         ),
         rich_help_panel="Optimization and teacher",
     ),
@@ -480,11 +485,11 @@ def pretrain(
         "warmup-cosine",
         "--lr-schedule",
         help=(
-            "Student learning-rate trajectory: 'warmup-cosine' (default) keeps "
-            "the historical linear warmup plus discrete cosine decay; "
-            "'constant' holds --learning-rate for every update and does not "
-            "change the momentum or teacher-temperature schedules. A resumed "
-            "run keeps its saved mode."
+            "Learning-rate schedule: warmup-cosine (default) or constant. "
+            "warmup-cosine keeps the historical 0.1x linear warmup and discrete "
+            "cosine decay to 0.01x; constant holds --learning-rate. Only the "
+            "student LR changes; momentum and teacher-temperature schedules are "
+            "unchanged. A resumed run keeps its saved mode."
         ),
         rich_help_panel="Optimization and teacher",
     ),
