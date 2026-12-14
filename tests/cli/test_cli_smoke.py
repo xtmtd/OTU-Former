@@ -2387,6 +2387,76 @@ def test_pretrain_mask_ratio_rejects_invalid_values_before_output_dir(tmp_path, 
     assert not out_dir.exists()
 
 
+def test_pretrain_patch_target_preset_is_recorded_and_mode_checked(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_run_pretrain(args, *, pretrain_recipe=None):
+        seen.update(vars(args))
+
+    monkeypatch.setattr("otuformer.training.pretrain_loop.run_pretrain", fake_run_pretrain)
+
+    result = runner.invoke(
+        app,
+        [
+            "pretrain",
+            "--train-data",
+            str(tmp_path / "images.csv"),
+            "--input-images-dir",
+            str(tmp_path),
+            "--out-dir",
+            str(tmp_path / "pretrain_out"),
+            "--patch-loss",
+            "masked-feature",
+            "--patch-target-preset",
+            "distributed4",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert seen["patch_target_preset"] == "distributed4"
+
+    # An omitted option stays unresolved so a resume can inherit the recipe.
+    seen.clear()
+    implied = runner.invoke(
+        app,
+        [
+            "pretrain",
+            "--train-data",
+            str(tmp_path / "images.csv"),
+            "--input-images-dir",
+            str(tmp_path),
+            "--out-dir",
+            str(tmp_path / "pretrain_out_omitted"),
+            "--patch-loss",
+            "masked-feature",
+        ],
+    )
+    assert implied.exit_code == 0, implied.output
+    assert seen["patch_target_preset"] is None
+
+    for extra in (
+        ("--patch-loss", "consistency", "--patch-target-preset", "last4"),
+        ("--patch-loss", "masked-feature", "--patch-target-preset", "last"),
+        ("--patch-loss", "bot", "--patch-target-preset", "last4"),
+        ("--patch-loss", "ibot", "--patch-target-preset", "trailing"),
+    ):
+        out_dir = tmp_path / "rejected_out"
+        rejected = runner.invoke(
+            app,
+            [
+                "pretrain",
+                "--train-data",
+                str(tmp_path / "images.csv"),
+                "--input-images-dir",
+                str(tmp_path),
+                "--out-dir",
+                str(out_dir),
+                *extra,
+            ],
+        )
+        assert rejected.exit_code != 0, extra
+        assert not out_dir.exists(), extra
+
+
 def test_pretrain_forwards_large_ibot_prototype_counts(tmp_path, monkeypatch):
     seen = {}
 
@@ -5369,6 +5439,9 @@ def test_pretrain_resume_trains_the_checkpoint_backbone(tmp_path, monkeypatch):
             lambda_mask=1.0,
         ),
         None,
+        # A real run resolves the paths against its own depth; this fixture
+        # models a 12-block checkpoint.
+        depth=12,
     )
     ckpt = _write_augmented_pretrain_checkpoint(
         tmp_path,

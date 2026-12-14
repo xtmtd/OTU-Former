@@ -80,7 +80,7 @@ from .loss import (
     selected_patch_cosine_loss,
     _validate_patch_mask,
 )
-from otuformer.vision.features import block_indices, resolve_block_preset
+from otuformer.vision.features import block_indices
 from otuformer.vision.model import (
     OTUFormerEncoder,
     PatchObjective,
@@ -105,6 +105,8 @@ from .relational_queue import (
 from .patch_objective import (
     _sample_patch_masks,
     _validate_blockwise_grid,
+    needs_intermediate_capture,
+    resolve_patch_target_sources,
 )
 from .pretrain_recipe import (
     _build_pretrain_schedules,
@@ -680,7 +682,6 @@ def run_pretrain(
     patch_mode = settings.patch_mode
     patch_strategy = settings.masking_strategy
     patch_ratio = patch_config["mask_ratio_resolved"]
-    log_block("Patch config", patch_config)
     log_block("SSL config", _ssl_display_config(ssl_config))
 
     # One source of truth: the recipe already resolved, validated and (on a
@@ -875,6 +876,26 @@ def run_pretrain(
     if cuda_rng_state is not None:
         torch.cuda.set_rng_state(cuda_rng_state)
 
+    # The resolved preset names the ordered teacher sources once the real depth
+    # is known; every applicable preset is validated, including iBOT 'last',
+    # while only multi-source presets request intermediate capture.
+    target_paths = (
+        resolve_patch_target_sources(
+            patch_config, depth=len(student.backbone.blocks)
+        )
+        if patch_mode in ("masked-feature", "ibot")
+        else ()
+    )
+    patch_config = {
+        **patch_config,
+        "patch_target_block_paths": list(target_paths) or None,
+    }
+    target_blocks = block_indices(target_paths)
+    capture_blocks = (
+        target_blocks if needs_intermediate_capture(patch_config) else None
+    )
+    log_block("Patch config", patch_config)
+
     if prepared_initialization is not None:
         # Backbone-only transfer: heads, masks, centers, optimizer, schedules
         # and relational history are all rebuilt fresh below.
@@ -923,7 +944,7 @@ def run_pretrain(
             )
     # The training loop always uses forward_pretrain (even for patch_loss=none),
     # so every mode validates the backbone before the loop starts.
-    require_intermediates = patch_mode == "masked-feature"
+    require_intermediates = needs_intermediate_capture(patch_config)
     student.validate_pretrain_backbone(require_intermediates=require_intermediates)
     teacher.validate_pretrain_backbone(require_intermediates=require_intermediates)
     grid_size = student._patch_grid_size(
@@ -1329,15 +1350,6 @@ def run_pretrain(
 
             teacher_tokens: list[torch.Tensor] = []
             teacher_blocks: list[list[torch.Tensor] | None] = []
-            # A+ reads the four trailing complete blocks; the resolved preset
-            # replaces this literal selection in the patch-target change.
-            capture_blocks = (
-                block_indices(
-                    resolve_block_preset("last4", len(teacher.backbone.blocks))
-                )
-                if patch_mode == "masked-feature"
-                else None
-            )
             center_before = teacher.center
             # Detached pre-center A/B teacher observations, cached for a
             # success-only queue commit; nothing is stored before the step wins.
@@ -1403,6 +1415,14 @@ def run_pretrain(
                         teacher_global.append(t_out.cls)
                     teacher_tokens.append(t_out.tokens)
                     teacher_blocks.append(t_out.captured)
+                    for captured in t_out.captured or ():
+                        if captured.shape[1] != prefix + patch_count:
+                            raise ValueError(
+                                "a captured teacher block output has "
+                                f"{captured.shape[1]} tokens, but the resolved "
+                                f"grid {grid_size} with {prefix} prefix tokens "
+                                f"expects {prefix + patch_count}."
+                            )
 
             temp_student = float(temp_student_schedule[iter_idx])
             temp_teacher = float(teacher_temp_schedule[iter_idx])
@@ -1523,11 +1543,22 @@ def run_pretrain(
                     teacher_patches = teacher_tokens[index][:, prefix:]
                     _validate_patch_mask(mask, student_patches)
                     with torch.no_grad():
-                        # The teacher head is pointwise, so gathering the mask
-                        # before it skips the unselected tokenwise work without
-                        # touching either encoder forward or any RNG draw.
+                        if teacher_blocks[index] is None:
+                            # 'last' keeps the historical target: the final-normed
+                            # patch tokens go straight into the teacher head once.
+                            teacher_features = teacher_patches[mask]
+                        else:
+                            # Multi-source: per-source final norm, then the mean at
+                            # each patch position; the head stays pointwise and is
+                            # applied once to the averaged feature, never per layer.
+                            final_norm = teacher.pretrain_final_norm
+                            layers = [
+                                final_norm(block[:, prefix:][mask])
+                                for block in teacher_blocks[index]
+                            ]
+                            teacher_features = torch.stack(layers).mean(dim=0)
                         teacher_selected = objective.teacher_ibot_head(
-                            teacher_patches[mask]
+                            teacher_features
                         )
                     student_selected = objective.student_ibot_head(
                         student_patches[mask]

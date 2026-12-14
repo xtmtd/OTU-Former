@@ -653,7 +653,7 @@ def _checkpoint_with_patch_optimizer(mode="masked-feature", epoch=1):
     patch = PatchObjective(mode, student.backbone.num_features, 11)
     objective = DINOObjective(17, 11, "sinkhorn-knopp")
     checkpoint["config"].update(pretrain_recipe_module._resolve_patch_config(
-        argparse.Namespace(patch_loss=mode, ibot_prototypes=11), None
+        argparse.Namespace(patch_loss=mode, ibot_prototypes=11), None, depth=12
     ))
     checkpoint["patch_objective"] = patch.state_dict()
     params = pretrain_recipe_module._student_optimizer_parameters(student, patch, objective)

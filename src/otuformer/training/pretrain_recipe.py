@@ -86,6 +86,8 @@ from .augmentation import (
 from .patch_objective import (
     _resolve_patch_config,
     _validate_blockwise_grid,
+    needs_intermediate_capture,
+    resolve_patch_target_sources,
 )
 from .runtime import (
     _restore_rng_state,
@@ -1886,7 +1888,9 @@ def _validate_dino_resume_payload(
     # the same encoder/patch/prototype order used by the training optimizer.
     from otuformer.training.dino import DINOObjective as _ProbeObjective
 
-    patch_config = _resolve_patch_config(argparse.Namespace(), resume_ckpt)
+    patch_config = _resolve_patch_config(
+        argparse.Namespace(), resume_ckpt, depth=len(expected.backbone.blocks)
+    )
     with preserved_rng():
         probe_patch = PatchObjective(
             str(patch_config["patch_loss"]),
@@ -2099,7 +2103,9 @@ def _validate_relational_optimizer_preflight(
             pretrained=False,
             **({"reg_tokens": 4} if added else {}),
         )
-        patch_config = _resolve_patch_config(argparse.Namespace(), resume_ckpt)
+        patch_config = _resolve_patch_config(
+            argparse.Namespace(), resume_ckpt, depth=len(expected.backbone.blocks)
+        )
         probe_patch = PatchObjective(
             str(patch_config["patch_loss"]),
             expected.backbone.num_features,
@@ -2166,7 +2172,7 @@ def _validate_relational_optimizer_preflight(
         str(patch_config["patch_loss"]),
     )
     expected.validate_pretrain_backbone(
-        require_intermediates=str(patch_config["patch_loss"]) == "masked-feature"
+        require_intermediates=needs_intermediate_capture(patch_config)
     )
     _validate_fifo_encoder_state("student", resume_ckpt.get("student"), expected)
     _validate_fifo_encoder_state("teacher", resume_ckpt.get("teacher"), expected)
@@ -2651,8 +2657,14 @@ def preflight_pretrain_run(
     if settings.local_crops > 0:
         validate_input_size(settings.local_crop_size, probe, settings.model_name)
     probe.validate_pretrain_backbone(
-        require_intermediates=settings.patch_mode == "masked-feature"
+        require_intermediates=needs_intermediate_capture(settings.patch_config)
     )
+    if settings.patch_mode in ("masked-feature", "ibot"):
+        # Resolve and validate the ordered target sources against the real
+        # depth before any output directory is created or cleared.
+        resolve_patch_target_sources(
+            settings.patch_config, depth=len(probe.backbone.blocks)
+        )
     if settings.patch_mode == "none":
         return
     grid_size = probe._patch_grid_size(torch.empty(1, 3, size, size))

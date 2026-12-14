@@ -7,6 +7,7 @@ forward, patch objectives, named EMA, resume/RNG handling, and diagnostics.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import re
 
@@ -1160,6 +1161,9 @@ class _VitNamedButNotAVit(nn.Module):
         self.num_features = 16
 
 
+_TINY_DEPTHS = {"tiny-vit-deep3": 3, "tiny-vit-deep8": 8, "tiny-vit-deep12": 12}
+
+
 def _tiny_vit_factory(*args, **kwargs):
     from timm.models.vision_transformer import VisionTransformer
 
@@ -1174,7 +1178,7 @@ def _tiny_vit_factory(*args, **kwargs):
         img_size=64,
         patch_size=8,
         embed_dim=16,
-        depth=4,
+        depth=_TINY_DEPTHS.get(model_name, 4),
         num_heads=2,
         num_classes=0,
         global_pool="",
@@ -1265,6 +1269,18 @@ def _run_tiny_pretrain(
     real_forward = _REAL_FORWARD_PRETRAIN
 
     def spy_forward(self, x, *, mask=None, mask_token=None, capture_blocks=None):
+        out = real_forward(
+            self,
+            x,
+            mask=mask,
+            mask_token=mask_token,
+            capture_blocks=capture_blocks,
+        )
+        if getattr(self, "tag", "?") == "teacher":
+            # Snapshot the target-time final norm: EMA replaces it at step end.
+            observations.setdefault(
+                "teacher_norm", copy.deepcopy(self.pretrain_final_norm)
+            )
         observations["forwards"].append(
             {
                 "tag": getattr(self, "tag", "?"),
@@ -1274,15 +1290,16 @@ def _run_tiny_pretrain(
                 ),
                 "batch": int(x.shape[0]),
                 "mask": None if mask is None else mask.clone(),
+                "tokens": out.tokens.detach().clone(),
+                "captured": (
+                    None
+                    if out.captured is None
+                    else [t.detach().clone() for t in out.captured]
+                ),
+                "grid_size": out.grid_size,
             }
         )
-        return real_forward(
-            self,
-            x,
-            mask=mask,
-            mask_token=mask_token,
-            capture_blocks=capture_blocks,
-        )
+        return out
 
     monkeypatch.setattr(
         pretrain_loop_module.OTUFormerEncoder, "forward_pretrain", spy_forward
@@ -1338,6 +1355,11 @@ def _run_tiny_pretrain(
         observations["events"].append("ibot_loss")
         observations["ibot_logits"].append(teacher_logits.detach().clone())
         observations["ibot_center"] = center.detach().clone()
+        # Snapshot the target-time teacher head: the EMA replaces it at step end.
+        observations.setdefault(
+            "teacher_head",
+            copy.deepcopy(observations["objective"].teacher_ibot_head),
+        )
         return real_ibot(student_logits, teacher_logits, center, s_temp, t_temp)
 
     monkeypatch.setattr(
@@ -3865,3 +3887,271 @@ def test_gathered_head_paths_match_the_full_head_reference_with_gradients():
         ),
         loss_module.selected_patch_cosine_loss,
     )
+
+
+# --- Patch-target source presets --------------------------------------------
+
+
+def _teacher_forwards(obs):
+    return [f for f in obs["forwards"] if f["tag"] == "teacher"]
+
+
+def _expected_mean_features(norm, captured, mask, prefix):
+    layers = [norm(block[:, prefix:][mask]) for block in captured]
+    return torch.stack(layers).mean(dim=0)
+
+
+def _expected_mean_target(norm, captured, mask, prefix):
+    return torch.nn.functional.normalize(
+        _expected_mean_features(norm, captured, mask, prefix), dim=-1
+    )
+
+
+def test_patch_target_preset_is_saved_and_inherited(tmp_path, monkeypatch):
+    first = _run_tiny_pretrain(
+        tmp_path, monkeypatch, label="_a", patch_loss="masked-feature"
+    )
+    config = _load_ckpt(first)["config"]
+    assert config["patch_target_preset"] == "last4"
+    assert config["patch_target_block_paths"] == [
+        "blocks.0",
+        "blocks.1",
+        "blocks.2",
+        "blocks.3",
+    ]
+    assert config["patch_target_layers"] == 4
+
+    second = _run_tiny_pretrain(
+        tmp_path,
+        monkeypatch,
+        label="_b",
+        patch_loss="masked-feature",
+        resume=str(first["out_dir"] / "SSL_epoch_0001.pth"),
+        max_epochs=2,
+    )
+    resumed = torch.load(
+        second["out_dir"] / "SSL_epoch_0002.pth",
+        map_location="cpu",
+        weights_only=False,
+    )["config"]
+    assert resumed["patch_target_preset"] == "last4"
+    assert resumed["patch_target_block_paths"] == config["patch_target_block_paths"]
+
+
+def test_preset_conflict_on_resume_fails_before_output(tmp_path, monkeypatch):
+    first = _run_tiny_pretrain(
+        tmp_path, monkeypatch, label="_a", patch_loss="masked-feature"
+    )
+    with pytest.raises(ValueError, match="patch_target_preset"):
+        _run_tiny_pretrain(
+            tmp_path,
+            monkeypatch,
+            label="_b",
+            patch_loss="masked-feature",
+            patch_target_preset="distributed4",
+            resume=str(first["out_dir"] / "SSL_epoch_0001.pth"),
+            max_epochs=2,
+        )
+    assert not (tmp_path / "out_b").exists()
+
+
+def test_masked_feature_default_target_matches_historical_recipe(
+    tmp_path, monkeypatch
+):
+    targets = []
+    real_loss = pretrain_loop_module.selected_patch_cosine_loss
+
+    def spy_loss(prediction, target):
+        targets.append(target.detach().clone())
+        return real_loss(prediction, target)
+
+    monkeypatch.setattr(
+        pretrain_loop_module, "selected_patch_cosine_loss", spy_loss
+    )
+    obs = _run_tiny_pretrain(tmp_path, monkeypatch, patch_loss="masked-feature")
+    teacher = obs["encoders"][1]
+    prefix = teacher.backbone.num_prefix_tokens
+
+    assert len(targets) == 2
+    for index, target in enumerate(targets):
+        mask = obs["masks"][index]["mask"]
+        expected = _expected_mean_target(
+            obs["teacher_norm"],
+            _teacher_forwards(obs)[index]["captured"],
+            mask,
+            prefix,
+        )
+        torch.testing.assert_close(target, expected)
+
+
+def _run_with_targets(tmp_path, monkeypatch, label, **overrides):
+    targets = []
+    real_loss = pretrain_loop_module.selected_patch_cosine_loss
+
+    def spy_loss(prediction, target):
+        targets.append(target.detach().clone())
+        return real_loss(prediction, target)
+
+    monkeypatch.setattr(
+        pretrain_loop_module, "selected_patch_cosine_loss", spy_loss
+    )
+    obs = _run_tiny_pretrain(
+        tmp_path, monkeypatch, label=label, patch_loss="masked-feature", **overrides
+    )
+    return obs, targets
+
+
+def test_masked_feature_distributed4_uses_selected_blocks(tmp_path, monkeypatch):
+    last4_obs, last4_targets = _run_with_targets(
+        tmp_path, monkeypatch, "_l4", model_name="tiny-vit-deep8"
+    )
+    dist_obs, dist_targets = _run_with_targets(
+        tmp_path,
+        monkeypatch,
+        "_d4",
+        model_name="tiny-vit-deep8",
+        patch_target_preset="distributed4",
+    )
+
+    teacher = dist_obs["encoders"][1]
+    prefix = teacher.backbone.num_prefix_tokens
+    forwards = _teacher_forwards(dist_obs)
+    assert [f["capture_blocks"] for f in forwards] == [(1, 3, 5, 7)] * len(forwards)
+    assert len(dist_targets) == 2
+    for index, target in enumerate(dist_targets):
+        mask = dist_obs["masks"][index]["mask"]
+        expected = _expected_mean_target(
+            dist_obs["teacher_norm"], forwards[index]["captured"], mask, prefix
+        )
+        torch.testing.assert_close(target, expected)
+    last4_forwards = _teacher_forwards(last4_obs)
+    assert [f["capture_blocks"] for f in last4_forwards] == [
+        (4, 5, 6, 7)
+    ] * len(last4_forwards)
+    # Same seed, same views and masks: only the selected sources differ.
+    for last4_target, dist_target in zip(last4_targets, dist_targets):
+        assert not torch.allclose(last4_target, dist_target)
+
+
+@pytest.mark.parametrize(
+    ("preset", "expected"),
+    [
+        (None, None),
+        ("last4", (4, 5, 6, 7)),
+    ],
+)
+def test_ibot_multilayer_capture_follows_the_preset(
+    tmp_path, monkeypatch, preset, expected
+):
+    obs = _run_tiny_pretrain(
+        tmp_path,
+        monkeypatch,
+        patch_loss="ibot",
+        model_name="tiny-vit-deep8",
+        patch_target_preset=preset,
+    )
+    forwards = _teacher_forwards(obs)
+    assert [f["capture_blocks"] for f in forwards] == [expected] * len(forwards)
+
+
+def test_ibot_multilayer_mean_passes_one_teacher_head(tmp_path, monkeypatch):
+    obs = _run_tiny_pretrain(
+        tmp_path,
+        monkeypatch,
+        patch_loss="ibot",
+        model_name="tiny-vit-deep8",
+        patch_target_preset="distributed4",
+    )
+    objective = obs["objective"]
+    teacher = obs["encoders"][1]
+    prefix = teacher.backbone.num_prefix_tokens
+    forwards = _teacher_forwards(obs)
+    assert [f["capture_blocks"] for f in forwards] == [(1, 3, 5, 7)] * len(forwards)
+    # One teacher-head call per view, never per selected layer.
+    teacher_calls = [row for name, row in obs["head_inputs"] if name == "teacher_ibot_head"]
+    assert len(teacher_calls) == 2
+    assert len(obs["ibot_logits"]) == 2
+    for index, logits in enumerate(obs["ibot_logits"]):
+        mask = obs["masks"][index]["mask"]
+        mean_features = _expected_mean_features(
+            obs["teacher_norm"], forwards[index]["captured"], mask, prefix
+        )
+        expected = obs["teacher_head"](mean_features)
+        torch.testing.assert_close(logits, expected.detach())
+    # The center advances once per successful step from those logits.
+    assert len(obs["center_inputs"]) == 1
+    torch.testing.assert_close(
+        obs["center_inputs"][0], torch.cat(obs["ibot_logits"], dim=0)
+    )
+
+
+def test_ibot_last_validates_source_identity_without_capture(
+    tmp_path, monkeypatch
+):
+    obs = _run_tiny_pretrain(tmp_path, monkeypatch, patch_loss="ibot")
+    forwards = _teacher_forwards(obs)
+    assert all(f["capture_blocks"] is None for f in forwards)
+    objective = obs["objective"]
+    teacher = obs["encoders"][1]
+    prefix = teacher.backbone.num_prefix_tokens
+    mask = obs["masks"][0]["mask"]
+    expected = obs["teacher_head"](
+        forwards[0]["tokens"][:, prefix:][mask]
+    )
+    torch.testing.assert_close(obs["ibot_logits"][0], expected.detach())
+
+    config = _load_ckpt(obs)["config"]
+    assert config["patch_target_preset"] == "last"
+    assert config["patch_target_block_paths"] == ["blocks.3"]
+    assert config["patch_target_layers"] is None
+
+    # A record whose preset and paths disagree is rejected, not re-interpreted.
+    saved = _load_ckpt(obs)
+    saved["config"]["patch_target_block_paths"] = ["blocks.0"]
+    conflict = tmp_path / "conflict_ibot.pth"
+    torch.save(saved, conflict)
+    with pytest.raises(ValueError, match="contradict"):
+        _run_tiny_pretrain(
+            tmp_path,
+            monkeypatch,
+            label="_c",
+            patch_loss="ibot",
+            resume=str(conflict),
+            max_epochs=2,
+        )
+    assert not (tmp_path / "out_c").exists()
+
+
+def test_preset_adds_no_trainable_parameters(tmp_path, monkeypatch):
+    baseline = _run_tiny_pretrain(
+        tmp_path, monkeypatch, label="_p0", patch_loss="masked-feature"
+    )
+    preset = _run_tiny_pretrain(
+        tmp_path,
+        monkeypatch,
+        label="_p1",
+        patch_loss="masked-feature",
+        patch_target_preset="distributed4",
+        model_name="tiny-vit-deep8",
+    )
+    baseline_params = baseline["objective"].trainable_parameters()
+    preset_params = preset["objective"].trainable_parameters()
+    assert [parameter.numel() for parameter in baseline_params] == [
+        parameter.numel() for parameter in preset_params
+    ]
+    assert len(baseline_params) == len(preset_params)
+
+
+def test_preflight_rejects_a_preset_the_backbone_cannot_supply(
+    tmp_path, monkeypatch
+):
+    with pytest.raises(ValueError, match="four"):
+        _run_tiny_pretrain(
+            tmp_path,
+            monkeypatch,
+            label="_shallow",
+            patch_loss="masked-feature",
+            patch_target_preset="distributed4",
+            model_name="tiny-vit-deep3",
+        )
+    assert not (tmp_path / "out_shallow").exists()

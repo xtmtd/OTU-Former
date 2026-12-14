@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, Mapping, NamedTuple
 import torch
 from otuformer.constants import (
     ARCFACE_FAMILY_LOSSES,
@@ -20,6 +20,11 @@ from otuformer.constants import (
     RELATIONAL_TEACHER_VIEW_CHOICES,
     SSL_HEAD_BY_METHOD,
     SSL_METHODS,
+)
+from otuformer.vision.features import (
+    PATCH_BLOCK_PRESETS,
+    block_indices,
+    resolve_block_preset,
 )
 from otuformer.vision.model import (
     PATCH_TARGET_LAYERS,
@@ -60,15 +65,25 @@ def _parse_requested_mask_ratio(value: object) -> object:
 def _resolve_patch_config(
     args: argparse.Namespace,
     checkpoint: dict[str, Any] | None,
+    *,
+    depth: int | None = None,
 ) -> dict[str, object]:
     """Resolve the effective patch-loss configuration for a run or resume.
 
     One helper owns resolution so startup validation, checkpoint comparison,
-    logging and tests all read the same effective values.
+    logging and tests all read the same effective values. ``depth`` is the
+    backbone's block count when the caller already has a model: it resolves the
+    authoritative target paths. Without it the target paths stay a pending
+    value that is never persisted; the depth-aware preflight resolves them.
     """
     if checkpoint is not None:
-        return _resolve_resumed_patch_config(args, checkpoint)
-    return _resolve_new_patch_config(args)
+        return _resolve_resumed_patch_config(args, checkpoint, depth=depth)
+    current = _resolve_new_patch_config(args)
+    if depth is not None and current["patch_target_preset"] is not None:
+        current["patch_target_block_paths"] = list(
+            resolve_patch_target_sources(current, depth=depth)
+        )
+    return current
 
 
 _PATCH_CONFIG_KEYS = (
@@ -78,6 +93,8 @@ _PATCH_CONFIG_KEYS = (
     "mask_ratio_resolved",
     "ibot_prototypes",
     "patch_target_layers",
+    "patch_target_preset",
+    "patch_target_block_paths",
     "patch_center_momentum",
 )
 
@@ -88,8 +105,122 @@ _PATCH_RESUME_COMPARISON_KEYS = (
     "mask_ratio_resolved",
     "ibot_prototypes",
     "patch_target_layers",
+    "patch_target_preset",
+    "patch_target_block_paths",
     "patch_center_momentum",
 )
+
+
+PATCH_TARGET_PRESETS = PATCH_BLOCK_PRESETS
+_PATCH_TARGET_MODES = ("masked-feature", "ibot")
+
+
+def _legacy_patch_target_preset(mode: str, layers: object) -> str | None:
+    """Resolve the preserved recipe of a record written before the fields."""
+    if mode == "masked-feature":
+        if layers != PATCH_TARGET_LAYERS:
+            raise ValueError(
+                "Cannot resume: masked-feature needs the historical four-block "
+                f"target, but the checkpoint records patch_target_layers="
+                f"{layers!r}."
+            )
+        return "last4"
+    if mode == "ibot":
+        return "last"
+    return None
+
+
+def _validate_saved_patch_target_metadata(
+    cfg: dict[str, Any], mode: str
+) -> tuple[str | None, tuple[str, ...] | None]:
+    """Read the saved target identity and reject partial or unusable metadata."""
+    preset = cfg.get("patch_target_preset")
+    paths = cfg.get("patch_target_block_paths")
+    if preset is None and paths is None:
+        return None, None
+    if not isinstance(preset, str) or preset not in PATCH_TARGET_PRESETS:
+        raise ValueError(
+            "Cannot resume: the checkpoint records patch_target_preset="
+            f"{preset!r}; choose from: {', '.join(PATCH_TARGET_PRESETS)}."
+        )
+    if mode not in _PATCH_TARGET_MODES:
+        raise ValueError(
+            "Cannot resume: the checkpoint records a patch target preset for "
+            f"patch_loss={mode!r}, which has no patch target."
+        )
+    if mode == "masked-feature" and preset == "last":
+        raise ValueError(
+            "Cannot resume: patch_loss='masked-feature' needs four source blocks; "
+            "the checkpoint records patch_target_preset='last'."
+        )
+    if not isinstance(paths, (list, tuple)):
+        raise ValueError(
+            "Cannot resume: the checkpoint records patch_target_preset="
+            f"{preset!r} without patch_target_block_paths."
+        )
+    resolved = tuple(paths)
+    expected = 1 if preset == "last" else 4
+    if len(resolved) != expected:
+        raise ValueError(
+            "Cannot resume: patch_target_preset="
+            f"{preset!r} needs {expected} block paths, but the checkpoint "
+            f"records {len(resolved)}."
+        )
+    block_indices(resolved)
+    return preset, resolved
+
+
+def needs_intermediate_capture(patch_config: Mapping[str, object]) -> bool:
+    """Whether this recipe must capture intermediate complete blocks.
+
+    ``masked-feature`` always needs them; ``ibot`` only for the multi-source
+    presets. ``last`` still has its source identity validated elsewhere.
+    """
+    mode = str(patch_config.get("patch_loss", "none"))
+    if mode == "masked-feature":
+        return True
+    return mode == "ibot" and patch_config.get("patch_target_preset") != "last"
+
+
+def resolve_patch_target_sources(
+    patch_config: Mapping[str, object], *, depth: int
+) -> tuple[str, ...]:
+    """Resolve the ordered target block paths for the effective recipe.
+
+    Runs for every applicable preset, including iBOT ``last``: resolving and
+    validating the source identity is separate from deciding whether
+    intermediate blocks have to be captured.
+    """
+    mode = str(patch_config.get("patch_loss", "none"))
+    preset = patch_config.get("patch_target_preset")
+    saved = patch_config.get("patch_target_block_paths")
+    if mode not in _PATCH_TARGET_MODES:
+        if preset is not None or saved is not None:
+            raise ValueError(
+                f"patch_loss={mode!r} has no patch target preset, but the "
+                "recipe records one."
+            )
+        return ()
+    if not isinstance(preset, str) or preset not in PATCH_TARGET_PRESETS:
+        raise ValueError(
+            f"patch target preset {preset!r} is unresolved for "
+            f"patch_loss={mode!r}; choose from: {', '.join(PATCH_TARGET_PRESETS)}."
+        )
+    if mode == "masked-feature" and preset == "last":
+        raise ValueError(
+            "patch_loss='masked-feature' needs four source blocks; use "
+            "'last4' or 'distributed4'."
+        )
+    resolved = resolve_block_preset(preset, depth)
+    if saved is not None:
+        saved_paths = tuple(saved)
+        block_indices(saved_paths)
+        if saved_paths != resolved:
+            raise ValueError(
+                f"patch_target_block_paths {saved_paths!r} contradict preset "
+                f"{preset!r} for a {depth}-block backbone ({resolved!r})."
+            )
+    return resolved
 
 
 def _validate_patch_resume(current: dict, saved: dict) -> None:
@@ -104,7 +235,10 @@ def _validate_patch_resume(current: dict, saved: dict) -> None:
 
 
 def _resolve_resumed_patch_config(
-    args: argparse.Namespace, checkpoint: dict[str, Any]
+    args: argparse.Namespace,
+    checkpoint: dict[str, Any],
+    *,
+    depth: int | None = None,
 ) -> dict[str, object]:
     cfg = checkpoint.get("config")
     if not isinstance(cfg, dict):
@@ -113,6 +247,37 @@ def _resolve_resumed_patch_config(
         return _resolve_legacy_patch_config(args, checkpoint)
 
     saved = {key: cfg.get(key) for key in _PATCH_CONFIG_KEYS}
+    saved_mode = str(saved["patch_loss"])
+    saved_preset, saved_paths = _validate_saved_patch_target_metadata(
+        saved, saved_mode
+    )
+    if saved_preset is None:
+        # A record written before the two fields keeps its historical recipe.
+        saved_preset = _legacy_patch_target_preset(
+            saved_mode, saved["patch_target_layers"]
+        )
+    if depth is not None and saved_preset is not None:
+        # Prove the saved record against itself before comparing a request.
+        resolve_patch_target_sources(
+            {
+                "patch_loss": saved_mode,
+                "patch_target_preset": saved_preset,
+                "patch_target_block_paths": saved_paths,
+            },
+            depth=depth,
+        )
+    requested_preset = getattr(args, "patch_target_preset", None)
+    if (
+        requested_preset is not None
+        and saved_preset is not None
+        and requested_preset != saved_preset
+    ):
+        raise ValueError(
+            "Cannot resume: the checkpoint records patch_target_preset="
+            f"{saved_preset!r}, but this invocation requests "
+            f"{requested_preset!r}. Start a new run to change the patch target "
+            "sources."
+        )
     merged = argparse.Namespace(
         patch_loss=(
             getattr(args, "patch_loss", "consistency")
@@ -134,6 +299,9 @@ def _resolve_resumed_patch_config(
             if getattr(args, "ibot_prototypes_explicit", False)
             else (saved["ibot_prototypes"] or 512)
         ),
+        patch_target_preset=(
+            requested_preset if requested_preset is not None else saved_preset
+        ),
         lambda_mask=getattr(args, "lambda_mask", 1.0),
         mask_ratio_explicit=bool(getattr(args, "mask_ratio_explicit", False)),
         patch_loss_explicit=bool(getattr(args, "patch_loss_explicit", False)),
@@ -146,7 +314,20 @@ def _resolve_resumed_patch_config(
         lambda_mask_explicit=bool(getattr(args, "lambda_mask_explicit", False)),
     )
     current = _resolve_new_patch_config(merged)
-    _validate_patch_resume(current, saved)
+    if depth is not None and current["patch_target_preset"] is not None:
+        current["patch_target_block_paths"] = list(
+            resolve_patch_target_sources(current, depth=depth)
+        )
+    else:
+        current["patch_target_block_paths"] = (
+            None if saved_paths is None else list(saved_paths)
+        )
+    saved_effective = dict(saved)
+    saved_effective["patch_target_preset"] = saved_preset
+    saved_effective["patch_target_block_paths"] = current[
+        "patch_target_block_paths"
+    ]
+    _validate_patch_resume(current, saved_effective)
     return current
 
 
@@ -202,6 +383,8 @@ def _resolve_legacy_patch_config(
         "mask_ratio_resolved": saved_ratio,
         "ibot_prototypes": None,
         "patch_target_layers": None,
+        "patch_target_preset": None,
+        "patch_target_block_paths": None,
         "patch_center_momentum": None,
     }
 
@@ -301,6 +484,8 @@ def _resolve_new_patch_config(args: argparse.Namespace) -> dict[str, object]:
         )
         requested_effective = requested
 
+    preset = _resolve_requested_patch_target_preset(mode, args)
+
     return {
         "patch_loss": mode,
         "masking_strategy": strategy_effective,
@@ -310,10 +495,42 @@ def _resolve_new_patch_config(args: argparse.Namespace) -> dict[str, object]:
         "patch_target_layers": (
             PATCH_TARGET_LAYERS if mode == "masked-feature" else None
         ),
+        "patch_target_preset": preset,
+        # Pending until a caller supplies the backbone depth; never persisted
+        # in this form.
+        "patch_target_block_paths": None,
         "patch_center_momentum": (
             PATCH_CENTER_MOMENTUM if mode == "ibot" else None
         ),
     }
+
+
+def _resolve_requested_patch_target_preset(
+    mode: str, args: argparse.Namespace
+) -> str | None:
+    """Apply the per-objective preset default and applicability rules."""
+    preset = getattr(args, "patch_target_preset", None)
+    if preset is not None and preset not in PATCH_TARGET_PRESETS:
+        raise ValueError(
+            f"Unsupported patch_target_preset {preset!r}; choose from: "
+            f"{', '.join(PATCH_TARGET_PRESETS)}."
+        )
+    if mode not in _PATCH_TARGET_MODES:
+        if preset is not None:
+            raise ValueError(
+                f"patch_target_preset is not applicable to patch_loss={mode!r}; "
+                "omit it or choose masked-feature/ibot."
+            )
+        return None
+    if mode == "masked-feature":
+        if preset == "last":
+            raise ValueError(
+                "patch_target_preset='last' is not applicable to "
+                "patch_loss='masked-feature': it needs four source blocks, so "
+                "use 'last4' or 'distributed4'."
+            )
+        return preset or "last4"
+    return preset or "last"
 
 
 _MAX_BLOCK_ROUNDS = 16

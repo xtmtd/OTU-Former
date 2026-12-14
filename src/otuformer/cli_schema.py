@@ -454,6 +454,7 @@ _PRETRAIN_RESUME_INHERITED = frozenset(
         "local_crops",
         "patch_loss",
         "masking_strategy",
+        "patch_target_preset",
         "mask_ratio",
         "ibot_prototypes",
         "augmentation",

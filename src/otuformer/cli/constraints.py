@@ -45,6 +45,7 @@ from otuformer.constants import (
     MIN_SUBCENTERS,
     ORIENTATION_POLICIES,
     PATCH_LOSS_MODES,
+    PATCH_TARGET_PRESETS,
     PRETRAIN_AUGMENTATIONS,
     PSEUDO_MIN_GAP_BOUNDS,
     PSEUDO_SIMILARITY_BOUNDS,
@@ -97,6 +98,15 @@ _CONSTRAINTS: dict[str, dict[str, dict[str, Any]]] = {
         },
         "patch_loss": {"choices": list(PATCH_LOSS_MODES)},
         "masking_strategy": {"choices": list(MASKING_STRATEGIES)},
+        "patch_target_preset": {
+            "choices": list(PATCH_TARGET_PRESETS),
+            "applies_to": ["masked-feature", "ibot"],
+            "unresolved": [
+                "an omitted --patch-target-preset resolves to last4 for "
+                "masked-feature and last for ibot on a new run, and is inherited "
+                "from the resume checkpoint when its recipe records one",
+            ],
+        },
         "ssl_method": {
             "choices": list(SSL_METHODS),
             "unresolved": [
@@ -556,7 +566,10 @@ def validate_mask_ratio(value: object) -> float | str:
 
 
 def validate_patch_options(
-    patch_loss: str, masking_strategy: str, ibot_prototypes: int
+    patch_loss: str,
+    masking_strategy: str,
+    ibot_prototypes: int,
+    patch_target_preset: str | None = None,
 ) -> None:
     """Reject unknown patch-option values before any output directory is touched."""
     if patch_loss not in PATCH_LOSS_MODES:
@@ -573,6 +586,14 @@ def validate_patch_options(
         raise ValueError(
             f"--ibot-prototypes must be an integer >= {IBOT_PROTOTYPES_MIN}, "
             f"got '{ibot_prototypes}'"
+        )
+    if (
+        patch_target_preset is not None
+        and patch_target_preset not in PATCH_TARGET_PRESETS
+    ):
+        raise ValueError(
+            "--patch-target-preset must be one of "
+            f"{', '.join(PATCH_TARGET_PRESETS)}, got '{patch_target_preset}'"
         )
 
 
@@ -591,6 +612,28 @@ def validate_pretrain_patch_applicability(
     ratio_explicit = "mask_ratio" in explicit_options or ratio not in (None, "auto")
     strategy_explicit = "masking_strategy" in explicit_options
     prototypes_explicit = "ibot_prototypes" in explicit_options
+    preset = values.get("patch_target_preset")
+    preset_explicit = "patch_target_preset" in explicit_options or preset not in (
+        None,
+        "",
+    )
+    if preset_explicit:
+        if preset not in PATCH_TARGET_PRESETS:
+            raise ValueError(
+                "--patch-target-preset must be one of "
+                f"{', '.join(PATCH_TARGET_PRESETS)}, got '{preset}'"
+            )
+        if mode in ("none", "consistency"):
+            raise ValueError(
+                "--patch-target-preset is not applicable to "
+                f"patch_loss='{mode}'; omit it or choose masked-feature/ibot."
+            )
+        if mode == "masked-feature" and preset == "last":
+            raise ValueError(
+                "--patch-target-preset 'last' is not applicable to "
+                "patch_loss='masked-feature', which needs four source blocks; "
+                "use last4 or distributed4."
+            )
     if mode == "none":
         for option, supplied in (
             ("--mask-ratio", ratio_explicit),

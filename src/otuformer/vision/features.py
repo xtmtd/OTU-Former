@@ -28,6 +28,7 @@ from ..constants import (
     FEATURE_AGGREGATION_CHOICES,
     FEATURE_NORM_CHOICES,
     FEATURE_ORDER_CHOICES,
+    PATCH_TARGET_PRESETS,
     SPATIAL_FUSED_PRODUCT_SCHEMA_VERSION,
     SPATIAL_PER_LAYER_PRODUCT_SCHEMA_VERSION,
 )
@@ -873,7 +874,7 @@ def resolve_feature_layers(
     return tuple(resolved)
 
 
-PATCH_BLOCK_PRESETS = ("last", "last4", "distributed4")
+PATCH_BLOCK_PRESETS = PATCH_TARGET_PRESETS
 """Named ordered complete-block source selections shared by consumers."""
 
 

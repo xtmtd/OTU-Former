@@ -123,11 +123,16 @@ MASKING_STRATEGY_CHOICES = MASKING_STRATEGIES
 
 
 def _validate_patch_options(
-    patch_loss: str, masking_strategy: str, ibot_prototypes: int
+    patch_loss: str,
+    masking_strategy: str,
+    ibot_prototypes: int,
+    patch_target_preset: str | None = None,
 ) -> None:
     """Reject unknown enum values before any output directory is touched."""
     try:
-        validate_patch_options(patch_loss, masking_strategy, ibot_prototypes)
+        validate_patch_options(
+            patch_loss, masking_strategy, ibot_prototypes, patch_target_preset
+        )
     except ValueError as error:
         raise typer.BadParameter(str(error)) from None
 
@@ -304,6 +309,19 @@ def pretrain(
             "regions; 'hybrid' takes half blockwise and half random positions. "
             "Not applicable to none/consistency; the exact geometry limits are "
             f"documented at {docs_url('pretrain')}."
+        ),
+        rich_help_panel="Patch objectives",
+    ),
+    patch_target_preset: str | None = typer.Option(
+        None,
+        "--patch-target-preset",
+        help=(
+            "Ordered teacher block sources for masked-feature/ibot: 'last' "
+            "(final block), 'last4' (four trailing blocks) or 'distributed4' "
+            "(four evenly spaced blocks). Omitted defaults to last4 for "
+            "masked-feature and last for ibot; masked-feature accepts only the "
+            "four-block presets. Not applicable to none/consistency, and on "
+            "--resume an omitted value inherits the saved recipe."
         ),
         rich_help_panel="Patch objectives",
     ),
@@ -664,7 +682,9 @@ def pretrain(
         raise typer.BadParameter(f"Resume checkpoint not found: {resume}")
     _validate_augmentation(augmentation, stage="pretrain")
     _validate_orientation_policy(orientation_policy)
-    _validate_patch_options(patch_loss, masking_strategy, ibot_prototypes)
+    _validate_patch_options(
+        patch_loss, masking_strategy, ibot_prototypes, patch_target_preset
+    )
     if register_tokens not in REGISTER_TOKEN_CHOICES:
         raise typer.BadParameter(
             "--register-tokens must be one of "
@@ -827,6 +847,7 @@ def pretrain(
         ],
         patch_loss=patch_loss,
         patch_loss_explicit=explicit_sources["patch_loss"],
+        patch_target_preset=patch_target_preset,
         masking_strategy=masking_strategy,
         masking_strategy_explicit=explicit_sources["masking_strategy"],
         mask_ratio_explicit=explicit_sources["mask_ratio"],

@@ -32,6 +32,7 @@ FINAL_CLS_ENCODER_FORMAT = "otuformer.encoder.final-cls.v1"
 # ---------------------------------------------------------------------------
 
 PATCH_LOSS_MODES = ("none", "consistency", "masked-feature", "ibot")
+PATCH_TARGET_PRESETS = ("last", "last4", "distributed4")
 MASKING_STRATEGIES = ("random", "blockwise", "hybrid")
 IBOT_PROTOTYPES_MIN = 2
 
