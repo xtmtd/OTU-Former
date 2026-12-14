@@ -229,9 +229,15 @@ Recognized normalization modules are LayerNorm, GroupNorm, BatchNorm, InstanceNo
 
 ### `--patch-loss`
 
-- **Purpose:** Patch objective: none; consistency (default; visible same-position cosine regression, no input masking); masked-feature (masked input, teacher final-four-block feature targets); or ibot (experimental prototype prediction). Select --ssl-method independently; both share the encoder and teacher temperature (ibot).
+- **Purpose:** Patch objective: none; consistency (default; visible same-position cosine regression, no input masking); masked-feature (masked input, teacher feature targets chosen by --patch-target-preset, the four trailing blocks by default); or ibot (experimental prototype prediction). Select --ssl-method independently; both share the encoder and teacher temperature (ibot).
 
 - **Type / default / values:** `str`; default `consistency`. Values: none / consistency / masked-feature / ibot.
+
+### `--patch-target-preset`
+
+- **Purpose:** Ordered teacher block sources for masked-feature/ibot: last, last4 (four trailing blocks) or distributed4 (four evenly spaced blocks). Omitted defaults to last4 for masked-feature and last for ibot; masked-feature accepts only the four-block presets. Not applicable to none/consistency. `last` is the final complete block, `last4` the four trailing blocks, and `distributed4` the four blocks at the one-based layers `(k*D+3)//4` for `k = 1..4` of a `D`-block backbone, so `blocks.2, blocks.5, blocks.8, blocks.11` at depth 12. `last4` and `distributed4` need at least four blocks. On `--resume`, omit the option to inherit the saved selection: a record written before this option keeps `last4` for `masked-feature` (`patch_target_layers: 4`) and `last` for `ibot`, and asking for a different preset there starts a conflict instead of changing the recipe. The resolved preset and its ordered block paths are saved in the checkpoint config.
+
+- **Type / default / values:** `str`; default unset (resolved per objective). Values: last / last4 / distributed4.
 
 ### `--masking-strategy`
 
@@ -637,7 +643,8 @@ selected pixel. `masked-feature` (continuous masked feature prediction) and
 embeddings with a learnable mask token before positional encoding, so the
 student never sees the selected content while its position is preserved. The
 teacher target for masked-feature is the L2-normalized mean of the teacher's
-final four block outputs. iBOT predicts the teacher's centered prototype
+blocks selected by `--patch-target-preset` (the final four by default). iBOT
+predicts the teacher's centered prototype
 distribution
 (`--ibot-prototypes`, default 512; any integer >= 2, with larger dictionaries
 for larger datasets) with moving-average centering.

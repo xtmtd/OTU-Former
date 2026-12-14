@@ -87,6 +87,14 @@ continuous feature prediction using the normalized mean of the teacher's final
 four block features as the target. Documentation and plans must define this term
 on first use; the CLI name remains the descriptive `masked-feature`.
 
+**Dated note (2026-12-14):** the final-four-block target is the v0.7 historical
+recipe, not the only supported selection. The approved [shared feature reading
+and pretrain teacher targets design](2026-12-14-shared-feature-reading-and-pretrain-teacher-targets-design.md)
+adds the `--patch-target-preset` choices `last4` and `distributed4` for
+`masked-feature` and `last`, `last4`, `distributed4` for `ibot`, and maps records
+written by this v0.7 recipe onto those names. Everything else in this document
+remains the v0.7 record.
+
 The modes are mutually exclusive. v0.7.0 will not expose a combined
 `masked-feature + ibot` mode.
 
@@ -357,11 +365,26 @@ The four-layer target depth is fixed in v0.7.0 and is not exposed as a CLI
 parameter. The predictor output dimension is the backbone hidden dimension and
 does not change the existing CLS `out_dim` or extraction dimensions.
 
+**Dated note (2026-12-14):** this section records the v0.7 recipe. The approved
+[shared feature reading and pretrain teacher targets design](2026-12-14-shared-feature-reading-and-pretrain-teacher-targets-design.md)
+supersedes the fixed four-trailing-block selection for new runs: the same target
+operation now applies to the ordered sources named by `--patch-target-preset`
+(`last4`, the v0.7 default, or `distributed4`), and a v0.7 record with
+`patch_target_layers: 4` still resumes as `last4`. The operation order defined
+above is unchanged.
+
 ### 9.4 `ibot` (experimental)
 
 iBOT uses final-layer teacher and student patch tokens, not the A+ four-layer
 teacher target. CLS and patch heads share the backbone but are otherwise
 decoupled.
+
+**Dated note (2026-12-14):** final-layer tokens remain the default iBOT target.
+The approved [shared feature reading and pretrain teacher targets design](2026-12-14-shared-feature-reading-and-pretrain-teacher-targets-design.md)
+adds `--patch-target-preset last4|distributed4`, which feeds the position-wise
+mean of the selected final-normed teacher patch features through the same
+teacher head once; the prototype, temperature, centering and EMA rules below are
+unchanged.
 
 The lightweight patch head is:
 

@@ -229,9 +229,15 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 ### `--patch-loss`
 
-- **用途:** 块级目标。'none'；'consistency'（默认；选取可见的同位置 patch 做归一化余弦回归，即掩码位置一致性，绝不做输入掩码）；'masked-feature'（对教师最后四个块的 patch 目标做真正的连续掩码特征预测）；'ibot'（实验性的原型分布预测）。CLS 蒸馏目标由 `--ssl-method` 独立选择，但两者共享编码器和教师温度（iBOT 使用该温度）。
+- **用途:** 块级目标。'none'；'consistency'（默认；选取可见的同位置 patch 做归一化余弦回归，即掩码位置一致性，绝不做输入掩码）；'masked-feature'（对由 `--patch-target-preset` 选择的教师块 patch 目标做真正的连续掩码特征预测，默认最后四个块）；'ibot'（实验性的原型分布预测）。CLS 蒸馏目标由 `--ssl-method` 独立选择，但两者共享编码器和教师温度（iBOT 使用该温度）。
 
 - **类型/默认值/取值:** `str`; 默认 `consistency` · 取值： none / consistency / masked-feature / ibot。
+
+### `--patch-target-preset`
+
+- **用途:** `masked-feature` 与 `ibot` 的有序教师块来源：`last`（最后一个完整块）、`last4`（末尾四个块）、`distributed4`（在 `D` 块骨干上取一层序号 `(k*D+3)//4`（`k = 1..4`）的四个块，例如深度 12 时为 `blocks.2, blocks.5, blocks.8, blocks.11`）。省略时 `masked-feature` 默认 `last4`、`ibot` 默认 `last`。`masked-feature` 需要四个来源块，因此拒绝 `last`。对 `none` 与 `consistency` 不适用。`last4` 与 `distributed4` 需要至少四个块的骨干。`--resume` 时省略该选项即继承已保存的选择：旧记录中 `masked-feature`（`patch_target_layers: 4`）按 `last4` 解释、`ibot` 按 `last` 解释，此时请求其他预设会报冲突，而不是改掉配方。解析后的预设及其有序块路径会写入检查点配置。
+
+- **类型/默认值/取值:** `str`; 默认 unset（按目标方式解析） · 取值： last / last4 / distributed4。
 
 ### `--masking-strategy`
 
@@ -599,7 +605,8 @@ consistency**，而不是 masked image modeling：student 仍能看到被选中�
 `masked-feature`（即 continuous masked feature prediction）与 `ibot`
 （实验性）会在位置编码之前把选中的 student patch embedding 替换为可学习的 mask
 token，因此 student 看不到被选中的内容，但位置信息保留。`masked-feature` 的
-teacher 目标是 teacher 最后四个 block 输出的 L2 归一化均值。iBOT 预测 teacher 的
+teacher 目标是由 `--patch-target-preset` 选择的 teacher 块的 L2 归一化均值
+（默认最后四个块）。iBOT 预测 teacher 的
 中心化原型分布
 （`--ibot-prototypes`，默认 512；任意 >= 2 的整数，数据集越大可用越大），使用移动平均中心。
 `masked-feature` 与 `ibot` 互斥，不会叠加。

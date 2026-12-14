@@ -824,3 +824,23 @@ def test_manual_types_and_defaults_match_every_leaf(name):
             assert _same_defaults(defaults, expected_defaults), (
                 name, flag, defaults, expected_defaults,
             )
+
+
+def test_pretrain_documents_patch_target_preset() -> None:
+    """Both command references describe the preset contract, not only its name."""
+    english = (COMMAND_DOCS / "pretrain.md").read_text(encoding="utf-8")
+    chinese = (COMMAND_DOCS / "pretrain.cn.md").read_text(encoding="utf-8")
+    for flag, text in (("--patch-target-preset", english), ("--patch-target-preset", chinese)):
+        assert flag in text
+        assert "### `--patch-target-preset`" in text
+    for value in ("last", "last4", "distributed4"):
+        assert value in english
+        assert value in chinese
+    # Per-objective defaults, the masked-feature restriction and the legacy
+    # mapping are the parts a reader cannot infer from the option name.
+    assert "defaults to last4 for masked-feature and last for ibot" in english
+    assert "masked-feature accepts only the four-block presets" in english
+    assert "patch_target_layers: 4" in english
+    assert "默认 `last4`" in chinese
+    assert "拒绝 `last`" in chinese
+    assert "patch_target_layers: 4" in chinese

@@ -293,8 +293,9 @@ def pretrain(
         help=(
             "Patch objective: none; consistency (default; visible "
             "same-position cosine regression, no input masking); "
-            "masked-feature (masked input, teacher final-four-block feature "
-            "targets); or ibot (experimental prototype prediction). Select "
+            "masked-feature (masked input, teacher feature targets chosen by "
+            "--patch-target-preset, the four trailing blocks by default); or "
+            "ibot (experimental prototype prediction). Select "
             "--ssl-method independently; both share the encoder and teacher "
             "temperature (ibot)."
         ),
@@ -316,12 +317,11 @@ def pretrain(
         None,
         "--patch-target-preset",
         help=(
-            "Ordered teacher block sources for masked-feature/ibot: 'last' "
-            "(final block), 'last4' (four trailing blocks) or 'distributed4' "
-            "(four evenly spaced blocks). Omitted defaults to last4 for "
-            "masked-feature and last for ibot; masked-feature accepts only the "
-            "four-block presets. Not applicable to none/consistency, and on "
-            "--resume an omitted value inherits the saved recipe."
+            "Ordered teacher block sources for masked-feature/ibot: last, "
+            "last4 (four trailing blocks) or distributed4 (four evenly spaced "
+            "blocks). Omitted defaults to last4 for masked-feature and last "
+            "for ibot; masked-feature accepts only the four-block presets. "
+            "Not applicable to none/consistency."
         ),
         rich_help_panel="Patch objectives",
     ),
