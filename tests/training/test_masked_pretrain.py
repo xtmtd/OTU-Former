@@ -4182,4 +4182,5 @@ def test_masked_feature_last_uses_one_source_without_capture(tmp_path, monkeypat
     config = _load_ckpt(obs)["config"]
     assert config["patch_target_preset"] == "last"
     assert config["patch_target_block_paths"] == ["blocks.7"]
-    assert config["patch_target_layers"] == 4
+    # The historical four-block marker is not written for a single source.
+    assert config["patch_target_layers"] is None

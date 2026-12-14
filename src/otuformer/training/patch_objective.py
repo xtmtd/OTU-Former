@@ -178,6 +178,20 @@ def _validate_saved_patch_target_metadata(
             "Cannot resume: the checkpoint records patch_target_preset="
             f"{preset!r}; choose from: {', '.join(PATCH_TARGET_PRESETS)}."
         )
+    recorded_layers = cfg.get("patch_target_layers")
+    if preset == "last4":
+        if recorded_layers != PATCH_TARGET_LAYERS:
+            raise ValueError(
+                "Cannot resume: patch_target_preset='last4' records "
+                f"patch_target_layers={recorded_layers!r}; the four-trailing-block "
+                f"recipe must record {PATCH_TARGET_LAYERS}."
+            )
+    elif recorded_layers is not None:
+        raise ValueError(
+            f"Cannot resume: patch_target_preset={preset!r} records "
+            f"patch_target_layers={recorded_layers!r}, which names the "
+            "four-trailing-block recipe this run did not use."
+        )
     if not isinstance(paths, (list, tuple)):
         raise ValueError(
             "Cannot resume: the checkpoint records patch_target_preset="
@@ -519,8 +533,13 @@ def _resolve_new_patch_config(args: argparse.Namespace) -> dict[str, object]:
         "mask_ratio_requested": requested_effective,
         "mask_ratio_resolved": resolved,
         "ibot_prototypes": prototypes_effective,
+        # Historical marker for the four-trailing-block recipe only; any other
+        # selection (last, distributed4, ibot) records null so the field never
+        # names a source the run did not use.
         "patch_target_layers": (
-            PATCH_TARGET_LAYERS if mode == "masked-feature" else None
+            PATCH_TARGET_LAYERS
+            if mode == "masked-feature" and preset == "last4"
+            else None
         ),
         "patch_target_preset": preset,
         # Pending until a caller supplies the backbone depth; never persisted

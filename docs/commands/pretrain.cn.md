@@ -235,7 +235,7 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 ### `--patch-target-preset`
 
-- **用途:** `masked-feature` 与 `ibot` 的有序教师块来源：`last`（最后一个完整块）、`last4`（末尾四个块）、`distributed4`（在 `D` 块骨干上取一层序号 `(k*D+3)//4`（`k = 1..4`）的四个块，例如深度 12 时为 `blocks.2, blocks.5, blocks.8, blocks.11`）。省略时 `masked-feature` 默认 `last4`、`ibot` 默认 `last`。`masked-feature` 与 `ibot` 接受同一组预设：`last` 为单一来源，不做均值也不请求中间层捕获。对 `none` 与 `consistency` 不适用。`last4` 与 `distributed4` 需要至少四个块的骨干。`--resume` 时省略该选项即继承已保存的选择：旧记录中 `masked-feature`（`patch_target_layers: 4`）按 `last4` 解释、`ibot` 按 `last` 解释，此时请求其他预设会报冲突，而不是改掉配方。解析后的预设及其有序块路径会写入检查点配置。
+- **用途:** `masked-feature` 与 `ibot` 的有序教师块来源：`last`（最后一个完整块）、`last4`（末尾四个块）、`distributed4`（在 `D` 块骨干上取一层序号 `(k*D+3)//4`（`k = 1..4`）的四个块，例如深度 12 时为 `blocks.2, blocks.5, blocks.8, blocks.11`）。省略时 `masked-feature` 默认 `last4`、`ibot` 默认 `last`。`masked-feature` 与 `ibot` 接受同一组预设：`last` 为单一来源，不做均值也不请求中间层捕获。对 `none` 与 `consistency` 不适用。`last4` 与 `distributed4` 需要至少四个块的骨干。`--resume` 时省略该选项即继承已保存的选择：旧记录中 `masked-feature`（`patch_target_layers: 4`）按 `last4` 解释、`ibot` 按 `last` 解释，此时请求其他预设会报冲突，而不是改掉配方。解析后的预设及其有序块路径会写入检查点配置。历史字段 `patch_target_layers` 仅在四末尾块配方（masked-feature + `last4`）时写 `4`，其他选择（含 `distributed4` 与 `last`）一律为 `null`，不会指代本次未使用的来源。
 
 - **类型/默认值/取值:** `str`; 默认 unset（按目标方式解析） · 取值： last / last4 / distributed4。
 

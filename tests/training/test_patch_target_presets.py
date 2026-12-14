@@ -294,3 +294,56 @@ def test_target_metadata_without_a_patch_recipe_is_rejected() -> None:
     del config["config"]["patch_loss"]
     with pytest.raises(ValueError, match="without a patch recipe"):
         _resolve_patch_config(argparse.Namespace(), config)
+
+
+def test_historical_layer_marker_only_names_the_four_block_recipe() -> None:
+    """`patch_target_layers` must never claim sources the run did not use."""
+    assert _resolve_patch_config(_args(), None)["patch_target_layers"] == 4
+    assert (
+        _resolve_patch_config(_args(patch_target_preset="last"), None)[
+            "patch_target_layers"
+        ]
+        is None
+    )
+    assert (
+        _resolve_patch_config(_args(patch_target_preset="distributed4"), None)[
+            "patch_target_layers"
+        ]
+        is None
+    )
+    assert (
+        _resolve_patch_config(
+            _args(patch_loss="ibot", patch_target_preset="last4"), None
+        )["patch_target_layers"]
+        is None
+    )
+
+
+def test_saved_layer_marker_must_agree_with_the_saved_preset() -> None:
+    with pytest.raises(ValueError, match="must record 4"):
+        _resolve_patch_config(
+            argparse.Namespace(),
+            _saved(
+                patch_target_preset="last4",
+                patch_target_block_paths=[
+                    "blocks.8",
+                    "blocks.9",
+                    "blocks.10",
+                    "blocks.11",
+                ],
+                patch_target_layers=None,
+            ),
+        )
+    for preset, paths in (
+        ("last", ["blocks.11"]),
+        ("distributed4", ["blocks.2", "blocks.5", "blocks.8", "blocks.11"]),
+    ):
+        with pytest.raises(ValueError, match="did not use"):
+            _resolve_patch_config(
+                argparse.Namespace(),
+                _saved(
+                    patch_target_preset=preset,
+                    patch_target_block_paths=paths,
+                    patch_target_layers=4,
+                ),
+            )

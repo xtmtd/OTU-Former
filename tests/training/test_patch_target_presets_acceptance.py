@@ -258,8 +258,8 @@ def test_masked_feature_last_single_source_end_to_end(tmp_path, monkeypatch):
     config = ckpt["config"]
     assert config["patch_target_preset"] == "last"
     assert config["patch_target_block_paths"] == [f"blocks.{DEPTH - 1}"]
-    # The historical four-block marker is unchanged; only the preset decides.
-    assert config["patch_target_layers"] == 4
+    # The historical four-trailing-block marker is not written for one source.
+    assert config["patch_target_layers"] is None
 
     resumed = _run(
         tmp_path,
