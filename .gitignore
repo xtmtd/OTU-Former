@@ -12,6 +12,9 @@ __pycache__/
 runs/
 .tmp-probe-study/
 
+# Agent execution ledgers (local working records, not project source)
+.superpowers/
+
 # Reference scripts (large, not part of main project)
 ref/
 
