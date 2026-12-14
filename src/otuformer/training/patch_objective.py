@@ -133,20 +133,50 @@ def _legacy_patch_target_preset(mode: str, layers: object) -> str | None:
 def _validate_saved_patch_target_metadata(
     cfg: dict[str, Any], mode: str
 ) -> tuple[str | None, tuple[str, ...] | None]:
-    """Read the saved target identity and reject partial or unusable metadata."""
-    preset = cfg.get("patch_target_preset")
-    paths = cfg.get("patch_target_block_paths")
-    if preset is None and paths is None:
+    """Read the saved target identity and reject partial or unusable metadata.
+
+    Key presence, not the value, decides whether a record carries the new
+    fields: an explicit ``null`` pair is a valid new-format record only when
+    the mode has no patch target. On an applicable mode it is contradictory,
+    never a legacy fallback.
+    """
+    preset_present = "patch_target_preset" in cfg
+    paths_present = "patch_target_block_paths" in cfg
+    if mode not in _PATCH_TARGET_MODES:
+        if preset_present != paths_present:
+            raise ValueError(
+                "Cannot resume: the checkpoint records only one of "
+                "patch_target_preset/patch_target_block_paths."
+            )
+        if preset_present and (
+            cfg["patch_target_preset"] is not None
+            or cfg["patch_target_block_paths"] is not None
+        ):
+            raise ValueError(
+                "Cannot resume: the checkpoint records a patch target preset "
+                f"for patch_loss={mode!r}, which has no patch target."
+            )
         return None, None
+    if not preset_present and not paths_present:
+        # Written before the fields existed: keep its historical recipe.
+        return None, None
+    if not (preset_present and paths_present):
+        raise ValueError(
+            "Cannot resume: the checkpoint records only one of "
+            "patch_target_preset/patch_target_block_paths."
+        )
+    preset = cfg["patch_target_preset"]
+    paths = cfg["patch_target_block_paths"]
+    if preset is None or paths is None:
+        raise ValueError(
+            "Cannot resume: patch_loss="
+            f"{mode!r} records null patch target metadata, so its target "
+            "sources are unknown. Start a new run."
+        )
     if not isinstance(preset, str) or preset not in PATCH_TARGET_PRESETS:
         raise ValueError(
             "Cannot resume: the checkpoint records patch_target_preset="
             f"{preset!r}; choose from: {', '.join(PATCH_TARGET_PRESETS)}."
-        )
-    if mode not in _PATCH_TARGET_MODES:
-        raise ValueError(
-            "Cannot resume: the checkpoint records a patch target preset for "
-            f"patch_loss={mode!r}, which has no patch target."
         )
     if mode == "masked-feature" and preset == "last":
         raise ValueError(
@@ -244,12 +274,19 @@ def _resolve_resumed_patch_config(
     if not isinstance(cfg, dict):
         cfg = {}
     if "patch_loss" not in cfg:
+        if "patch_target_preset" in cfg or "patch_target_block_paths" in cfg:
+            raise ValueError(
+                "Cannot resume: the checkpoint records patch target metadata "
+                "without a patch recipe (no patch_loss)."
+            )
         return _resolve_legacy_patch_config(args, checkpoint)
 
     saved = {key: cfg.get(key) for key in _PATCH_CONFIG_KEYS}
     saved_mode = str(saved["patch_loss"])
+    # Key presence must come from the raw checkpoint config: the projection above
+    # always contains both keys and would erase a legacy record.
     saved_preset, saved_paths = _validate_saved_patch_target_metadata(
-        saved, saved_mode
+        cfg, saved_mode
     )
     if saved_preset is None:
         # A record written before the two fields keeps its historical recipe.

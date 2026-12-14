@@ -1782,6 +1782,8 @@ def _make_legacy_checkpoint(
         "mask_ratio_resolved",
         "ibot_prototypes",
         "patch_target_layers",
+        "patch_target_preset",
+        "patch_target_block_paths",
         "patch_center_momentum",
     ):
         config.pop(key, None)

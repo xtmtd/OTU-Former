@@ -167,7 +167,7 @@ def test_legacy_records_map_to_preserved_recipes() -> None:
 
 
 def test_partial_or_contradictory_metadata_is_rejected() -> None:
-    with pytest.raises(ValueError, match="without patch_target_block_paths"):
+    with pytest.raises(ValueError, match="only one of"):
         _resolve_patch_config(
             argparse.Namespace(), _saved(patch_target_preset="last4")
         )
@@ -261,3 +261,36 @@ def test_patch_target_import_direction() -> None:
             modules.extend(alias.name for alias in node.names)
         for module in modules:
             assert not module.startswith(("otuformer.cli", "cli")), module
+
+
+def test_present_null_target_metadata_is_not_a_legacy_fallback() -> None:
+    """Key presence, not a null value, decides whether a record is new-format."""
+    with pytest.raises(ValueError, match="null patch target metadata"):
+        _resolve_patch_config(
+            argparse.Namespace(),
+            _saved(patch_target_preset=None, patch_target_block_paths=None),
+        )
+    with pytest.raises(ValueError, match="only one of"):
+        _resolve_patch_config(
+            argparse.Namespace(), _saved(patch_target_block_paths=None)
+        )
+    # A new-format record without a patch target is valid and stays inapplicable.
+    inapplicable = _resolve_patch_config(
+        argparse.Namespace(),
+        _saved(
+            patch_loss="consistency",
+            masking_strategy=None,
+            patch_target_layers=None,
+            patch_target_preset=None,
+            patch_target_block_paths=None,
+        ),
+    )
+    assert inapplicable["patch_target_preset"] is None
+    assert inapplicable["patch_loss"] == "consistency"
+
+
+def test_target_metadata_without_a_patch_recipe_is_rejected() -> None:
+    config = _saved(patch_target_preset="distributed4", patch_target_block_paths=["blocks.1"])
+    del config["config"]["patch_loss"]
+    with pytest.raises(ValueError, match="without a patch recipe"):
+        _resolve_patch_config(argparse.Namespace(), config)
