@@ -344,6 +344,71 @@ def run_finetune(
         trainable_blocks=trainable_blocks,
     )
 
+    readout_mode = False
+    readout_choice = None
+    readout_contract = None
+    readout_module = None
+    readout_patch_spec = None
+    try:
+        from otuformer.vision.features import (
+            ClsReadoutContract,
+            cls_feature_contract_sha256,
+            resolve_cls_readout_choice,
+            resolve_cls_readout_contract,
+        )
+        from otuformer.vision.cls_readout import ClsReadout
+        from otuformer.training.dataset import build_eval_transform
+        from otuformer.embedding.extractor import _transform_normalization
+
+        saved_choice = cfg if resume_path is not None else {}
+        preset = getattr(args, "feature_layer_preset", None)
+        aggregation = getattr(args, "feature_aggregation", None)
+        patch_pool = bool(getattr(args, "feature_patch_pool", False))
+        if preset is None and saved_choice.get("feature_layer_preset") is not None:
+            preset = saved_choice.get("feature_layer_preset")
+        if aggregation is None and saved_choice.get("feature_aggregation") is not None:
+            aggregation = saved_choice.get("feature_aggregation")
+        if not patch_pool and saved_choice.get("feature_patch_pool"):
+            patch_pool = bool(saved_choice.get("feature_patch_pool"))
+        readout_choice = resolve_cls_readout_choice(preset, aggregation, patch_pool)
+        if readout_choice.contract_version == 2:
+            readout_mode = True
+            normalization = _transform_normalization(
+                build_eval_transform("center-crop", int(finetune_image_size))
+            )
+            readout_contract = resolve_cls_readout_contract(
+                model,
+                int(finetune_image_size),
+                readout_choice,
+                normalization=normalization,
+                model_identity={"model_name": str(model_name)},
+            )
+            readout_module = ClsReadout(readout_contract).to(device)
+            fused_width = int(readout_contract.representations[0].channels)
+            if fused_width != int(encoder_out_dim):
+                if used_arcface_head:
+                    model.projector = ArcFaceEmbeddingHead(
+                        fused_width, out_dim
+                    ).to(device)
+                else:
+                    from otuformer.vision.model import ProjectionHead
+
+                    model.projector = ProjectionHead(
+                        fused_width, 512, out_dim
+                    ).to(device)
+            if getattr(readout_contract, "patch_pool", None) is not None:
+                readout_patch_spec = (
+                    (
+                        int(readout_contract.input_hw[0]) // int(readout_contract.patch_hw[0]),
+                        int(readout_contract.input_hw[1]) // int(readout_contract.patch_hw[1]),
+                    ),
+                    tuple(readout_contract.patch_hw),
+                )
+    except ValueError:
+        if resume_path is None:
+            raise
+        raise
+
     pseudo_rows = None
     pseudo_class_labels = None
     if pseudo_data is not None:
@@ -373,6 +438,7 @@ def run_finetune(
             rows=pseudo_rows,
             class_labels=pseudo_class_labels,
             prepared_images=handoff.training_images,
+            patch_support_spec=readout_patch_spec if readout_mode else None,
         )
     else:
         ds = MetricDataset(
@@ -384,6 +450,7 @@ def run_finetune(
             # The CLI may already have resolved this manifest for overwrite
             # protection; the row references prove it is still the same one.
             prepared_images=handoff.training_images,
+            patch_support_spec=readout_patch_spec if readout_mode else None,
         )
     expert_label_indices = (
         [
@@ -515,7 +582,10 @@ def run_finetune(
     has_compact = _has_compact_penalty(loss_fn)
     log_block("Effective loss config", loss_config)
     optimizer_layout = _finetune_optimizer_layout(
-        ckpt, resume_path is not None, str(loss_config["loss"])
+        ckpt,
+        resume_path is not None,
+        str(loss_config["loss"]),
+        readout=bool(readout_mode and list(readout_module.parameters())),
     )
 
     # Pseudo-source provenance: resolved identity plus an expert-only path
@@ -632,6 +702,7 @@ def run_finetune(
         args.finetune_lr,
         getattr(args, "metric_head_lr", None),
         getattr(args, "weight_decay", 1e-4),
+        readout=readout_module,
     )
 
     updates_per_epoch = max(1, len(loader))
@@ -640,7 +711,7 @@ def run_finetune(
         # Group identity/order and the update plan are proven before the
         # optimizer state can be loaded into a different layout.
         saved_lr_descriptors = saved_finetune_lr_descriptors(
-            saved_lr_state, optimizer, model, loss_fn
+            saved_lr_state, optimizer, model, loss_fn, readout_module
         )
         recorded_updates = int(
             saved_lr_state["groups"][0]["ledger"]["updates_per_epoch"]
@@ -746,6 +817,15 @@ def run_finetune(
                 )
         if "optimizer" in ckpt:
             optimizer.load_state_dict(ckpt["optimizer"])
+        if readout_mode and isinstance(ckpt.get("readout_state_dict"), dict):
+            readout_module.load_state_dict(ckpt["readout_state_dict"])
+        if readout_mode and resume_path is not None:
+            recorded_sha = cfg.get("cls_feature_contract_sha256")
+            if recorded_sha != cls_feature_contract_sha256(readout_contract):
+                raise ValueError(
+                    "Cannot resume: saved CLS readout contract differs from the "
+                    "resolved readout"
+                )
         if isinstance(saved_loss, dict):
             loss_fn.load_state_dict(saved_loss, strict=False)
         start_epoch = int(ckpt.get("epoch", -1)) + 1
@@ -848,7 +928,7 @@ def run_finetune(
                 "[Info] LR schedule: historical constant (no recorded LR state)."
             )
         lr_state = build_group_lr_state(
-            finetune_lr_descriptors(optimizer, model, loss_fn),
+            finetune_lr_descriptors(optimizer, model, loss_fn, readout_module),
             schedule=lr_schedule,
             updates_per_epoch=updates_per_epoch,
             max_epochs=int(args.finetune_epochs),
@@ -872,21 +952,43 @@ def run_finetune(
         )
         for step, batch in enumerate(pbar):
             batches += 1
+            batch_support = None
             if trace_logger is not None:
-                imgs, labels, dataset_indices = batch
-                indices = [int(index) for index in dataset_indices.tolist()]
-                trace_logger.log(
-                    epoch=epoch,
-                    step=step,
-                    indices=indices,
-                    refs=[ds.image_refs[index] for index in indices],
-                )
+                if len(batch) == 4:
+                    imgs, labels, batch_support, dataset_indices = batch
+                elif len(batch) == 3 and readout_mode:
+                    imgs, labels, batch_support = batch
+                    dataset_indices = None
+                else:
+                    imgs, labels, dataset_indices = batch
+                if dataset_indices is not None:
+                    indices = [int(index) for index in dataset_indices.tolist()]
+                    trace_logger.log(
+                        epoch=epoch,
+                        step=step,
+                        indices=indices,
+                        refs=[ds.image_refs[index] for index in indices],
+                    )
             else:
-                imgs, labels = batch
+                if len(batch) == 3:
+                    imgs, labels, batch_support = batch
+                else:
+                    imgs, labels = batch
             imgs = imgs.to(device)
             labels = labels.to(device)
 
-            emb = model(imgs)
+            if readout_mode:
+                from otuformer.vision.cls_readout import capture_cls_readout_sources
+
+                support = None if batch_support is None else batch_support.to(device)
+                sources = capture_cls_readout_sources(
+                    model, readout_contract, imgs, patch_support=support
+                )
+                fused = readout_module(sources)
+                emb = model.projector(fused)
+            else:
+                fused = None
+                emb = model(imgs)
             if use_cb_drw:
                 class_weights_t = _cb_drw_class_weights(
                     target_weights, global_step, total_steps
@@ -941,7 +1043,18 @@ def run_finetune(
                 # readback entirely.
                 grad_norm = _compute_grad_norm(model)
                 with torch.no_grad():
-                    instant_metrics = _compute_instant_metrics(model, imgs, device)
+                    if readout_mode:
+                        instant_metrics = {
+                            "feature_std": (
+                                float(fused.std(dim=0).mean().item())
+                                if fused.shape[0] >= 2
+                                else None
+                            ),
+                            "embedding_norm_mean": float(emb.norm(dim=1).mean().item()),
+                            "cls_token_norm_mean": float(fused.norm(dim=1).mean().item()),
+                        }
+                    else:
+                        instant_metrics = _compute_instant_metrics(model, imgs, device)
                 instant_logger.log(
                     iteration=global_step,
                     epoch=epoch,
@@ -1105,6 +1218,57 @@ def run_finetune(
                 "class_order": [str(label) for label in ds.class_to_idx],
             }
             save_path = out_dir / f"finetune_epoch_{epoch + 1:04d}.pth"
+            if readout_mode:
+                from otuformer.vision.readout_artifact import (
+                    backbone_state_sha256,
+                    build_readout_artifact,
+                    save_readout_artifact,
+                )
+                from otuformer.downstream.classify.features import readout_feature_context
+
+                backbone_state = model.backbone.state_dict()
+                backbone_digest = backbone_state_sha256(backbone_state)
+                any_trainable = any(p.requires_grad for p in model.backbone.parameters())
+                class _Prepared:
+                    pass
+                prepared = _Prepared()
+                identity = _ResolvedIdentity = type("I", (), {})()
+                identity.checkpoint_sha256 = initialization_sha
+                identity.source_kind = None
+                identity.branch = str(source_kind)
+                identity.model_name = str(model_name)
+                prepared.identity = identity
+                prepared.encoder = model
+                context = readout_feature_context(
+                    prepared,
+                    readout_contract,
+                    eval_transform="center-crop",
+                    encoder_sha256=backbone_digest,
+                    encoder_format="otuformer.backbone-state.v1",
+                    adapted_backbone_sha256=backbone_digest if any_trainable else None,
+                    source_checkpoint_sha256=initialization_sha,
+                    branch=str(source_kind),
+                )
+                fitted = readout_module.fitted_state()
+                artifact = build_readout_artifact(
+                    readout_contract,
+                    run_id=str(Path(args.out_dir).name),
+                    selected_epoch=epoch + 1,
+                    update_count=global_step,
+                    feature_context=context,
+                    fitted_state=fitted if readout_contract.aggregation == "weighted-sum" else None,
+                )
+                _, binding = save_readout_artifact(Path(args.out_dir), artifact)
+                ckpt_payload["readout_state_dict"] = readout_module.state_dict()
+                ckpt_payload["readout_binding"] = binding
+                ckpt_payload["config"].update(
+                    cls_feature_schema_version=2,
+                    cls_feature_contract=readout_contract.to_cls_json(),
+                    cls_feature_contract_sha256=cls_feature_contract_sha256(readout_contract),
+                    feature_layer_preset=readout_choice.preset,
+                    feature_aggregation=readout_choice.aggregation,
+                    feature_patch_pool=readout_choice.patch_pool,
+                )
             save_checkpoint(ckpt_payload, save_path)
             shutil.copy(str(save_path), out_dir / "finetune_latest.pth")
             print(f"[Info] Saved checkpoint {save_path}")

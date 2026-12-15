@@ -530,6 +530,21 @@ def finetune(
         ),
         rich_help_panel="Optimization",
     ),
+    feature_layer_preset: str | None = typer.Option(
+        None, "--feature-layer-preset",
+        help="Global CLS source preset: last, last4, or distributed4. Omitted keeps the legacy v1 final-CLS readout.",
+        rich_help_panel="Optimization",
+    ),
+    feature_aggregation: str | None = typer.Option(
+        None, "--feature-aggregation",
+        help="CLS aggregation: per-layer (last only), mean, concat, or weighted-sum (multi-source presets; must be explicit).",
+        rich_help_panel="Optimization",
+    ),
+    feature_patch_pool: bool = typer.Option(
+        False, "--feature-patch-pool",
+        help="Append the coverage-weighted final-block patch mean to the CLS vector (selects CLS contract v2).",
+        rich_help_panel="Optimization",
+    ),
     log_every_n_steps: int = typer.Option(
         5, "--log-every-n-steps", help="Log metrics every N iterations.",
         rich_help_panel="Evaluation and reporting",
@@ -804,6 +819,11 @@ def finetune(
         trainable_blocks = _resolve_trainable_blocks(
             trainable_blocks, explicit=explicit_blocks, resumed_config=inherit_cfg
         )
+        feature_layer_preset = _inherit("feature_layer_preset", feature_layer_preset)
+        feature_aggregation = _inherit("feature_aggregation", feature_aggregation)
+        feature_patch_pool = _inherit("feature_patch_pool", feature_patch_pool)
+        feature_aggregation = _inherit("feature_aggregation", feature_aggregation)
+        feature_patch_pool = _inherit("feature_patch_pool", feature_patch_pool)
         augmentation = _inherit(
             "augmentation", augmentation, key="augmentation_profile"
         )
@@ -937,6 +957,12 @@ def finetune(
         )
     except (ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
+    if feature_layer_preset is not None or feature_aggregation is not None or feature_patch_pool:
+        try:
+            from otuformer.vision.features import resolve_cls_readout_choice
+            resolve_cls_readout_choice(feature_layer_preset, feature_aggregation, bool(feature_patch_pool))
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
     requested_extract_size = _parse_size(extract_size, stage="--extract-size")
     resolved_training_images = None
     evaluation_images = None
@@ -1021,6 +1047,9 @@ def finetune(
             freeze_ratio=freeze_ratio,
             trainable_blocks=trainable_blocks,
             trainable_blocks_explicit=explicit_blocks,
+            feature_layer_preset=feature_layer_preset,
+            feature_aggregation=feature_aggregation,
+            feature_patch_pool=bool(feature_patch_pool),
             loss=loss,
             subcenters=subcenters,
             compact_weight=compact_weight,

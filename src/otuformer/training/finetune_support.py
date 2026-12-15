@@ -1324,6 +1324,8 @@ _OPTIMIZER_LAYOUT_GROUPS = {
     "legacy_split": 2,
     "v080_supcon": 2,
     "v080_prototype": 3,
+    "v2_readout_supcon": 3,
+    "v2_readout_prototype": 4,
 }
 
 
@@ -1429,21 +1431,25 @@ def resolve_finetune_lr_controls(
     return effective, warmup
 
 
-def _finetune_parameter_names(model: nn.Module, loss_fn: nn.Module) -> dict[int, str]:
+def _finetune_parameter_names(model: nn.Module, loss_fn: nn.Module, readout: nn.Module | None = None) -> dict[int, str]:
     """Canonical ``encoder.*``/``loss.*`` names for every optimizer parameter."""
     names: dict[int, str] = {}
     for name, parameter in model.named_parameters():
         names[id(parameter)] = f"encoder.{name}"
     for name, parameter in loss_fn.named_parameters():
         names[id(parameter)] = f"loss.{name}"
+    if readout is not None:
+        for name, parameter in readout.named_parameters():
+            names[id(parameter)] = f"readout.{name}"
     return names
 
 
 def finetune_lr_descriptors(
-    optimizer: torch.optim.Optimizer, model: nn.Module, loss_fn: nn.Module
+    optimizer: torch.optim.Optimizer, model: nn.Module, loss_fn: nn.Module,
+    readout: nn.Module | None = None,
 ) -> list[dict[str, Any]]:
     """Ordered group descriptors with the constructed optimizer's base LRs."""
-    names = _finetune_parameter_names(model, loss_fn)
+    names = _finetune_parameter_names(model, loss_fn, readout)
     descriptors: list[dict[str, Any]] = []
     for index, group in enumerate(optimizer.param_groups):
         parameter_names = []
@@ -1470,9 +1476,10 @@ def saved_finetune_lr_descriptors(
     optimizer: torch.optim.Optimizer,
     model: nn.Module,
     loss_fn: nn.Module,
+    readout: nn.Module | None = None,
 ) -> list[dict[str, Any]]:
     """Prove the saved group layout still names this optimizer, in order."""
-    names = _finetune_parameter_names(model, loss_fn)
+    names = _finetune_parameter_names(model, loss_fn, readout)
     stored_groups = state.get("groups") or []
     if len(stored_groups) != len(optimizer.param_groups):
         raise ValueError(
@@ -1495,6 +1502,7 @@ def _finetune_optimizer_layout(
     checkpoint: dict[str, Any] | None,
     resume: bool,
     loss: str,
+    readout: bool = False,
 ) -> str:
     """Decide which optimizer layout this run must build and load into.
 
@@ -1506,6 +1514,8 @@ def _finetune_optimizer_layout(
     guessed.
     """
     if not resume:
+        if readout:
+            return "v2_readout_supcon" if loss == "supcon" else "v2_readout_prototype"
         return "v080_supcon" if loss == "supcon" else "v080_prototype"
     config = (checkpoint or {}).get("config") or {}
     groups = len(((checkpoint or {}).get("optimizer") or {}).get("param_groups") or [])
@@ -1569,6 +1579,7 @@ def _build_finetune_optimizer_for_layout(
     backbone_lr: float,
     metric_head_lr: float | None,
     weight_decay: float,
+    readout: nn.Module | None = None,
 ) -> torch.optim.Optimizer:
     """Build the optimizer for a resolved layout, by Parameter identity.
 
@@ -1579,6 +1590,18 @@ def _build_finetune_optimizer_for_layout(
     backbone_params = [p for p in model.backbone.parameters() if p.requires_grad]
     projector_params = list(model.projector.parameters())
     prototype_params = list(loss_fn.parameters())
+    if layout in ("v2_readout_supcon", "v2_readout_prototype"):
+        base = _build_finetune_optimizer_for_layout(
+            "v080_supcon" if layout == "v2_readout_supcon" else "v080_prototype",
+            model, loss_fn, backbone_lr, metric_head_lr, weight_decay,
+        )
+        if readout is not None and list(readout.parameters()):
+            base.add_param_group({
+                "params": list(readout.parameters()),
+                "lr": head_lr,
+                "weight_decay": weight_decay,
+            })
+        return base
     if layout == "v080_prototype":
         return _build_finetune_optimizer(
             model, loss_fn, backbone_lr, metric_head_lr, weight_decay
