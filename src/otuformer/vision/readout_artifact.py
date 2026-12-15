@@ -684,3 +684,21 @@ def load_readout_artifact(
         if binding[field] != getattr(artifact, field):
             raise ValueError(f"readout binding {field} does not match the artifact")
     return artifact
+
+
+def load_readout_artifact_path(
+    path: Path,
+    *,
+    expected_contract: ClsReadoutContract | Mapping[str, Any] | None = None,
+    expected_context: Mapping[str, Any] | None = None,
+) -> ReadoutArtifact:
+    """Load and validate a standalone ``otuformer.global-readout.v1`` file."""
+    target = Path(path)
+    if not target.is_file():
+        raise FileNotFoundError(f"readout artifact not found: {target}")
+    payload = _load_payload(target)
+    return validate_readout_artifact_payload(
+        payload,
+        expected_contract=expected_contract,
+        expected_context=expected_context,
+    )
