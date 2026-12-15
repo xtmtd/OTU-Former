@@ -16,15 +16,23 @@ from torch.utils.data import Dataset
 from otuformer.data.paths import require_contained
 from otuformer.data.provenance import read_verified_bytes
 from otuformer.data.records import DataBundle
-from otuformer.training.dataset import build_eval_transform
+from otuformer.training.dataset import (
+    build_eval_transform,
+    eval_view_with_support,
+    validate_patch_support_spec,
+)
 
 
 class RecordImageDataset(Dataset):
     def __init__(
-        self, bundle: DataBundle, extract_size: int, eval_transform: str = "center-crop"
+        self, bundle: DataBundle, extract_size: int, eval_transform: str = "center-crop",
+        *, patch_support_spec: tuple[tuple[int, int], tuple[int, int]] | None = None,
     ) -> None:
         self.bundle = bundle
         self.records = bundle.records
+        self.eval_transform = eval_transform
+        self.extract_size = int(extract_size)
+        self.patch_support_spec = validate_patch_support_spec(patch_support_spec)
         self.transform = build_eval_transform(eval_transform, extract_size)
         # Same contract as CSVImageDataset: ``samples is None`` means this view
         # emits no sample column at all, so an image-only selection cannot produce
@@ -58,8 +66,31 @@ class RecordImageDataset(Dataset):
         with Image.open(io.BytesIO(data)) as image:
             return self.transform(image.convert("RGB"))
 
+    def _tensor_and_support(self, index: int):
+        record = self.records[index]
+        data = read_verified_bytes(self._verified_snapshot(record))
+        with Image.open(io.BytesIO(data)) as image:
+            try:
+                tensor, support = eval_view_with_support(
+                    image.convert("RGB"),
+                    name=self.eval_transform,
+                    size=self.extract_size,
+                    patch_support_spec=self.patch_support_spec,
+                )
+            except ValueError as exc:
+                raise ValueError(
+                    f"sample {record.image_key!r}: {exc}"
+                ) from exc
+        assert support is not None
+        return tensor, support
+
     def __getitem__(self, index: int):
         record = self.records[index]
+        if self.patch_support_spec is not None:
+            tensor, support = self._tensor_and_support(index)
+            if self.samples is None:
+                return tensor, record.output_id, support
+            return tensor, record.output_id, self.samples[index], support
         tensor = self._tensor(index)
         if self.samples is None:
             return tensor, record.output_id

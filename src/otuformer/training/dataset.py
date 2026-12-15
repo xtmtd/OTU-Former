@@ -1136,6 +1136,15 @@ class _SharedEvalView:
         )
         return tensor
 
+    def transform_with_geometry(
+        self, image: Image.Image
+    ) -> tuple[torch.Tensor, "_geometry.GeometryTrace"]:
+        tensor, trace = _geometry.build_eval_view(
+            image, name=self.name, size=self.image_size
+        )
+        assert trace is not None
+        return tensor, trace
+
     def __repr__(self) -> str:  # pragma: no cover - diagnostics only
         return f"{type(self).__name__}({self.name!r}, {self.image_size})"
 
@@ -1513,6 +1522,96 @@ def collate_pretrain_geometry(batch: list[object]) -> dict[str, object]:
     return collated
 
 
+def validate_patch_support_spec(
+    spec: tuple[tuple[int, int], tuple[int, int]] | None,
+) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    """Validate an opt-in ``(grid_hw, patch_hw)`` support specification."""
+    if spec is None:
+        return None
+    if not isinstance(spec, (tuple, list)) or len(spec) != 2:
+        raise ValueError(
+            "patch_support_spec must be (grid_hw, patch_hw) or None, got "
+            f"{spec!r}"
+        )
+    resolved: list[tuple[int, int]] = []
+    for label, pair in zip(("grid_hw", "patch_hw"), spec):
+        if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+            raise ValueError(f"patch_support_spec {label} must be two integers")
+        first, second = pair
+        if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in pair):
+            raise ValueError(f"patch_support_spec {label} must be positive integers")
+        resolved.append((int(first), int(second)))
+    return (resolved[0], resolved[1])
+
+
+def support_weights_from_trace(
+    trace: "_geometry.GeometryTrace",
+    patch_support_spec: tuple[tuple[int, int], tuple[int, int]],
+) -> torch.Tensor:
+    grid_hw, patch_hw = patch_support_spec
+    weights = _geometry.patch_support_weights(
+        trace, grid_hw=grid_hw, patch_hw=patch_hw
+    )
+    return torch.from_numpy(weights.astype(np.float32, copy=False))
+
+
+def eval_view_with_support(
+    image: Image.Image,
+    *,
+    name: str,
+    size: int,
+    patch_support_spec: tuple[tuple[int, int], tuple[int, int]] | None,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    if patch_support_spec is None:
+        return build_eval_transform(name, size)(image), None
+    spec = validate_patch_support_spec(patch_support_spec)
+    assert spec is not None
+    tensor, trace = _geometry.build_eval_view(image, name=name, size=size)
+    return tensor, support_weights_from_trace(trace, spec)
+
+
+def _single_eval_view(transform: Any) -> _SharedEvalView | None:
+    if isinstance(transform, _SharedEvalView):
+        return transform
+    if isinstance(transform, transforms.Compose) and len(transform.transforms) == 1:
+        inner = transform.transforms[0]
+        if isinstance(inner, _SharedEvalView):
+            return inner
+    return None
+
+
+def transform_view_with_support(
+    transform: Any,
+    image: Image.Image,
+    *,
+    fill: tuple[int, int, int] | None,
+    patch_support_spec: tuple[tuple[int, int], tuple[int, int]],
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Run one exact traced view and return its tensor plus support weights."""
+    spec = validate_patch_support_spec(patch_support_spec)
+    assert spec is not None
+    eval_view = _single_eval_view(transform)
+    if eval_view is not None:
+        tensor, trace = eval_view.transform_with_geometry(image)
+        return tensor, support_weights_from_trace(trace, spec)
+    traced = getattr(transform, "transform_with_geometry", None)
+    if callable(traced):
+        if fill is None:
+            try:
+                tensor, trace = traced(image)
+            except TypeError as exc:
+                raise ValueError(
+                    "transform_with_geometry needs a fill color for this transform"
+                ) from exc
+        else:
+            tensor, trace = traced(image, fill)
+        return tensor, support_weights_from_trace(trace, spec)
+    raise ValueError(
+        "the selected view transform cannot provide an exact per-view geometry "
+        f"trace: {type(transform).__name__}"
+    )
+
+
 class MetricDataset(Dataset):
     """Fine-tuning dataset for metric learning."""
 
@@ -1527,6 +1626,7 @@ class MetricDataset(Dataset):
         rows: list[dict] | None = None,
         class_labels: list[str] | None = None,
         prepared_images: ResolvedTrainingImages | None = None,
+        patch_support_spec: tuple[tuple[int, int], tuple[int, int]] | None = None,
     ) -> None:
         # ``rows`` is the opt-in pseudo-mode path: already-validated in-memory
         # expert+accepted rows with an explicit ordered class table. The default
@@ -1585,21 +1685,55 @@ class MetricDataset(Dataset):
             self.transform = _make_eval_transform(self.image_size)
         else:
             self.transform = _ConservativeTransform(self.augmentation_config)
+        self.patch_support_spec = validate_patch_support_spec(patch_support_spec)
+        if self.patch_support_spec is not None:
+            if augmentation_profile == "none":
+                if _single_eval_view(self.transform) is None:
+                    raise ValueError(
+                        "the fine-tune eval transform cannot provide an exact "
+                        "per-view support trace"
+                    )
+            elif not callable(
+                getattr(self.transform, "transform_with_geometry", None)
+            ):
+                raise ValueError(
+                    "the fine-tune augmentation transform cannot provide an exact "
+                    "per-view support trace"
+                )
 
     def __len__(self) -> int:
         return len(self.image_paths)
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, int]:
+    def __getitem__(self, idx: int):
         with Image.open(self.image_paths[idx]) as im:
             img = im.convert("RGB")
-        if self.augmentation_profile == "none":
-            # Deterministic path: no background estimation and no stochastic ops.
-            image = self.transform(img)
-        else:
-            fill = _estimate_background_color(img)
-            image = self.transform(img, fill)
+        if self.patch_support_spec is None:
+            if self.augmentation_profile == "none":
+                # Deterministic path: no background estimation and no stochastic ops.
+                image = self.transform(img)
+            else:
+                fill = _estimate_background_color(img)
+                image = self.transform(img, fill)
+            _validate_view_shape(image, self.image_size, "finetune view")
+            return image, self.labels[idx]
+        fill = (
+            None
+            if self.augmentation_profile == "none"
+            else _estimate_background_color(img)
+        )
+        try:
+            image, support = transform_view_with_support(
+                self.transform,
+                img,
+                fill=fill,
+                patch_support_spec=self.patch_support_spec,
+            )
+        except ValueError as exc:
+            raise ValueError(
+                f"sample {self.image_refs[idx]!r}: {exc}"
+            ) from exc
         _validate_view_shape(image, self.image_size, "finetune view")
-        return image, self.labels[idx]
+        return image, self.labels[idx], support
 
 
 class IndexedDataset(Dataset):
@@ -1617,5 +1751,13 @@ class IndexedDataset(Dataset):
         return len(self.dataset)  # type: ignore[arg-type]
 
     def __getitem__(self, index: int):
-        image, label = self.dataset[index]
-        return image, label, index
+        item = self.dataset[index]
+        if len(item) == 2:
+            image, label = item
+            return image, label, index
+        if len(item) == 3:
+            image, label, support = item
+            return image, label, support, index
+        raise ValueError(
+            f"indexed dataset item must have 2 or 3 fields, got {len(item)}"
+        )
