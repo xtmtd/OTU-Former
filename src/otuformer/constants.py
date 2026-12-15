@@ -171,6 +171,10 @@ DOWNSTREAM_FIT_CONTROL_OPTIONS = (
     "lr_schedule", "warmup_epochs", "trainable_blocks", "backbone_learning_rate",
 )
 DOWNSTREAM_FIT_OPTIONS_V2 = DOWNSTREAM_FIT_OPTIONS + DOWNSTREAM_FIT_CONTROL_OPTIONS
+CLS_READOUT_FIT_OPTIONS = (
+    "feature_layer_preset", "feature_aggregation", "feature_patch_pool",
+)
+DOWNSTREAM_FIT_OPTIONS_V3 = DOWNSTREAM_FIT_OPTIONS_V2 + CLS_READOUT_FIT_OPTIONS
 
 # Supplemental numeric bounds checked by shared validators, not by the parser.
 MASK_RATIO_BOUNDS = (0.0, 1.0)  # exclusive on both ends; "auto" is allowed

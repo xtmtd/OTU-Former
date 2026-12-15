@@ -114,11 +114,35 @@ def prepare_features(values: Mapping[str, Any]):
         )
         identity = prepared_encoder.identity.as_record()
         identity["feature_id"] = values.get("feature_id")
-        return {
+        result = {
             "_encoder": prepared_encoder,
             "_feature_identity": identity,
             "_encoder_binding": prepared_encoder.binding,
         }
+        from .features import readout_choice_from_values, readout_contract_for_encoder
+        from otuformer.vision.features import cls_feature_contract_sha256
+        from otuformer.constants import EVAL_TRANSFORM_CHOICES
+
+        choice = readout_choice_from_values(values)
+        if choice.contract_version == 2:
+            eval_transform = str(values.get("eval_transform", "center-crop"))
+            size = int(prepared_encoder.identity.image_size)
+            contract = readout_contract_for_encoder(
+                prepared_encoder, size, eval_transform, choice
+            )
+            descriptor = contract.representation_paths[0]
+            identity.update(
+                width=int(contract.representations[0].channels),
+                layer="backbone.readout.global_cls",
+                norm="backbone final norm, readout aggregation",
+                cls_feature_schema_version=2,
+                cls_feature_contract_sha256=cls_feature_contract_sha256(contract),
+                readout_descriptor=descriptor,
+            )
+            result["_feature_identity"] = identity
+            result["_readout_choice"] = choice
+            result["_readout_contract"] = contract
+        return result
     entries = values["embeddings"]
     paths = entries if isinstance(entries, (list, tuple)) else [entries]
     table = load_feature_tables([Path(p) for p in paths])
@@ -140,6 +164,21 @@ def load_features(
     recovered = values.get("_recovered_features", {}).get(role_selection.role)
     if recovered is not None:
         return recovered
+    if values.get("checkpoint") and values.get("_readout_artifact") is not None:
+        from .features import extract_cls_readout_features
+
+        batch = extract_cls_readout_features(
+            role_selection,
+            prepared=values["_encoder"],
+            contract=values["_readout_contract"],
+            artifact=values["_readout_artifact"],
+            readout=values.get("_readout_module"),
+            batch_size=int(values.get("batch_size", 32)),
+            device=str(values.get("device", "auto")),
+            eval_transform=str(values.get("eval_transform", "center-crop")),
+            num_workers=int(values.get("num_workers", 4)),
+        )
+        return batch.table, batch.settings
     if values.get("checkpoint") and values.get("_batch_resume") is not None:
         from .recovery import load_feature_rows
         return load_feature_rows(values, role_selection, values["_batch_resume"])

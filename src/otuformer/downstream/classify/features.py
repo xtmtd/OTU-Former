@@ -9,6 +9,7 @@ Nothing here touches a projector, an ArcFace head or a spatial grid.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import sys
 from dataclasses import dataclass, field, replace
@@ -19,6 +20,9 @@ from typing import Any, Iterable, NamedTuple, Sequence
 import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
+from PIL import Image
+
+from otuformer.data.provenance import read_verified_bytes
 
 from otuformer.embedding.record_dataset import RecordImageDataset
 from otuformer.utils.checkpoint import (
@@ -61,6 +65,9 @@ class FeatureIdentity:
     #: adapted final-CLS source. Omitted from ``as_record`` when ``None`` so old
     #: identity records keep their exact key set.
     source_kind: str | None = None
+    cls_feature_schema_version: int | None = None
+    cls_feature_contract_sha256: str | None = None
+    readout_descriptor: str | None = None
 
     def as_record(self) -> dict[str, Any]:
         record = {
@@ -79,6 +86,12 @@ class FeatureIdentity:
         }
         if self.source_kind is not None:
             record["source_kind"] = self.source_kind
+        if self.cls_feature_schema_version is not None:
+            record["cls_feature_schema_version"] = self.cls_feature_schema_version
+        if self.cls_feature_contract_sha256 is not None:
+            record["cls_feature_contract_sha256"] = self.cls_feature_contract_sha256
+        if self.readout_descriptor is not None:
+            record["readout_descriptor"] = self.readout_descriptor
         return record
 
 
@@ -257,10 +270,15 @@ def augmentation_config(profile, size):
 
 
 class AugmentedImageDataset(RecordImageDataset):
-    def __init__(self, selection: Selection, size: int, profile: str, seed: int, epoch: int):
+    def __init__(
+        self, selection: Selection, size: int, profile: str, seed: int, epoch: int,
+        *, patch_support_spec: tuple[tuple[int, int], tuple[int, int]] | None = None,
+    ):
         from otuformer.training.dataset import _ConservativeTransform, _build_pretrain_view_transform
 
-        super().__init__(selection.records_bundle(), size)
+        super().__init__(
+            selection.records_bundle(), size, patch_support_spec=patch_support_spec
+        )
         if len(self.records) != len(selection.ids):
             raise ValueError("selected IDs do not align with the resolved image records")
         self.ids = selection.ids
@@ -279,11 +297,28 @@ class AugmentedImageDataset(RecordImageDataset):
         return self.view(image, _estimate_background_color(image))
 
     def __getitem__(self, index):
+        from otuformer.training.dataset import _estimate_background_color, support_weights_from_trace
+
         key = json.dumps([self.seed, self.epoch, self.ids[index]], ensure_ascii=False).encode("utf-8")
         seed = int.from_bytes(hashlib.sha256(key).digest()[:8], "big")
         with torch.random.fork_rng(devices=[]):
             torch.random.default_generator.manual_seed(seed)
-            return self._tensor(index), self.output_ids[index]
+            if self.patch_support_spec is None:
+                return self._tensor(index), self.output_ids[index]
+            record = self.records[index]
+            data = read_verified_bytes(self._verified_snapshot(record))
+            with Image.open(io.BytesIO(data)) as image:
+                rgb = image.convert("RGB")
+            fill = _estimate_background_color(rgb)
+            try:
+                tensor, trace = self.view.transform_with_geometry(rgb, fill)
+                support = support_weights_from_trace(trace, self.patch_support_spec)
+            except (AttributeError, ValueError) as exc:
+                raise ValueError(
+                    f"sample {record.image_key!r}: augmentation view cannot provide "
+                    f"an exact support trace: {exc}"
+                ) from exc
+            return tensor, self.output_ids[index], support
 
 
 def extract_final_cls(
@@ -448,7 +483,8 @@ def online_batches(
     batch_size: int,
     num_workers: int,
     eval_transform: str,
-) -> Iterable[tuple[torch.Tensor, Sequence[int]]]:
+    patch_support_spec: tuple[tuple[int, int], tuple[int, int]] | None = None,
+) -> Iterable[tuple]:
     """Yield ``(images, original indices)`` for one ordered epoch batch plan.
 
     Order is preserved (``shuffle=False``) and no feature is cached: the caller
@@ -462,9 +498,15 @@ def online_batches(
     if not positions:
         return
     dataset = (
-        RecordImageDataset(selection.records_bundle(), image_size, eval_transform=eval_transform)
+        RecordImageDataset(
+            selection.records_bundle(), image_size, eval_transform=eval_transform,
+            patch_support_spec=patch_support_spec,
+        )
         if augmentation == "none"
-        else AugmentedImageDataset(selection, image_size, augmentation, seed, epoch)
+        else AugmentedImageDataset(
+            selection, image_size, augmentation, seed, epoch,
+            patch_support_spec=patch_support_spec,
+        )
     )
     loader = DataLoader(
         Subset(dataset, positions),
@@ -478,7 +520,10 @@ def online_batches(
         images = batch[0]
         chunk = positions[offset : offset + len(images)]
         offset += len(images)
-        yield images, chunk
+        if patch_support_spec is None:
+            yield images, chunk
+        else:
+            yield images, chunk, batch[-1]
 
 
 def build_feature_table(
@@ -513,3 +558,308 @@ def build_feature_table(
         sha256=digest.hexdigest(),
         identity=dict(identity) if identity is not None else None,
     )
+
+# ---------------------------------------------------------------------------
+# Global CLS readout v2 (design 2026-12-15)
+# ---------------------------------------------------------------------------
+
+
+def readout_choice_from_values(values: dict[str, Any]):
+    from otuformer.vision.features import resolve_cls_readout_choice
+
+    return resolve_cls_readout_choice(
+        values.get("feature_layer_preset"),
+        values.get("feature_aggregation"),
+        bool(values.get("feature_patch_pool")),
+    )
+
+
+def readout_contract_for_encoder(prepared, image_size: int, eval_transform: str, choice):
+    from otuformer.training.dataset import build_eval_transform
+    from otuformer.embedding.extractor import _transform_normalization
+    from otuformer.vision.features import resolve_cls_readout_contract
+
+    normalization = _transform_normalization(
+        build_eval_transform(eval_transform, int(image_size))
+    )
+    identity = prepared.identity
+    return resolve_cls_readout_contract(
+        prepared.encoder,
+        int(image_size),
+        choice,
+        normalization=normalization,
+        model_identity={
+            "model_name": identity.model_name or "",
+            "branch": identity.branch or "",
+        },
+    )
+
+
+def readout_feature_context(
+    prepared,
+    contract,
+    *,
+    eval_transform: str,
+    encoder_sha256: str | None = None,
+    encoder_format: str | None = None,
+    adapted_backbone_sha256: str | None = None,
+    source_checkpoint_sha256: str | None = None,
+    branch: str | None = None,
+) -> dict[str, Any]:
+    from otuformer.constants import FINAL_CLS_ENCODER_FORMAT
+    from otuformer.vision.features import _backbone
+
+    identity = prepared.identity
+    backbone = _backbone(prepared.encoder)
+    checkpoint_sha = identity.checkpoint_sha256
+    if encoder_sha256 is None:
+        encoder_sha256 = checkpoint_sha
+    if encoder_format is None:
+        encoder_format = (
+            FINAL_CLS_ENCODER_FORMAT
+            if identity.source_kind == FINAL_CLS_SOURCE_KIND
+            else "legacy-checkpoint"
+        )
+    if branch is None:
+        branch = identity.branch or "teacher"
+    if source_checkpoint_sha256 is None:
+        source_checkpoint_sha256 = checkpoint_sha
+    grid = (
+        int(contract.input_hw[0]) // int(contract.patch_hw[0]),
+        int(contract.input_hw[1]) // int(contract.patch_hw[1]),
+    )
+    register_tokens = int(getattr(backbone, "num_reg_tokens", 0) or 0)
+    return {
+        "encoder_sha256": encoder_sha256,
+        "encoder_format": encoder_format,
+        "branch": str(branch),
+        "input_hw": [int(contract.input_hw[0]), int(contract.input_hw[1])],
+        "eval_transform": str(eval_transform),
+        "patch_hw": [int(contract.patch_hw[0]), int(contract.patch_hw[1])],
+        "patch_grid_hw": [int(grid[0]), int(grid[1])],
+        "prefix_tokens": int(contract.prefix_tokens),
+        "register_tokens": register_tokens,
+        "source_checkpoint_sha256": source_checkpoint_sha256,
+        "adapted_backbone_sha256": adapted_backbone_sha256,
+    }
+
+
+def validate_readout_against_encoder(
+    prepared, contract, context: dict[str, Any], *, eval_transform: str
+) -> dict[str, Any]:
+    """Build actual context from the loaded encoder and compare with an artifact."""
+    actual = readout_feature_context(
+        prepared,
+        contract,
+        eval_transform=eval_transform,
+        encoder_sha256=context.get("encoder_sha256"),
+        encoder_format=context.get("encoder_format"),
+        adapted_backbone_sha256=context.get("adapted_backbone_sha256"),
+        source_checkpoint_sha256=context.get("source_checkpoint_sha256"),
+        branch=context.get("branch"),
+    )
+    # Compare against the actual loaded identity for provenance fields too.
+    rebuilt = readout_feature_context(
+        prepared,
+        contract,
+        eval_transform=eval_transform,
+    )
+    for field in ("input_hw", "eval_transform", "patch_hw", "patch_grid_hw", "prefix_tokens", "register_tokens"):
+        if actual[field] != rebuilt[field]:
+            raise ValueError(
+                f"readout feature_context {field} does not match the loaded encoder/contract"
+            )
+    if context.get("encoder_sha256") != actual["encoder_sha256"]:
+        raise ValueError("readout feature_context encoder_sha256 does not match the loaded encoder")
+    if context.get("encoder_format") != actual["encoder_format"]:
+        raise ValueError("readout feature_context encoder_format does not match the loaded encoder")
+    if context.get("source_checkpoint_sha256") != actual["source_checkpoint_sha256"]:
+        raise ValueError("readout feature_context source_checkpoint_sha256 does not match the source checkpoint")
+    if context.get("adapted_backbone_sha256") != actual["adapted_backbone_sha256"]:
+        raise ValueError("readout feature_context adapted_backbone_sha256 does not match the loaded encoder")
+    if context.get("branch") != actual["branch"]:
+        raise ValueError("readout feature_context branch does not match the loaded encoder")
+    return actual
+
+
+def extract_cls_readout_features(
+    selection: Selection,
+    *,
+    prepared,
+    contract,
+    artifact=None,
+    readout=None,
+    batch_size: int = 32,
+    device: str = "auto",
+    eval_transform: str = "center-crop",
+    num_workers: int = 0,
+    augmentation: str = "none",
+    seed: int = 42,
+    epoch: int | None = None,
+) -> FeatureBatch:
+    """Extract fused v2 readout vectors for one validated selection."""
+    from otuformer.vision.cls_readout import ClsReadout, capture_cls_readout_sources
+    from otuformer.vision.features import ClsReadoutContract, cls_feature_contract_sha256
+    from otuformer.utils.device import resolve_device
+
+    if not isinstance(contract, ClsReadoutContract):
+        raise ValueError("v2 readout extraction requires a CLS contract v2")
+    if selection.image_root is None or not selection.records:
+        raise ValueError("v2 readout extraction needs checkpoint plus images")
+    if readout is None:
+        fitted = None if artifact is None else artifact.fitted_state
+        readout = ClsReadout(contract, fitted or None)
+    if artifact is not None:
+        if contract.aggregation == "weighted-sum" and not artifact.fitted_state:
+            raise ValueError("weighted-sum readout artifact is missing fitted state")
+        if contract.aggregation != "weighted-sum" and artifact.fitted_state:
+            raise ValueError("fixed-aggregation readout artifact must omit fitted state")
+    resolve = resolve_device(device)
+    prepared.encoder.to(resolve).eval()
+    readout.to(resolve).eval()
+    size = int(prepared.identity.image_size)
+    patch_spec = None
+    if getattr(contract, "patch_pool", None) is not None:
+        grid = (
+            int(contract.input_hw[0]) // int(contract.patch_hw[0]),
+            int(contract.input_hw[1]) // int(contract.patch_hw[1]),
+        )
+        patch_spec = (grid, tuple(contract.patch_hw))
+    from otuformer.training.dataset import validate_patch_support_spec
+
+    patch_spec = validate_patch_support_spec(patch_spec)
+    dataset = (
+        RecordImageDataset(
+            selection.records_bundle(), size, eval_transform=eval_transform,
+            patch_support_spec=patch_spec,
+        )
+        if augmentation == "none"
+        else AugmentedImageDataset(
+            selection, size, augmentation, seed, epoch if epoch is not None else 0,
+            patch_support_spec=patch_spec,
+        )
+    )
+    loader = DataLoader(dataset, batch_size=int(batch_size), shuffle=False, num_workers=int(num_workers))
+    vectors: list[torch.Tensor] = []
+    ids: list[str] = []
+    with torch.no_grad():
+        for batch in loader:
+            images = batch[0].to(resolve)
+            image_ids = list(batch[1])
+            support = None
+            if patch_spec is not None:
+                support = batch[-1].to(resolve)
+            sources = capture_cls_readout_sources(
+                prepared.encoder, contract, images, patch_support=support
+            )
+            fused = readout(sources).detach().cpu()
+            vectors.append(fused)
+            offset = len(ids)
+            expected_ids = tuple(
+                record.output_id for record in selection.records[offset : offset + len(image_ids)]
+            )
+            if tuple(image_ids) != expected_ids:
+                raise ValueError("the encoder returned image records in an unexpected order")
+            ids.extend(selection.ids[offset : offset + len(image_ids)])
+    if not vectors:
+        raise ValueError(f"selection {selection.path} produced no images to encode")
+    matrix = torch.cat(vectors, dim=0).to(torch.float64).numpy()
+    if len(ids) != len(selection.ids):
+        raise ValueError(
+            f"readout encoded {len(ids)} rows for {len(selection.ids)} selected images"
+        )
+    descriptor = contract.representation_paths[0]
+    width = int(contract.representations[0].channels)
+    identity = replace(
+        prepared.identity,
+        width=width,
+        layer="backbone.readout.global_cls",
+        norm="backbone final norm, readout aggregation",
+        cls_feature_schema_version=2,
+        cls_feature_contract_sha256=cls_feature_contract_sha256(contract),
+        readout_descriptor=descriptor,
+    )
+    table = build_feature_table(matrix, ids, Path(selection.image_root), identity=identity.as_record())
+    settings = {
+        "feature_mode": "checkpoint",
+        "readout": True,
+        "cls_feature_schema_version": 2,
+        "cls_feature_contract_sha256": cls_feature_contract_sha256(contract),
+        "readout_descriptor": descriptor,
+        "output_kind": "fused-readout",
+        "eval_transform": eval_transform,
+        "effective_image_size": size,
+        "requested_device": device,
+        "device": str(resolve),
+    }
+    return FeatureBatch(selection=selection, table=table, identity=identity, settings=settings)
+
+
+def extract_cls_readout_source_tensors(
+    prepared,
+    contract,
+    selection: Selection,
+    *,
+    augmentation: str = "none",
+    seed: int = 42,
+    epoch: int | None = None,
+    eval_transform: str = "center-crop",
+    batch_size: int = 32,
+    num_workers: int = 0,
+    device: str = "auto",
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """Encode ordered post-final-norm CLS sources and optional pooled patches.
+
+    Returns ``(cls_layers [N, S, C], patch_pooled [N, C] | None)`` on CPU.
+    Used by frozen-source caching for v2 classification training.
+    """
+    from otuformer.utils.device import resolve_device
+    from otuformer.vision.cls_readout import capture_cls_readout_sources
+    from otuformer.training.dataset import validate_patch_support_spec
+
+    if selection.image_root is None or not selection.records:
+        raise ValueError("readout source extraction needs checkpoint plus images")
+    resolve = resolve_device(device)
+    prepared.encoder.to(resolve).eval()
+    size = int(prepared.identity.image_size)
+    patch_spec = None
+    if getattr(contract, "patch_pool", None) is not None:
+        grid = (
+            int(contract.input_hw[0]) // int(contract.patch_hw[0]),
+            int(contract.input_hw[1]) // int(contract.patch_hw[1]),
+        )
+        patch_spec = (grid, tuple(contract.patch_hw))
+    patch_spec = validate_patch_support_spec(patch_spec)
+    dataset = (
+        RecordImageDataset(
+            selection.records_bundle(), size, eval_transform=eval_transform,
+            patch_support_spec=patch_spec,
+        )
+        if augmentation == "none"
+        else AugmentedImageDataset(
+            selection, size, augmentation, seed, epoch if epoch is not None else 0,
+            patch_support_spec=patch_spec,
+        )
+    )
+    loader = DataLoader(dataset, batch_size=int(batch_size), shuffle=False, num_workers=int(num_workers))
+    cls_batches: list[torch.Tensor] = []
+    patch_batches: list[torch.Tensor] = []
+    with torch.no_grad():
+        for batch in loader:
+            images = batch[0].to(resolve)
+            support = batch[-1].to(resolve) if patch_spec is not None else None
+            sources = capture_cls_readout_sources(
+                prepared.encoder, contract, images, patch_support=support
+            )
+            cls_batches.append(
+                torch.stack(
+                    [tensor.detach().cpu() for tensor in sources.cls_layers], dim=1
+                )
+            )
+            if sources.patch_pooled is not None:
+                patch_batches.append(sources.patch_pooled.detach().cpu())
+    if not cls_batches:
+        raise ValueError(f"selection {selection.path} produced no images to encode")
+    stacked = torch.cat(cls_batches, dim=0)
+    patch = torch.cat(patch_batches, dim=0) if patch_batches else None
+    return stacked, patch

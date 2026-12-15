@@ -37,6 +37,7 @@ PROTECTED_INPUTS = (
     "predictions",
     "resume",
     "input_images_dir",
+    "readout_artifact",
 )
 
 

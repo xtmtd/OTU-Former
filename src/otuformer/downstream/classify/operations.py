@@ -76,8 +76,116 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
             journal = BatchJournal.open(Path(values["out_dir"]), operation=operation, binding=batch_binding, resume=True)
             for name in ("predictions.csv", "probabilities.csv", "ranking.csv", "evidence.csv", "summary.json", "run_provenance.json", "logs"):
                 journal._safe_path(name)
-    prepared = prepare_features(values)
+    feature_values = values
+    if operation == "train" and values.get("resume"):
+        from .snapshots import peek_snapshot_settings
+
+        try:
+            saved_settings = peek_snapshot_settings(Path(values["resume"]))
+        except Exception:
+            saved_settings = None
+        if isinstance(saved_settings, dict) and (
+            saved_settings.get("feature_layer_preset") is not None
+            or saved_settings.get("feature_aggregation") is not None
+            or saved_settings.get("feature_patch_pool")
+        ):
+            feature_values = {
+                **values,
+                "feature_layer_preset": saved_settings.get("feature_layer_preset"),
+                "feature_aggregation": saved_settings.get("feature_aggregation"),
+                "feature_patch_pool": saved_settings.get("feature_patch_pool", False),
+            }
+    prepared = prepare_features(feature_values)
     identity = prepared["_feature_identity"]
+    prepared_encoder = prepared.get("_encoder")
+    if operation in ("predict", "calibrate") and values.get("head"):
+        from .head import peek_head_format
+        from otuformer.vision.readout_artifact import (
+            load_readout_artifact,
+            load_readout_artifact_path,
+        )
+        from .features import readout_feature_context
+        from otuformer.vision.features import cls_feature_contract_sha256
+        from otuformer.vision.cls_readout import ClsReadout
+
+        head_path = Path(values["head"])
+        version, raw_binding = peek_head_format(head_path)
+        if version == 3 and raw_binding is not None:
+            if values.get("embeddings") or prepared_encoder is None:
+                raise ValueError(
+                    "a v2 readout head requires --checkpoint with "
+                    "--input-images-dir; --embeddings is not a readout input"
+                )
+            eval_transform = str(values.get("eval_transform", "center-crop"))
+            readout_artifact = load_readout_artifact(
+                head_path.parent, raw_binding,
+            )
+            contract = readout_artifact.contract
+            actual_context = readout_feature_context(
+                prepared_encoder,
+                contract,
+                eval_transform=eval_transform,
+            )
+            for field in ("encoder_sha256", "encoder_format", "branch", "input_hw", "eval_transform", "patch_hw", "patch_grid_hw", "prefix_tokens", "register_tokens", "adapted_backbone_sha256"):
+                if readout_artifact.feature_context.get(field) != actual_context.get(field):
+                    raise ValueError(
+                        f"readout artifact feature_context {field} does not match the loaded encoder"
+                    )
+            # Source checkpoint provenance is checked when the encoder records it.
+            if prepared_encoder.identity.source_kind != "final-cls-encoder" and readout_artifact.feature_context.get("source_checkpoint_sha256") != actual_context.get("source_checkpoint_sha256"):
+                raise ValueError(
+                    "readout artifact feature_context source_checkpoint_sha256 does not match the source checkpoint"
+                )
+            descriptor = contract.representation_paths[0]
+            identity.update(
+                width=int(contract.representations[0].channels),
+                layer="backbone.readout.global_cls",
+                norm="backbone final norm, readout aggregation",
+                cls_feature_schema_version=2,
+                cls_feature_contract_sha256=cls_feature_contract_sha256(contract),
+                readout_descriptor=descriptor,
+            )
+            prepared["_feature_identity"] = identity
+            prepared["_readout_artifact"] = readout_artifact
+            prepared["_readout_contract"] = contract
+            prepared["_readout_module"] = ClsReadout(contract, readout_artifact.fitted_state or None)
+    if operation in ("retrieve", "knn") and values.get("readout_artifact"):
+        from otuformer.vision.readout_artifact import load_readout_artifact_path
+        from .features import readout_feature_context
+        from otuformer.vision.features import cls_feature_contract_sha256
+        from otuformer.vision.cls_readout import ClsReadout
+
+        if values.get("embeddings") or prepared_encoder is None:
+            raise ValueError(
+                "--readout-artifact requires --checkpoint with --input-images-dir"
+            )
+        eval_transform = str(values.get("eval_transform", "center-crop"))
+        readout_artifact = load_readout_artifact_path(Path(values["readout_artifact"]))
+        contract = readout_artifact.contract
+        actual_context = readout_feature_context(
+            prepared_encoder, contract, eval_transform=eval_transform
+        )
+        for field in ("encoder_sha256", "encoder_format", "branch", "input_hw", "eval_transform", "patch_hw", "patch_grid_hw", "prefix_tokens", "register_tokens", "adapted_backbone_sha256"):
+            if readout_artifact.feature_context.get(field) != actual_context.get(field):
+                raise ValueError(
+                    f"readout artifact feature_context {field} does not match the loaded encoder"
+                )
+        if prepared_encoder.identity.source_kind != "final-cls-encoder" and readout_artifact.feature_context.get("source_checkpoint_sha256") != actual_context.get("source_checkpoint_sha256"):
+            raise ValueError(
+                "readout artifact feature_context source_checkpoint_sha256 does not match the source checkpoint"
+            )
+        identity.update(
+            width=int(contract.representations[0].channels),
+            layer="backbone.readout.global_cls",
+            norm="backbone final norm, readout aggregation",
+            cls_feature_schema_version=2,
+            cls_feature_contract_sha256=cls_feature_contract_sha256(contract),
+            readout_descriptor=contract.representation_paths[0],
+        )
+        prepared["_feature_identity"] = identity
+        prepared["_readout_artifact"] = readout_artifact
+        prepared["_readout_contract"] = contract
+        prepared["_readout_module"] = ClsReadout(contract, readout_artifact.fitted_state or None)
     table = prepared.get("_prepared_feature_table")
     if table is not None:
         index = table.row_index()
@@ -104,6 +212,13 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
             head_path,
             feature_identity=identity,
             encoder_binding=prepared.get("_encoder_binding"),
+            readout_root=head_path.parent if prepared.get("_readout_artifact") is not None else None,
+            readout_contract=prepared.get("_readout_contract"),
+            readout_context=(
+                prepared["_readout_artifact"].feature_context
+                if prepared.get("_readout_artifact") is not None
+                else None
+            ),
         )
         sources = [identity, head.feature_identity]
         if artifact is not None:

@@ -843,6 +843,27 @@ def validate_downstream(
                 and explicit_options.intersection({"drw_start_fraction", "drw_ramp_fraction"})):
             raise ValueError("CB-DRW fraction overrides require --long-tail cb-drw")
 
+    if operation == "train":
+        from otuformer.vision.features import resolve_cls_readout_choice
+
+        preset = values.get("feature_layer_preset")
+        aggregation = values.get("feature_aggregation")
+        patch_pool = bool(values.get("feature_patch_pool", False))
+        if preset is not None or aggregation is not None or patch_pool:
+            if not checkpoint:
+                raise ValueError(
+                    "global CLS feature readout requires --checkpoint with "
+                    "--input-images-dir; --embeddings cannot select block presets, "
+                    "aggregation, or patch pooling"
+                )
+            resolve_cls_readout_choice(preset, aggregation, patch_pool)
+
+    if operation in ("retrieve", "knn") and given("readout_artifact"):
+        if not checkpoint:
+            raise ValueError(
+                "--readout-artifact requires --checkpoint with --input-images-dir"
+            )
+
     if operation == "train" and given("long_tail"):
         if values.get("long_tail") not in LONG_TAIL_MODES:
             raise ValueError(

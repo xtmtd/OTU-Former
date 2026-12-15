@@ -46,6 +46,7 @@ DRW_DEFAULT_FRACTIONS = (0.2, 0.1)
 #: source kind, never the current run's trainable-block count.
 HEAD_FORMAT_VERSION = 1
 HEAD_FORMAT_VERSION_BOUND = 2
+HEAD_FORMAT_VERSION_READOUT = 3
 FINAL_CLS_SOURCE_KIND = "final-cls-encoder"
 FINAL_CLS_BRANCH = "final-cls"
 ENCODER_BINDING_FIELDS = ("sha256", "format", "selected_epoch", "run_id")
@@ -111,6 +112,9 @@ class HeadFitResult:
     #: The selected epoch's backbone for an online adapted fit (``None`` when
     #: the encoder is frozen, which publishes no local encoder copy).
     best_backbone: dict[str, torch.Tensor] | None = None
+    readout_state: dict[str, torch.Tensor] | None = None
+    best_readout_state: dict[str, torch.Tensor] | None = None
+    best_completed_steps: int | None = None
 
     def predict(self, features: np.ndarray) -> list[str]:
         logits = self.logits(features)
@@ -145,6 +149,9 @@ class LinearHead:
     source_sha256: str = ""
     #: The consumed final-CLS encoder binding for a head v2 (``None`` for v1).
     encoder_binding: dict[str, Any] | None = None
+    #: The immutable fitted-readout binding for a v3 head (``None`` otherwise).
+    readout_binding: dict[str, Any] | None = None
+    format_version: int = HEAD_FORMAT_VERSION
 
     def logits(self, features: np.ndarray) -> np.ndarray:
         matrix = np.asarray(features, dtype=np.float64)
@@ -802,6 +809,453 @@ def fit_linear_head(
     )
 
 
+def fit_cls_readout_head(
+    train_labels: Sequence[str],
+    val_labels: Sequence[str],
+    settings: Mapping[str, Any],
+    *,
+    contract,
+    readout_module,
+    online_encoder: torch.nn.Module | None = None,
+    train_batches: Callable[[int, Sequence[int]], Any] | None = None,
+    val_batches: Callable[[], Any] | None = None,
+    frozen_train_sources: Callable[[int], tuple[torch.Tensor, torch.Tensor | None]] | None = None,
+    frozen_val_sources: Callable[[], tuple[torch.Tensor, torch.Tensor | None]] | None = None,
+    source_cache_identity: Mapping[str, Any] | None = None,
+    on_epoch: Callable[[EpochRecord], None] | None = None,
+    resume_state: Mapping[str, Any] | None = None,
+    on_snapshot: Callable[[dict[str, Any]], None] | None = None,
+    snapshot_interval: int = 1,
+) -> HeadFitResult:
+    """Fit a v2 global-CLS readout plus affine head for classification."""
+    from otuformer.training.lr_ledger import (
+        apply_group_lr,
+        build_group_lr_state,
+        extend_group_lr_state,
+        verify_group_lr,
+    )
+    from otuformer.vision.cls_readout import ClsReadoutSources
+
+    online = online_encoder is not None
+    if online:
+        if train_batches is None or val_batches is None:
+            raise ValueError("online readout fitting needs train and validation batches")
+    elif frozen_train_sources is None or frozen_val_sources is None:
+        raise ValueError("frozen readout fitting needs train and validation source providers")
+    classes = _class_order(train_labels)
+    if len(classes) < 2:
+        raise ValueError("the closed-set head needs at least two classes in the training selection")
+    _validate_support(train_labels, val_labels, classes)
+    requested = dict(settings)
+    max_epochs = int(requested.get("max_epochs", CFG_DEFAULT_MAX_EPOCHS))
+    if max_epochs < 1:
+        raise ValueError("--max-epochs must be a positive integer")
+    learning_rate = float(requested.get("learning_rate", CFG_DEFAULT_LEARNING_RATE))
+    weight_decay = float(requested.get("weight_decay", CFG_DEFAULT_WEIGHT_DECAY))
+    seed = int(requested.get("seed", 0))
+    batch_size = int(requested.get("batch_size", 32)) or 32
+    counts = np.asarray([sum(1 for value in train_labels if value == c) for c in classes])
+    counts_by_class = {label: int(count) for label, count in zip(classes, counts)}
+    steps_per_epoch = max(1, int(np.ceil(len(train_labels) / batch_size)))
+    total_steps = steps_per_epoch * max_epochs
+    use_cb_drw = requested.get("long_tail", "none") == "cb-drw"
+    if str(requested.get("long_tail", "none")) not in LONG_TAIL_MODES:
+        raise ValueError(f"unknown long-tail mode {requested.get('long_tail')!r}")
+    fractions = (
+        float(requested.get("drw_start_fraction", DRW_DEFAULT_FRACTIONS[0])),
+        float(requested.get("drw_ramp_fraction", DRW_DEFAULT_FRACTIONS[1])),
+    )
+    if not all(0 <= f <= 1 for f in fractions) or sum(fractions) > 1:
+        raise ValueError("CB-DRW fractions must be in [0, 1] and sum to at most one")
+    schedule_fractions = tuple(Fraction(str(value)) for value in fractions)
+    monitor = str(requested.get("monitor", "accuracy"))
+    if monitor not in ("accuracy", "balanced-accuracy"):
+        raise ValueError("--select-by must be accuracy or balanced-accuracy")
+    patience = requested.get("early_stopping_patience")
+    if patience is not None and patience < 1:
+        raise ValueError("--early-stopping-patience must be positive")
+    target_weights = effective_number_class_weights(counts).numpy() if use_cb_drw else None
+    training_counts = counts.astype(np.float64)
+    rng = np.random.default_rng(seed)
+    class_indices = {label: position for position, label in enumerate(classes)}
+    targets = torch.tensor([class_indices[label] for label in train_labels])
+    lr_schedule = str(requested.get("lr_schedule") or "constant")
+    from otuformer.training.lr_ledger import LR_SCHEDULES
+
+    if lr_schedule not in LR_SCHEDULES:
+        raise ValueError(f"unknown --lr-schedule {lr_schedule!r}")
+    warmup_epochs = float(requested.get("warmup_epochs", 0.0) or 0.0)
+    if not np.isfinite(warmup_epochs) or warmup_epochs < 0:
+        raise ValueError("--warmup-epochs must be finite and non-negative")
+    backbone_learning_rate = requested.get("backbone_learning_rate")
+    width = int(contract.representations[0].channels)
+    readout_parameters = list(readout_module.parameters())
+    if online:
+        device = next(online_encoder.parameters()).device
+        readout_module.to(device)
+        with torch.no_grad():
+            linear = torch.nn.Linear(width, len(classes), dtype=torch.float32, device=device)
+            linear.weight.zero_()
+            linear.bias.zero_()
+        backbone_parameters = [p for p in online_encoder.parameters() if p.requires_grad]
+        if not backbone_parameters:
+            raise ValueError("online readout fitting needs trainable encoder blocks")
+        if backbone_learning_rate is None:
+            raise ValueError("online fitting requires --backbone-learning-rate")
+        backbone_names = [name for name, p in online_encoder.named_parameters() if p.requires_grad]
+        groups = [
+            {"params": list(linear.parameters()), "lr": learning_rate},
+            {"params": backbone_parameters, "lr": float(backbone_learning_rate)},
+        ]
+        descriptors = [
+            {"name": "head", "parameter_names": ["head.weight", "head.bias"], "base_lr": learning_rate},
+            {"name": "backbone", "parameter_names": backbone_names, "base_lr": float(backbone_learning_rate)},
+        ]
+        if readout_parameters:
+            groups.append({"params": readout_parameters, "lr": learning_rate})
+            descriptors.append({
+                "name": "readout",
+                "parameter_names": ["readout.layer_weight_logits"],
+                "base_lr": learning_rate,
+            })
+        optimizer = torch.optim.AdamW(groups, weight_decay=weight_decay)
+        numeric_mode = "online-float32"
+    else:
+        device = torch.device("cpu")
+        with torch.random.fork_rng(devices=[]), torch.no_grad():
+            linear = torch.nn.Linear(width, len(classes), dtype=torch.float64)
+            linear.weight.zero_()
+            linear.bias.zero_()
+        groups = [{"params": list(linear.parameters()), "lr": learning_rate}]
+        descriptors = [
+            {"name": "head", "parameter_names": ["head.weight", "head.bias"], "base_lr": learning_rate}
+        ]
+        if readout_parameters:
+            groups.append({"params": readout_parameters, "lr": learning_rate})
+            descriptors.append({
+                "name": "readout",
+                "parameter_names": ["readout.layer_weight_logits"],
+                "base_lr": learning_rate,
+            })
+        optimizer = torch.optim.AdamW(groups, weight_decay=weight_decay)
+        numeric_mode = "frozen-cpu-float64"
+    saved_lr_state = resume_state.get("lr_schedule_state") if resume_state is not None else None
+    if saved_lr_state is not None:
+        lr_state = dict(saved_lr_state)
+        recorded_max = int(lr_state["groups"][0]["ledger"]["max_epochs"])
+        if max_epochs > recorded_max:
+            lr_state = extend_group_lr_state(lr_state, max_epochs=max_epochs)
+        lr_schedule = str(lr_state["groups"][0]["ledger"]["schedule"])
+    else:
+        lr_state = build_group_lr_state(
+            descriptors,
+            schedule=lr_schedule,
+            updates_per_epoch=steps_per_epoch,
+            max_epochs=max_epochs,
+            warmup_epochs=warmup_epochs,
+        )
+    apply_ledger = online or lr_schedule != "constant" or bool(readout_parameters)
+    cross_entropy = torch.nn.CrossEntropyLoss(reduction="none")
+    history: list[EpochRecord] = []
+    selected: EpochRecord | None = None
+    best_score = -float("inf")
+    best_weights = linear.weight.detach().to("cpu", torch.float64).numpy().copy()
+    best_bias = linear.bias.detach().to("cpu", torch.float64).numpy().copy()
+    best_backbone = (
+        {k: v.detach().to("cpu").clone() for k, v in online_encoder.backbone.state_dict().items()}
+        if online else None
+    )
+    best_readout = {k: v.detach().to("cpu").clone() for k, v in readout_module.state_dict().items()}
+    best_completed_steps = 0
+    best_steps = 0
+    best_lambda = 0.0
+    completed_steps = 0
+    last_lambda = 0.0
+    used_non_uniform_any = False
+    best_non_uniform = False
+    uniform_class_weights = bool(target_weights is not None and float(np.ptp(target_weights)) == 0.0)
+    if resume_state is not None:
+        linear.load_state_dict(resume_state["linear"])
+        optimizer.load_state_dict(resume_state["optimizer"])
+        rng.bit_generator.state = resume_state["rng"]
+        history = [EpochRecord(**row) for row in resume_state["history"]]
+        selected = history[resume_state["selected_epoch"] - 1]
+        best_weights = resume_state["best_weight"].numpy().copy()
+        best_bias = resume_state["best_bias"].numpy().copy()
+        best_score = resume_state["best_score"]
+        best_steps = selected.completed_steps
+        best_lambda = selected.last_lambda or 0.0
+        best_non_uniform = resume_state["best_non_uniform"]
+        used_non_uniform_any = resume_state["used_non_uniform_any"]
+        completed_steps = resume_state["completed_steps"]
+        total_steps = resume_state["total_steps"]
+        stale_epochs = 0 if resume_state["stop_reason"] == "patience" else resume_state["stale_epochs"]
+        if "readout" in resume_state:
+            readout_module.load_state_dict(resume_state["readout"])
+        if "best_readout" in resume_state:
+            best_readout = {k: v.detach().to("cpu").clone() for k, v in resume_state["best_readout"].items()}
+        best_completed_steps = int(resume_state.get("best_completed_steps", best_steps))
+        if not apply_ledger and lr_state["completed_updates"] > 0:
+            verify_group_lr(lr_state, optimizer)
+        if online:
+            online_encoder.backbone.load_state_dict(resume_state["backbone"], strict=True)
+            best_backbone = {k: v.detach().to("cpu").clone() for k, v in resume_state["best_backbone"].items()}
+            _restore_device_rng(resume_state["device_rng"], device)
+    else:
+        stale_epochs = 0
+    stop_reason = "max_epochs"
+
+    def _frozen_batch_sources(stacked, patch, batch):
+        cls_layers = tuple(
+            stacked[batch, index].to(torch.float64) for index in range(stacked.shape[1])
+        )
+        patch_batch = None if patch is None else patch[batch].to(torch.float64)
+        return ClsReadoutSources(cls_layers=cls_layers, patch_pooled=patch_batch)
+
+    def _labels(batch):
+        return targets[torch.as_tensor(list(batch), dtype=torch.long)].to(device)
+
+    from otuformer.utils.progress import progress
+
+    val_stack = val_patch = val_cls = None
+
+    def _load_val():
+        nonlocal val_stack, val_patch, val_cls
+        if val_stack is None:
+            if online:
+                val_patches = []
+                with torch.no_grad():
+                    for batch in val_batches():
+                        images = batch[0].to(device)
+                        support = batch[-1].to(device) if len(batch) == 3 else None
+                        from otuformer.vision.cls_readout import capture_cls_readout_sources
+
+                        sources = capture_cls_readout_sources(
+                            online_encoder, contract, images, patch_support=support
+                        )
+                        fused = readout_module(sources)
+                        val_patches.append(fused)
+                val_cls = torch.cat(val_patches, dim=0)
+            else:
+                val_stack, val_patch = frozen_val_sources()
+        if online:
+            return val_cls
+        return val_stack, val_patch
+
+    def _val_predictions():
+        with torch.no_grad():
+            if online:
+                features = _load_val()
+            else:
+                stack, patch = _load_val()
+                sources = _frozen_batch_sources(
+                    stack, patch, torch.arange(stack.shape[0])
+                )
+                features = readout_module(sources)
+            logits = linear(features.to(linear.weight.dtype))
+            return [classes[i] for i in logits.argmax(dim=1).tolist()]
+
+    for epoch in progress(range(len(history) + 1, max_epochs + 1), desc="Classify train", unit="epoch"):
+        epoch_sources = None
+        if not online:
+            epoch_sources = frozen_train_sources(epoch)
+        order = rng.permutation(len(train_labels))
+        epoch_losses: list[float] = []
+        if online:
+            online_encoder.eval()
+            for raw_batch in train_batches(epoch, order):
+                images = raw_batch[0].to(device)
+                batch_positions = list(raw_batch[1])
+                support = raw_batch[-1].to(device) if len(raw_batch) == 3 else None
+                batch = torch.as_tensor(batch_positions, dtype=torch.long)
+                labels = targets[batch].to(device)
+                optimizer.zero_grad(set_to_none=True)
+                from otuformer.vision.cls_readout import capture_cls_readout_sources
+
+                sources = capture_cls_readout_sources(
+                    online_encoder, contract, images, patch_support=support
+                )
+                features = readout_module(sources).to(torch.float32)
+                per_row = cross_entropy(linear(features), labels)
+                if use_cb_drw:
+                    last_lambda = drw_lambda(completed_steps, total_steps, fractions=schedule_fractions)
+                    class_weights = 1.0 + last_lambda * (target_weights - 1.0)
+                    used_non_uniform_any |= float(np.ptp(class_weights)) > 0.0
+                    cpu_weights = torch.from_numpy(class_weights)
+                    r_bar = cb_drw_r_bar(cpu_weights, training_counts)
+                    loss = weighted_ce(per_row, labels, cpu_weights.to(device=per_row.device, dtype=per_row.dtype), r_bar)
+                else:
+                    loss = per_row.mean()
+                epoch_losses.append(loss.item())
+                loss.backward()
+                if apply_ledger:
+                    apply_group_lr(lr_state, optimizer)
+                optimizer.step()
+                lr_state["completed_updates"] += 1
+                completed_steps += 1
+        else:
+            stack, patch = epoch_sources
+            for start in range(0, len(order), batch_size):
+                batch = order[start : start + batch_size]
+                optimizer.zero_grad(set_to_none=True)
+                labels = targets[torch.as_tensor(batch, dtype=torch.long)]
+                sources = _frozen_batch_sources(stack, patch, torch.as_tensor(batch))
+                features = readout_module(sources)
+                per_row = cross_entropy(linear(features), labels)
+                if use_cb_drw:
+                    last_lambda = drw_lambda(completed_steps, total_steps, fractions=schedule_fractions)
+                    class_weights = 1.0 + last_lambda * (target_weights - 1.0)
+                    used_non_uniform_any |= float(np.ptp(class_weights)) > 0.0
+                    class_weights = torch.from_numpy(class_weights)
+                    r_bar = cb_drw_r_bar(class_weights, training_counts)
+                    loss = weighted_ce(per_row, labels, class_weights, r_bar)
+                else:
+                    loss = per_row.mean()
+                epoch_losses.append(loss.item())
+                loss.backward()
+                if apply_ledger:
+                    apply_group_lr(lr_state, optimizer)
+                optimizer.step()
+                lr_state["completed_updates"] += 1
+                completed_steps += 1
+        predictions = _val_predictions()
+        if len(predictions) != len(val_labels):
+            raise ValueError(
+                f"readout validation produced {len(predictions)} row(s) for {len(val_labels)} label(s)"
+            )
+        accuracy = float(np.mean([p == t for p, t in zip(predictions, val_labels)]))
+        balanced = _balanced_accuracy(predictions, val_labels, classes)
+        bands = _support_band_recalls(
+            counts_by_class, _class_recalls(predictions, val_labels, classes), classes
+        )
+        record = EpochRecord(
+            epoch=epoch,
+            balanced_accuracy=balanced,
+            accuracy=accuracy,
+            mean_loss=float(np.mean(epoch_losses)),
+            validation_support={label: sum(1 for value in val_labels if value == label) for label in classes},
+            mean_class_recall_1_9=bands["1-9"],
+            mean_class_recall_10_19=bands["10-19"],
+            mean_class_recall_20_plus=bands["20+"],
+            completed_steps=completed_steps,
+            last_lambda=last_lambda if use_cb_drw else None,
+        )
+        history.append(record)
+        score = accuracy if monitor == "accuracy" else balanced
+        if score > best_score:
+            best_score = score
+            stale_epochs = 0
+            selected = record
+            best_weights = linear.weight.detach().to("cpu", torch.float64).numpy().copy()
+            best_bias = linear.bias.detach().to("cpu", torch.float64).numpy().copy()
+            if online:
+                best_backbone = {k: v.detach().to("cpu").clone() for k, v in online_encoder.backbone.state_dict().items()}
+            best_readout = {k: v.detach().to("cpu").clone() for k, v in readout_module.state_dict().items()}
+            best_completed_steps = completed_steps
+            best_steps = completed_steps
+            best_lambda = last_lambda
+            best_non_uniform = used_non_uniform_any
+        elif not use_cb_drw or uniform_class_weights or last_lambda == 1.0:
+            stale_epochs += 1
+            if patience is not None and stale_epochs >= patience:
+                stop_reason = "patience"
+        if on_epoch is not None:
+            on_epoch(record)
+        if on_snapshot is not None and (epoch % snapshot_interval == 0 or stop_reason == "patience" or epoch == max_epochs):
+            state = dict(
+                epoch=epoch,
+                completed_steps=completed_steps,
+                total_steps=total_steps,
+                linear=linear.state_dict(),
+                optimizer=optimizer.state_dict(),
+                rng=rng.bit_generator.state,
+                history=[asdict(row) for row in history],
+                selected_epoch=selected.epoch,
+                best_score=best_score,
+                best_weight=torch.from_numpy(best_weights),
+                best_bias=torch.from_numpy(best_bias),
+                used_non_uniform_any=used_non_uniform_any,
+                best_non_uniform=best_non_uniform,
+                stale_epochs=stale_epochs,
+                stop_reason=stop_reason if stop_reason == "patience" or epoch == max_epochs else None,
+                numeric_mode=numeric_mode,
+                lr_schedule_state=copy.deepcopy(lr_state),
+                augmentation_state=dict(requested.get("augmentation_state") or {}),
+                readout={k: v.detach().to("cpu").clone() for k, v in readout_module.state_dict().items()},
+                best_readout={k: v.detach().to("cpu").clone() for k, v in best_readout.items()},
+                best_completed_steps=best_completed_steps,
+                readout_binding=None,
+                best_readout_binding=None,
+                source_cache_identity=dict(source_cache_identity or {}),
+            )
+            if online:
+                state["backbone"] = {k: v.detach().to("cpu").clone() for k, v in online_encoder.backbone.state_dict().items()}
+                state["best_backbone"] = {k: v.to("cpu").clone() for k, v in best_backbone.items()}
+                state["device_rng"] = _capture_device_rng(device)
+            on_snapshot(state)
+        if stop_reason == "patience":
+            break
+
+    assert selected is not None
+    cb_drw = None
+    if use_cb_drw:
+        assert target_weights is not None
+        final_weights = torch.from_numpy(1.0 + best_lambda * (target_weights - 1.0))
+        r_bar = cb_drw_r_bar(final_weights, training_counts)
+        cb_drw = CbDrwRecord(
+            beta=CB_DRW_BETA,
+            max_class_weight=CB_DRW_MAX_CLASS_WEIGHT,
+            total_steps=total_steps,
+            completed_steps=best_steps,
+            pre_step_index=best_steps - 1,
+            last_lambda=best_lambda,
+            used_non_uniform_weights=best_non_uniform,
+            any_non_uniform_weights=used_non_uniform_any,
+            selected_before_effective_reweighting=not best_non_uniform,
+            uniform_class_weights=uniform_class_weights,
+            train_counts=tuple(int(v) for v in counts),
+            target_weights=tuple(float(v) for v in target_weights),
+            r_bar=r_bar,
+        )
+    effective = {
+        "seed": seed,
+        "device": str(device),
+        "numeric_mode": numeric_mode,
+        "optimizer": "adamw",
+        "monitor": monitor,
+        "best_score": best_score,
+        "early_stopping_patience": patience,
+        "stop_reason": stop_reason,
+        "long_tail": str(requested.get("long_tail", "none")),
+        "batch_size": batch_size,
+        "steps_per_epoch": steps_per_epoch,
+        "total_steps": total_steps if use_cb_drw else None,
+        "completed_steps": completed_steps,
+        "epochs_run": len(history),
+        "class_order": list(classes),
+        "cb_drw_schedule": {"start_fraction": fractions[0], "ramp_fraction": fractions[1]} if use_cb_drw else None,
+        "weighted_ce": use_cb_drw,
+        "readout": True,
+    }
+    return HeadFitResult(
+        classes=classes,
+        weights=best_weights,
+        bias=best_bias,
+        selected_epoch=selected.epoch,
+        history=tuple(history),
+        validation_support=dict(selected.validation_support),
+        support_bands=_support_bands(train_labels, classes),
+        requested=requested,
+        effective=effective,
+        cb_drw=cb_drw,
+        best_backbone=best_backbone,
+        readout_state={k: v.detach().to("cpu").clone() for k, v in readout_module.state_dict().items()},
+        best_readout_state={k: v.detach().to("cpu").clone() for k, v in best_readout.items()},
+        best_completed_steps=best_completed_steps,
+    )
+
+
+
 # --------------------------------------------------------------- save / load
 
 
@@ -845,6 +1299,7 @@ def save_head(
     label_schema: Sequence[str],
     fit_roles: Mapping[str, Mapping[str, Any]] | None = None,
     encoder_binding: Mapping[str, Any] | None = None,
+    readout_binding: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write an independent head checkpoint and return its artifact record."""
     if tuple(label_schema) != result.classes:
@@ -867,6 +1322,29 @@ def save_head(
     binding_record = (
         None if encoder_binding is None else _encoder_binding_record(encoder_binding)
     )
+    readout_record = None
+    if readout_binding is not None:
+        from otuformer.vision.readout_artifact import BINDING_FIELDS, READOUT_ARTIFACT_FORMAT
+
+        if not isinstance(readout_binding, Mapping) or set(readout_binding) != set(BINDING_FIELDS):
+            raise ValueError(
+                "head readout_binding must hold exactly the approved binding fields"
+            )
+        if readout_binding.get("format") != READOUT_ARTIFACT_FORMAT:
+            raise ValueError("head readout_binding format is not supported")
+        if identity.get("cls_feature_schema_version") != 2 or not identity.get(
+            "cls_feature_contract_sha256"
+        ):
+            raise ValueError(
+                "a v3 readout head requires a CLS contract-v2 feature identity"
+            )
+        if readout_binding.get("feature_contract_sha256") != identity.get(
+            "cls_feature_contract_sha256"
+        ):
+            raise ValueError(
+                "head readout_binding contract digest does not match the feature identity"
+            )
+        readout_record = dict(readout_binding)
     if identity.get("width") not in (None, result.weights.shape[1]):
         raise FeatureIdentityMismatch(
             f"feature identity declares width {identity['width']} but the fitted "
@@ -874,10 +1352,15 @@ def save_head(
         )
     import torch
 
+    head_version = (
+        HEAD_FORMAT_VERSION_READOUT
+        if readout_record is not None
+        else HEAD_FORMAT_VERSION_BOUND
+        if binding_record is not None
+        else HEAD_FORMAT_VERSION
+    )
     payload = {
-        "format_version": (
-            HEAD_FORMAT_VERSION_BOUND if binding_record is not None else HEAD_FORMAT_VERSION
-        ),
+        "format_version": head_version,
         "classes": list(result.classes),
         "linear": {
             "weight": torch.as_tensor(result.weights, dtype=torch.float64),
@@ -910,6 +1393,7 @@ def save_head(
             ],
         },
         **({"encoder_binding": binding_record} if binding_record is not None else {}),
+        **({"readout_binding": readout_record} if readout_record is not None else {}),
         "cb_drw": (
             {
                 "beta": result.cb_drw.beta,
@@ -947,6 +1431,8 @@ def save_head(
     }
     if binding_record is not None:
         record["encoder_sha256"] = binding_record["sha256"]
+    if readout_record is not None:
+        record["readout_artifact_digest"] = readout_record["artifact_digest"]
     return record
 
 
@@ -979,6 +1465,9 @@ IDENTITY_FIELDS = (
     "norm",
     "image_size",
     "eval_transform",
+    "cls_feature_schema_version",
+    "cls_feature_contract_sha256",
+    "readout_descriptor",
 )
 
 
@@ -1017,6 +1506,9 @@ def load_head(
     *,
     feature_identity: Any,
     encoder_binding: Mapping[str, Any] | None = None,
+    readout_root: Path | None = None,
+    readout_contract: Any | None = None,
+    readout_context: Mapping[str, Any] | None = None,
 ) -> LinearHead:
     """Load a head and refuse a different feature space or class schema."""
     import torch
@@ -1042,11 +1534,12 @@ def load_head(
         if type(version) is not int or version not in (
             HEAD_FORMAT_VERSION,
             HEAD_FORMAT_VERSION_BOUND,
+            HEAD_FORMAT_VERSION_READOUT,
         ):
             raise ValueError(
                 f"head format version {payload['format_version']} is not supported "
-                f"(expected {HEAD_FORMAT_VERSION} or {HEAD_FORMAT_VERSION_BOUND}); "
-                "retrain the head"
+                f"(expected {HEAD_FORMAT_VERSION}, {HEAD_FORMAT_VERSION_BOUND} or "
+                f"{HEAD_FORMAT_VERSION_READOUT}); retrain the head"
             )
         try:
             if not isinstance(payload["classes"], (list, tuple)):
@@ -1076,6 +1569,23 @@ def load_head(
                 f"recorded={recorded.get('source_kind')!r}, "
                 f"requested={expected.get('source_kind')!r}"
             )
+        readout_binding_record = None
+        if version == HEAD_FORMAT_VERSION_READOUT:
+            from otuformer.vision.readout_artifact import BINDING_FIELDS, load_readout_artifact
+
+            raw_binding = payload.get("readout_binding")
+            if not isinstance(raw_binding, Mapping) or set(raw_binding) != set(BINDING_FIELDS):
+                raise ValueError("a head v3 requires the approved readout_binding")
+            readout_binding_record = dict(raw_binding)
+            if readout_root is not None or readout_contract is not None or readout_context is not None:
+                if readout_root is None:
+                    raise ValueError("a head v3 readout validation requires the run root")
+                load_readout_artifact(
+                    readout_root,
+                    readout_binding_record,
+                    expected_contract=readout_contract,
+                    expected_context=readout_context,
+                )
         if version == HEAD_FORMAT_VERSION_BOUND:
             if recorded.get("source_kind") != FINAL_CLS_SOURCE_KIND:
                 raise FeatureIdentityMismatch(
@@ -1091,6 +1601,23 @@ def load_head(
             ):
                 raise FeatureIdentityMismatch(
                     "the head is bound to different encoder bytes"
+                )
+        elif version == HEAD_FORMAT_VERSION_READOUT:
+            stored_binding = payload.get("encoder_binding")
+            if stored_binding is not None:
+                if recorded.get("source_kind") != FINAL_CLS_SOURCE_KIND:
+                    raise FeatureIdentityMismatch(
+                        "an adapted head v3 must describe an adapted final-CLS feature source"
+                    )
+                if encoder_binding is None or _encoder_binding_record(stored_binding) != (
+                    _encoder_binding_record(encoder_binding)
+                ):
+                    raise FeatureIdentityMismatch(
+                        "the head is bound to different encoder bytes"
+                    )
+            elif encoder_binding is not None or recorded.get("source_kind") is not None:
+                raise FeatureIdentityMismatch(
+                    "a frozen head v3 cannot be paired with an adapted encoder binding"
                 )
         elif encoder_binding is not None or recorded.get("source_kind") is not None:
             raise FeatureIdentityMismatch(
@@ -1128,9 +1655,12 @@ def load_head(
             feature_identity=recorded,
             encoder_binding=(
                 _encoder_binding_record(payload["encoder_binding"])
-                if version == HEAD_FORMAT_VERSION_BOUND
+                if version in (HEAD_FORMAT_VERSION_BOUND, HEAD_FORMAT_VERSION_READOUT)
+                and payload.get("encoder_binding") is not None
                 else None
             ),
+            readout_binding=readout_binding_record,
+            format_version=version,
             settings=dict(payload["settings"]),
             validation=dict(payload["validation"]),
             fit_roles=dict(payload.get("fit_roles") or {}),
@@ -1141,3 +1671,30 @@ def load_head(
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # Normalize checkpoint field/type errors at this input boundary.
         raise ValueError(f"invalid downstream head checkpoint {path}: {exc}") from exc
+
+def peek_head_format(path: Path) -> tuple[int, dict[str, Any] | None]:
+    """Read only the format version and readout binding of a head checkpoint."""
+    import hashlib
+    import io
+
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"head checkpoint not found: {path}")
+    try:
+        raw = path.read_bytes()
+        payload = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"cannot read head checkpoint {path}: {exc}") from exc
+    if not isinstance(payload, Mapping) or "format_version" not in payload:
+        raise ValueError(f"{path} is not a downstream head checkpoint")
+    version = payload["format_version"]
+    if type(version) is not int:
+        raise ValueError("head format_version must be an integer")
+    binding = payload.get("readout_binding")
+    if version == HEAD_FORMAT_VERSION_READOUT:
+        if not isinstance(binding, Mapping):
+            raise ValueError("a head v3 requires readout_binding")
+        return version, dict(binding)
+    if binding is not None:
+        raise ValueError("only a head v3 may carry readout_binding")
+    return version, None

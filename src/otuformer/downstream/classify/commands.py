@@ -15,7 +15,12 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from otuformer.constants import DOWNSTREAM_FIT_OPTIONS, DOWNSTREAM_FIT_OPTIONS_V2
+from otuformer.constants import (
+    DOWNSTREAM_FIT_OPTIONS,
+    DOWNSTREAM_FIT_OPTIONS_V2,
+    DOWNSTREAM_FIT_OPTIONS_V3,
+    FINAL_CLS_ENCODER_FORMAT,
+)
 
 from .artifacts import sha256_file, write_csv_table, write_json, write_rows
 from .context import (
@@ -43,11 +48,12 @@ from .features import augmentation_config
 from .snapshots import (
     AUGMENTATION_RNG_POLICY,
     SNAPSHOT_VERSION_CURRENT,
+    SNAPSHOT_VERSION_READOUT,
     fit_state_for_version,
 )
 from otuformer.training.lr_ledger import LR_SCHEDULES
 
-from .head import EpochRecord, fit_linear_head, load_head, save_head
+from .head import EpochRecord, fit_cls_readout_head, fit_linear_head, load_head, save_head
 from .neighbors import gallery_scores, predict_knn, rank_gallery
 from .records import build_downstream_record, write_record
 from .rejection import (
@@ -302,13 +308,42 @@ def _publish_deployment(
     train,
     val,
     input_binding,
+    readout_contract=None,
+    readout_state=None,
+    readout_context_factory=None,
 ):
     """Stage, validate and publish the deployment pair (encoder then head)."""
     from otuformer.utils.checkpoint import final_cls_encoder_binding
     from .snapshots import save_snapshot
 
+    def _publish_readout(context):
+        from otuformer.vision.readout_artifact import (
+            build_readout_artifact,
+            save_readout_artifact,
+        )
+
+        artifact = build_readout_artifact(
+            readout_contract,
+            run_id=run_id,
+            selected_epoch=result.selected_epoch,
+            update_count=int(result.best_completed_steps),
+            feature_context=context,
+            fitted_state=(
+                readout_state
+                if readout_contract.aggregation == "weighted-sum"
+                else None
+            ),
+        )
+        _, binding = save_readout_artifact(out_dir, artifact)
+        return binding
+
     head_identity = dict(identity)
     if not online:
+        readout_binding = None
+        if readout_contract is not None:
+            readout_binding = _publish_readout(
+                readout_context_factory(prepared.identity.checkpoint_sha256)
+            )
         head_record = save_head(
             out_dir / HEAD_FILE,
             result,
@@ -318,6 +353,7 @@ def _publish_deployment(
             # N=0 over an adapted input binds that protected external file; a
             # legacy/declared-CSV source keeps writing v1 without a binding.
             encoder_binding=input_binding,
+            readout_binding=readout_binding,
         )
         return {"head": head_record, "encoder": None}
 
@@ -346,6 +382,11 @@ def _publish_deployment(
         embedding_head=None,
         image_size=int(image_size),
     )
+    readout_binding = None
+    if readout_contract is not None:
+        readout_binding = _publish_readout(
+            readout_context_factory(encoder_digest)
+        )
     head_record = save_head(
         head_part,
         result,
@@ -353,6 +394,7 @@ def _publish_deployment(
         label_schema=result.classes,
         fit_roles={"train": role_record(train), "val": role_record(val)},
         encoder_binding=binding,
+        readout_binding=readout_binding,
     )
     # Publish the encoder first: a crash before the head rename leaves no
     # silently mixed pair, and the head's binding cannot verify a missing file.
@@ -477,6 +519,15 @@ def preflight_training_scope(values: Mapping[str, Any], prepared: Mapping[str, A
                 ),
             }
         )
+    saved_readout = (resume.get("fit") or {}).get("readout")
+    if isinstance(saved_readout, dict) and "layer_weight_logits" in saved_readout:
+        expected.append(
+            {
+                "name": "readout",
+                "parameter_names": ["readout.layer_weight_logits"],
+                "base_lr": head_lr,
+            }
+        )
     if len(groups) != len(expected):
         raise ValueError(
             f"resume requires the recorded {len(groups)} LR group(s); this "
@@ -510,11 +561,66 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         if resume
         else {name: values.get(name) for name in DOWNSTREAM_FIT_OPTIONS_V2}
     )
+    from .features import readout_choice_from_values, readout_contract_for_encoder
+    from otuformer.vision.features import (
+        ClsReadoutContract,
+        cls_feature_contract_sha256,
+    )
+    from otuformer.vision.cls_readout import ClsReadout
+    from otuformer.vision.readout_artifact import (
+        backbone_state_sha256,
+        build_readout_artifact,
+        save_readout_artifact,
+    )
+
+    choice_values = {
+        **values,
+        "feature_layer_preset": fit_settings.get("feature_layer_preset"),
+        "feature_aggregation": fit_settings.get("feature_aggregation"),
+        "feature_patch_pool": fit_settings.get("feature_patch_pool"),
+    }
+    if resume and resume["snapshot_version"] == SNAPSHOT_VERSION_READOUT:
+        choice = readout_choice_from_values(choice_values)
+    else:
+        choice = readout_choice_from_values(values)
+    readout_mode = choice.contract_version == 2
+    if readout_mode and not resume:
+        fit_settings = {
+            **fit_settings,
+            "feature_layer_preset": values.get("feature_layer_preset"),
+            "feature_aggregation": values.get("feature_aggregation"),
+            "feature_patch_pool": bool(values.get("feature_patch_pool", False)),
+        }
     snapshot_version = (
-        resume["snapshot_version"] if resume else SNAPSHOT_VERSION_CURRENT
+        resume["snapshot_version"]
+        if resume
+        else SNAPSHOT_VERSION_READOUT
+        if readout_mode
+        else SNAPSHOT_VERSION_CURRENT
     )
     trainable_blocks = int(fit_settings.get("trainable_blocks") or 0)
     online = trainable_blocks > 0
+    prepared_encoder = values.get("_encoder")
+    contract = values.get("_readout_contract")
+    readout_module = None
+    if readout_mode:
+        if prepared_encoder is None:
+            raise ValueError("v2 global CLS readout requires checkpoint plus images")
+        size = int(prepared_encoder.identity.image_size)
+        eval_transform = str(values.get("eval_transform", "center-crop"))
+        contract = readout_contract_for_encoder(
+            prepared_encoder, size, eval_transform, choice
+        )
+        if resume and resume["snapshot_version"] == SNAPSHOT_VERSION_READOUT:
+            recorded_sha = (resume["fit"].get("readout_binding") or {}).get(
+                "feature_contract_sha256"
+            )
+            if recorded_sha != cls_feature_contract_sha256(contract):
+                raise ValueError(
+                    "resume requires the recorded CLS readout contract; explicit "
+                    "conflicting readout options are not allowed"
+                )
+        readout_module = ClsReadout(contract)
     if online and fit_settings.get("backbone_learning_rate") is None:
         # Recorded resolved value: the default is part of the saved recipe.
         fit_settings = {
@@ -522,7 +628,6 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             "backbone_learning_rate": 0.1 * float(fit_settings["learning_rate"]),
         }
     if online:
-        prepared_encoder = values.get("_encoder")
         if prepared_encoder is None or values.get("embeddings"):
             raise ValueError(
                 "--trainable-blocks > 0 needs --checkpoint with --input-images-dir: "
@@ -555,6 +660,15 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         train_batch_size = int(fit_settings["batch_size"] or 32)
         run_values["seed"] = int(fit_settings["seed"])
         worker_count = int(values.get("num_workers", 0) or 0)
+        patch_spec = None
+        if readout_mode and getattr(contract, "patch_pool", None) is not None:
+            patch_spec = (
+                (
+                    int(contract.input_hw[0]) // int(contract.patch_hw[0]),
+                    int(contract.input_hw[1]) // int(contract.patch_hw[1]),
+                ),
+                tuple(contract.patch_hw),
+            )
 
         def make_train_batches():
             def batches(epoch, indices):
@@ -568,6 +682,7 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
                     batch_size=train_batch_size,
                     num_workers=worker_count,
                     eval_transform=eval_transform,
+                    patch_support_spec=patch_spec,
                 )
 
             return batches
@@ -584,6 +699,7 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
                     batch_size=train_batch_size,
                     num_workers=worker_count,
                     eval_transform=eval_transform,
+                    patch_support_spec=patch_spec,
                 )
 
             return batches
@@ -602,6 +718,35 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         width = int(identity["width"])
         train_features = np.zeros((len(train.ids), width), dtype=np.float64)
         val_features = np.zeros((len(val.ids), width), dtype=np.float64)
+        if readout_mode:
+            identity.update(
+                width=int(contract.representations[0].channels),
+                cls_feature_schema_version=2,
+                cls_feature_contract_sha256=cls_feature_contract_sha256(contract),
+                readout_descriptor=contract.representation_paths[0],
+            )
+    elif readout_mode:
+        eval_transform = str(values.get("eval_transform", "center-crop"))
+        size = int(prepared_encoder.identity.image_size)
+        identity = prepared_encoder.identity.as_record()
+        identity.update(
+            feature_id=values.get("feature_id"),
+            image_size=size,
+            width=int(contract.representations[0].channels),
+            layer="backbone.readout.global_cls",
+            norm="backbone final norm, readout aggregation",
+            cls_feature_schema_version=2,
+            cls_feature_contract_sha256=cls_feature_contract_sha256(contract),
+            readout_descriptor=contract.representation_paths[0],
+        )
+        train_settings = {
+            "feature_mode": "checkpoint",
+            "readout": True,
+            "effective_image_size": size,
+        }
+        val_settings = dict(train_settings)
+        train_features = np.zeros((len(train.ids), identity["width"]), dtype=np.float64)
+        val_features = np.zeros((len(val.ids), identity["width"]), dtype=np.float64)
     else:
         val_table, val_settings = load_features(run_values, role_selection=val)
         identity = feature_identity(values, val_table)
@@ -628,6 +773,8 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         )
 
     image_size = int(identity.get("image_size") or 0)
+    if readout_mode and image_size <= 0:
+        image_size = int(prepared_encoder.identity.image_size)
     augmentation_state = {
         "version": 1,
         "profile": profile,
@@ -653,9 +800,110 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
               f"balanced_accuracy={record.balanced_accuracy:.6g}{weight}")
 
     snapshots = []
+    eval_transform = str(values.get("eval_transform", "center-crop"))
+
+    def _make_readout_context(encoder_sha: str, encoder_format: str, adapted_sha):
+        from .features import readout_feature_context
+
+        return readout_feature_context(
+            prepared_encoder,
+            contract,
+            eval_transform=eval_transform,
+            encoder_sha256=encoder_sha,
+            encoder_format=encoder_format,
+            adapted_backbone_sha256=adapted_sha,
+            source_checkpoint_sha256=prepared_encoder.identity.checkpoint_sha256,
+            branch="final-cls" if online else None,
+        )
+
+    source_cache_identity = {}
+    frozen_train_sources = None
+    frozen_val_sources = None
+    if readout_mode:
+        source_cache_identity = {
+            "version": 1,
+            "contract_sha256": cls_feature_contract_sha256(contract),
+            "encoder_sha256": prepared_encoder.identity.checkpoint_sha256,
+            "eval_transform": eval_transform,
+            "augmentation": profile,
+            "seed": int(fit_settings["seed"]),
+            "ordered_sources": list(contract.layer_paths),
+            "patch_pool": getattr(contract, "patch_pool", None) is not None,
+        }
+        if not online:
+            from .features import extract_cls_readout_source_tensors
+
+            source_cache = {}
+
+            def _sources(selection_obj, epoch):
+                key = (selection_obj.role, epoch if profile != "none" else None)
+                if key not in source_cache:
+                    source_cache[key] = extract_cls_readout_source_tensors(
+                        prepared_encoder,
+                        contract,
+                        selection_obj,
+                        augmentation=profile if key[0] == "train" else "none",
+                        seed=int(fit_settings["seed"]),
+                        epoch=epoch,
+                        eval_transform=eval_transform,
+                        batch_size=int(fit_settings["batch_size"] or 32),
+                        num_workers=int(values.get("num_workers", 0) or 0),
+                        device=str(values.get("device") or "auto"),
+                    )
+                return source_cache[key]
+
+            frozen_train_sources = lambda epoch: _sources(train, epoch)
+            frozen_val_sources = lambda: _sources(val, None)
 
     def publish(state):
         epoch = state["epoch"]
+        if readout_mode:
+            weighted = contract.aggregation == "weighted-sum"
+            if online:
+                cur_backbone = state["backbone"]
+                best_backbone_state = state["best_backbone"]
+                cur_digest = backbone_state_sha256(cur_backbone)
+                best_digest = backbone_state_sha256(best_backbone_state)
+                cur_context = _make_readout_context(
+                    cur_digest, "otuformer.backbone-state.v1", cur_digest
+                )
+                best_context = _make_readout_context(
+                    best_digest, "otuformer.backbone-state.v1", best_digest
+                )
+            else:
+                fixed_sha = prepared_encoder.identity.checkpoint_sha256
+                fixed_format = (
+                    FINAL_CLS_ENCODER_FORMAT
+                    if prepared_encoder.identity.source_kind == "final-cls-encoder"
+                    else "legacy-checkpoint"
+                )
+                cur_context = best_context = _make_readout_context(
+                    fixed_sha, fixed_format, None
+                )
+            cur_artifact = build_readout_artifact(
+                contract,
+                run_id=run_id,
+                selected_epoch=epoch,
+                update_count=state["completed_steps"],
+                feature_context=cur_context,
+                fitted_state=(
+                    state["readout"] if weighted else None
+                ),
+            )
+            _, cur_binding = save_readout_artifact(out_dir, cur_artifact)
+            best_artifact = build_readout_artifact(
+                contract,
+                run_id=run_id,
+                selected_epoch=state["selected_epoch"],
+                update_count=state["best_completed_steps"],
+                feature_context=best_context,
+                fitted_state=(
+                    state["best_readout"] if weighted else None
+                ),
+            )
+            _, best_binding = save_readout_artifact(out_dir, best_artifact)
+            state["readout_binding"] = cur_binding
+            state["best_readout_binding"] = best_binding
         payload = dict(
             training_snapshot_version=snapshot_version,
             run_id=run_id,
@@ -671,22 +919,41 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         print(f"[Saved training snapshot] {out_dir / name}")
 
     try:
-        result = fit_linear_head(
-            train_features,
-            train_labels,
-            val_features,
-            val_labels,
-            fit_input,
-            long_tail=fit_settings["long_tail"],
-            on_epoch=write_epoch,
-            resume_state=resume["fit"] if resume else None,
-            on_snapshot=publish,
-            snapshot_interval=fit_settings["save_every_epochs"],
-            epoch_features=encode_epoch,
-            online_encoder=prepared_encoder.encoder if online else None,
-            train_batches=train_batches if online else None,
-            val_batches=val_batches if online else None,
-        )
+        if readout_mode:
+            result = fit_cls_readout_head(
+                train_labels,
+                val_labels,
+                fit_input,
+                contract=contract,
+                readout_module=readout_module,
+                online_encoder=prepared_encoder.encoder if online else None,
+                train_batches=train_batches if online else None,
+                val_batches=val_batches if online else None,
+                frozen_train_sources=frozen_train_sources,
+                frozen_val_sources=frozen_val_sources,
+                source_cache_identity=source_cache_identity,
+                on_epoch=write_epoch,
+                resume_state=resume["fit"] if resume else None,
+                on_snapshot=publish,
+                snapshot_interval=fit_settings["save_every_epochs"],
+            )
+        else:
+            result = fit_linear_head(
+                train_features,
+                train_labels,
+                val_features,
+                val_labels,
+                fit_input,
+                long_tail=fit_settings["long_tail"],
+                on_epoch=write_epoch,
+                resume_state=resume["fit"] if resume else None,
+                on_snapshot=publish,
+                snapshot_interval=fit_settings["save_every_epochs"],
+                epoch_features=encode_epoch,
+                online_encoder=prepared_encoder.encoder if online else None,
+                train_batches=train_batches if online else None,
+                val_batches=val_batches if online else None,
+            )
     finally:
         epoch_handle.close()
 
@@ -704,6 +971,31 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         train=train,
         val=val,
         input_binding=values.get("_encoder_binding"),
+        readout_contract=contract if readout_mode else None,
+        readout_state=(
+            result.best_readout_state if readout_mode else None
+        ),
+        readout_context_factory=(
+            (
+                lambda encoder_digest: _make_readout_context(
+                    encoder_digest,
+                    (
+                        FINAL_CLS_ENCODER_FORMAT
+                        if online
+                        else (
+                            FINAL_CLS_ENCODER_FORMAT
+                            if prepared_encoder.identity.source_kind == "final-cls-encoder"
+                            else "legacy-checkpoint"
+                        )
+                    ),
+                    backbone_state_sha256(result.best_backbone)
+                    if result.best_backbone is not None
+                    else None,
+                )
+            )
+            if readout_mode
+            else None
+        ),
     )
     head_record = published["head"]
     encoder_record = published["encoder"]

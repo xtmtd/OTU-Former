@@ -7,12 +7,17 @@ import io
 import json
 import tempfile
 from pathlib import Path
+from typing import Any, Mapping
 from uuid import uuid4
 
 import numpy as np
 import torch
 
-from otuformer.constants import DOWNSTREAM_FIT_OPTIONS, DOWNSTREAM_FIT_OPTIONS_V2
+from otuformer.constants import (
+    DOWNSTREAM_FIT_OPTIONS,
+    DOWNSTREAM_FIT_OPTIONS_V2,
+    DOWNSTREAM_FIT_OPTIONS_V3,
+)
 from otuformer.utils.io import write_json_atomic
 
 from .head import EpochRecord, compatible_legacy_branch
@@ -52,6 +57,7 @@ RUN_ID = "training_run.json"
 #: with its historical shape, and a v2 continuation writes v2.
 SNAPSHOT_VERSION = 1
 SNAPSHOT_VERSION_CURRENT = 2
+SNAPSHOT_VERSION_READOUT = 3
 V1_FIT_FIELDS = {
     "epoch", "completed_steps", "total_steps", "linear", "optimizer", "rng",
     "history", "selected_epoch", "best_score", "best_weight", "best_bias",
@@ -60,6 +66,10 @@ V1_FIT_FIELDS = {
 V2_ONLINE_FIT_FIELDS = {"backbone", "best_backbone", "device_rng"}
 V2_FIT_FIELDS = V1_FIT_FIELDS | {
     "numeric_mode", "lr_schedule_state", "augmentation_state",
+}
+V3_READOUT_FIT_FIELDS = V2_FIT_FIELDS | {
+    "readout", "best_readout", "best_completed_steps",
+    "readout_binding", "best_readout_binding", "source_cache_identity",
 }
 NUMERIC_MODES = ("frozen-cpu-float64", "online-float32")
 
@@ -80,6 +90,17 @@ AUGMENTATION_RNG_POLICY = "classify-sample-epoch-sha256-torch-v1"
 
 def fit_state_for_version(state, version):
     """Project one fit state onto the snapshot version's exact field set."""
+    if version == SNAPSHOT_VERSION_READOUT:
+        missing = V3_READOUT_FIT_FIELDS - set(state)
+        if missing:
+            raise ValueError(f"a v3 snapshot requires {sorted(missing)}")
+        projected = {key: value for key, value in state.items() if key in V3_READOUT_FIT_FIELDS}
+        if projected["numeric_mode"] == "online-float32":
+            missing = V2_ONLINE_FIT_FIELDS - set(state)
+            if missing:
+                raise ValueError(f"an online v3 snapshot requires {sorted(missing)}")
+            projected.update({key: state[key] for key in V2_ONLINE_FIT_FIELDS})
+        return projected
     if version == SNAPSHOT_VERSION_CURRENT:
         missing = V2_FIT_FIELDS - set(state)
         if missing:
@@ -168,7 +189,7 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
             if isinstance(snapshot, dict)
             else None
         )
-        if version not in (SNAPSHOT_VERSION, SNAPSHOT_VERSION_CURRENT):
+        if version not in (SNAPSHOT_VERSION, SNAPSHOT_VERSION_CURRENT, SNAPSHOT_VERSION_READOUT):
             raise ValueError(
                 "expected a downstream training snapshot, not an inference head"
             )
@@ -179,10 +200,12 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
         fit = snapshot["fit"]
         saved = snapshot["settings"]
         required_fit = set(V1_FIT_FIELDS)
-        if version == SNAPSHOT_VERSION_CURRENT:
+        if version in (SNAPSHOT_VERSION_CURRENT, SNAPSHOT_VERSION_READOUT):
             required_fit |= {
                 "numeric_mode", "lr_schedule_state", "augmentation_state",
             }
+        if version == SNAPSHOT_VERSION_READOUT:
+            required_fit |= V3_READOUT_FIT_FIELDS - V2_FIT_FIELDS
             if fit.get("numeric_mode") not in NUMERIC_MODES:
                 raise ValueError("invalid v2 numeric mode")
             if fit.get("numeric_mode") == "online-float32":
@@ -195,7 +218,9 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
         if not torch.isfinite(torch.as_tensor(fit["best_score"])):
             raise ValueError("invalid best score")
         fit_options = (
-            DOWNSTREAM_FIT_OPTIONS_V2
+            DOWNSTREAM_FIT_OPTIONS_V3
+            if version == SNAPSHOT_VERSION_READOUT
+            else DOWNSTREAM_FIT_OPTIONS_V2
             if version == SNAPSHOT_VERSION_CURRENT
             else DOWNSTREAM_FIT_OPTIONS
         )
@@ -218,7 +243,7 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
                 raise ValueError("non-finite linear state")
         rng = np.random.default_rng()
         rng.bit_generator.state = fit["rng"]
-        if version == SNAPSHOT_VERSION_CURRENT:
+        if version in (SNAPSHOT_VERSION_CURRENT, SNAPSHOT_VERSION_READOUT):
             from otuformer.training.lr_ledger import validate_group_lr_state
 
             lr_state = fit["lr_schedule_state"]
@@ -249,6 +274,21 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
                 if isinstance(fit["augmentation_state"], dict)
                 else None
             )
+            if version == SNAPSHOT_VERSION_READOUT:
+                from otuformer.vision.readout_artifact import BINDING_FIELDS
+
+                for name in ("readout_binding", "best_readout_binding"):
+                    value = fit.get(name)
+                    if not isinstance(value, Mapping) or set(value) != set(BINDING_FIELDS):
+                        raise ValueError(f"a v3 snapshot requires the {name} record")
+                for name in ("readout", "best_readout"):
+                    value = fit.get(name)
+                    if not isinstance(value, dict):
+                        raise ValueError(f"a v3 snapshot requires the {name} state")
+                if not isinstance(fit.get("source_cache_identity"), dict):
+                    raise ValueError("a v3 snapshot requires source_cache_identity metadata")
+                if not isinstance(fit.get("best_completed_steps"), int) or fit["best_completed_steps"] < 1:
+                    raise ValueError("a v3 snapshot requires a positive best_completed_steps")
             validate_augmentation_state(
                 fit["augmentation_state"],
                 expected_profile=saved["augmentation"],
@@ -280,10 +320,14 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
         if not isinstance(optimizer, dict) or not isinstance(optimizer.get("param_groups"), list):
             raise ValueError("invalid AdamW state")
         online_snapshot = (
-            version == SNAPSHOT_VERSION_CURRENT
+            version in (SNAPSHOT_VERSION_CURRENT, SNAPSHOT_VERSION_READOUT)
             and fit.get("numeric_mode") == "online-float32"
         )
-        expected_groups = 2 if online_snapshot else 1
+        readout_weighted = (
+            version == SNAPSHOT_VERSION_READOUT
+            and "layer_weight_logits" in fit.get("readout", {})
+        )
+        expected_groups = (2 if online_snapshot else 1) + (1 if readout_weighted else 0)
         if len(optimizer["param_groups"]) != expected_groups:
             raise ValueError("invalid AdamW parameter groups")
         group = optimizer["param_groups"][0]
@@ -308,7 +352,7 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
             for name in ("exp_avg", "exp_avg_sq"):
                 if moments[name].shape != tensor.shape or not torch.isfinite(moments[name]).all():
                     raise ValueError("invalid AdamW moment")
-        if version == SNAPSHOT_VERSION_CURRENT:
+        if version in (SNAPSHOT_VERSION_CURRENT, SNAPSHOT_VERSION_READOUT):
             from otuformer.training.lr_ledger import lr_at
 
             lr_groups = (fit.get("lr_schedule_state") or {}).get("groups") or []
@@ -379,7 +423,7 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
                     "--warmup-epochs is inactive."
                 )
         inherited = {name: saved[name] for name in fit_options}
-        if version == SNAPSHOT_VERSION_CURRENT:
+        if version in (SNAPSHOT_VERSION_CURRENT, SNAPSHOT_VERSION_READOUT):
             from otuformer.training.lr_ledger import LR_SCHEDULES
 
             _exact_int(
@@ -477,3 +521,13 @@ def save_snapshot(path, payload):
                                "latest_sha256": digest}, path.parent / RUN_ID)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def peek_snapshot_settings(path):
+    """Read only the saved settings of a training snapshot."""
+    import io
+    raw = Path(path).read_bytes()
+    snapshot = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("settings"), dict):
+        return None
+    return snapshot["settings"]
