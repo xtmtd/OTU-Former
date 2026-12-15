@@ -816,6 +816,40 @@ def patch_support(
     )
 
 
+def patch_support_weights(
+    trace: GeometryTrace,
+    *,
+    grid_hw: tuple[int, int],
+    patch_hw: tuple[int, int],
+) -> np.ndarray:
+    """Exact coverage-weighted patch support for a realized view trace.
+
+    Each pixel contributes ``coverage * validity`` from the same geometry
+    trace; each patch cell receives the mean of its pixels' fractions. The
+    result is a ``[grid_h, grid_w]`` float32 array in ``[0, 1]``. A trace with
+    no positive valid support is rejected.
+    """
+    grid_h, grid_w = int(grid_hw[0]), int(grid_hw[1])
+    patch_h, patch_w = int(patch_hw[0]), int(patch_hw[1])
+    if grid_h <= 0 or grid_w <= 0 or patch_h <= 0 or patch_w <= 0:
+        raise ValueError("patch_support_weights needs positive grid and patch sizes")
+    coverage, valid = pixel_support(trace)
+    view_h, view_w = int(trace.view_wh[1]), int(trace.view_wh[0])
+    if (view_h, view_w) != (grid_h * patch_h, grid_w * patch_w):
+        raise ValueError(
+            f"view {view_w}x{view_h} does not match grid {grid_hw} and patch "
+            f"{patch_hw}"
+        )
+    per_pixel = coverage.astype(np.float64) * valid.astype(np.float64)
+    weights = per_pixel.reshape(grid_h, patch_h, grid_w, patch_w).mean(
+        axis=(1, 3)
+    )
+    weights = np.clip(weights, 0.0, 1.0).astype(np.float32)
+    if float(weights.sum(dtype=np.float64)) <= 0.0:
+        raise ValueError("the view has no positive valid patch support")
+    return weights
+
+
 def map_points(
     trace: GeometryTrace, xy: np.ndarray, *, inverse: bool = False
 ) -> np.ndarray:

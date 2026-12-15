@@ -1104,3 +1104,117 @@ def test_expanding_rotation_size_is_bounded_for_large_source(monkeypatch):
         "interpolation": "bilinear",
     })
     assert trace_operations((100000, 100000), [operation]).view_wh == (100000, 100000)
+
+
+def test_patch_support_weights_center_crop_is_all_ones():
+    import numpy as np
+    from PIL import Image
+
+    from otuformer.vision.geometry import build_eval_view, patch_support_weights
+
+    image = Image.new("RGB", (64, 64), (100, 120, 140))
+    _, trace = build_eval_view(image, name="center-crop", size=32)
+    weights = patch_support_weights(trace, grid_hw=(2, 2), patch_hw=(16, 16))
+    assert weights.shape == (2, 2)
+    assert weights.dtype == np.float32
+    assert np.array_equal(weights, np.ones((2, 2), dtype=np.float32))
+
+
+def test_patch_support_weights_padding_and_rotation_are_fractional():
+    import numpy as np
+    from PIL import Image
+
+    from otuformer.vision.geometry import (
+        GeometryOp,
+        apply_geometry,
+        patch_support_weights,
+        pixel_support,
+    )
+
+    image = Image.new("RGB", (48, 32), (100, 120, 140))
+    ops = [
+        GeometryOp(
+            "pad",
+            {
+                "from_wh": [48, 32],
+                "canvas_wh": [48, 48],
+                "offset": [0, 8],
+                "fill": [124, 116, 104],
+            },
+        ),
+        GeometryOp(
+            "resize",
+            {
+                "from_wh": [48, 48],
+                "to_wh": [32, 32],
+                "interpolation": "bicubic",
+                "antialias": True,
+            },
+        ),
+    ]
+    _, trace = apply_geometry(image, ops, track=True)
+    weights = patch_support_weights(trace, grid_hw=(2, 2), patch_hw=(16, 16))
+    coverage, valid = pixel_support(trace)
+    expected = (coverage * valid).reshape(2, 16, 2, 16).mean(axis=(1, 3))
+    assert np.allclose(weights, expected, atol=1e-6)
+    assert not np.array_equal(weights, np.ones_like(weights))
+    assert weights[0, 0] < 1.0
+
+    rotated, rtrace = apply_geometry(
+        image,
+        [
+            GeometryOp(
+                "affine",
+                {
+                    "from_wh": [48, 32],
+                    "canvas_wh": [48, 32],
+                    "angle": 15.0,
+                    "translate": [0.0, 0.0],
+                    "scale": 1.0,
+                    "shear": [0.0, 0.0],
+                    "center": [24.0, 16.0],
+                    "interpolation": "bilinear",
+                },
+            )
+        ],
+        track=True,
+    )
+    assert rotated.size == (48, 32)
+    rweights = patch_support_weights(rtrace, grid_hw=(2, 3), patch_hw=(16, 16))
+    coverage, valid = pixel_support(rtrace)
+    rexpected = (coverage * valid).reshape(2, 16, 3, 16).mean(axis=(1, 3))
+    assert np.allclose(rweights, rexpected, atol=1e-6)
+
+
+def test_patch_support_weights_zero_support_is_rejected():
+    import pytest
+    from PIL import Image
+
+    from otuformer.vision.geometry import (
+        GeometryOp,
+        apply_geometry,
+        patch_support_weights,
+    )
+
+    image = Image.new("RGB", (16, 16), (10, 20, 30))
+    _, trace = apply_geometry(
+        image,
+        [
+            GeometryOp(
+                "affine",
+                {
+                    "from_wh": [16, 16],
+                    "canvas_wh": [16, 16],
+                    "angle": 0.0,
+                    "translate": [1000.0, 1000.0],
+                    "scale": 1.0,
+                    "shear": [0.0, 0.0],
+                    "center": [8.0, 8.0],
+                    "interpolation": "bilinear",
+                },
+            )
+        ],
+        track=True,
+    )
+    with pytest.raises(ValueError, match="no positive valid patch support"):
+        patch_support_weights(trace, grid_hw=(1, 1), patch_hw=(16, 16))

@@ -98,6 +98,17 @@ SPATIAL_ONNX_FUSED_METADATA_KEY = "otuformer.spatial.v2"
 EMBEDDING_FEATURE_ONNX_METADATA_KEY = "otuformer.embedding.features.v1"
 EMBEDDING_FEATURE_SCHEMA_VERSION = 1
 
+# Global CLS readout contract-v2 domain (design 2026-12-15). Kept separate
+# from spatial product versions and from the legacy CLS v1 serialization.
+CLS_READOUT_PRESETS = PATCH_TARGET_PRESETS
+CLS_READOUT_AGGREGATIONS = ("per-layer", "mean", "concat", "weighted-sum")
+CLS_FEATURE_SCHEMA_VERSION = 2
+CLS_FEATURE_METADATA_KEYS = (
+    "otuformer.embedding.features.v1",
+    "otuformer.embedding.features.v2",
+)
+READOUT_ARTIFACT_FORMAT = "otuformer.global-readout.v1"
+
 SPATIAL_L2_EPSILON = 1e-12
 SPATIAL_EVAL_SAMPLE_SIZE = 100
 SPATIAL_QUERY_LIMIT = 64
