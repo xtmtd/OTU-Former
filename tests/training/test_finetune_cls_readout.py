@@ -163,3 +163,70 @@ def test_v2_rejects_embeddings_or_invalid_combinations(tmp_path):
     )
     assert invalid.returncode != 0
     assert not out.exists()
+
+
+def test_v2_periodic_metrics_use_fused_readout_not_raw_cls(tmp_path, monkeypatch):
+    import numpy as np
+    import pandas as pd
+    import torch
+
+    from otuformer.training import reporting
+    from otuformer.vision.cls_readout import ClsReadout, capture_cls_readout_sources
+    from otuformer.vision.features import (
+        resolve_cls_readout_choice,
+        resolve_cls_readout_contract,
+    )
+    from otuformer.vision.geometry import build_eval_view, patch_support_weights
+    from otuformer.vision.model import OTUFormerEncoder
+    from PIL import Image
+
+    paths = write_downstream_fixture(tmp_path)
+    model = OTUFormerEncoder(
+        model_name="vit_tiny_patch16_224",
+        out_dim=8,
+        pretrained=False,
+        img_size=32,
+    )
+    contract = resolve_cls_readout_contract(
+        model,
+        32,
+        resolve_cls_readout_choice("last4", "weighted-sum", True),
+        normalization={"mean": [], "std": [], "space": "unspecified"},
+        model_identity={},
+    )
+    readout = ClsReadout(contract)
+
+    def fail_raw(*args, **kwargs):
+        raise AssertionError("v2 periodic metrics must not use the raw CLS path")
+
+    monkeypatch.setattr(reporting, "_extract_tokens", fail_raw)
+    features, labels = reporting._compute_embeddings_from_csv(
+        model=model,
+        csv_path=paths["train"],
+        root_dir=paths["images"],
+        image_size=32,
+        device=torch.device("cpu"),
+        batch_size=4,
+        num_workers=0,
+        readout_contract=contract,
+        readout_module=readout,
+        patch_support_spec=((2, 2), (16, 16)),
+    )
+    assert features.shape == (9, 384)
+    assert np.isfinite(features).all()
+    assert labels is not None and len(labels) == 9
+    # Compare the first row with a direct fused extraction through the same
+    # evaluation view/support trace and fitted readout.
+    first_ref = pd.read_csv(paths["train"])["image"].iloc[0]
+    with Image.open(paths["images"] / first_ref) as handle:
+        image = handle.convert("RGB")
+    tensor, trace = build_eval_view(image, name="center-crop", size=32)
+    support = torch.from_numpy(
+        patch_support_weights(trace, grid_hw=(2, 2), patch_hw=(16, 16))
+    ).unsqueeze(0)
+    with torch.no_grad():
+        sources = capture_cls_readout_sources(
+            model, contract, tensor.unsqueeze(0), patch_support=support
+        )
+        expected = readout(sources).numpy()[0]
+    assert np.allclose(features[0], expected, atol=1e-6, rtol=1e-6)

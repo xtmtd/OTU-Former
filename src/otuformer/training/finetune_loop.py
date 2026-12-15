@@ -1298,6 +1298,9 @@ def run_finetune(
                 eval_image_size=eval_image_size,
                 force_linear_probe=True,
                 manifest=evaluation_manifest,
+                readout_contract=readout_contract if readout_mode else None,
+                readout_module=readout_module if readout_mode else None,
+                patch_support_spec=readout_patch_spec if readout_mode else None,
             )
 
         # Console/log epoch marker: progress bars are terminal-only, so a

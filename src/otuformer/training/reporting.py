@@ -1848,6 +1848,9 @@ def _compute_embeddings_from_csv(
     num_workers: int,
     paths: tuple[Path, ...] | list[Path] | None = None,
     labels: np.ndarray | None = None,
+    readout_contract=None,
+    readout_module=None,
+    patch_support_spec=None,
 ) -> tuple[np.ndarray, np.ndarray | None]:
     import pandas as pd
     from PIL import Image
@@ -1878,9 +1881,45 @@ def _compute_embeddings_from_csv(
     tf = center_crop_eval_transform(image_size)
     all_embs: list[np.ndarray] = []
     model.eval()
+    if readout_module is not None:
+        readout_module.eval()
     _ = num_workers
     for start in range(0, len(image_paths), max(1, batch_size)):
         batch_paths = image_paths[start : start + max(1, batch_size)]
+        if readout_contract is not None:
+            from .dataset import validate_patch_support_spec
+            from ..vision.cls_readout import capture_cls_readout_sources
+            from ..vision.geometry import build_eval_view, patch_support_weights
+
+            if readout_module is None:
+                raise ValueError("v2 metric embeddings need the fitted readout module")
+            spec = validate_patch_support_spec(patch_support_spec)
+            imgs = []
+            supports = []
+            for p in batch_paths:
+                with Image.open(p) as im:
+                    img = im.convert("RGB")
+                tensor, trace = build_eval_view(
+                    img, name="center-crop", size=int(image_size)
+                )
+                imgs.append(tensor)
+                if spec is not None:
+                    weights = patch_support_weights(
+                        trace, grid_hw=spec[0], patch_hw=spec[1]
+                    )
+                    supports.append(torch.from_numpy(weights.astype("float32", copy=False)))
+            batch = torch.stack(imgs, dim=0).to(device)
+            support = (
+                torch.stack(supports, dim=0).to(device)
+                if spec is not None
+                else None
+            )
+            sources = capture_cls_readout_sources(
+                model, readout_contract, batch, patch_support=support
+            )
+            emb = readout_module(sources).detach().cpu().numpy()
+            all_embs.append(emb)
+            continue
         imgs = []
         for p in batch_paths:
             with Image.open(p) as im:
@@ -1959,6 +1998,9 @@ def _compute_and_log_all_metrics(
     eval_image_size: int,
     force_linear_probe: bool = False,
     manifest: PreparedEvaluationManifest | None = None,
+    readout_contract=None,
+    readout_module=None,
+    patch_support_spec=None,
 ) -> None:
     visualize_csv = getattr(args, "visualize_data", "") or getattr(
         args, "train_data", ""
@@ -1978,6 +2020,9 @@ def _compute_and_log_all_metrics(
                     num_workers=max(0, args.num_workers),
                     paths=manifest.paths,
                     labels=manifest.labels,
+                    readout_contract=readout_contract,
+                    readout_module=readout_module,
+                    patch_support_spec=patch_support_spec,
                 )
                 feats_eval, labels_eval = feats, labels
             else:
@@ -1989,6 +2034,9 @@ def _compute_and_log_all_metrics(
                     device=device,
                     batch_size=max(1, args.batch_size),
                     num_workers=max(0, args.num_workers),
+                    readout_contract=readout_contract,
+                    readout_module=readout_module,
+                    patch_support_spec=patch_support_spec,
                 )
                 feats_eval, labels_eval = feats, labels
                 if 0 < args.metrics_sample_size < len(feats):
