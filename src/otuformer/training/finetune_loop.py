@@ -310,6 +310,24 @@ def run_finetune(
         state_dict = {
             key: value for key, value in state_dict.items() if not key.startswith("projector.")
         }
+    _saved_readout_width = None
+    if resume_path is not None and cfg.get("cls_feature_schema_version") == 2:
+        _contract = cfg.get("cls_feature_contract") or {}
+        _reps = _contract.get("representations") or []
+        if _reps and isinstance(_reps[0], dict) and _reps[0].get("channels"):
+            _saved_readout_width = int(_reps[0]["channels"])
+    if _saved_readout_width is not None and _saved_readout_width != int(encoder_out_dim):
+        if used_arcface_head:
+            model.projector = ArcFaceEmbeddingHead(
+                _saved_readout_width, out_dim
+            ).to(device)
+        else:
+            from otuformer.vision.model import ProjectionHead
+
+            hidden = int(model.projector.net[0].out_features)
+            model.projector = ProjectionHead(
+                _saved_readout_width, hidden, out_dim
+            ).to(device)
     load_result = model.load_state_dict(state_dict, strict=False)
     # Only a deliberate head replacement (a new run whose source head or width
     # does not match) may leave the projector uninitialized; every other case,
@@ -385,7 +403,7 @@ def run_finetune(
             )
             readout_module = ClsReadout(readout_contract).to(device)
             fused_width = int(readout_contract.representations[0].channels)
-            if fused_width != int(encoder_out_dim):
+            if fused_width != int(encoder_out_dim) and _saved_readout_width is None:
                 if used_arcface_head:
                     model.projector = ArcFaceEmbeddingHead(
                         fused_width, out_dim

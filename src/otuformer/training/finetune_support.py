@@ -110,6 +110,35 @@ def _resolve_finetune_ssl_source(
     return resolve_checkpoint_ssl_source(checkpoint)
 
 
+def _declared_readout_width(checkpoint: dict[str, Any]) -> int | None:
+    cfg = checkpoint.get("config") if isinstance(checkpoint, dict) else None
+    if not isinstance(cfg, dict):
+        return None
+    contract = cfg.get("cls_feature_contract")
+    if not isinstance(contract, dict) or contract.get("cls_feature_schema_version") != 2:
+        return None
+    reps = contract.get("representations")
+    if not isinstance(reps, list) or not reps or not isinstance(reps[0], dict):
+        return None
+    width = reps[0].get("channels")
+    return int(width) if isinstance(width, int) and width > 0 else None
+
+
+def _replace_probe_projector_for_readout(probe, head: str, out_dim: int) -> None:
+    from otuformer.vision.model import ArcFaceEmbeddingHead, ProjectionHead
+
+    width = getattr(probe, "_readout_projector_width", None)
+    if width is None:
+        return
+    if width == int(getattr(probe.backbone, "num_features", width)):
+        return
+    if head == ARCFACE_EMBEDDING_HEAD:
+        probe.projector = ArcFaceEmbeddingHead(width, out_dim)
+    else:
+        hidden = int(probe.projector.net[0].out_features)
+        probe.projector = ProjectionHead(width, hidden, out_dim)
+
+
 def preflight_finetune_source(
     checkpoint: dict[str, Any], model_name: str
 ) -> tuple[str, int]:
@@ -147,6 +176,14 @@ def preflight_finetune_source(
                     img_size=image_size,
                     pretrained=False,
                 )
+                probe._readout_projector_width = _declared_readout_width(checkpoint)
+                _replace_probe_projector_for_readout(
+                    probe,
+                    ARCFACE_EMBEDDING_HEAD
+                    if "projector.net.0.weight" in state and state["projector.net.0.weight"].shape[0] == 512
+                    else PROJECTION_EMBEDDING_HEAD,
+                    out_dim,
+                )
             _assert_complete_ssl_projector(
                 state, probe, out_dim, "model_state_dict"
             )
@@ -164,6 +201,8 @@ def preflight_finetune_source(
                 )
                 if head == ARCFACE_EMBEDDING_HEAD:
                     probe.projector = ArcFaceEmbeddingHead(probe.backbone.num_features, out_dim)
+                probe._readout_projector_width = _declared_readout_width(checkpoint)
+                _replace_probe_projector_for_readout(probe, head, out_dim)
             assert_complete_projector(state, probe.projector)
     return _finetune_register_plan(checkpoint, resolved, image_size, out_dim)
 

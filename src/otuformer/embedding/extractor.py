@@ -2009,6 +2009,12 @@ def _extract_embeddings_result(
             payload=payload,
             effective=effective,
         )
+        _cfg = payload.get("config") if isinstance(payload, dict) else None
+        _source_sha = (
+            _cfg.get("initialization_checkpoint_sha256")
+            if isinstance(_cfg, dict) and _cfg.get("initialization_checkpoint_sha256")
+            else None
+        )
         validate_readout_against_model(
             model,
             contract,
@@ -2016,6 +2022,7 @@ def _extract_embeddings_result(
             checkpoint_sha256=sha256_bytes(Path(checkpoint_path).read_bytes()),
             checkpoint_is_final_cls=checkpoint_is_final,
             eval_transform=eval_transform,
+            source_checkpoint_sha256=_source_sha,
         )
         matrix, ids, settings = extract_fused_readout(
             model,

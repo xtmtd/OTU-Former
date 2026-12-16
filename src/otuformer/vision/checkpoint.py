@@ -233,7 +233,31 @@ def load_checkpoint_encoder(
                 setattr(encoder, POSITION_ATTR, identity)
             if identity is not None and state_dict is not architecture.state_dict:
                 resolved = resolved._replace(state_dict=state_dict)
-        apply_checkpoint_weights(encoder, resolved)
+        cfg = checkpoint.get("config") if isinstance(checkpoint, dict) else None
+        contract = cfg.get("cls_feature_contract") if isinstance(cfg, dict) else None
+        fused_width = None
+        if isinstance(contract, dict) and contract.get("cls_feature_schema_version") == 2:
+            reps = contract.get("representations") or []
+            if reps and isinstance(reps[0], dict) and reps[0].get("channels"):
+                fused_width = int(reps[0]["channels"])
+        if fused_width is not None and fused_width != int(encoder.backbone.num_features):
+            from otuformer.utils.checkpoint import ARCFACE_EMBEDDING_HEAD
+            from otuformer.vision.model import ArcFaceEmbeddingHead, ProjectionHead
+
+            if getattr(resolved, "embedding_head", None) == ARCFACE_EMBEDDING_HEAD:
+                encoder.projector = ArcFaceEmbeddingHead(
+                    fused_width, resolved.embedding_dim
+                )
+            else:
+                key = "projector.net.0.weight"
+                normalized = normalize_legacy_projector_keys(state_dict)
+                hidden = int(normalized[key].shape[0]) if key in normalized else 512
+                encoder.projector = ProjectionHead(
+                    fused_width, hidden, resolved.embedding_dim
+                )
+        apply_checkpoint_weights(
+            encoder, resolved, projector_input_width=fused_width
+        )
     return encoder, resolved
 
 
@@ -528,11 +552,18 @@ def assert_complete_projector(state_dict: dict, projector: torch.nn.Module) -> N
         )
 
 
-def apply_checkpoint_weights(model, architecture: CheckpointArchitecture) -> None:
+def apply_checkpoint_weights(
+    model, architecture: CheckpointArchitecture, *, projector_input_width: int | None = None
+) -> None:
     """Install the checkpoint's embedding head on ``model`` and load its weights."""
     if architecture.embedding_head == ARCFACE_EMBEDDING_HEAD:
+        width = (
+            int(projector_input_width)
+            if projector_input_width is not None
+            else model.backbone.num_features
+        )
         model.projector = ArcFaceEmbeddingHead(
-            model.backbone.num_features, architecture.embedding_dim
+            width, architecture.embedding_dim
         )
     state_dict = _drop_incompatible_buffers(
         model, normalize_legacy_projector_keys(architecture.state_dict)

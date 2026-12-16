@@ -48,6 +48,7 @@ def validate_readout_against_model(
     checkpoint_sha256: str,
     checkpoint_is_final_cls: bool,
     eval_transform: str,
+    source_checkpoint_sha256: str | None = None,
 ) -> None:
     """Validate artifact identity against the loaded model/checkpoint."""
     context = artifact.feature_context
@@ -62,23 +63,34 @@ def validate_readout_against_model(
         if checkpoint_is_final_cls
         else "legacy-checkpoint"
     )
-    if context["encoder_sha256"] != checkpoint_sha256:
-        raise ValueError(
-            "readout artifact encoder_sha256 does not match the consumed checkpoint"
-        )
-    if context["encoder_format"] != expected_format:
-        raise ValueError(
-            "readout artifact encoder_format does not match the consumed checkpoint"
-        )
-    adapted = context.get("adapted_backbone_sha256")
-    if adapted is not None:
-        actual = backbone_state_sha256(
-            {k: v.detach().cpu() for k, v in _backbone(model).state_dict().items()}
-        )
-        if adapted != actual:
+    backbone_digest = backbone_state_sha256(
+        {k: v.detach().cpu() for k, v in _backbone(model).state_dict().items()}
+    )
+    if context["encoder_format"] == "otuformer.backbone-state.v1":
+        if context["encoder_sha256"] != backbone_digest:
             raise ValueError(
-                "readout artifact adapted_backbone_sha256 does not match the loaded backbone"
+                "readout artifact encoder_sha256 does not match the loaded backbone"
             )
+        expected_source = source_checkpoint_sha256 or checkpoint_sha256
+        if context["source_checkpoint_sha256"] != expected_source:
+            raise ValueError(
+                "readout artifact source_checkpoint_sha256 does not match the "
+                "checkpoint provenance"
+            )
+    else:
+        if context["encoder_sha256"] != checkpoint_sha256:
+            raise ValueError(
+                "readout artifact encoder_sha256 does not match the consumed checkpoint"
+            )
+        if context["encoder_format"] != expected_format:
+            raise ValueError(
+                "readout artifact encoder_format does not match the consumed checkpoint"
+            )
+    adapted = context.get("adapted_backbone_sha256")
+    if adapted is not None and adapted != backbone_digest:
+        raise ValueError(
+            "readout artifact adapted_backbone_sha256 does not match the loaded backbone"
+        )
 
 
 def extract_fused_readout(
