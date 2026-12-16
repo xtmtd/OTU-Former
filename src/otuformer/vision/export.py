@@ -1610,37 +1610,79 @@ def _rename_readout_initializer(path: Path, contract, artifact) -> None:
 
 
 def _verify_readout_initializer_use(path: Path, contract) -> None:
-    if contract.aggregation != "weighted-sum":
-        return
     proto = onnx.load(str(path), load_external_data=False)
     name = "otuformer_cls_layer_weight_logits"
-    if name not in {item.name for item in proto.graph.initializer}:
+    initializers = {item.name: item for item in proto.graph.initializer}
+    if contract.aggregation != "weighted-sum":
+        if any(
+            "layer_weight_logits" in item_name for item_name in initializers
+        ):
+            raise ValueError(
+                "a fixed-aggregation readout graph must carry no fitted-weight "
+                "initializer"
+            )
+        return
+    if name not in initializers:
         raise ValueError("weighted-sum graph is missing the named readout initializer")
+    # The fitted logits must be consumed directly by the one softmax node that
+    # applies them, not merely present somewhere in the graph.
+    consumers = [
+        node for node in proto.graph.node if name in list(node.input)
+    ]
+    if len(consumers) != 1 or consumers[0].op_type != "Softmax":
+        raise ValueError(
+            "otuformer_cls_layer_weight_logits must feed exactly one Softmax node "
+            "directly, found "
+            f"{[(node.op_type, node.name) for node in consumers]}"
+        )
+    softmax = consumers[0]
+    if len(softmax.input) != 1 or softmax.input[0] != name:
+        raise ValueError(
+            "the readout Softmax must consume only "
+            "otuformer_cls_layer_weight_logits"
+        )
+    softmax_output = softmax.output[0]
     producer: dict[str, Any] = {}
     for node in proto.graph.node:
         for output in node.output:
             producer[output] = node
-    needed = [output.name for output in proto.graph.output]
-    seen: set[str] = set()
-    used = False
-    stack = list(needed)
-    while stack:
-        tensor = stack.pop()
-        if tensor in seen:
-            continue
-        seen.add(tensor)
-        node = producer.get(tensor)
-        if node is None:
-            continue
-        for value in node.input:
-            if value == name:
-                used = True
-            stack.append(value)
-    if not used:
-        raise ValueError(
-            "the named readout initializer is not on a dataflow path to every "
-            "declared output"
-        )
+    named = initializers[name]
+    target_shape = tuple(int(value) for value in named.dims)
+    target_dtype = named.data_type
+    for graph_output in proto.graph.output:
+        seen: set[str] = set()
+        stack = [graph_output.name]
+        reached_softmax = False
+        while stack:
+            tensor = stack.pop()
+            if tensor in seen:
+                continue
+            seen.add(tensor)
+            if tensor == softmax_output:
+                reached_softmax = True
+            node = producer.get(tensor)
+            if node is None:
+                continue
+            for value in node.input:
+                stack.append(value)
+        if not reached_softmax:
+            raise ValueError(
+                "the fitted readout Softmax is not on a dataflow path to "
+                f"declared output {graph_output.name!r}"
+            )
+        # Any other same-shape/same-dtype initializer on the output path could
+        # silently replace the sidecar-bound fusion weights (even a differently
+        # named constant feeding a second weighted-sum branch).
+        for item_name in seen:
+            if item_name == name or item_name not in initializers:
+                continue
+            other = initializers[item_name]
+            other_shape = tuple(int(value) for value in other.dims)
+            if other.data_type == target_dtype and other_shape == target_shape:
+                raise ValueError(
+                    "a non-bound initializer with the readout logits shape is "
+                    f"used on the computation path: {item_name!r}"
+                )
 
 
 def _export_cls_readout(

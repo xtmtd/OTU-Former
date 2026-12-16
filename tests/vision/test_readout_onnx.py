@@ -170,8 +170,11 @@ def test_altered_or_bypassed_weighted_initializer_rejected_by_reader(tmp_path):
     )
     assert result.returncode == 0, result.stderr[-2000:]
     from otuformer.vision.export import read_cls_readout_onnx_contract
+    import numpy as np
 
-    # Bypass the named initializer while keeping it present in the graph.
+    # Keep the named initializer on a dataflow path to the output (so the old
+    # reachability-only check would pass) while the actual softmax consumes a
+    # differently valued bypass initializer.
     tampered = tmp_path / "tampered.onnx"
     proto = onnx.load(str(out / "encoder.onnx"), load_external_data=False)
     original = next(
@@ -181,14 +184,35 @@ def test_altered_or_bypassed_weighted_initializer_rejected_by_reader(tmp_path):
     clone = onnx.TensorProto()
     clone.CopyFrom(original)
     clone.name = "bypass_constant"
+    arr = numpy_helper.to_array(original).copy()
+    arr[0] += 1.0
+    clone.CopyFrom(numpy_helper.from_array(arr, name="bypass_constant"))
     proto.graph.initializer.append(clone)
     replaced = False
     for node in proto.graph.node:
-        for index, value in enumerate(node.input):
-            if value == "otuformer_cls_layer_weight_logits":
-                node.input[index] = "bypass_constant"
-                replaced = True
+        if node.op_type == "Softmax" and "otuformer_cls_layer_weight_logits" in node.input:
+            node.input[:] = ["bypass_constant"]
+            replaced = True
     assert replaced
+    # Add a zero-valued dataflow dependency on the correct named initializer so
+    # old reachability-only verification would still see it on the output path.
+    final_output = proto.graph.output[0].name
+    final_node = next(
+        node for node in proto.graph.node if final_output in node.output
+    )
+    old_output_index = list(final_node.output).index(final_output)
+    old_output = "pre_tamper_output"
+    final_node.output[old_output_index] = old_output
+    proto.graph.initializer.append(
+        numpy_helper.from_array(np.asarray(0.0, dtype=np.float32), name="zero_scalar")
+    )
+    proto.graph.node.extend([
+        onnx.helper.make_node(
+            "ReduceSum", ["otuformer_cls_layer_weight_logits"], ["named_sum"]
+        ),
+        onnx.helper.make_node("Mul", ["named_sum", "zero_scalar"], ["zero_corr"]),
+        onnx.helper.make_node("Add", [old_output, "zero_corr"], [final_output]),
+    ])
     onnx.save(proto, str(tampered))
     # Copy the sidecar to the tampered graph root.
     shutil.copytree(out / "readouts", tmp_path / "readouts")
