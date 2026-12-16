@@ -103,7 +103,11 @@ def capture_cls_readout_sources(
                 raise ValueError("patch support weights must be finite")
             if bool((patch_support < 0).any()) or bool((patch_support > 1.0 + 1e-6).any()):
                 raise ValueError("patch support weights must lie in [0, 1]")
-            sums = patch_support.to(torch.float64).reshape(int(images.shape[0]), -1).sum(dim=1)
+            # Keep the positive-support check on the tensor's device in
+            # float32: MPS has no float64 tensor dtype.
+            sums = patch_support.to(torch.float32).reshape(
+                int(images.shape[0]), -1
+            ).sum(dim=1)
             if bool((sums <= 0).any()):
                 raise ValueError("a view has no positive valid patch support")
 
