@@ -1481,6 +1481,12 @@ def _prepare_cls_readout_export(
         raise ValueError(
             f"--imgsz {imgsz} does not match the readout contract input size {size}"
         )
+    _cfg = ckpt.get("config") if isinstance(ckpt, dict) else None
+    _source_sha = (
+        _cfg.get("initialization_checkpoint_sha256")
+        if isinstance(_cfg, dict) and _cfg.get("initialization_checkpoint_sha256")
+        else None
+    )
     validate_readout_against_model(
         model,
         contract,
@@ -1488,6 +1494,7 @@ def _prepare_cls_readout_export(
         checkpoint_sha256=sha256_bytes(checkpoint_path.read_bytes()),
         checkpoint_is_final_cls=bool(is_final_cls_payload(ckpt)),
         eval_transform="center-crop",
+        source_checkpoint_sha256=_source_sha,
     )
     readout = ClsReadout(contract, artifact.fitted_state or None).to("cpu").eval()
     module = _CLSReadoutExportModule(model, contract, readout).eval()
