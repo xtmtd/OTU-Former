@@ -3,7 +3,7 @@
 Stdlib + NumPy only: importing this module must never pull torch, ONNX Runtime,
 the CLI or a trainer.
 
-A spatial product is a versioned manifest, an ordered sample/view index and the
+A spatial product is an unversioned current-format manifest, an ordered sample/view index and the
 feature/support payloads those entries reference. Physical layout (per-image NPZ
 or bounded NPY shards) never changes a logical record, so two layouts holding the
 same arrays have the same logical identity.
@@ -19,8 +19,6 @@ import numpy as np
 
 from ..constants import (
     SPATIAL_LAYOUT_CHOICES,
-    SPATIAL_PER_LAYER_PRODUCT_SCHEMA_VERSION,
-    SPATIAL_PRODUCT_READ_VERSIONS,
     SPATIAL_SCHEMA_VERSION,
     SPATIAL_SUPPORT_VERSION,
     SPATIAL_VIEW_ROLES,
@@ -277,19 +275,6 @@ def require_schema_version(value: Any) -> int:
         raise SpatialRecordError(
             f"unsupported spatial schema version {version}; this build reads "
             f"version {SPATIAL_SCHEMA_VERSION}"
-        )
-    return version
-
-
-def require_product_schema_version(value: Any) -> int:
-    """Validate a product manifest/index version (1 or 2), not a protocol one."""
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise SpatialRecordError(f"unsupported spatial product version {value!r}")
-    version = int(value)
-    if version not in SPATIAL_PRODUCT_READ_VERSIONS:
-        raise SpatialRecordError(
-            f"unsupported spatial product version {version}; this build reads "
-            f"{SPATIAL_PRODUCT_READ_VERSIONS}"
         )
     return version
 

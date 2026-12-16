@@ -58,7 +58,6 @@ def test_unknown_current_csv_cannot_hide_head_calibration_conflict(tmp_path):
     import torch
     from tests.support.downstream import write_downstream_fixture
     from otuformer.downstream.classify.operations import prepare
-    from otuformer.downstream.classify.head import HEAD_FORMAT_VERSION
     from otuformer.downstream.classify.data import load_feature_tables,validate_selection
     from otuformer.downstream.classify.context import gallery_identity
     fx=write_downstream_fixture(tmp_path/'fx')
@@ -66,9 +65,9 @@ def test_unknown_current_csv_cannot_hide_head_calibration_conflict(tmp_path):
     gallery=validate_selection(fx['train'],role='gallery')
     identity={'mode':'embedding_csv','feature_id':'f','width':table.dimensions}
     head=tmp_path/'head.pth'
-    torch.save(dict(format_version=HEAD_FORMAT_VERSION,classes=['alpha','beta'],
+    torch.save(dict(classes=['alpha','beta'],
         linear={'weight':torch.zeros(2,table.dimensions),'bias':torch.zeros(2)},
-        feature_identity={**identity,'source':{'checkpoint_sha256':'A'}},settings={},validation={}),head)
+        feature_identity={**identity,'source':{'checkpoint_sha256':'A'}},settings={},validation={},fit_roles={}),head)
     calibration=tmp_path/'calibration.json'
     calibration.write_text(json.dumps({'method':'gallery-cosine','policy':{'method':'gallery-cosine','policy':'numeric','threshold':.5},
         'feature_identity':{**identity,'source':{'checkpoint_sha256':'B'}},'gallery_identity':gallery_identity(table,gallery),

@@ -59,6 +59,7 @@ from .finetune_support import (
     _assert_pseudo_source_identity,
     _build_finetune_loss,
     _build_finetune_optimizer_for_layout,
+    _declared_readout_width,
     _cb_drw_class_weights,
     _cb_drw_r_bar,
     _center_direction_cosine,
@@ -310,12 +311,14 @@ def run_finetune(
         state_dict = {
             key: value for key, value in state_dict.items() if not key.startswith("projector.")
         }
-    _saved_readout_width = None
-    if resume_path is not None and cfg.get("cls_feature_schema_version") == 2:
-        _contract = cfg.get("cls_feature_contract") or {}
-        _reps = _contract.get("representations") or []
-        if _reps and isinstance(_reps[0], dict) and _reps[0].get("channels"):
-            _saved_readout_width = int(_reps[0]["channels"])
+    if resume_path is not None and isinstance(cfg, dict) and "cls_feature_schema_version" in cfg:
+        raise ValueError(
+            "Cannot resume: checkpoint config carries a legacy versioned CLS "
+            "feature contract; regenerate or retrain the readout instead."
+        )
+    _saved_readout_width = (
+        _declared_readout_width(ckpt) if resume_path is not None else None
+    )
     if _saved_readout_width is not None and _saved_readout_width != int(encoder_out_dim):
         if used_arcface_head:
             model.projector = ArcFaceEmbeddingHead(
@@ -369,7 +372,6 @@ def run_finetune(
     readout_patch_spec = None
     try:
         from otuformer.vision.features import (
-            ClsReadoutContract,
             cls_feature_contract_sha256,
             resolve_cls_readout_choice,
             resolve_cls_readout_contract,
@@ -389,7 +391,7 @@ def run_finetune(
         if not patch_pool and saved_choice.get("feature_patch_pool"):
             patch_pool = bool(saved_choice.get("feature_patch_pool"))
         readout_choice = resolve_cls_readout_choice(preset, aggregation, patch_pool)
-        if readout_choice.contract_version == 2:
+        if not readout_choice.is_default_final_cls:
             readout_mode = True
             normalization = _transform_normalization(
                 build_eval_transform("center-crop", int(finetune_image_size))
@@ -1240,32 +1242,25 @@ def run_finetune(
                 from otuformer.vision.readout_artifact import (
                     backbone_state_sha256,
                     build_readout_artifact,
+                    build_readout_feature_context,
                     save_readout_artifact,
                 )
-                from otuformer.downstream.classify.features import readout_feature_context
 
                 backbone_state = model.backbone.state_dict()
                 backbone_digest = backbone_state_sha256(backbone_state)
                 any_trainable = any(p.requires_grad for p in model.backbone.parameters())
-                class _Prepared:
-                    pass
-                prepared = _Prepared()
-                identity = _ResolvedIdentity = type("I", (), {})()
-                identity.checkpoint_sha256 = initialization_sha
-                identity.source_kind = None
-                identity.branch = str(source_kind)
-                identity.model_name = str(model_name)
-                prepared.identity = identity
-                prepared.encoder = model
-                context = readout_feature_context(
-                    prepared,
+                register_tokens = int(
+                    getattr(model.backbone, "num_reg_tokens", 0) or 0
+                )
+                context = build_readout_feature_context(
                     readout_contract,
-                    eval_transform="center-crop",
                     encoder_sha256=backbone_digest,
                     encoder_format="otuformer.backbone-state.v1",
-                    adapted_backbone_sha256=backbone_digest if any_trainable else None,
-                    source_checkpoint_sha256=initialization_sha,
                     branch=str(source_kind),
+                    eval_transform="center-crop",
+                    register_tokens=register_tokens,
+                    source_checkpoint_sha256=initialization_sha,
+                    adapted_backbone_sha256=backbone_digest if any_trainable else None,
                 )
                 fitted = readout_module.fitted_state()
                 artifact = build_readout_artifact(
@@ -1280,8 +1275,7 @@ def run_finetune(
                 ckpt_payload["readout_state_dict"] = readout_module.state_dict()
                 ckpt_payload["readout_binding"] = binding
                 ckpt_payload["config"].update(
-                    cls_feature_schema_version=2,
-                    cls_feature_contract=readout_contract.to_cls_json(),
+                    cls_feature_contract=readout_contract.to_json(),
                     cls_feature_contract_sha256=cls_feature_contract_sha256(readout_contract),
                     feature_layer_preset=readout_choice.preset,
                     feature_aggregation=readout_choice.aggregation,

@@ -546,6 +546,11 @@ def extract(
         ),
         rich_help_panel="Model and feature source",
     ),
+    readout_artifact: Path | None = typer.Option(
+        None, "--readout-artifact",
+        help="Immutable otuformer.global-readout artifact. Requires --checkpoint and image input; writes fused_readout.csv.",
+        path_type=Path, rich_help_panel="Feature source",
+    ),
     extract_size: str = typer.Option(
         "auto",
         "--extract-size",
@@ -810,11 +815,6 @@ def extract(
     seed: int = typer.Option(42, "--seed", help="Random seed.",
         rich_help_panel="Runtime and reproducibility",
     ),
-    readout_artifact: Path | None = typer.Option(
-        None, "--readout-artifact",
-        help="Immutable otuformer.global-readout.v1 artifact. Requires --checkpoint and image input; writes fused_readout.csv.",
-        path_type=Path, rich_help_panel="Feature source",
-    ),
     overwrite: bool = typer.Option(
         False, "--overwrite", help="Clear an existing non-empty output directory.",
         rich_help_panel="Safety",
@@ -1012,20 +1012,20 @@ def extract(
     except ValueError as error:
         raise typer.BadParameter(str(error)) from None
 
-    v2_onnx = False
+    readout_onnx = False
     if onnx_path is not None:
         try:
             import onnx as _onnx_mod
-            from otuformer.constants import EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY
+            from otuformer.constants import GLOBAL_READOUT_BINDING_METADATA_KEY
             _proto_keys = {
                 entry.key
                 for entry in _onnx_mod.load(
                     str(Path(onnx_path)), load_external_data=False
                 ).metadata_props
             }
-            v2_onnx = EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY in _proto_keys
+            readout_onnx = GLOBAL_READOUT_BINDING_METADATA_KEY in _proto_keys
         except Exception:
-            v2_onnx = False
+            readout_onnx = False
     new_data = _new_data_inputs(
         label_csv=label_csv,
         coco_instances=coco_instances,
@@ -1033,7 +1033,7 @@ def extract(
         coco_panoptic=coco_panoptic,
         panoptic_masks_dir=panoptic_masks_dir,
     )
-    if new_data or readout_artifact is not None or v2_onnx:
+    if new_data or readout_artifact is not None or readout_onnx:
         reader_inputs = dict(new_data) if new_data else {}
         new_params = dict(
             output_kind=output_kind,
@@ -1935,7 +1935,7 @@ def _preflight_features(settings: dict, graph: Path | None, model=None, size=Non
         match_onnx_feature_request(forward.contract, **controls)
         return
     from otuformer.vision.features import (
-        resolve_feature_contract,
+        resolve_cls_feature_contract,
         resolve_feature_layers,
     )
 
@@ -1947,7 +1947,7 @@ def _preflight_features(settings: dict, graph: Path | None, model=None, size=Non
     if getattr(model.backbone, "cls_token", None) is None:
         raise ValueError("embedding --feature-layers requires a backbone CLS token")
     layers = resolve_feature_layers(model.backbone, settings.get("feature_layers"))
-    resolve_feature_contract(
+    resolve_cls_feature_contract(
         model,
         int(size),
         layers,
@@ -1970,16 +1970,88 @@ def _preflight_extract_model(settings: dict, *, check_size: bool = True) -> None
     graph = settings.get("onnx_path")
     if graph is not None:
         from otuformer.utils.size import resolve_onnx_input_size
+        from otuformer.embedding.extractor import (
+            match_onnx_feature_request,
+            preflight_onnx_feature_metadata,
+        )
 
         if settings["token_mode"] != "cls":
             raise ValueError("ONNX inference only supports token-mode 'cls'")
-        _onnx_input_paths(Path(graph))
-        if check_size:
-            size = resolve_onnx_input_size(Path(graph))
-            requested = settings.get("extract_size")
-            if requested is not None and requested != size:
-                raise ValueError("--extract-size does not match ONNX input size")
-            _preflight_features(settings, Path(graph))
+        graph_path = Path(graph)
+        _onnx_input_paths(graph_path)
+        route = (
+            preflight_onnx_feature_metadata(graph_path)
+            if graph_path.is_file()
+            else "legacy"
+        )
+        if route == "spatial":
+            raise ValueError(
+                "this ONNX graph declares a spatial feature contract; use the "
+                "spatial extraction path (`extract --output-kind spatial "
+                "--onnx-path ...`)"
+            )
+        readout_artifact = settings.get("readout_artifact")
+        if route == "cls-features":
+            if readout_artifact is not None:
+                raise ValueError(
+                    "--readout-artifact requires a graph carrying a global readout "
+                    "binding; this graph is a plain CLS feature graph"
+                )
+            if not _feature_settings(settings):
+                raise ValueError(
+                    "this ONNX graph declares a CLS feature contract; pass matching "
+                    "explicit feature options (for example --feature-layers) to "
+                    "extract CLS features; it is never read as a legacy embedding "
+                    "graph"
+                )
+            if check_size:
+                size = resolve_onnx_input_size(graph_path)
+                requested = settings.get("extract_size")
+                if requested is not None and requested != size:
+                    raise ValueError("--extract-size does not match ONNX input size")
+                _preflight_features(settings, graph_path)
+        elif route == "cls-readout":
+            if settings.get("use_projector_output"):
+                raise ValueError(
+                    "CLS readout ONNX extraction requires --token-mode cls without "
+                    "--use-projector-output"
+                )
+            from otuformer.vision.export import read_cls_readout_onnx_contract
+
+            validated = read_cls_readout_onnx_contract(graph_path)
+            contract = validated["contract"]
+            if readout_artifact is not None:
+                explicit = Path(readout_artifact).expanduser().resolve()
+                bound = (
+                    graph_path.parent / validated["binding"]["artifact_path"]
+                ).resolve()
+                if explicit != bound:
+                    raise ValueError(
+                        "--readout-artifact must resolve to the graph's bound sidecar"
+                    )
+            controls = _feature_settings(settings)
+            if controls:
+                match_onnx_feature_request(contract, **controls)
+            if check_size:
+                requested = settings.get("extract_size")
+                if requested is not None and int(requested) != int(contract.input_hw[0]):
+                    raise ValueError(
+                        "--extract-size does not match the readout graph input size "
+                        f"{contract.input_hw[0]}"
+                    )
+        elif route == "legacy":
+            if readout_artifact is not None:
+                raise ValueError(
+                    "--readout-artifact requires an ONNX graph declaring a global "
+                    "readout binding; this graph has none"
+                )
+            if check_size:
+                size = resolve_onnx_input_size(graph_path)
+                requested = settings.get("extract_size")
+                if requested is not None and requested != size:
+                    raise ValueError("--extract-size does not match ONNX input size")
+                if _feature_settings(settings):
+                    _preflight_features(settings, graph_path)
     else:
         checkpoint = settings.get("checkpoint")
         if checkpoint is None:

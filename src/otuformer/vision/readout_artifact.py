@@ -24,7 +24,11 @@ import torch
 
 from ..constants import READOUT_ARTIFACT_FORMAT
 from ..data.provenance import canonical_json_bytes
-from .features import ClsReadoutContract, cls_feature_contract_sha256
+from .features import (
+    ClsFeatureContract,
+    cls_feature_contract_sha256,
+    validate_cls_readout_contract,
+)
 
 ARTIFACT_FIELDS = frozenset(
     {
@@ -96,8 +100,10 @@ class ReadoutArtifact:
     artifact_digest: str
 
     @property
-    def contract(self) -> ClsReadoutContract:
-        return ClsReadoutContract.from_json(self.feature_contract)
+    def contract(self) -> ClsFeatureContract:
+        return validate_cls_readout_contract(
+            ClsFeatureContract.from_json(self.feature_contract)
+        )
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, ReadoutArtifact):
@@ -222,8 +228,39 @@ def backbone_state_sha256(state_dict: Mapping[str, torch.Tensor]) -> str:
     return fitted_state_sha256(state_dict)
 
 
+def build_readout_feature_context(
+    contract,
+    *,
+    encoder_sha256: str,
+    encoder_format: str,
+    branch: str,
+    eval_transform: str,
+    register_tokens: int,
+    source_checkpoint_sha256: str,
+    adapted_backbone_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Build the approved readout feature_context envelope from resolved facts."""
+    grid = (
+        int(contract.input_hw[0]) // int(contract.patch_hw[0]),
+        int(contract.input_hw[1]) // int(contract.patch_hw[1]),
+    )
+    return {
+        "encoder_sha256": encoder_sha256,
+        "encoder_format": encoder_format,
+        "branch": str(branch),
+        "input_hw": [int(contract.input_hw[0]), int(contract.input_hw[1])],
+        "eval_transform": str(eval_transform),
+        "patch_hw": [int(contract.patch_hw[0]), int(contract.patch_hw[1])],
+        "patch_grid_hw": [int(grid[0]), int(grid[1])],
+        "prefix_tokens": int(contract.prefix_tokens),
+        "register_tokens": int(register_tokens),
+        "source_checkpoint_sha256": source_checkpoint_sha256,
+        "adapted_backbone_sha256": adapted_backbone_sha256,
+    }
+
+
 def _validate_context(
-    context: Any, contract: ClsReadoutContract
+    context: Any, contract: ClsFeatureContract
 ) -> dict[str, Any]:
     if not isinstance(context, Mapping):
         raise ValueError("feature_context must be a mapping")
@@ -281,7 +318,7 @@ def _validate_context(
 
 def _validate_fitted_state(
     fitted_state: Any,
-    contract: ClsReadoutContract,
+    contract: ClsFeatureContract,
     *,
     present: bool,
 ) -> dict[str, torch.Tensor]:
@@ -354,7 +391,7 @@ def artifact_digest(artifact: ReadoutArtifact) -> str:
 
 
 def build_readout_artifact(
-    contract: ClsReadoutContract | Mapping[str, Any],
+    contract: ClsFeatureContract | Mapping[str, Any],
     *,
     run_id: str,
     selected_epoch: int,
@@ -363,16 +400,17 @@ def build_readout_artifact(
     fitted_state: Mapping[str, torch.Tensor] | None = None,
 ) -> ReadoutArtifact:
     if isinstance(contract, Mapping):
-        contract = ClsReadoutContract.from_json(contract)
-    if not isinstance(contract, ClsReadoutContract):
-        raise ValueError("readout artifacts exist only for CLS contract v2")
+        contract = ClsFeatureContract.from_json(contract)
+    if not isinstance(contract, ClsFeatureContract):
+        raise ValueError("readout artifacts require a unified CLS feature contract")
+    contract = validate_cls_readout_contract(contract)
     if not isinstance(run_id, str) or not _RUN_ID_RE.fullmatch(run_id):
         raise ValueError(
             f"run_id must be non-empty [A-Za-z0-9._-] text, got {run_id!r}"
         )
     selected = _check_int(selected_epoch, "selected_epoch", positive=True)
     updates = _check_int(update_count, "update_count")
-    contract_json = contract.to_cls_json()
+    contract_json = contract.to_json()
     ctx = _validate_context(feature_context, contract)
     weighted = contract.aggregation == "weighted-sum"
     if weighted:
@@ -411,7 +449,7 @@ def build_readout_artifact(
 def validate_readout_artifact_payload(
     payload: Mapping[str, Any],
     *,
-    expected_contract: ClsReadoutContract | Mapping[str, Any] | None = None,
+    expected_contract: ClsFeatureContract | Mapping[str, Any] | None = None,
     expected_context: Mapping[str, Any] | None = None,
 ) -> ReadoutArtifact:
     if not isinstance(payload, Mapping):
@@ -420,7 +458,8 @@ def validate_readout_artifact_payload(
     if payload.get("format") != READOUT_ARTIFACT_FORMAT:
         raise ValueError(
             f"unsupported readout artifact format {payload.get('format')!r}; "
-            f"expected {READOUT_ARTIFACT_FORMAT!r}"
+            f"expected {READOUT_ARTIFACT_FORMAT!r}; regenerate the readout artifact "
+            "(or retrain the readout) instead of reusing an old versioned payload"
         )
     allowed = set(ARTIFACT_FIELDS) | ({"fitted_state"} if fitted_present else set())
     missing = set(ARTIFACT_FIELDS) - set(payload)
@@ -437,8 +476,10 @@ def validate_readout_artifact_payload(
         payload["selected_epoch"], "selected_epoch", positive=True
     )
     updates = _check_int(payload["update_count"], "update_count")
-    contract = ClsReadoutContract.from_json(payload["feature_contract"])
-    contract_json = contract.to_cls_json()
+    contract = validate_cls_readout_contract(
+        ClsFeatureContract.from_json(payload["feature_contract"])
+    )
+    contract_json = contract.to_json()
     contract_sha = cls_feature_contract_sha256(contract)
     if payload["feature_contract_sha256"] != contract_sha:
         raise ValueError("readout artifact feature_contract_sha256 mismatch")
@@ -474,10 +515,11 @@ def validate_readout_artifact_payload(
     )
     if expected_contract is not None:
         if isinstance(expected_contract, Mapping):
-            expected_contract = ClsReadoutContract.from_json(expected_contract)
-        if not isinstance(expected_contract, ClsReadoutContract):
-            raise ValueError("expected_contract must be a CLS contract v2")
-        if expected_contract.to_cls_json() != contract_json:
+            expected_contract = ClsFeatureContract.from_json(expected_contract)
+        if not isinstance(expected_contract, ClsFeatureContract):
+            raise ValueError("expected_contract must be a CLS feature contract")
+        expected_contract = validate_cls_readout_contract(expected_contract)
+        if expected_contract.to_json() != contract_json:
             raise ValueError("readout artifact contract does not match expected")
         if cls_feature_contract_sha256(expected_contract) != contract_sha:
             raise ValueError("readout artifact contract digest mismatch")
@@ -638,7 +680,7 @@ def load_readout_artifact(
     run_root: Path,
     binding: Mapping[str, Any],
     *,
-    expected_contract: ClsReadoutContract | Mapping[str, Any] | None = None,
+    expected_contract: ClsFeatureContract | Mapping[str, Any] | None = None,
     expected_context: Mapping[str, Any] | None = None,
 ) -> ReadoutArtifact:
     if not isinstance(binding, Mapping):
@@ -689,10 +731,10 @@ def load_readout_artifact(
 def load_readout_artifact_path(
     path: Path,
     *,
-    expected_contract: ClsReadoutContract | Mapping[str, Any] | None = None,
+    expected_contract: ClsFeatureContract | Mapping[str, Any] | None = None,
     expected_context: Mapping[str, Any] | None = None,
 ) -> ReadoutArtifact:
-    """Load and validate a standalone ``otuformer.global-readout.v1`` file."""
+    """Load and validate a standalone ``otuformer.global-readout`` file."""
     target = Path(path)
     if not target.is_file():
         raise FileNotFoundError(f"readout artifact not found: {target}")

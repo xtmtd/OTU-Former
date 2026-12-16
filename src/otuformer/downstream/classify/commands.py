@@ -17,8 +17,6 @@ import numpy as np
 
 from otuformer.constants import (
     DOWNSTREAM_FIT_OPTIONS,
-    DOWNSTREAM_FIT_OPTIONS_V2,
-    DOWNSTREAM_FIT_OPTIONS_V3,
     FINAL_CLS_ENCODER_FORMAT,
 )
 
@@ -47,9 +45,7 @@ from .data import check_role_pair
 from .features import augmentation_config
 from .snapshots import (
     AUGMENTATION_RNG_POLICY,
-    SNAPSHOT_VERSION_CURRENT,
-    SNAPSHOT_VERSION_READOUT,
-    fit_state_for_version,
+    current_fit_state,
 )
 from otuformer.training.lr_ledger import LR_SCHEDULES
 
@@ -351,7 +347,7 @@ def _publish_deployment(
             label_schema=result.classes,
             fit_roles={"train": role_record(train), "val": role_record(val)},
             # N=0 over an adapted input binds that protected external file; a
-            # legacy/declared-CSV source keeps writing v1 without a binding.
+            # legacy/declared-CSV source keeps writing a head without a binding.
             encoder_binding=input_binding,
             readout_binding=readout_binding,
         )
@@ -471,7 +467,7 @@ def validate_deployment_destinations(out_dir: Path, *, online: bool) -> None:
         _checked_stage(out_dir, name)
 
 def preflight_training_scope(values: Mapping[str, Any], prepared: Mapping[str, Any]) -> None:
-    """Prove a resumed v2 LR ledger still describes this trainable set.
+    """Prove a resumed LR ledger still describes this trainable set.
 
     Runs from semantic prepare, before in-place cleanup or optimizer loading:
     the recorded group names/order, their resolved base LRs and the group count
@@ -557,15 +553,12 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
 
     resume = values.get("_resume")
     fit_settings = (
-        resume["settings"]
+        dict(resume["settings"])
         if resume
-        else {name: values.get(name) for name in DOWNSTREAM_FIT_OPTIONS_V2}
+        else {name: values.get(name) for name in DOWNSTREAM_FIT_OPTIONS}
     )
     from .features import readout_choice_from_values, readout_contract_for_encoder
-    from otuformer.vision.features import (
-        ClsReadoutContract,
-        cls_feature_contract_sha256,
-    )
+    from otuformer.vision.features import cls_feature_contract_sha256
     from otuformer.vision.cls_readout import ClsReadout
     from otuformer.vision.readout_artifact import (
         backbone_state_sha256,
@@ -579,25 +572,23 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         "feature_aggregation": fit_settings.get("feature_aggregation"),
         "feature_patch_pool": fit_settings.get("feature_patch_pool"),
     }
-    if resume and resume["snapshot_version"] == SNAPSHOT_VERSION_READOUT:
-        choice = readout_choice_from_values(choice_values)
-    else:
-        choice = readout_choice_from_values(values)
-    readout_mode = choice.contract_version == 2
-    if readout_mode and not resume:
-        fit_settings = {
-            **fit_settings,
-            "feature_layer_preset": values.get("feature_layer_preset"),
-            "feature_aggregation": values.get("feature_aggregation"),
-            "feature_patch_pool": bool(values.get("feature_patch_pool", False)),
-        }
-    snapshot_version = (
-        resume["snapshot_version"]
-        if resume
-        else SNAPSHOT_VERSION_READOUT
-        if readout_mode
-        else SNAPSHOT_VERSION_CURRENT
-    )
+    choice = readout_choice_from_values(choice_values)
+    readout_mode = not choice.is_default_final_cls
+    if not resume:
+        if readout_mode:
+            fit_settings = {
+                **fit_settings,
+                "feature_layer_preset": values.get("feature_layer_preset"),
+                "feature_aggregation": values.get("feature_aggregation"),
+                "feature_patch_pool": bool(values.get("feature_patch_pool", False)),
+            }
+        else:
+            fit_settings = {
+                **fit_settings,
+                "feature_layer_preset": None,
+                "feature_aggregation": None,
+                "feature_patch_pool": False,
+            }
     trainable_blocks = int(fit_settings.get("trainable_blocks") or 0)
     online = trainable_blocks > 0
     prepared_encoder = values.get("_encoder")
@@ -605,13 +596,13 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     readout_module = None
     if readout_mode:
         if prepared_encoder is None:
-            raise ValueError("v2 global CLS readout requires checkpoint plus images")
+            raise ValueError("global CLS readout requires checkpoint plus images")
         size = int(prepared_encoder.identity.image_size)
         eval_transform = str(values.get("eval_transform", "center-crop"))
         contract = readout_contract_for_encoder(
             prepared_encoder, size, eval_transform, choice
         )
-        if resume and resume["snapshot_version"] == SNAPSHOT_VERSION_READOUT:
+        if resume:
             recorded_sha = (resume["fit"].get("readout_binding") or {}).get(
                 "feature_contract_sha256"
             )
@@ -721,7 +712,6 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         if readout_mode:
             identity.update(
                 width=int(contract.representations[0].channels),
-                cls_feature_schema_version=2,
                 cls_feature_contract_sha256=cls_feature_contract_sha256(contract),
                 readout_descriptor=contract.representation_paths[0],
             )
@@ -735,7 +725,6 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             width=int(contract.representations[0].channels),
             layer="backbone.readout.global_cls",
             norm="backbone final norm, readout aggregation",
-            cls_feature_schema_version=2,
             cls_feature_contract_sha256=cls_feature_contract_sha256(contract),
             readout_descriptor=contract.representation_paths[0],
         )
@@ -905,11 +894,10 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             state["readout_binding"] = cur_binding
             state["best_readout_binding"] = best_binding
         payload = dict(
-            training_snapshot_version=snapshot_version,
             run_id=run_id,
             binding=binding,
             settings=fit_settings,
-            fit=fit_state_for_version(state, snapshot_version),
+            fit=current_fit_state(state, readout=readout_mode),
             lineage=resume["lineage"] if resume else None,
         )
         name = f"head_epoch_{epoch:04d}.pth"

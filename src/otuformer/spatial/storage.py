@@ -29,7 +29,6 @@ from ..constants import (
     SPATIAL_VIEW_ROLES,
     SPATIAL_KEY_RULE,
     SPATIAL_MASK_SAMPLING,
-    SPATIAL_PER_LAYER_PRODUCT_SCHEMA_VERSION,
     SPATIAL_SCHEMA_VERSION,
     SPATIAL_SUPPORT_VERSION,
 )
@@ -60,7 +59,6 @@ from .records import (
     SpatialView,
     layout_is_valid,
     require_relative_key,
-    require_product_schema_version,
     require_schema_version,
     require_support_version,
     validate_view,
@@ -320,7 +318,6 @@ class SpatialWriter:
             raise SpatialRecordError("sample keys must be unique")
         self.out_dir = Path(out_dir)
         self.contract = contract
-        self.schema_version = contract.product_version
         self.layout = layout
         self.samples = list(samples)
         self._sample_index = {sample.image_key: index for index, sample in enumerate(samples)}
@@ -500,7 +497,6 @@ class SpatialWriter:
                 "key": key,
             }
         entry = {
-            "schema_version": self.schema_version,
             "sample_id": sample_id,
             "sample": self.samples[sample_id - 1].to_json(),
             "view_id": view.view_id,
@@ -751,9 +747,8 @@ class SpatialWriter:
                 "sha256": sha256_bytes(plan_bytes),
             }
         manifest = {
-            "schema_version": self.schema_version,
             "layout": self.layout,
-            "feature_contract": self.contract.to_json(version=self.schema_version),
+            "feature_contract": self.contract.to_json(),
             "product_id": self.logical_id(),
             "samples": len(self.samples),
             "views": len(self._entries),
@@ -888,10 +883,8 @@ class SpatialWriter:
 
     @staticmethod
     def _logical_id(contract, entries, evaluation_plan, annotation_identity) -> str:
-        version = contract.product_version
         payload = {
-            "schema_version": version,
-            "feature_contract": contract.to_json(version=version),
+            "feature_contract": contract.to_json(),
             "support_version": SPATIAL_SUPPORT_VERSION,
             "appearance": dict(APPEARANCE_PROTOCOL),
             "annotation_identity": annotation_identity,
@@ -1020,9 +1013,12 @@ class SpatialReader:
             )
         raw = manifest_path.read_bytes()
         manifest = json.loads(raw.decode("utf-8"))
-        self.schema_version = require_product_schema_version(
-            manifest.get("schema_version")
-        )
+        if "schema_version" in manifest:
+            raise SpatialRecordError(
+                "legacy versioned spatial manifest is not the current format "
+                "(schema_version is no longer accepted); regenerate the spatial "
+                "product"
+            )
         layout = manifest.get("layout")
         if not layout_is_valid(layout):
             raise SpatialRecordError(f"unsupported spatial layout {layout!r}")
@@ -1037,9 +1033,13 @@ class SpatialReader:
             raise SpatialRecordError("the manifest does not seal its own index")
         for item in files:
             self._check_relative(item["path"])
-        self.contract = FeatureContract.from_json(
-            manifest["feature_contract"], version=self.schema_version
-        )
+        try:
+            self.contract = FeatureContract.from_json(manifest["feature_contract"])
+        except (KeyError, ValueError) as exc:
+            raise SpatialRecordError(
+                "spatial manifest feature_contract is not the current unversioned "
+                f"format: {exc}; regenerate the spatial product"
+            ) from exc
         self._manifest_bytes = raw
         return manifest
 
@@ -1337,11 +1337,11 @@ class SpatialReader:
             if not line.strip():
                 continue
             entry = json.loads(line.decode("utf-8"))
-            entry_version = require_product_schema_version(entry.get("schema_version"))
-            if entry_version != self.schema_version:
+            if "schema_version" in entry:
                 raise SpatialRecordError(
-                    f"index entry declares product version {entry_version} but the "
-                    f"manifest declares {self.schema_version}"
+                    "legacy versioned spatial index entry is not the current format "
+                    "(schema_version is no longer accepted); regenerate the spatial "
+                    "product"
                 )
             require_support_version(entry.get("support_version"))
             # The key becomes a filesystem path for overlays, so an escaping key is

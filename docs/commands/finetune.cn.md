@@ -164,7 +164,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 ### `--feature-layer-preset`
 
-- **用途:** 全局 CLS 来源预设：`last`、`last4` 或 `distributed4`。默认值为 `none`（省略）；省略时会解析为旧版最终 CLS（`last` + `per-layer`，CLS 契约 v1）。显式传入 `last` 选择同一个 v1 身份。多源预设选择 CLS 契约 v2，并要求 checkpoint 加图像输入。
+- **用途:** 全局 CLS 来源预设：`last`、`last4` 或 `distributed4`。默认值为 `none`（省略）；省略时会解析为默认最终 CLS 路径（`last` + `per-layer`，无 patch）。显式传入 `last` 选择同一个默认路径。多源预设选择全局 CLS readout 模式，并要求 checkpoint 加图像输入。
 
 - **类型/默认值/取值:** `str`; 默认 `none` · 取值： last / last4 / distributed4。
 
@@ -176,7 +176,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 ### `--feature-patch-pool`
 
-- **用途:** 将按覆盖率加权的最后完整块 patch 均值追加到 CLS 向量，并选择 CLS 契约 v2。增强与评估视图均使用精确支撑，且不应用 L2。metric-head 输入是融合向量，与原始 CLS 和 metric embedding 区分；不对阈值兼容性或实验效果作任何承诺。
+- **用途:** 将按覆盖率加权的最后完整块 patch 均值追加到 CLS 向量，并选择全局 CLS readout 模式。增强与评估视图均使用精确支撑，且不应用 L2。metric-head 输入是融合向量，与原始 CLS 和 metric embedding 区分；不对阈值兼容性或实验效果作任何承诺。
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 

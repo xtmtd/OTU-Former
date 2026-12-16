@@ -1328,7 +1328,7 @@ def test_fused_spatial_online_and_read_parity(tmp_path):
     assert result.exit_code == 0, result.output
 
     manifest = json.loads((fused / "spatial_manifest.json").read_text())
-    assert manifest["schema_version"] == 2
+    assert "schema_version" not in manifest
     contract = manifest["feature_contract"]
     assert contract["aggregation"] == "mean"
     (representation,) = contract["representations"]
@@ -1338,7 +1338,7 @@ def test_fused_spatial_online_and_read_parity(tmp_path):
         for line in (fused / "spatial_index.jsonl").read_text().splitlines()
         if line.strip()
     ]
-    assert {entry["schema_version"] for entry in index} == {2}
+    assert all("schema_version" not in entry for entry in index)
     assert index[0]["feature_layers"] == ["mean"]
     assert set(index[0]["arrays"]) >= {"feature:mean"}
     assert not {"feature:blocks.0", "feature:blocks.1"} & set(index[0]["arrays"])

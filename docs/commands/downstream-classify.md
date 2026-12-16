@@ -144,7 +144,7 @@ recorded as unverified rather than assumed.
 
 ### `--readout-artifact`
 
-- **Purpose:** Path to an immutable `otuformer.global-readout.v1` artifact for headless v2 CLS retrieval or kNN. Requires checkpoint-plus-images input and rejects `--embeddings`; the artifact is validated against the loaded encoder/context and the fused vector, not raw CLS width, is used.
+- **Purpose:** Path to an immutable `otuformer.global-readout` artifact for headless CLS retrieval or kNN. Requires checkpoint-plus-images input and rejects `--embeddings`; the artifact is validated against the loaded encoder/context and the fused vector, not raw CLS width, is used.
 
 - **Applies to:** `knn`, `retrieve`
 - **Type / default / values:** `Path`; default `none`.
@@ -314,11 +314,11 @@ recorded as unverified rather than assumed.
 - **Applies to:** `train`
 - **Type / default / values:** `float`; default `none` (0.1x `--learning-rate` when `N > 0`).
 
-- **Constraints / effects:** `--learning-rate` remains the classifier-head rate. A v1 snapshot continuation rejects this option. A new run with `N > 0` publishes `encoder.pth` and a head v2 bound to those exact bytes from the same selected epoch; `N = 0` publishes no local encoder and, over a published encoder, binds the head to that unchanged input.
+- **Constraints / effects:** `--learning-rate` remains the classifier-head rate. A current snapshot continuation inherits the saved trainable scope and rejects changing it. A new run with `N > 0` publishes `encoder.pth` and a head bound to those exact bytes from the same selected epoch; `N = 0` publishes no local encoder and, over a published encoder, binds the head to that unchanged input.
 
 ### `--feature-layer-preset`
 
-- **Purpose:** Global CLS source preset for `train`: `last`, `last4`, or `distributed4`. Default is none (omitted); omitted resolves to legacy final CLS (last + per-layer, CLS contract v1). Explicitly passing last selects the same v1 identity. Multi-source presets select CLS contract v2, require checkpoint-plus-images input, and reject feature-table CSV mode.
+- **Purpose:** Global CLS source preset for `train`: `last`, `last4`, or `distributed4`. Default is none (omitted); omitted resolves to the default final-CLS path (last + per-layer, no patch). Explicitly passing last selects the same default path. Multi-source presets select global CLS readout mode, require checkpoint-plus-images input, and reject feature-table CSV mode.
 
 - **Applies to:** `train`
 - **Type / default / values:** `str`; default `none`. Values: last / last4 / distributed4.
@@ -332,7 +332,7 @@ recorded as unverified rather than assumed.
 
 ### `--feature-patch-pool`
 
-- **Purpose:** Append the coverage-weighted final-block patch mean to the CLS vector and select CLS contract v2. Patch pooling excludes prefix/register tokens, uses exact per-view support, requires checkpoint-plus-images input, and keeps L2 disabled. The first supported candidate is the named CLS preset plus final-block patch pooling; arbitrary layer lists and multi-layer patch fusion are not part of this surface.
+- **Purpose:** Append the coverage-weighted final-block patch mean to the CLS vector and select global CLS readout mode. Patch pooling excludes prefix/register tokens, uses exact per-view support, requires checkpoint-plus-images input, and keeps L2 disabled. The first supported candidate is the named CLS preset plus final-block patch pooling; arbitrary layer lists and multi-layer patch fusion are not part of this surface.
 
 - **Applies to:** `train`
 - **Type / default / values:** `bool`; default `false`.

@@ -124,7 +124,7 @@ def prepare_features(values: Mapping[str, Any]):
         from otuformer.constants import EVAL_TRANSFORM_CHOICES
 
         choice = readout_choice_from_values(values)
-        if choice.contract_version == 2:
+        if not choice.is_default_final_cls:
             eval_transform = str(values.get("eval_transform", "center-crop"))
             size = int(prepared_encoder.identity.image_size)
             contract = readout_contract_for_encoder(
@@ -135,7 +135,6 @@ def prepare_features(values: Mapping[str, Any]):
                 width=int(contract.representations[0].channels),
                 layer="backbone.readout.global_cls",
                 norm="backbone final norm, readout aggregation",
-                cls_feature_schema_version=2,
                 cls_feature_contract_sha256=cls_feature_contract_sha256(contract),
                 readout_descriptor=descriptor,
             )

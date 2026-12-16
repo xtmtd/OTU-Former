@@ -7442,7 +7442,7 @@ def test_multilayer_feature_acceptance_contract(tmp_path):
     assert resolved["feature_aggregation"] == "mean"
     assert resolved["feature_outputs"] == ["mean"]
     manifest = json.loads((spatial_out / "spatial_manifest.json").read_text())
-    assert manifest["schema_version"] == 2
+    assert "schema_version" not in manifest
     assert manifest["feature_contract"]["representations"][0]["id"] == "mean"
     read_out = tmp_path / "spatial-read"
     result = runner.invoke(
@@ -7545,7 +7545,7 @@ def test_multilayer_feature_acceptance_contract(tmp_path):
     onnx_manifest = json.loads(
         (tmp_path / "spatial-onnx-out" / "spatial_manifest.json").read_text()
     )
-    assert onnx_manifest["schema_version"] == 2
+    assert "schema_version" not in onnx_manifest
     assert onnx_manifest["feature_contract"]["representations"][0]["sources"] == [
         "blocks.11",
         "blocks.5",

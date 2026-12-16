@@ -115,13 +115,22 @@ def _declared_readout_width(checkpoint: dict[str, Any]) -> int | None:
     if not isinstance(cfg, dict):
         return None
     contract = cfg.get("cls_feature_contract")
-    if not isinstance(contract, dict) or contract.get("cls_feature_schema_version") != 2:
+    if contract is None:
         return None
-    reps = contract.get("representations")
-    if not isinstance(reps, list) or not reps or not isinstance(reps[0], dict):
-        return None
-    width = reps[0].get("channels")
-    return int(width) if isinstance(width, int) and width > 0 else None
+    if not isinstance(contract, dict):
+        raise ValueError(
+            "checkpoint config cls_feature_contract is not a current CLS feature "
+            "contract; regenerate or retrain the readout."
+        )
+    if "cls_feature_schema_version" in contract:
+        raise ValueError(
+            "checkpoint config carries a legacy versioned CLS feature contract; "
+            "regenerate or retrain the readout before reusing it."
+        )
+    from otuformer.vision.features import ClsFeatureContract
+
+    parsed = ClsFeatureContract.from_json(contract)
+    return int(parsed.representations[0].channels)
 
 
 def _replace_probe_projector_for_readout(probe, head: str, out_dim: int) -> None:
@@ -1363,8 +1372,8 @@ _OPTIMIZER_LAYOUT_GROUPS = {
     "legacy_split": 2,
     "v080_supcon": 2,
     "v080_prototype": 3,
-    "v2_readout_supcon": 3,
-    "v2_readout_prototype": 4,
+    "readout_supcon": 3,
+    "readout_prototype": 4,
 }
 
 
@@ -1554,7 +1563,7 @@ def _finetune_optimizer_layout(
     """
     if not resume:
         if readout:
-            return "v2_readout_supcon" if loss == "supcon" else "v2_readout_prototype"
+            return "readout_supcon" if loss == "supcon" else "readout_prototype"
         return "v080_supcon" if loss == "supcon" else "v080_prototype"
     config = (checkpoint or {}).get("config") or {}
     groups = len(((checkpoint or {}).get("optimizer") or {}).get("param_groups") or [])
@@ -1629,9 +1638,9 @@ def _build_finetune_optimizer_for_layout(
     backbone_params = [p for p in model.backbone.parameters() if p.requires_grad]
     projector_params = list(model.projector.parameters())
     prototype_params = list(loss_fn.parameters())
-    if layout in ("v2_readout_supcon", "v2_readout_prototype"):
+    if layout in ("readout_supcon", "readout_prototype"):
         base = _build_finetune_optimizer_for_layout(
-            "v080_supcon" if layout == "v2_readout_supcon" else "v080_prototype",
+            "v080_supcon" if layout == "readout_supcon" else "v080_prototype",
             model, loss_fn, backbone_lr, metric_head_lr, weight_decay,
         )
         if readout is not None and list(readout.parameters()):

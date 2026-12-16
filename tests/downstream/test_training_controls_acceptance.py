@@ -66,12 +66,12 @@ def test_training_controls_adapted_encoder_round_trip(tmp_path):
 
     assert candidate["fit"]["selected_epoch"] == reference["fit"]["selected_epoch"]
     assert candidate["fit"]["completed_steps"] == reference["fit"]["completed_steps"]
-    assert candidate["training_snapshot_version"] == 2
+    assert "training_snapshot_version" not in candidate
     assert candidate["fit"]["numeric_mode"] == "online-float32"
     encoder_path = tmp_path / "cand" / ENCODER_FILE
     head_path = tmp_path / "cand" / HEAD_FILE
     head = torch.load(head_path, map_location="cpu", weights_only=True)
-    assert head["format_version"] == 2
+    assert "format_version" not in head
     assert head["encoder_binding"]["sha256"] == _digest(encoder_path)
     assert head["encoder_binding"]["selected_epoch"] == head["validation"]["selected_epoch"]
     assert head["linear"]["weight"].dtype == torch.float64
@@ -237,7 +237,7 @@ def test_legacy_training_controls_acceptance(tmp_path):
     head = torch.load(
         tmp_path / "legacy" / HEAD_FILE, map_location="cpu", weights_only=True
     )
-    assert head["format_version"] == 1
+    assert "format_version" not in head
     assert "encoder_binding" not in head
     assert head["feature_identity"].get("source_kind") is None
 
@@ -284,28 +284,19 @@ def test_legacy_training_controls_acceptance(tmp_path):
         },
     )
 
-    # An old (v1) snapshot still resumes and keeps writing v1.
+    # An old versioned snapshot is rejected with a restart-training instruction.
     snapshot = _snapshot(tmp_path / "legacy")
-    v1 = copy.deepcopy(snapshot)
-    v1["training_snapshot_version"] = 1
-    for key in ("lr_schedule_state", "numeric_mode", "augmentation_state"):
-        v1["fit"].pop(key)
-    v1["settings"] = {
-        key: value
-        for key, value in snapshot["settings"].items()
-        if key
-        not in ("lr_schedule", "warmup_epochs", "trainable_blocks", "backbone_learning_rate")
-    }
-    path = tmp_path / "legacy" / "head_latest.pth"
-    torch.save(v1, path)
+    legacy = copy.deepcopy(snapshot)
+    legacy["training_snapshot_version"] = 1
+    path = tmp_path / "legacy" / "legacy_latest.pth"
+    torch.save(legacy, path)
     resumed = _values(
         tmp_path, ckpt, train_csv, val_csv, images, name="legacy_branch", max_epochs=2
     )
     resumed["resume"] = str(path)
-    _train(tmp_path, resumed, frozenset({"max_epochs"}))
-    latest = _snapshot(tmp_path / "legacy_branch")
-    assert latest["training_snapshot_version"] == 1
-    assert "lr_schedule_state" not in latest["fit"]
+    with pytest.raises(ValueError, match="legacy versioned training snapshot"):
+        _train(tmp_path, resumed, frozenset({"max_epochs"}))
+    assert not (tmp_path / "legacy_branch" / "head_latest.pth").exists()
 
 
 def test_training_controls_import_direction():

@@ -193,7 +193,8 @@ def test_embedding_export_feature_controls_select_the_cls_graph(tmp_path, kwargs
 
     contract = read_cls_feature_onnx_contract(out)
     assert contract.kind == "cls"
-    assert report["metadata_key"] == "otuformer.embedding.features.v1"
+    assert report["metadata_key"] == "otuformer.embedding.features"
+    assert "schema_version" not in report
     assert report["cls_feature_contract_sha256"] == json.loads(
         (out.parent / "export_report.json").read_text()
     )["cls_feature_contract_sha256"]
@@ -409,7 +410,7 @@ def test_graph_metadata_must_agree_with_the_graph_io(tmp_path):
     def rewrite(mutate):
         proto = onnx.load(str(out))
         for entry in proto.metadata_props:
-            if entry.key != "otuformer.spatial.v1":
+            if entry.key != "otuformer.spatial":
                 continue
             payload = json.loads(entry.value)
             mutate(payload)
@@ -530,8 +531,8 @@ def test_feature_onnx_all_outputs_match_torch(
     else:
         contract = read_spatial_onnx_contract(out)
         forward = OnnxSpatialForward(out)
-        assert report["spatial"]["schema_version"] == 2
-        assert report["spatial"]["metadata_key"] == "otuformer.spatial.v2"
+        assert "schema_version" not in report["spatial"]
+        assert report["spatial"]["metadata_key"] == "otuformer.spatial"
     session = ort.InferenceSession(str(out), providers=["CPUExecutionProvider"])
     outputs = [item.name for item in session.get_outputs()]
     declared = (
@@ -600,9 +601,9 @@ def test_feature_onnx_metadata_and_preflight(tmp_path):
         feature_layers="blocks.5", feature_l2_normalize=True,
     )
     contract = read_cls_feature_onnx_contract(cls_out)
-    assert cls_report["metadata_key"] == "otuformer.embedding.features.v1"
-    assert cls_report["schema_version"] == 1
-    assert cls_report["cls_feature_contract"] == contract.to_cls_json()
+    assert cls_report["metadata_key"] == "otuformer.embedding.features"
+    assert "schema_version" not in cls_report
+    assert cls_report["cls_feature_contract"] == contract.to_json()
     assert cls_report["out_dim"] == 192
     assert "projector" in cls_report["note"]
 
@@ -611,7 +612,7 @@ def test_feature_onnx_metadata_and_preflight(tmp_path):
         proto = onnx.load(str(cls_out))
         entry = next(
             item for item in proto.metadata_props
-            if item.key == "otuformer.embedding.features.v1"
+            if item.key == "otuformer.embedding.features"
         )
         payload = json.loads(entry.value)
         payload.update(changes)
@@ -620,23 +621,23 @@ def test_feature_onnx_metadata_and_preflight(tmp_path):
         onnx.save(proto, str(path))
         return path
 
-    with pytest.raises(ValueError, match="does not match version 1 fields|schema version"):
+    with pytest.raises(ValueError, match="current envelope fields"):
         read_cls_feature_onnx_contract(tampered_cls(schema_version=2))
     bad_contract = json.loads(
         next(
             item.value
             for item in onnx.load(str(cls_out)).metadata_props
-            if item.key == "otuformer.embedding.features.v1"
+            if item.key == "otuformer.embedding.features"
         )
     )
     bad_contract["contract"]["cls_feature_schema_version"] = 2
-    with pytest.raises(ValueError, match="unsupported CLS feature schema version"):
+    with pytest.raises(ValueError, match="regenerate|retrain"):
         read_cls_feature_onnx_contract(tampered_cls(contract=bad_contract["contract"]))
     forged = tmp_path / "forged.onnx"
     proto = onnx.load(str(cls_out))
     entry = next(
         item for item in proto.metadata_props
-        if item.key == "otuformer.embedding.features.v1"
+        if item.key == "otuformer.embedding.features"
     )
     payload = json.loads(entry.value)
     payload["outputs"] = payload["outputs"][:0]
@@ -646,14 +647,22 @@ def test_feature_onnx_metadata_and_preflight(tmp_path):
         read_cls_feature_onnx_contract(forged)
     # A spatial key and a CLS key on one graph are contradictory.
     proto = onnx.load(str(cls_out))
-    proto.metadata_props.add().key = "otuformer.spatial.v1"
+    proto.metadata_props.add().key = "otuformer.spatial"
     proto.metadata_props[-1].value = "{}"
     both = tmp_path / "both.onnx"
     onnx.save(proto, str(both))
-    with pytest.raises(ValueError, match="several feature contracts"):
+    with pytest.raises(ValueError):
         read_cls_feature_onnx_contract(both)
     with pytest.raises(ValueError, match="several feature contracts"):
         read_spatial_onnx_contract(both)
+    # Retired versioned metadata keys are rejected before use.
+    old = tmp_path / "retired.onnx"
+    proto = onnx.load(str(cls_out))
+    proto.metadata_props.add().key = "otuformer.spatial.v1"
+    proto.metadata_props[-1].value = "{}"
+    onnx.save(proto, str(old))
+    with pytest.raises(ValueError, match="retired versioned"):
+        read_cls_feature_onnx_contract(old)
 
     # Spatial key/envelope pairs must agree.
     spatial_out = tmp_path / "spatial" / "encoder.onnx"
@@ -662,14 +671,14 @@ def test_feature_onnx_metadata_and_preflight(tmp_path):
         feature_layers="blocks.0,blocks.11", feature_aggregation="mean",
     )
     v2_report = json.loads((spatial_out.parent / "export_report.json").read_text())
-    assert v2_report["spatial"]["metadata_key"] == "otuformer.spatial.v2"
-    assert v2_report["spatial"]["schema_version"] == 2
+    assert v2_report["spatial"]["metadata_key"] == "otuformer.spatial"
+    assert "schema_version" not in v2_report["spatial"]
 
     def rewrite_spatial(envelope):
         proto = onnx.load(str(spatial_out))
         entry = next(
             item for item in proto.metadata_props
-            if item.key in ("otuformer.spatial.v1", "otuformer.spatial.v2")
+            if item.key == "otuformer.spatial"
         )
         payload = json.loads(entry.value)
         payload["schema_version"] = envelope
@@ -678,8 +687,17 @@ def test_feature_onnx_metadata_and_preflight(tmp_path):
         onnx.save(proto, str(path))
         return path
 
-    with pytest.raises(ValueError, match="needs envelope version 2"):
+    with pytest.raises(ValueError, match="current envelope fields"):
         read_spatial_onnx_contract(rewrite_spatial(1))
+    # Retired spatial versioned key is rejected with a regeneration hint.
+    legacy_key = tmp_path / "spatial-v1-key.onnx"
+    proto = onnx.load(str(spatial_out))
+    for entry in proto.metadata_props:
+        if entry.key == "otuformer.spatial":
+            entry.key = "otuformer.spatial.v1"
+    onnx.save(proto, str(legacy_key))
+    with pytest.raises(ValueError, match="retired versioned"):
+        read_spatial_onnx_contract(legacy_key)
 
     # Single-source fusion is refused by the shared contract before writing.
     with pytest.raises(ValueError, match="at least two distinct"):

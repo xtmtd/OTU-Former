@@ -116,6 +116,84 @@ def match_onnx_feature_request(
         )
 
 
+def preflight_onnx_feature_metadata(onnx_path: Path) -> str:
+    """Classify one ONNX graph's feature metadata before any session loads.
+
+    Retired versioned keys, duplicate declarations and conflicting current
+    declarations fail closed here. Returns ``"legacy"``, ``"cls-features"``,
+    ``"cls-readout"`` or ``"spatial"``.
+    """
+    from collections import Counter
+
+    import onnx
+
+    from otuformer.constants import (
+        EMBEDDING_FEATURE_ONNX_METADATA_KEY,
+        GLOBAL_READOUT_BINDING_METADATA_KEY,
+        SPATIAL_ONNX_METADATA_KEY,
+    )
+
+    retired = {
+        "otuformer.embedding.features.v1",
+        "otuformer.embedding.features.v2",
+        "otuformer.global-readout.binding.v1",
+        "otuformer.spatial.v1",
+        "otuformer.spatial.v2",
+    }
+    current = {
+        EMBEDDING_FEATURE_ONNX_METADATA_KEY,
+        GLOBAL_READOUT_BINDING_METADATA_KEY,
+        SPATIAL_ONNX_METADATA_KEY,
+    }
+    proto = onnx.load(str(Path(onnx_path)), load_external_data=False)
+    keys = [
+        entry.key
+        for entry in proto.metadata_props
+        if entry.key in current or entry.key in retired
+    ]
+    if set(keys) & retired:
+        legacy = sorted(set(keys) & retired)
+        raise ValueError(
+            f"ONNX graph carries retired versioned metadata key(s) {legacy}; "
+            "regenerate the graph in the current unversioned format instead of "
+            "reusing an old readout/feature graph"
+        )
+    duplicates = sorted(key for key, count in Counter(keys).items() if count > 1)
+    if duplicates:
+        raise ValueError(
+            f"ONNX graph declares duplicate feature metadata key(s) {duplicates}; "
+            "one graph has one meaning"
+        )
+    present = set(keys)
+    if SPATIAL_ONNX_METADATA_KEY in present:
+        if len(present) > 1:
+            raise ValueError(
+                "ONNX graph mixes a spatial feature contract with other feature "
+                f"metadata ({sorted(present)}); regenerate a single-meaning graph"
+            )
+        return "spatial"
+    if GLOBAL_READOUT_BINDING_METADATA_KEY in present:
+        if EMBEDDING_FEATURE_ONNX_METADATA_KEY not in present:
+            raise ValueError(
+                "ONNX graph declares a global readout binding without a CLS "
+                "feature contract; regenerate the readout graph"
+            )
+        if len(present) > 2:
+            raise ValueError(
+                "ONNX graph mixes a CLS readout declaration with conflicting "
+                f"feature metadata ({sorted(present)})"
+            )
+        return "cls-readout"
+    if EMBEDDING_FEATURE_ONNX_METADATA_KEY in present:
+        if len(present) > 1:
+            raise ValueError(
+                "ONNX graph mixes CLS feature metadata with other feature "
+                f"declarations ({sorted(present)})"
+            )
+        return "cls-features"
+    return "legacy"
+
+
 def _feature_table_path(contract, representation_id: str) -> str:
     """Relative table path for one output; only multi-layer per-layer nests."""
     if contract.aggregation == "per-layer" and len(contract.representations) > 1:
@@ -1826,6 +1904,46 @@ def _extract_embeddings_result(
     if attention_pooling_epochs < 1:
         raise ValueError("--attention-pooling-epochs must be >= 1")
 
+    onnx_route = None
+    if onnx_path is not None and Path(onnx_path).is_file():
+        from otuformer.constants import (
+            EMBEDDING_FEATURE_ONNX_METADATA_KEY,
+            GLOBAL_READOUT_BINDING_METADATA_KEY,
+        )
+        onnx_route = preflight_onnx_feature_metadata(Path(onnx_path))
+        if onnx_route == "spatial":
+            raise ValueError(
+                "this ONNX graph declares a spatial feature contract; use the "
+                "spatial extraction path (`extract --output-kind spatial "
+                "--onnx-path ...`)"
+            )
+        if onnx_route == "cls-features":
+            if readout_artifact is not None:
+                raise ValueError(
+                    "--readout-artifact requires a graph carrying "
+                    f"{GLOBAL_READOUT_BINDING_METADATA_KEY}; this graph is a plain "
+                    "CLS feature graph"
+                )
+            if not explicit_features:
+                raise ValueError(
+                    "this ONNX graph declares a CLS feature contract "
+                    f"({EMBEDDING_FEATURE_ONNX_METADATA_KEY}); pass matching "
+                    "explicit feature options (for example --feature-layers) to "
+                    "extract CLS features; it is never read as a legacy embedding "
+                    "graph"
+                )
+        elif onnx_route == "cls-readout":
+            if token_mode != "cls" or use_projector_output:
+                raise ValueError(
+                    "CLS readout ONNX extraction requires --token-mode cls without "
+                    "--use-projector-output"
+                )
+        elif readout_artifact is not None:
+            raise ValueError(
+                "--readout-artifact was supplied but this ONNX graph declares no "
+                "global readout binding"
+            )
+
     if records is not None:
         if extract_csv is not None or attention_train_csv is not None:
             raise ValueError(
@@ -1988,7 +2106,7 @@ def _extract_embeddings_result(
             raise ValueError("--readout-artifact cannot be combined with --onnx-path")
         if token_mode != "cls" or use_projector_output or explicit_features:
             raise ValueError(
-                "v2 fused readout extraction requires --token-mode cls without "
+                "fused readout extraction requires --token-mode cls without "
                 "--use-projector-output or explicit feature controls"
             )
         artifact = load_readout_artifact_path(Path(readout_artifact))
@@ -2051,21 +2169,9 @@ def _extract_embeddings_result(
         return _result(frame)
 
     if onnx_path is not None:
-        from otuformer.constants import EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY
-        import onnx as _onnx
-
-        _keys = set()
-        if Path(onnx_path).is_file():
-            _proto = _onnx.load(str(Path(onnx_path)), load_external_data=False)
-            _keys = {entry.key for entry in _proto.metadata_props}
-        if EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY in _keys:
+        if onnx_route == "cls-readout":
             from otuformer.vision.export import OnnxCLSReadoutForward
 
-            if token_mode != "cls" or use_projector_output:
-                raise ValueError(
-                    "v2 CLS readout ONNX extraction requires --token-mode cls without "
-                    "--use-projector-output"
-                )
             graph_path = Path(onnx_path)
             forward = OnnxCLSReadoutForward(
                 graph_path, explicit_artifact=readout_artifact
@@ -2091,7 +2197,7 @@ def _extract_embeddings_result(
             effective["device"] = "cpu (onnxruntime)"
             effective["feature_output"] = "cls_readout_graph_output"
             effective["output_kind"] = "fused-readout"
-            effective["cls_feature_contract"] = feature_contract.to_cls_json()
+            effective["cls_feature_contract"] = feature_contract.to_json()
             from otuformer.vision.features import cls_feature_contract_sha256
 
             effective["cls_feature_contract_sha256"] = cls_feature_contract_sha256(
@@ -2120,7 +2226,7 @@ def _extract_embeddings_result(
         if readout_artifact is not None:
             raise ValueError(
                 "--readout-artifact was supplied but this ONNX graph declares no "
-                "v2 CLS readout contract"
+                "global readout binding or the graph file is missing"
             )
 
     if onnx_path is not None and explicit_features:
@@ -2165,7 +2271,7 @@ def _extract_embeddings_result(
             f"({feature_contract.aggregation}): "
             + ", ".join(feature_contract.representation_paths)
         )
-        effective["cls_feature_contract"] = feature_contract.to_cls_json()
+        effective["cls_feature_contract"] = feature_contract.to_json()
         from otuformer.vision.features import cls_feature_contract_sha256
 
         effective["cls_feature_contract_sha256"] = cls_feature_contract_sha256(
@@ -2340,7 +2446,7 @@ def _extract_embeddings_result(
             f"({feature_contract.aggregation}): "
             + ", ".join(feature_contract.representation_paths)
         )
-        effective["cls_feature_contract"] = feature_contract.to_cls_json()
+        effective["cls_feature_contract"] = feature_contract.to_json()
         effective["cls_feature_contract_sha256"] = cls_feature_contract_sha256(
             feature_contract
         )

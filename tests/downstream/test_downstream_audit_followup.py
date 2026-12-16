@@ -31,13 +31,13 @@ def test_old_checkpoint_head_predict_workflow(tmp_path):
 def test_old_checkpoint_head_branch_alias_requires_layout_proof(tmp_path):
     import torch
     from otuformer.downstream.classify.features import prepare_encoder
-    from otuformer.downstream.classify.head import load_head, FeatureIdentityMismatch, HEAD_FORMAT_VERSION
+    from otuformer.downstream.classify.head import load_head, FeatureIdentityMismatch
     fx=write_downstream_fixture(tmp_path/'fx')
     identity=prepare_encoder(fx['checkpoint'],branch='teacher',eval_transform='center-crop',model_name='vit_tiny_patch16_224',image_size=None)[-1].as_record()
     old={k:v for k,v in identity.items() if k!='legacy_branch_aliases'}
     old['branch']='teacher'
     path=tmp_path/'old-head.pth'
-    torch.save(dict(format_version=HEAD_FORMAT_VERSION,classes=['A','B'],linear={'weight':torch.zeros(2,identity['width']),'bias':torch.zeros(2)},feature_identity=old,settings={},validation={}),path)
+    torch.save(dict(classes=['A','B'],linear={'weight':torch.zeros(2,identity['width']),'bias':torch.zeros(2)},feature_identity=old,settings={},validation={},fit_roles={}),path)
     head=load_head(path,feature_identity=identity)
     assert head.feature_identity['branch']=='teacher'
     from otuformer.downstream.classify.rejection import _require_same

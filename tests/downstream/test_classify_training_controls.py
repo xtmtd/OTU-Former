@@ -155,7 +155,7 @@ def test_online_updates_only_last_blocks_and_head(tmp_path):
         assert torch.equal(value, before[key]), key
     # Head v2 binds the published encoder bytes and the same epoch.
     head = torch.load(out_dir / HEAD_FILE, map_location="cpu", weights_only=True)
-    assert head["format_version"] == 2
+    assert "format_version" not in head
     assert head["feature_identity"]["source_kind"] == "final-cls-encoder"
     assert head["feature_identity"]["branch"] == "final-cls"
     assert head["encoder_binding"]["sha256"] == record["artifacts"][0]["sha256"]
@@ -172,10 +172,10 @@ def test_n0_preserves_float64_path(tmp_path):
     out_dir = tmp_path / "frozen"
     assert not (out_dir / ENCODER_FILE).exists()
     head = torch.load(out_dir / HEAD_FILE, map_location="cpu", weights_only=True)
-    assert head["format_version"] == 1
+    assert "format_version" not in head
     assert head["linear"]["weight"].dtype == torch.float64
     snapshot = _snapshot(out_dir)
-    assert snapshot["training_snapshot_version"] == 2
+    assert "training_snapshot_version" not in snapshot
     assert snapshot["fit"]["numeric_mode"] == "frozen-cpu-float64"
     assert "backbone" not in snapshot["fit"]
     ledger = snapshot["fit"]["lr_schedule_state"]
@@ -231,56 +231,44 @@ def test_classify_lr_resume_and_drw_horizon(tmp_path):
     assert extended["fit"]["total_steps"] == drw_total
 
 
-def test_v1_snapshot_still_resumes(tmp_path):
+def test_legacy_versioned_snapshot_is_rejected(tmp_path):
     ckpt = _checkpoint(tmp_path)
     train_csv, val_csv, images = _dataset(tmp_path)
     values = _values(tmp_path, ckpt, train_csv, val_csv, images, name="v1")
     _train(tmp_path, values)
     v2_path = tmp_path / "v1" / "head_latest.pth"
     snapshot = _snapshot(tmp_path / "v1")
-    v1 = copy.deepcopy(snapshot)
-    v1["training_snapshot_version"] = 1
-    for key in ("lr_schedule_state", "numeric_mode", "augmentation_state"):
-        v1["fit"].pop(key)
-    v1["settings"] = {
-        key: value
-        for key, value in snapshot["settings"].items()
-        if key
-        not in ("lr_schedule", "warmup_epochs", "trainable_blocks", "backbone_learning_rate")
-    }
-    torch.save(v1, v2_path)
+    legacy = copy.deepcopy(snapshot)
+    legacy["training_snapshot_version"] = 1
+    torch.save(legacy, v2_path)
 
     resumed = copy.deepcopy(values)
-    resumed.update(
-        max_epochs=2,
-        resume=str(v2_path),
-        out_dir=str(tmp_path / "v1b"),
-    )
-    _train(tmp_path, resumed, frozenset({"max_epochs"}))
-    latest = _snapshot(tmp_path / "v1b")
-    assert latest["training_snapshot_version"] == 1
-    assert "lr_schedule_state" not in latest["fit"]
-    assert set(latest["settings"]) == set(v1["settings"])
+    resumed.update(max_epochs=2, resume=str(v2_path), out_dir=str(tmp_path / "v1b"))
+    with pytest.raises(ValueError, match="legacy versioned training snapshot"):
+        _train(tmp_path, resumed, frozenset({"max_epochs"}))
+    assert not (tmp_path / "v1b" / "head_latest.pth").exists()
 
 
-def test_v1_continuation_rejects_backbone_controls(tmp_path):
+def test_legacy_snapshot_rejected_before_control_validation(tmp_path):
     ckpt = _checkpoint(tmp_path)
     train_csv, val_csv, images = _dataset(tmp_path)
     _train(tmp_path, _values(tmp_path, ckpt, train_csv, val_csv, images, name="v1c"))
     snapshot = _snapshot(tmp_path / "v1c")
-    v1 = copy.deepcopy(snapshot)
-    v1["training_snapshot_version"] = 1
-    for key in ("lr_schedule_state", "numeric_mode", "augmentation_state"):
-        v1["fit"].pop(key)
-    v1["settings"] = {
-        key: value
-        for key, value in snapshot["settings"].items()
-        if key
-        not in ("lr_schedule", "warmup_epochs", "trainable_blocks", "backbone_learning_rate")
-    }
-    path = tmp_path / "v1c" / "head_latest.pth"
-    torch.save(v1, path)
+    legacy = copy.deepcopy(snapshot)
+    legacy["training_snapshot_version"] = 1
+    path = tmp_path / "v1c" / "legacy_latest.pth"
+    torch.save(legacy, path)
+    resumed = _values(
+        tmp_path, ckpt, train_csv, val_csv, images,
+        name="v1c", max_epochs=2, resume=str(path), trainable_blocks=1,
+    )
+    from otuformer.downstream.classify.snapshots import prepare_resume
 
+    with pytest.raises(ValueError, match="legacy versioned training snapshot"):
+        prepare_resume(
+            path, tmp_path / "v1c", resumed,
+            frozenset({"trainable_blocks"}), legacy["binding"],
+        )
     with pytest.raises(ValueError, match="backbone-learning-rate"):
         validate_training_controls(
             {
@@ -297,36 +285,14 @@ def test_v1_continuation_rejects_backbone_controls(tmp_path):
             frozenset({"warmup_epochs"}),
         )
 
-    resumed = _values(
-        tmp_path,
-        ckpt,
-        train_csv,
-        val_csv,
-        images,
-        name="v1c",
-        max_epochs=2,
-        resume=str(path),
-        trainable_blocks=1,
-    )
-    from otuformer.downstream.classify.snapshots import prepare_resume
 
-    with pytest.raises(ValueError, match="--trainable-blocks 0"):
-        prepare_resume(
-            path,
-            tmp_path / "v1c",
-            resumed,
-            frozenset({"trainable_blocks"}),
-            v1["binding"],
-        )
-
-
-def test_snapshot_writer_version_follows_lineage(tmp_path):
+def test_snapshot_writer_single_structure_follows_lineage(tmp_path):
     ckpt = _checkpoint(tmp_path)
     train_csv, val_csv, images = _dataset(tmp_path)
     # Fresh frozen run writes v2 with the added control fields.
     _train(tmp_path, _values(tmp_path, ckpt, train_csv, val_csv, images, name="fresh0"))
     fresh = _snapshot(tmp_path / "fresh0")
-    assert fresh["training_snapshot_version"] == 2
+    assert "training_snapshot_version" not in fresh
     assert "lr_schedule_state" in fresh["fit"]
     assert "augmentation_state" in fresh["fit"]
 
@@ -343,7 +309,7 @@ def test_snapshot_writer_version_follows_lineage(tmp_path):
         ),
     )
     online = _snapshot(tmp_path / "fresh1")
-    assert online["training_snapshot_version"] == 2
+    assert "training_snapshot_version" not in online
     assert online["fit"]["numeric_mode"] == "online-float32"
     assert online["fit"]["device_rng"]["cpu"].dtype == torch.uint8
 
@@ -363,7 +329,7 @@ def test_snapshot_writer_version_follows_lineage(tmp_path):
     )
     _train(tmp_path, resumed, frozenset({"max_epochs"}))
     latest = _snapshot(tmp_path / "fresh1")
-    assert latest["training_snapshot_version"] == 2
+    assert "training_snapshot_version" not in latest
     assert latest["fit"]["numeric_mode"] == "online-float32"
     assert set(json.loads((tmp_path / "fresh1" / "training_run.json").read_text())) == {
         "run_id",
@@ -519,7 +485,7 @@ def test_output_publication_and_input_protection(tmp_path):
         tmp_path / "protected" / HEAD_FILE, map_location="cpu", weights_only=True
     )
     # A legacy source keeps head v1 and no binding.
-    assert head["format_version"] == 1
+    assert "format_version" not in head
     assert "encoder_binding" not in head
 
 
@@ -564,36 +530,26 @@ def test_frozen_resume_rejects_optimizer_lr_drift(tmp_path):
     assert published_head.is_file(), "preflight must run before in-place cleanup"
 
 
-def test_v1_resume_rejects_explicit_schedule_switch(tmp_path):
+def test_legacy_versions_do_not_bypass_current_snapshot_validation(tmp_path):
     ckpt = _checkpoint(tmp_path)
     train_csv, val_csv, images = _dataset(tmp_path)
     _train(tmp_path, _values(tmp_path, ckpt, train_csv, val_csv, images, name="v1s"))
     snapshot = _snapshot(tmp_path / "v1s")
-    v1 = copy.deepcopy(snapshot)
-    v1["training_snapshot_version"] = 1
+    legacy = copy.deepcopy(snapshot)
+    legacy["training_snapshot_version"] = 1
     for key in ("lr_schedule_state", "numeric_mode", "augmentation_state"):
-        v1["fit"].pop(key)
-    v1["settings"] = {
-        key: value
-        for key, value in snapshot["settings"].items()
-        if key
-        not in ("lr_schedule", "warmup_epochs", "trainable_blocks", "backbone_learning_rate")
-    }
-    path = tmp_path / "v1s" / "head_latest.pth"
-    torch.save(v1, path)
+        legacy["fit"].pop(key)
+    path = tmp_path / "v1s" / "legacy.pth"
+    torch.save(legacy, path)
     from otuformer.downstream.classify.snapshots import prepare_resume
 
-    cases = (
-        ({"lr_schedule": "warmup-cosine"}, frozenset({"lr_schedule"}), "constant"),
-        ({"warmup_epochs": 1.0}, frozenset({"warmup_epochs"}), "warmup"),
-    )
-    for overrides, explicit, match in cases:
-        values = _values(
-            tmp_path, ckpt, train_csv, val_csv, images, name="v1s", max_epochs=2
+    values = _values(tmp_path, ckpt, train_csv, val_csv, images, name="v1s", max_epochs=2)
+    values["lr_schedule"] = "warmup-cosine"
+    with pytest.raises(ValueError, match="legacy versioned training snapshot"):
+        prepare_resume(
+            path, tmp_path / "v1s", values, frozenset({"lr_schedule"}),
+            legacy["binding"],
         )
-        values.update(overrides)
-        with pytest.raises(ValueError, match=match):
-            prepare_resume(path, tmp_path / "v1s", values, explicit, v1["binding"])
 
 
 def test_online_training_uses_the_requested_device(tmp_path, monkeypatch):
@@ -971,3 +927,32 @@ def test_malformed_cursor_and_saved_controls_fail_before_mutation(tmp_path):
         lambda s: s["settings"].__setitem__("warmup_epochs", float("nan")),
         "warmup_epochs",
     )
+
+
+def test_partial_or_mixed_readout_snapshot_group_is_rejected(tmp_path):
+    ckpt = _checkpoint(tmp_path)
+    train_csv, val_csv, images = _dataset(tmp_path)
+    _train(tmp_path, _values(tmp_path, ckpt, train_csv, val_csv, images, name="partial"))
+    snapshot = _snapshot(tmp_path / "partial")
+    path = tmp_path / "partial" / "head_latest.pth"
+    resumed = _values(
+        tmp_path, ckpt, train_csv, val_csv, images,
+        name="partial_resume", max_epochs=2, resume=str(path),
+    )
+    from otuformer.downstream.classify.snapshots import prepare_resume
+
+    non_readout = copy.deepcopy(snapshot)
+    non_readout["fit"]["readout"] = {}
+    torch.save(non_readout, path)
+    with pytest.raises(ValueError, match="must not carry readout"):
+        prepare_resume(path, tmp_path / "partial_resume", resumed, frozenset(), snapshot["binding"])
+
+    readout_partial = copy.deepcopy(snapshot)
+    readout_partial["settings"]["feature_layer_preset"] = "last4"
+    readout_partial["settings"]["feature_aggregation"] = "mean"
+    readout_partial["fit"].update(
+        readout={}, best_readout={}, best_completed_steps=1,
+    )
+    torch.save(readout_partial, path)
+    with pytest.raises(ValueError, match="complete readout fit group"):
+        prepare_resume(path, tmp_path / "partial_resume", resumed, frozenset(), snapshot["binding"])

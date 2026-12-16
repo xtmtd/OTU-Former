@@ -86,7 +86,7 @@ otuformer export \
 
 ### `--readout-artifact`
 
-- **Purpose:** Immutable `otuformer.global-readout.v1` artifact selecting a v2 CLS readout ONNX export. Emits metadata key `otuformer.embedding.features.v2` with schema-version 2 envelope and companion binding `otuformer.global-readout.binding.v1`; copies the artifact byte-for-byte into the export root under `readouts/`, requires exact fitted initializer equality for weighted-sum and applies softmax in-graph. Fixed aggregations carry no fitted-weight initializer. Moving only the graph without its sidecar fails closed.
+- **Purpose:** Immutable `otuformer.global-readout` artifact selecting a CLS readout ONNX export. Emits metadata key `otuformer.embedding.features` with the current unversioned envelope and companion binding `otuformer.global-readout.binding`; copies the artifact byte-for-byte into the export root under `readouts/`, requires exact fitted initializer equality for weighted-sum and applies softmax in-graph. Fixed aggregations carry no fitted-weight initializer. Moving only the graph without its sidecar fails closed.
 
 - **Type / default / values:** `Path`; default `none`.
 
@@ -145,18 +145,18 @@ Accepts OTU checkpoints and ref-script checkpoints (`ref/ibot20260115.py`). The 
 on an embedding export writes the fixed CLS feature graph instead of the legacy
 encoder+projector graph. Each output is named `embedding_000`, `embedding_001`, ...
 in representation order and has shape `[B, C]`; the metadata key
-`otuformer.embedding.features.v1` carries schema version 1, the exact output names,
-layout `BC` and a complete CLS feature contract with its own
-`cls_feature_schema_version: 1`. The export report records that contract and its
-SHA-256 digest, the output names and widths, and `out_dim` only when the graph has
-one output. Extraction inherits this contract: an explicit option must repeat it
-exactly, and a legacy embedding graph never gains CLS identities. Re-export when
-the representation changes; no runtime re-fusion or inversion exists.
+`otuformer.embedding.features` carries the exact output names, layout `BC` and a
+complete unified CLS feature contract (with no version field). The export report
+records that contract and its SHA-256 digest, the output names and widths, and
+`out_dim` only when the graph has one output. Extraction inherits this contract:
+an explicit option must repeat it exactly, and a legacy embedding graph never
+gains CLS identities. Re-export when the representation changes; no runtime
+re-fusion or inversion exists.
 
 **Spatial export (`--output-kind spatial`).** The graph holds one named output per
 selected complete block (`spatial_000`, `spatial_001`, ...), each BHWC per batch and
 HWC per image, plus a canonical feature contract in the graph metadata under
-`otuformer.spatial.v1`: schema version, ordered output names, block paths, grid and
+`otuformer.spatial`: ordered output names, block paths, grid and
 channel width, prefix/patch lattice, input size and normalization, feature norm and
 L2 with epsilon, and the actual model identity and weight source. The export fixes
 the model, layers, normalization and size; a reader compares an explicit request

@@ -866,7 +866,14 @@ def test_global_cls_readout_documentation_contracts() -> None:
                 assert f"### `{flag}`" in text, (name, lang, flag)
             for token in ("last", "last4", "distributed4", "weighted-sum"):
                 assert token in text
-            assert "v2" in text and "v1" in text
+            for stale in (
+                "CLS contract v1",
+                "CLS contract v2",
+                "legacy final CLS",
+                "global-readout.v1",
+                "cls_feature_schema_version",
+            ):
+                assert stale not in text, (name, lang, stale)
             if name == "downstream-classify":
                 assert "--embeddings" in text or "feature-table" in text or "特征表" in text
     for lang, text in docs["downstream-classify"].items():
@@ -878,8 +885,19 @@ def test_global_cls_readout_documentation_contracts() -> None:
         assert "fused-readout" in text
     for lang, text in docs["export"].items():
         assert "### `--readout-artifact`" in text
-        assert "otuformer.embedding.features.v2" in text
-        assert "otuformer.global-readout.binding.v1" in text
+        assert "otuformer.embedding.features" in text
+        assert "otuformer.global-readout.binding" in text
+        assert "otuformer.spatial" in text
+        for stale in (
+            "otuformer.embedding.features.v1",
+            "otuformer.embedding.features.v2",
+            "otuformer.spatial.v1",
+            "otuformer.spatial.v2",
+            "otuformer.global-readout.binding.v1",
+            "otuformer.global-readout.v1",
+            "cls_feature_schema_version",
+        ):
+            assert stale not in text, stale
     # No efficacy or threshold-transfer promise is introduced.
     assert "no claim" in docs["finetune"]["en"].lower()
     assert "不对" in docs["finetune"]["cn"]

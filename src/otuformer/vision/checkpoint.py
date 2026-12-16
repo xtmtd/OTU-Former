@@ -236,10 +236,17 @@ def load_checkpoint_encoder(
         cfg = checkpoint.get("config") if isinstance(checkpoint, dict) else None
         contract = cfg.get("cls_feature_contract") if isinstance(cfg, dict) else None
         fused_width = None
-        if isinstance(contract, dict) and contract.get("cls_feature_schema_version") == 2:
-            reps = contract.get("representations") or []
-            if reps and isinstance(reps[0], dict) and reps[0].get("channels"):
-                fused_width = int(reps[0]["channels"])
+        if isinstance(contract, dict):
+            if "cls_feature_schema_version" in contract:
+                raise ValueError(
+                    "Checkpoint config carries a legacy versioned CLS feature "
+                    "contract; regenerate or retrain the readout before reusing it."
+                )
+            from otuformer.vision.features import ClsFeatureContract
+
+            parsed = ClsFeatureContract.from_json(contract)
+            if parsed.representations:
+                fused_width = int(parsed.representations[0].channels)
         if fused_width is not None and fused_width != int(encoder.backbone.num_features):
             from otuformer.utils.checkpoint import ARCFACE_EMBEDDING_HEAD
             from otuformer.vision.model import ArcFaceEmbeddingHead, ProjectionHead

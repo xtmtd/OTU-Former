@@ -86,7 +86,7 @@ def test_envelope_fields_and_fixed_absent_state():
     contract, weighted = _artifact()
     payload = weighted.payload()
     assert payload["format"] == READOUT_ARTIFACT_FORMAT
-    assert payload["feature_contract"] == contract.to_cls_json()
+    assert payload["feature_contract"] == contract.to_json()
     assert payload["feature_contract_sha256"] == cls_feature_contract_sha256(contract)
     assert "fitted_state" in payload
     assert payload["fitted_state_sha256"] == fitted_state_sha256(
@@ -205,7 +205,7 @@ def test_reserializing_same_semantic_payload_keeps_identity(tmp_path):
 def test_unknown_format_and_malformed_context_fail_before_tensors():
     _, artifact = _artifact()
     bad_format = artifact.payload()
-    bad_format["format"] = "otuformer.global-readout.v2"
+    bad_format["format"] = "otuformer.global-readout.v1"
     with pytest.raises(ValueError, match="unsupported"):
         validate_readout_artifact_payload(bad_format)
     bad_context = artifact.payload()
@@ -364,3 +364,48 @@ def test_expected_contract_and_context_validation(tmp_path):
     other = _contract("mean")
     with pytest.raises(ValueError, match="contract"):
         load_readout_artifact(tmp_path, binding, expected_contract=other)
+
+
+def test_readout_artifact_rejects_extraction_only_contracts():
+    encoder = OTUFormerEncoder(
+        model_name="vit_tiny_patch16_224",
+        out_dim=8,
+        pretrained=False,
+        img_size=32,
+    )
+    from otuformer.vision.features import resolve_cls_feature_contract
+
+    extraction = resolve_cls_feature_contract(
+        encoder,
+        32,
+        ("blocks.11",),
+        norm="none",
+        normalization={"mean": [], "std": [], "space": "unspecified"},
+        model_identity={},
+    )
+    context = _context(extraction)
+    with pytest.raises(ValueError, match="source preset|norm 'backbone'"):
+        build_readout_artifact(
+            extraction,
+            run_id="run-1",
+            selected_epoch=1,
+            update_count=0,
+            feature_context=context,
+        )
+    after = resolve_cls_feature_contract(
+        encoder,
+        32,
+        ("blocks.10", "blocks.11"),
+        aggregation="mean",
+        norm_order="after-aggregation",
+        normalization={"mean": [], "std": [], "space": "unspecified"},
+        model_identity={},
+    )
+    with pytest.raises(ValueError, match="source preset|norm_order"):
+        build_readout_artifact(
+            after,
+            run_id="run-1",
+            selected_epoch=1,
+            update_count=0,
+            feature_context=_context(after),
+        )

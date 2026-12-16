@@ -115,6 +115,11 @@ def export(
         ),
         rich_help_panel="Model and feature source",
     ),
+    readout_artifact: Path | None = typer.Option(
+        None, "--readout-artifact",
+        help="Immutable otuformer.global-readout artifact selecting a CLS readout ONNX export.",
+        path_type=Path, rich_help_panel="Model and feature source",
+    ),
     imgsz: str = typer.Option(
         "auto",
         "--imgsz",
@@ -138,11 +143,6 @@ def export(
     out_dir: Path = typer.Option(
         Path("runs/export"), "--out-dir", help="Output directory.",
         rich_help_panel="Output and safety",
-    ),
-    readout_artifact: Path | None = typer.Option(
-        None, "--readout-artifact",
-        help="Immutable otuformer.global-readout.v1 artifact selecting a v2 CLS readout ONNX export.",
-        path_type=Path, rich_help_panel="Model and feature source",
     ),
     overwrite: bool = typer.Option(
         False, "--overwrite", help="Clear an existing non-empty output directory.",

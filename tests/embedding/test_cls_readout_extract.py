@@ -130,3 +130,28 @@ def test_extract_v1_legacy_path_unchanged(tmp_path):
     assert result.returncode == 0, result.stderr[-2000:]
     assert (out / "embeddings.csv").is_file()
     assert not (out / "fused_readout.csv").exists()
+
+
+def test_onnx_current_readout_graph_dispatches_without_feature_flags_or_artifact(tmp_path):
+    paths, artifact = _train_and_artifact(tmp_path)
+    exported = tmp_path / "exported"
+    result = _run(
+        "export",
+        "--checkpoint", str(paths["checkpoint"]),
+        "--readout-artifact", str(artifact),
+        "--out-dir", str(exported),
+        "--overwrite",
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    out = tmp_path / "onnx_fused"
+    result = _run(
+        "extract",
+        "--onnx-path", str(exported / "encoder.onnx"),
+        "--input-images-dir", str(paths["images"]),
+        "--extract-size", "32",
+        "--out-dir", str(out),
+        "--device", "cpu", "--num-workers", "0",
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    frame = pd.read_csv(out / "fused_readout.csv")
+    assert frame.shape == (15, 385)

@@ -1,7 +1,7 @@
-"""Fused v2 global-CLS readout extraction core.
+"""Fused global-CLS readout extraction core.
 
 This module owns the image -> fused-vector path for an approved
-``otuformer.global-readout.v1`` artifact. It imports vision/data/training
+``otuformer.global-readout`` artifact. It imports vision/data/training
 helpers only; workflow orchestration (CLI preflight, tables and provenance)
 stays in the extract command.
 """
@@ -21,7 +21,7 @@ from otuformer.embedding.record_dataset import RecordImageDataset
 from otuformer.training.dataset import validate_patch_support_spec
 from otuformer.vision.cls_readout import ClsReadout, capture_cls_readout_sources
 from otuformer.vision.features import (
-    ClsReadoutContract,
+    ClsFeatureContract,
     _backbone,
     cls_feature_contract_sha256,
 )
@@ -31,7 +31,7 @@ from otuformer.vision.readout_artifact import (
 )
 
 
-def readout_patch_spec(contract: ClsReadoutContract):
+def readout_patch_spec(contract: ClsFeatureContract):
     if getattr(contract, "patch_pool", None) is None:
         return None
     grid = (
@@ -43,7 +43,7 @@ def readout_patch_spec(contract: ClsReadoutContract):
 
 def validate_readout_against_model(
     model,
-    contract: ClsReadoutContract,
+    contract: ClsFeatureContract,
     artifact,
     *,
     checkpoint_sha256: str,
@@ -96,7 +96,7 @@ def validate_readout_against_model(
 
 def extract_fused_readout(
     model,
-    contract: ClsReadoutContract,
+    contract: ClsFeatureContract,
     artifact,
     records: DataBundle,
     *,
@@ -114,8 +114,8 @@ def extract_fused_readout(
     """
     from otuformer.utils.device import resolve_device
 
-    if not isinstance(contract, ClsReadoutContract):
-        raise ValueError("fused readout extraction requires a CLS contract v2")
+    if not isinstance(contract, ClsFeatureContract):
+        raise ValueError("fused readout extraction requires a unified CLS feature contract")
     if contract.aggregation == "weighted-sum" and not artifact.fitted_state:
         raise ValueError("weighted-sum readout artifact is missing fitted state")
     if contract.aggregation != "weighted-sum" and artifact.fitted_state:
@@ -177,8 +177,7 @@ def extract_fused_readout(
     settings = {
         "feature_mode": "checkpoint",
         "readout": True,
-        "cls_feature_schema_version": 2,
-        "cls_feature_contract": contract.to_cls_json(),
+        "cls_feature_contract": contract.to_json(),
         "cls_feature_contract_sha256": cls_feature_contract_sha256(contract),
         "readout_descriptor": contract.representation_paths[0],
         "output_kind": "fused-readout",

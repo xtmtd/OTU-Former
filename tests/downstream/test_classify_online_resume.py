@@ -147,7 +147,7 @@ def test_adapted_n0_has_distinct_encoder_epoch(tmp_path):
     head = torch.load(
         tmp_path / "head_only" / HEAD_FILE, map_location="cpu", weights_only=True
     )
-    assert head["format_version"] == 2
+    assert "format_version" not in head
     assert head["encoder_binding"]["selected_epoch"] == 7
     assert head["validation"]["selected_epoch"] <= 2
     assert (tmp_path / "head_only" / ENCODER_FILE).exists() is False

@@ -154,7 +154,7 @@ def test_legacy_identity_key_set_is_unchanged(tmp_path):
     head_path = tmp_path / "head.pth"
     record = save_head(head_path, _result(), feature_identity=legacy, label_schema=("a", "b"))
     payload = torch.load(head_path, map_location="cpu", weights_only=True)
-    assert payload["format_version"] == 1
+    assert "format_version" not in payload
     assert "encoder_binding" not in payload
     assert "encoder_sha256" not in record
     load_head(head_path, feature_identity=legacy)
@@ -192,7 +192,7 @@ def test_head_binding_rejects_both_source_mismatch_directions(tmp_path):
         encoder_binding=binding,
     )
     payload = torch.load(head_path, map_location="cpu", weights_only=True)
-    assert payload["format_version"] == 2
+    assert "format_version" not in payload
     assert payload["encoder_binding"] == binding
     assert record["encoder_sha256"] == binding["sha256"]
 

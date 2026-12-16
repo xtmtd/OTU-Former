@@ -41,12 +41,6 @@ CFG_DEFAULT_LEARNING_RATE = 0.001
 CFG_DEFAULT_WEIGHT_DECAY = 0.0001
 DRW_DEFAULT_FRACTIONS = (0.2, 0.1)
 
-#: Head v1 is the frozen-feature contract; v2 adds the encoder binding an
-#: adapted final-CLS source requires. The version follows the effective feature
-#: source kind, never the current run's trainable-block count.
-HEAD_FORMAT_VERSION = 1
-HEAD_FORMAT_VERSION_BOUND = 2
-HEAD_FORMAT_VERSION_READOUT = 3
 FINAL_CLS_SOURCE_KIND = "final-cls-encoder"
 FINAL_CLS_BRANCH = "final-cls"
 ENCODER_BINDING_FIELDS = ("sha256", "format", "selected_epoch", "run_id")
@@ -147,11 +141,10 @@ class LinearHead:
     #: The train/validation role evidence the fit consumed, for later checks.
     fit_roles: dict[str, dict[str, Any]] = field(default_factory=dict)
     source_sha256: str = ""
-    #: The consumed final-CLS encoder binding for a head v2 (``None`` for v1).
+    #: The consumed final-CLS encoder binding (``None`` for a legacy source).
     encoder_binding: dict[str, Any] | None = None
-    #: The immutable fitted-readout binding for a v3 head (``None`` otherwise).
+    #: The immutable fitted-readout binding (``None`` for a non-readout head).
     readout_binding: dict[str, Any] | None = None
-    format_version: int = HEAD_FORMAT_VERSION
 
     def logits(self, features: np.ndarray) -> np.ndarray:
         matrix = np.asarray(features, dtype=np.float64)
@@ -827,7 +820,7 @@ def fit_cls_readout_head(
     on_snapshot: Callable[[dict[str, Any]], None] | None = None,
     snapshot_interval: int = 1,
 ) -> HeadFitResult:
-    """Fit a v2 global-CLS readout plus affine head for classification."""
+    """Fit a global-CLS readout plus affine head for classification."""
     from otuformer.training.lr_ledger import (
         apply_group_lr,
         build_group_lr_state,
@@ -1260,7 +1253,7 @@ def fit_cls_readout_head(
 
 
 def _encoder_binding_record(binding: Any) -> dict[str, Any]:
-    """Validate a head-v2 encoder binding and copy it."""
+    """Validate a head encoder binding and copy it."""
     if not isinstance(binding, Mapping) or set(binding) != set(ENCODER_BINDING_FIELDS):
         raise ValueError(
             "head encoder binding must hold exactly "
@@ -1291,6 +1284,35 @@ def _encoder_binding_record(binding: Any) -> dict[str, Any]:
     }
 
 
+def _readout_binding_record(
+    binding: Any, identity: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Validate a head readout binding against the feature identity digest."""
+    from otuformer.vision.readout_artifact import BINDING_FIELDS, READOUT_ARTIFACT_FORMAT
+
+    if not isinstance(binding, Mapping) or set(binding) != set(BINDING_FIELDS):
+        raise ValueError(
+            "head readout_binding must hold exactly the approved binding fields"
+        )
+    record = dict(binding)
+    if record.get("format") != READOUT_ARTIFACT_FORMAT:
+        raise ValueError(
+            f"head readout_binding format must be {READOUT_ARTIFACT_FORMAT!r}, got "
+            f"{record.get('format')!r}"
+        )
+    digest = identity.get("cls_feature_contract_sha256")
+    if not isinstance(digest, str) or not digest:
+        raise ValueError(
+            "a readout_binding requires a feature identity carrying "
+            "cls_feature_contract_sha256"
+        )
+    if record.get("feature_contract_sha256") != digest:
+        raise ValueError(
+            "head readout_binding contract digest does not match the feature identity"
+        )
+    return record
+
+
 def save_head(
     path: Path,
     result: HeadFitResult,
@@ -1308,11 +1330,16 @@ def save_head(
             f"{list(label_schema)} != {list(result.classes)}"
         )
     identity = _identity_record(feature_identity)
+    if "cls_feature_schema_version" in identity:
+        raise ValueError(
+            "the feature identity carries the removed cls_feature_schema_version "
+            "field; regenerate the feature identity before writing a head"
+        )
     adapted = identity.get("source_kind") == FINAL_CLS_SOURCE_KIND
     if adapted and encoder_binding is None:
         raise ValueError(
             "an adapted final-CLS feature source requires its encoder binding; "
-            "a v2 head cannot be written without the consumed encoder identity"
+            "a head cannot be written without the consumed encoder identity"
         )
     if encoder_binding is not None and not adapted:
         raise ValueError(
@@ -1322,29 +1349,21 @@ def save_head(
     binding_record = (
         None if encoder_binding is None else _encoder_binding_record(encoder_binding)
     )
-    readout_record = None
-    if readout_binding is not None:
-        from otuformer.vision.readout_artifact import BINDING_FIELDS, READOUT_ARTIFACT_FORMAT
-
-        if not isinstance(readout_binding, Mapping) or set(readout_binding) != set(BINDING_FIELDS):
+    readout_digest = identity.get("cls_feature_contract_sha256")
+    if readout_digest:
+        if readout_binding is None:
             raise ValueError(
-                "head readout_binding must hold exactly the approved binding fields"
+                "a feature identity carrying cls_feature_contract_sha256 requires "
+                "its readout_binding"
             )
-        if readout_binding.get("format") != READOUT_ARTIFACT_FORMAT:
-            raise ValueError("head readout_binding format is not supported")
-        if identity.get("cls_feature_schema_version") != 2 or not identity.get(
-            "cls_feature_contract_sha256"
-        ):
+        readout_record = _readout_binding_record(readout_binding, identity)
+    else:
+        if readout_binding is not None:
             raise ValueError(
-                "a v3 readout head requires a CLS contract-v2 feature identity"
+                "a readout_binding requires a feature identity carrying "
+                "cls_feature_contract_sha256"
             )
-        if readout_binding.get("feature_contract_sha256") != identity.get(
-            "cls_feature_contract_sha256"
-        ):
-            raise ValueError(
-                "head readout_binding contract digest does not match the feature identity"
-            )
-        readout_record = dict(readout_binding)
+        readout_record = None
     if identity.get("width") not in (None, result.weights.shape[1]):
         raise FeatureIdentityMismatch(
             f"feature identity declares width {identity['width']} but the fitted "
@@ -1352,15 +1371,7 @@ def save_head(
         )
     import torch
 
-    head_version = (
-        HEAD_FORMAT_VERSION_READOUT
-        if readout_record is not None
-        else HEAD_FORMAT_VERSION_BOUND
-        if binding_record is not None
-        else HEAD_FORMAT_VERSION
-    )
     payload = {
-        "format_version": head_version,
         "classes": list(result.classes),
         "linear": {
             "weight": torch.as_tensor(result.weights, dtype=torch.float64),
@@ -1465,7 +1476,6 @@ IDENTITY_FIELDS = (
     "norm",
     "image_size",
     "eval_transform",
-    "cls_feature_schema_version",
     "cls_feature_contract_sha256",
     "readout_descriptor",
 )
@@ -1528,19 +1538,31 @@ def load_head(
     except Exception as exc:  # noqa: BLE001 - any unreadable file is an input error
         raise ValueError(f"cannot read head checkpoint {path}: {exc}") from exc
     try:
-        if not isinstance(payload, Mapping) or "format_version" not in payload:
+        if not isinstance(payload, Mapping):
             raise ValueError(f"{path} is not a downstream head checkpoint")
-        version = payload["format_version"]
-        if type(version) is not int or version not in (
-            HEAD_FORMAT_VERSION,
-            HEAD_FORMAT_VERSION_BOUND,
-            HEAD_FORMAT_VERSION_READOUT,
-        ):
+        if "format_version" in payload:
             raise ValueError(
-                f"head format version {payload['format_version']} is not supported "
-                f"(expected {HEAD_FORMAT_VERSION}, {HEAD_FORMAT_VERSION_BOUND} or "
-                f"{HEAD_FORMAT_VERSION_READOUT}); retrain the head"
+                "legacy versioned head checkpoint is not supported; retrain the "
+                "head with the current unversioned structure"
             )
+        required = {
+            "classes",
+            "linear",
+            "feature_identity",
+            "settings",
+            "validation",
+            "fit_roles",
+        }
+        missing = required - set(payload)
+        if missing:
+            raise ValueError(
+                f"incomplete head checkpoint fields: {sorted(missing)}; retrain the "
+                "head in the current unversioned structure"
+            )
+        if not isinstance(payload["fit_roles"], Mapping):
+            raise ValueError("head fit_roles must be a mapping")
+        if not isinstance(payload["linear"], Mapping):
+            raise ValueError("invalid downstream head classifier state")
         try:
             if not isinstance(payload["classes"], (list, tuple)):
                 raise ValueError("head classes must be a list or tuple")
@@ -1558,6 +1580,11 @@ def load_head(
         if not torch.isfinite(weight).all() or not torch.isfinite(bias).all():
             raise ValueError("downstream head classifier tensors must be finite")
         recorded = dict(payload["feature_identity"])
+        if "cls_feature_schema_version" in recorded:
+            raise ValueError(
+                "head feature identity carries the removed cls_feature_schema_version "
+                "field; retrain the head with the current unversioned identity"
+            )
         expected = _identity_record(feature_identity)
         # Source kind is a bidirectional type check: matching width alone never
         # makes an adapted source interchangeable with a legacy one. It runs
@@ -1569,60 +1596,70 @@ def load_head(
                 f"recorded={recorded.get('source_kind')!r}, "
                 f"requested={expected.get('source_kind')!r}"
             )
-        readout_binding_record = None
-        if version == HEAD_FORMAT_VERSION_READOUT:
-            from otuformer.vision.readout_artifact import BINDING_FIELDS, load_readout_artifact
-
-            raw_binding = payload.get("readout_binding")
-            if not isinstance(raw_binding, Mapping) or set(raw_binding) != set(BINDING_FIELDS):
-                raise ValueError("a head v3 requires the approved readout_binding")
-            readout_binding_record = dict(raw_binding)
-            if readout_root is not None or readout_contract is not None or readout_context is not None:
-                if readout_root is None:
-                    raise ValueError("a head v3 readout validation requires the run root")
-                load_readout_artifact(
-                    readout_root,
-                    readout_binding_record,
-                    expected_contract=readout_contract,
-                    expected_context=readout_context,
-                )
-        if version == HEAD_FORMAT_VERSION_BOUND:
-            if recorded.get("source_kind") != FINAL_CLS_SOURCE_KIND:
+        adapted = recorded.get("source_kind") == FINAL_CLS_SOURCE_KIND
+        stored_encoder_binding = payload.get("encoder_binding")
+        if adapted:
+            if stored_encoder_binding is None:
                 raise FeatureIdentityMismatch(
-                    "a head v2 must describe an adapted final-CLS feature source"
+                    "an adapted final-CLS head requires its encoder_binding"
                 )
             if encoder_binding is None:
                 raise FeatureIdentityMismatch(
-                    "a head v2 requires the encoder binding of the consumed "
-                    "final-CLS encoder bytes"
+                    "an adapted final-CLS head requires the encoder binding of the "
+                    "consumed final-CLS encoder bytes"
                 )
-            if _encoder_binding_record(payload.get("encoder_binding")) != (
+            if _encoder_binding_record(stored_encoder_binding) != (
                 _encoder_binding_record(encoder_binding)
             ):
                 raise FeatureIdentityMismatch(
                     "the head is bound to different encoder bytes"
                 )
-        elif version == HEAD_FORMAT_VERSION_READOUT:
-            stored_binding = payload.get("encoder_binding")
-            if stored_binding is not None:
-                if recorded.get("source_kind") != FINAL_CLS_SOURCE_KIND:
-                    raise FeatureIdentityMismatch(
-                        "an adapted head v3 must describe an adapted final-CLS feature source"
-                    )
-                if encoder_binding is None or _encoder_binding_record(stored_binding) != (
-                    _encoder_binding_record(encoder_binding)
-                ):
-                    raise FeatureIdentityMismatch(
-                        "the head is bound to different encoder bytes"
-                    )
-            elif encoder_binding is not None or recorded.get("source_kind") is not None:
+        else:
+            if stored_encoder_binding is not None:
                 raise FeatureIdentityMismatch(
-                    "a frozen head v3 cannot be paired with an adapted encoder binding"
+                    "only an adapted final-CLS feature source may carry an "
+                    "encoder_binding"
                 )
-        elif encoder_binding is not None or recorded.get("source_kind") is not None:
-            raise FeatureIdentityMismatch(
-                "a head v1 cannot represent an adapted final-CLS feature source; "
-                "retrain the head from the encoder that produced these features"
+            if encoder_binding is not None:
+                raise FeatureIdentityMismatch(
+                    "a non-adapted feature head cannot be paired with an adapted "
+                    "encoder binding"
+                )
+        stored_readout_binding = payload.get("readout_binding")
+        readout_digest = recorded.get("cls_feature_contract_sha256")
+        if readout_digest:
+            if stored_readout_binding is None:
+                raise ValueError(
+                    "a readout feature identity requires readout_binding; retrain "
+                    "the head"
+                )
+            readout_binding_record = _readout_binding_record(
+                stored_readout_binding, recorded
+            )
+        else:
+            if stored_readout_binding is not None:
+                raise ValueError(
+                    "readout_binding requires a feature identity carrying "
+                    "cls_feature_contract_sha256; retrain the head"
+                )
+            readout_binding_record = None
+        if any(
+            value is not None
+            for value in (readout_root, readout_contract, readout_context)
+        ):
+            if readout_binding_record is None:
+                raise ValueError(
+                    "a non-readout head has no readout binding to validate"
+                )
+            if readout_root is None:
+                raise ValueError("a readout head validation requires the run root")
+            from otuformer.vision.readout_artifact import load_readout_artifact
+
+            load_readout_artifact(
+                readout_root,
+                readout_binding_record,
+                expected_contract=readout_contract,
+                expected_context=readout_context,
             )
         from .data import merge_feature_sources
 
@@ -1654,13 +1691,11 @@ def load_head(
             bias=bias.detach().numpy(),
             feature_identity=recorded,
             encoder_binding=(
-                _encoder_binding_record(payload["encoder_binding"])
-                if version in (HEAD_FORMAT_VERSION_BOUND, HEAD_FORMAT_VERSION_READOUT)
-                and payload.get("encoder_binding") is not None
+                _encoder_binding_record(stored_encoder_binding)
+                if adapted and stored_encoder_binding is not None
                 else None
             ),
             readout_binding=readout_binding_record,
-            format_version=version,
             settings=dict(payload["settings"]),
             validation=dict(payload["validation"]),
             fit_roles=dict(payload.get("fit_roles") or {}),
@@ -1672,9 +1707,9 @@ def load_head(
         # Normalize checkpoint field/type errors at this input boundary.
         raise ValueError(f"invalid downstream head checkpoint {path}: {exc}") from exc
 
-def peek_head_format(path: Path) -> tuple[int, dict[str, Any] | None]:
-    """Read only the format version and readout binding of a head checkpoint."""
-    import hashlib
+
+def peek_head_readout_binding(path: Path) -> dict[str, Any] | None:
+    """Validate a head's single current structure and return its readout binding."""
     import io
 
     path = Path(path)
@@ -1685,16 +1720,42 @@ def peek_head_format(path: Path) -> tuple[int, dict[str, Any] | None]:
         payload = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
     except Exception as exc:  # noqa: BLE001
         raise ValueError(f"cannot read head checkpoint {path}: {exc}") from exc
-    if not isinstance(payload, Mapping) or "format_version" not in payload:
+    if not isinstance(payload, Mapping):
         raise ValueError(f"{path} is not a downstream head checkpoint")
-    version = payload["format_version"]
-    if type(version) is not int:
-        raise ValueError("head format_version must be an integer")
+    if "format_version" in payload:
+        raise ValueError(
+            "legacy versioned head checkpoint is not supported; retrain the head "
+            "with the current unversioned structure"
+        )
+    required = {
+        "classes",
+        "linear",
+        "feature_identity",
+        "settings",
+        "validation",
+        "fit_roles",
+    }
+    missing = required - set(payload)
+    if missing:
+        raise ValueError(
+            f"incomplete head checkpoint fields: {sorted(missing)}; retrain the head"
+        )
+    identity = payload["feature_identity"]
+    if not isinstance(identity, Mapping):
+        raise ValueError("head feature_identity must be a mapping")
+    if "cls_feature_schema_version" in identity:
+        raise ValueError(
+            "head feature identity carries the removed cls_feature_schema_version "
+            "field; retrain the head"
+        )
     binding = payload.get("readout_binding")
-    if version == HEAD_FORMAT_VERSION_READOUT:
+    digest = identity.get("cls_feature_contract_sha256")
+    if digest:
         if not isinstance(binding, Mapping):
-            raise ValueError("a head v3 requires readout_binding")
-        return version, dict(binding)
+            raise ValueError(
+                "a readout feature identity requires its readout_binding"
+            )
+        return _readout_binding_record(binding, identity)
     if binding is not None:
-        raise ValueError("only a head v3 may carry readout_binding")
-    return version, None
+        raise ValueError("a non-readout head cannot carry readout_binding")
+    return None

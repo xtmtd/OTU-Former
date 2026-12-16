@@ -953,9 +953,19 @@ def test_workflow_skill_documents_global_cls_readouts() -> None:
         "--feature-patch-pool",
         "--readout-artifact",
         "fused_readout.csv",
-        "otuformer.embedding.features.v2",
-        "otuformer.global-readout.binding.v1",
+        "otuformer.embedding.features",
+        "otuformer.global-readout.binding",
         "last4",
         "distributed4",
     ):
         assert token in skill
+    for stale in (
+        "otuformer.embedding.features.v1",
+        "otuformer.embedding.features.v2",
+        "otuformer.global-readout.binding.v1",
+        "otuformer.global-readout.v1",
+        "otuformer.spatial.v1",
+        "otuformer.spatial.v2",
+        "cls_feature_schema_version",
+    ):
+        assert stale not in skill, stale

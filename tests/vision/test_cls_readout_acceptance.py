@@ -38,18 +38,24 @@ def _train_classify(paths, out, *extra):
     return result
 
 
-def test_v1_default_and_explicit_last_are_identical(tmp_path):
+def test_default_final_cls_and_explicit_last_are_identical(tmp_path):
     paths = write_downstream_fixture(tmp_path)
     for name, extra in (("default", ()), ("explicit", ("--feature-layer-preset", "last"))):
         out = tmp_path / name
         _train_classify(paths, out, *extra)
         head = torch.load(out / "head.pth", map_location="cpu", weights_only=True)
-        assert head["format_version"] == 1
+        assert "format_version" not in head
         assert "readout_binding" not in head
         assert not (out / "readouts").exists()
         snapshot = torch.load(out / "head_latest.pth", map_location="cpu", weights_only=True)
-        assert snapshot["training_snapshot_version"] == 2
-        assert "feature_layer_preset" not in snapshot["settings"]
+        assert "training_snapshot_version" not in snapshot
+        assert snapshot["settings"]["feature_layer_preset"] is None
+        assert snapshot["settings"]["feature_aggregation"] is None
+        assert snapshot["settings"]["feature_patch_pool"] is False
+        assert not any(name in snapshot["fit"] for name in (
+            "readout", "best_readout", "readout_binding", "best_readout_binding",
+            "source_cache_identity", "best_completed_steps",
+        ))
         if name == "default":
             baseline = head["feature_identity"]
         else:
@@ -59,8 +65,8 @@ def test_v1_default_and_explicit_last_are_identical(tmp_path):
 def test_depth4_presets_keep_distinct_identity_and_depth3_fails(monkeypatch):
     from otuformer.vision import features as feature_module
     from otuformer.vision.features import (
-        ClsReadoutContract,
-        ClsRepresentationSpec,
+        ClsFeatureContract,
+        RepresentationSpec,
         cls_feature_contract_sha256,
         resolve_cls_readout_choice,
         resolve_cls_readout_contract,
@@ -89,10 +95,11 @@ def test_depth4_presets_keep_distinct_identity_and_depth3_fails(monkeypatch):
         layers=layers,
         source_preset="last4",
         representations=(
-            ClsRepresentationSpec(
+            RepresentationSpec(
                 id="mean",
                 sources=("blocks.0", "blocks.1", "blocks.2", "blocks.3"),
                 channels=192,
+                grid_hw=None,
             ),
         ),
     )
@@ -174,7 +181,7 @@ def test_frozen_cache_vs_trainable_reencode_across_resume(tmp_path):
         "--save-every-epochs", "1",
     )
     snap = torch.load(frozen / "head_latest.pth", map_location="cpu", weights_only=True)
-    assert snap["training_snapshot_version"] == 3
+    assert "training_snapshot_version" not in snap
     cache_identity = snap["fit"]["source_cache_identity"]
     assert cache_identity["ordered_sources"] == [
         "blocks.8", "blocks.9", "blocks.10", "blocks.11"
@@ -206,7 +213,7 @@ def test_frozen_cache_vs_trainable_reencode_across_resume(tmp_path):
         "--save-every-epochs", "1",
     )
     online_snap = torch.load(online / "head_latest.pth", map_location="cpu", weights_only=True)
-    assert online_snap["training_snapshot_version"] == 3
+    assert "training_snapshot_version" not in online_snap
     assert online_snap["fit"]["backbone"] and online_snap["fit"]["best_backbone"]
     online_resumed = tmp_path / "online_resumed"
     resumed = _run(

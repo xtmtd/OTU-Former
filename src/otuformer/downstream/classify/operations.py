@@ -84,22 +84,20 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
             saved_settings = peek_snapshot_settings(Path(values["resume"]))
         except Exception:
             saved_settings = None
-        if isinstance(saved_settings, dict) and (
-            saved_settings.get("feature_layer_preset") is not None
-            or saved_settings.get("feature_aggregation") is not None
-            or saved_settings.get("feature_patch_pool")
-        ):
+        if isinstance(saved_settings, dict):
             feature_values = {
                 **values,
                 "feature_layer_preset": saved_settings.get("feature_layer_preset"),
                 "feature_aggregation": saved_settings.get("feature_aggregation"),
-                "feature_patch_pool": saved_settings.get("feature_patch_pool", False),
+                "feature_patch_pool": bool(
+                    saved_settings.get("feature_patch_pool", False)
+                ),
             }
     prepared = prepare_features(feature_values)
     identity = prepared["_feature_identity"]
     prepared_encoder = prepared.get("_encoder")
     if operation in ("predict", "calibrate") and values.get("head"):
-        from .head import peek_head_format
+        from .head import peek_head_readout_binding
         from otuformer.vision.readout_artifact import (
             load_readout_artifact,
             load_readout_artifact_path,
@@ -109,11 +107,11 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
         from otuformer.vision.cls_readout import ClsReadout
 
         head_path = Path(values["head"])
-        version, raw_binding = peek_head_format(head_path)
-        if version == 3 and raw_binding is not None:
+        raw_binding = peek_head_readout_binding(head_path)
+        if raw_binding is not None:
             if values.get("embeddings") or prepared_encoder is None:
                 raise ValueError(
-                    "a v2 readout head requires --checkpoint with "
+                    "a readout head requires --checkpoint with "
                     "--input-images-dir; --embeddings is not a readout input"
                 )
             eval_transform = str(values.get("eval_transform", "center-crop"))
@@ -141,7 +139,6 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
                 width=int(contract.representations[0].channels),
                 layer="backbone.readout.global_cls",
                 norm="backbone final norm, readout aggregation",
-                cls_feature_schema_version=2,
                 cls_feature_contract_sha256=cls_feature_contract_sha256(contract),
                 readout_descriptor=descriptor,
             )
@@ -178,7 +175,6 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
             width=int(contract.representations[0].channels),
             layer="backbone.readout.global_cls",
             norm="backbone final norm, readout aggregation",
-            cls_feature_schema_version=2,
             cls_feature_contract_sha256=cls_feature_contract_sha256(contract),
             readout_descriptor=contract.representation_paths[0],
         )

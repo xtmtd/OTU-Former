@@ -81,35 +81,23 @@ SPATIAL_MASK_DISPLAY_CHOICES = ("overlay", "filter")
 SPATIAL_MAP_SPACE_CHOICES = ("source", "view", "both")
 SPATIAL_VIEW_ROLES = ("base", "eval-reference", "eval-transform")
 
-# Product serialization versions are separate from the protocol/report version
-# above and from the graph envelope versions further down: per-layer products
-# keep schema 1 byte-for-byte, fused products are the only version-2 writers.
+# Spatial products and ONNX metadata use one current unversioned structure;
+# this protocol/report version is separate and remains fixed.
 SPATIAL_SCHEMA_VERSION = 1
-SPATIAL_PER_LAYER_PRODUCT_SCHEMA_VERSION = 1
-SPATIAL_FUSED_PRODUCT_SCHEMA_VERSION = 2
-SPATIAL_PRODUCT_READ_VERSIONS = (1, 2)
 SPATIAL_PROTOCOL = "spatial-geometry-v1"
 SPATIAL_SUPPORT_VERSION = "conservative-resampling-v1"
 SPATIAL_COORDINATE_ADAPTER = "coco-pixel-index-to-edge-v1"
 SPATIAL_MASK_SAMPLING = "categorical-nearest-neighbour-v1"
 SPATIAL_KEY_RULE = "artifact-key-resolution-v1"
-SPATIAL_ONNX_METADATA_KEY = "otuformer.spatial.v1"
-SPATIAL_ONNX_FUSED_METADATA_KEY = "otuformer.spatial.v2"
-EMBEDDING_FEATURE_ONNX_METADATA_KEY = "otuformer.embedding.features.v1"
-EMBEDDING_FEATURE_SCHEMA_VERSION = 1
+SPATIAL_ONNX_METADATA_KEY = "otuformer.spatial"
+EMBEDDING_FEATURE_ONNX_METADATA_KEY = "otuformer.embedding.features"
 
-# Global CLS readout contract-v2 domain (design 2026-12-15). Kept separate
-# from spatial product versions and from the legacy CLS v1 serialization.
+# Global CLS readout domain. Readout graphs carry the same feature metadata key
+# as CLS feature graphs plus the readout binding key.
 CLS_READOUT_PRESETS = PATCH_TARGET_PRESETS
 CLS_READOUT_AGGREGATIONS = ("per-layer", "mean", "concat", "weighted-sum")
-CLS_FEATURE_SCHEMA_VERSION = 2
-CLS_FEATURE_METADATA_KEYS = (
-    "otuformer.embedding.features.v1",
-    "otuformer.embedding.features.v2",
-)
-READOUT_ARTIFACT_FORMAT = "otuformer.global-readout.v1"
-EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY = "otuformer.embedding.features.v2"
-GLOBAL_READOUT_BINDING_METADATA_KEY = "otuformer.global-readout.binding.v1"
+READOUT_ARTIFACT_FORMAT = "otuformer.global-readout"
+GLOBAL_READOUT_BINDING_METADATA_KEY = "otuformer.global-readout.binding"
 
 SPATIAL_L2_EPSILON = 1e-12
 SPATIAL_EVAL_SAMPLE_SIZE = 100
@@ -165,18 +153,9 @@ DOWNSTREAM_FIT_OPTIONS = (
     "max_epochs", "learning_rate", "weight_decay", "seed", "batch_size", "long_tail",
     "monitor", "early_stopping_patience", "drw_start_fraction", "drw_ramp_fraction",
     "augmentation", "save_every_epochs", "device",
-)
-
-#: Training controls a v2 classify snapshot records in addition to the
-#: historical v1 settings. A v1 continuation keeps the historical set.
-DOWNSTREAM_FIT_CONTROL_OPTIONS = (
     "lr_schedule", "warmup_epochs", "trainable_blocks", "backbone_learning_rate",
-)
-DOWNSTREAM_FIT_OPTIONS_V2 = DOWNSTREAM_FIT_OPTIONS + DOWNSTREAM_FIT_CONTROL_OPTIONS
-CLS_READOUT_FIT_OPTIONS = (
     "feature_layer_preset", "feature_aggregation", "feature_patch_pool",
 )
-DOWNSTREAM_FIT_OPTIONS_V3 = DOWNSTREAM_FIT_OPTIONS_V2 + CLS_READOUT_FIT_OPTIONS
 
 # Supplemental numeric bounds checked by shared validators, not by the parser.
 MASK_RATIO_BOUNDS = (0.0, 1.0)  # exclusive on both ends; "auto" is allowed

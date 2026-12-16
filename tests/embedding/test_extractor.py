@@ -1349,7 +1349,7 @@ def test_multilayer_cls_matches_manual_taps_and_selection(tmp_path, monkeypatch)
 def test_cls_feature_contract_identity_and_norm_statistics(tmp_path):
     from otuformer.embedding.extractor import _extract_embeddings_result, _feature_frames
     from otuformer.vision.features import (
-        FeatureContract,
+        ClsFeatureContract,
         cls_feature_contract_sha256,
         resolve_cls_feature_contract,
     )
@@ -1362,21 +1362,43 @@ def test_cls_feature_contract_identity_and_norm_statistics(tmp_path):
     per_layer = _extract_embeddings_result(
         checkpoint, images, device="cpu", num_workers=0, feature_layers="blocks.11,blocks.5"
     )
-    contract = FeatureContract.from_cls_json(per_layer.effective["cls_feature_contract"])
+    payload = per_layer.effective["cls_feature_contract"]
+    assert "cls_feature_schema_version" not in payload
+    contract = ClsFeatureContract.from_json(payload)
     assert contract.kind == "cls"
-    assert contract.cls_feature_schema_version == 1
+    assert contract.source_preset is None
     assert contract.representation_paths == ("blocks.11", "blocks.5")
     assert all(item.grid_hw is None for item in contract.representations)
     digest = per_layer.effective["cls_feature_contract_sha256"]
     assert digest == cls_feature_contract_sha256(contract)
     # Stable across in-memory/serialized round trips.
-    assert cls_feature_contract_sha256(FeatureContract.from_cls_json(contract.to_cls_json())) == digest
-    with pytest.raises(ValueError, match="unsupported CLS feature schema version"):
-        FeatureContract.from_cls_json({**contract.to_cls_json(), "cls_feature_schema_version": 2})
+    assert cls_feature_contract_sha256(ClsFeatureContract.from_json(contract.to_json())) == digest
+    with pytest.raises(ValueError, match="regenerate|retrain"):
+        ClsFeatureContract.from_json({**payload, "cls_feature_schema_version": 2})
     with pytest.raises(ValueError, match="kind 'cls'"):
-        FeatureContract.from_cls_json(
-            {key: value for key, value in contract.to_cls_json().items() if key != "kind"}
-        )
+        ClsFeatureContract.from_json({**payload, "kind": "spatial"})
+
+    # Explicit concat + post-aggregation L2 is a supported extraction shape.
+    concat_after = _extract_embeddings_result(
+        checkpoint,
+        images,
+        device="cpu",
+        num_workers=0,
+        feature_layers="blocks.11,blocks.5",
+        feature_aggregation="concat",
+        feature_l2_normalize=True,
+        feature_l2_normalize_order="after-aggregation",
+    )
+    concat_contract = ClsFeatureContract.from_json(
+        concat_after.effective["cls_feature_contract"]
+    )
+    assert concat_contract.aggregation == "concat"
+    assert concat_contract.l2 and concat_contract.l2_order == "after-aggregation"
+    assert concat_after.frame is not None
+    assert concat_after.frame.shape[1] == 1 + 384
+    assert concat_after.effective["feature_outputs"]["concat"]["stages"][
+        "feature_l2_normalize_order"
+    ] == "after-aggregation"
 
     # Different sources/orders/norms are different identities.
     other = resolve_cls_feature_contract(
@@ -1451,3 +1473,160 @@ def test_cls_feature_contract_identity_and_norm_statistics(tmp_path):
             None,
             {"blocks.0": [np.array([[float("nan"), 0.0, 0.0]], dtype=np.float32)]},
         )
+
+
+def _onnx_legacy_fixture(tmp_path):
+    from otuformer.vision.export import export_to_onnx
+
+    checkpoint = make_legacy_checkpoint(tmp_path, global_crop_size=32)
+    graph = tmp_path / "legacy.onnx"
+    export_to_onnx(checkpoint, graph, imgsz=32)
+    return checkpoint, graph
+
+
+def _with_metadata(graph, target, entries):
+    import onnx
+
+    proto = onnx.load(str(graph))
+    for key, value in entries:
+        entry = proto.metadata_props.add()
+        entry.key = key
+        entry.value = value
+    onnx.save(proto, str(target))
+    return target
+
+
+def test_onnx_preflight_rejects_retired_duplicate_and_mixed_metadata_before_session(
+    tmp_path, monkeypatch
+):
+    import onnxruntime
+
+    from otuformer.embedding.extractor import _extract_embeddings_result
+
+    _checkpoint, legacy = _onnx_legacy_fixture(tmp_path)
+    images = tmp_path / "images"
+    make_images(images, n=1)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("InferenceSession must not be reached")
+
+    monkeypatch.setattr(onnxruntime, "InferenceSession", forbidden)
+    cases = (
+        (
+            _with_metadata(
+                legacy,
+                tmp_path / "old-readout.onnx",
+                (
+                    ("otuformer.embedding.features.v2", "{}"),
+                    ("otuformer.global-readout.binding.v1", "{}"),
+                ),
+            ),
+            "retired versioned",
+        ),
+        (
+            _with_metadata(
+                legacy,
+                tmp_path / "old-feature.onnx",
+                (("otuformer.embedding.features.v1", "{}"),),
+            ),
+            "retired versioned",
+        ),
+        (
+            _with_metadata(
+                legacy,
+                tmp_path / "duplicate.onnx",
+                (
+                    ("otuformer.embedding.features", "{}"),
+                    ("otuformer.embedding.features", "{}"),
+                ),
+            ),
+            "duplicate",
+        ),
+        (
+            _with_metadata(
+                legacy,
+                tmp_path / "mixed.onnx",
+                (
+                    ("otuformer.embedding.features", "{}"),
+                    ("otuformer.embedding.features.v1", "{}"),
+                ),
+            ),
+            "retired versioned",
+        ),
+        (
+            _with_metadata(
+                legacy,
+                tmp_path / "conflicting.onnx",
+                (
+                    ("otuformer.embedding.features", "{}"),
+                    ("otuformer.spatial", "{}"),
+                ),
+            ),
+            "mixes",
+        ),
+        (
+            _with_metadata(
+                legacy,
+                tmp_path / "spatial.onnx",
+                (("otuformer.spatial", "{}"),),
+            ),
+            "spatial",
+        ),
+    )
+    for graph, message in cases:
+        with pytest.raises(ValueError, match=message):
+            _extract_embeddings_result(
+                None,
+                images,
+                onnx_path=graph,
+                device="cpu",
+                num_workers=0,
+            )
+
+
+def test_onnx_preflight_routes_current_cls_feature_graph_without_fallback(
+    tmp_path, monkeypatch
+):
+    import onnxruntime
+
+    from otuformer.embedding.extractor import _extract_embeddings_result
+
+    _checkpoint, legacy = _onnx_legacy_fixture(tmp_path)
+    images = tmp_path / "images"
+    make_images(images, n=1)
+    graph = _with_metadata(
+        legacy,
+        tmp_path / "cls-feature.onnx",
+        (("otuformer.embedding.features", "{}"),),
+    )
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("InferenceSession must not be reached")
+
+    monkeypatch.setattr(onnxruntime, "InferenceSession", forbidden)
+    with pytest.raises(ValueError, match="explicit feature options"):
+        _extract_embeddings_result(
+            None, images, onnx_path=graph, device="cpu", num_workers=0
+        )
+    with pytest.raises(ValueError, match="requires a graph carrying"):
+        _extract_embeddings_result(
+            None,
+            images,
+            onnx_path=graph,
+            device="cpu",
+            num_workers=0,
+            readout_artifact=tmp_path / "missing.pth",
+        )
+
+
+def test_onnx_legacy_graph_without_feature_metadata_still_runs(tmp_path):
+    from otuformer.embedding.extractor import _extract_embeddings_result
+
+    _checkpoint, legacy = _onnx_legacy_fixture(tmp_path)
+    images = tmp_path / "images"
+    make_images(images, n=1)
+    result = _extract_embeddings_result(
+        None, images, onnx_path=legacy, device="cpu", num_workers=0
+    )
+    assert result.frame is not None
+    assert result.frame.shape == (1, 65)

@@ -86,7 +86,7 @@ otuformer export \
 
 ### `--readout-artifact`
 
-- **用途:** 选择 v2 CLS readout ONNX 导出的不可变 `otuformer.global-readout.v1` artifact。写出元数据键 `otuformer.embedding.features.v2`（schema 版本 2 信封）与伴随绑定 `otuformer.global-readout.binding.v1`；将 artifact 原样逐字节复制到导出根目录 `readouts/` 下，weighted-sum 要求初始值精确一致并在图内执行 softmax。固定聚合不带拟合权重初始化器。只移动图而不带 sidecar 会直接失败。
+- **用途:** 选择 CLS readout ONNX 导出的不可变 `otuformer.global-readout` artifact。写出元数据键 `otuformer.embedding.features`（当前无版本信封）与伴随绑定 `otuformer.global-readout.binding`；将 artifact 原样逐字节复制到导出根目录 `readouts/` 下，weighted-sum 要求初始值精确一致并在图内执行 softmax。固定聚合不带拟合权重初始化器。只移动图而不带 sidecar 会直接失败。
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
@@ -141,11 +141,11 @@ otuformer export \
 
 可读取 OTU 检查点与旧脚本检查点（`ref/ibot20260115.py`）。投影器优先按 `config.embedding_head` 重建，缺失时按权重中的投影器形状推断。DINO 的 SSL 检查点导出归一化后的 D 维瓶颈：仅用于训练的原型层、其目标 softmax 以及 K 维 CLS 中心都不会出现在计算图中，因此导出宽度是 D（或微调后代的度量宽度），绝不会是 K。
 
-**CLS 特征导出（显式特征选项）。** embedding 导出只要给出任一特征选项，就写固定 CLS 特征图，而不是既有 encoder+projector 图。输出按表示顺序命名为 `embedding_000`、`embedding_001` …，形状 `[B, C]`；元数据键 `otuformer.embedding.features.v1` 携带 schema 版本 1、精确输出名、布局 `BC` 以及带 `cls_feature_schema_version: 1` 的完整 CLS 特征契约。导出报告记录该契约及其 SHA-256、输出名与宽度，仅在单输出时给 `out_dim`。提取继承该契约：显式选项必须完全一致，legacy embedding 图不会获得 CLS 身份。表示改变时重新导出，运行期不做再融合或反演。
+**CLS 特征导出（显式特征选项）。** embedding 导出只要给出任一特征选项，就写固定 CLS 特征图，而不是既有 encoder+projector 图。输出按表示顺序命名为 `embedding_000`、`embedding_001` …，形状 `[B, C]`；元数据键 `otuformer.embedding.features` 携带精确输出名、布局 `BC` 以及无版本字段的完整统一 CLS 特征契约。导出报告记录该契约及其 SHA-256、输出名与宽度，仅在单输出时给 `out_dim`。提取继承该契约：显式选项必须完全一致，legacy embedding 图不会获得 CLS 身份。表示改变时重新导出，运行期不做再融合或反演。
 
 **空间导出（`--output-kind spatial`）。** 图中为每个选定的完整块提供一个具名输出
 （`spatial_000`、`spatial_001`……），按批为 BHWC、按图为 HWC，并在图元数据
-`otuformer.spatial.v1` 中携带规范化特征契约：模式版本、输出名顺序、块路径、网格与
+`otuformer.spatial` 中携带规范化特征契约：输出名顺序、块路径、网格与
 通道宽度、前缀/patch 栅格、输入尺寸与归一化、特征归一化与 L2（含 epsilon），以及
 实际模型身份与权重来源。导出即固定模型、层、归一化与尺寸；读取方用该契约校验显式请求，
 而不是从图里猜测。

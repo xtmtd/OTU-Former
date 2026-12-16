@@ -65,7 +65,6 @@ class FeatureIdentity:
     #: adapted final-CLS source. Omitted from ``as_record`` when ``None`` so old
     #: identity records keep their exact key set.
     source_kind: str | None = None
-    cls_feature_schema_version: int | None = None
     cls_feature_contract_sha256: str | None = None
     readout_descriptor: str | None = None
 
@@ -86,8 +85,6 @@ class FeatureIdentity:
         }
         if self.source_kind is not None:
             record["source_kind"] = self.source_kind
-        if self.cls_feature_schema_version is not None:
-            record["cls_feature_schema_version"] = self.cls_feature_schema_version
         if self.cls_feature_contract_sha256 is not None:
             record["cls_feature_contract_sha256"] = self.cls_feature_contract_sha256
         if self.readout_descriptor is not None:
@@ -110,7 +107,7 @@ class PreparedEncoder(NamedTuple):
     encoder: torch.nn.Module
     architecture: CheckpointArchitecture
     recorded_size: int
-    #: Head-v2 binding for the consumed encoder file; ``None`` for legacy sources.
+    #: Head encoder binding for the consumed encoder file; ``None`` for legacy sources.
     binding: dict[str, Any] | None
     #: Kept last: ``prepared[-1]`` is the historical identity accessor.
     identity: FeatureIdentity
@@ -560,7 +557,7 @@ def build_feature_table(
     )
 
 # ---------------------------------------------------------------------------
-# Global CLS readout v2 (design 2026-12-15)
+# Global CLS readout (unified CLS feature contract)
 # ---------------------------------------------------------------------------
 
 
@@ -609,6 +606,8 @@ def readout_feature_context(
     from otuformer.constants import FINAL_CLS_ENCODER_FORMAT
     from otuformer.vision.features import _backbone
 
+    from otuformer.vision.readout_artifact import build_readout_feature_context
+
     identity = prepared.identity
     backbone = _backbone(prepared.encoder)
     checkpoint_sha = identity.checkpoint_sha256
@@ -624,24 +623,17 @@ def readout_feature_context(
         branch = identity.branch or "teacher"
     if source_checkpoint_sha256 is None:
         source_checkpoint_sha256 = checkpoint_sha
-    grid = (
-        int(contract.input_hw[0]) // int(contract.patch_hw[0]),
-        int(contract.input_hw[1]) // int(contract.patch_hw[1]),
-    )
     register_tokens = int(getattr(backbone, "num_reg_tokens", 0) or 0)
-    return {
-        "encoder_sha256": encoder_sha256,
-        "encoder_format": encoder_format,
-        "branch": str(branch),
-        "input_hw": [int(contract.input_hw[0]), int(contract.input_hw[1])],
-        "eval_transform": str(eval_transform),
-        "patch_hw": [int(contract.patch_hw[0]), int(contract.patch_hw[1])],
-        "patch_grid_hw": [int(grid[0]), int(grid[1])],
-        "prefix_tokens": int(contract.prefix_tokens),
-        "register_tokens": register_tokens,
-        "source_checkpoint_sha256": source_checkpoint_sha256,
-        "adapted_backbone_sha256": adapted_backbone_sha256,
-    }
+    return build_readout_feature_context(
+        contract,
+        encoder_sha256=encoder_sha256,
+        encoder_format=encoder_format,
+        branch=branch,
+        eval_transform=eval_transform,
+        register_tokens=register_tokens,
+        source_checkpoint_sha256=source_checkpoint_sha256,
+        adapted_backbone_sha256=adapted_backbone_sha256,
+    )
 
 
 def validate_readout_against_encoder(
@@ -698,15 +690,15 @@ def extract_cls_readout_features(
     epoch: int | None = None,
     progress: bool = False,
 ) -> FeatureBatch:
-    """Extract fused v2 readout vectors for one validated selection."""
+    """Extract fused readout vectors for one validated selection."""
     from otuformer.vision.cls_readout import ClsReadout, capture_cls_readout_sources
-    from otuformer.vision.features import ClsReadoutContract, cls_feature_contract_sha256
+    from otuformer.vision.features import ClsFeatureContract, cls_feature_contract_sha256
     from otuformer.utils.device import resolve_device
 
-    if not isinstance(contract, ClsReadoutContract):
-        raise ValueError("v2 readout extraction requires a CLS contract v2")
+    if not isinstance(contract, ClsFeatureContract):
+        raise ValueError("readout extraction requires a unified CLS feature contract")
     if selection.image_root is None or not selection.records:
-        raise ValueError("v2 readout extraction needs checkpoint plus images")
+        raise ValueError("readout extraction needs checkpoint plus images")
     if readout is None:
         fitted = None if artifact is None else artifact.fitted_state
         readout = ClsReadout(contract, fitted or None)
@@ -793,7 +785,6 @@ def extract_cls_readout_features(
         width=width,
         layer="backbone.readout.global_cls",
         norm="backbone final norm, readout aggregation",
-        cls_feature_schema_version=2,
         cls_feature_contract_sha256=cls_feature_contract_sha256(contract),
         readout_descriptor=descriptor,
     )
@@ -801,7 +792,6 @@ def extract_cls_readout_features(
     settings = {
         "feature_mode": "checkpoint",
         "readout": True,
-        "cls_feature_schema_version": 2,
         "cls_feature_contract_sha256": cls_feature_contract_sha256(contract),
         "readout_descriptor": descriptor,
         "output_kind": "fused-readout",
@@ -829,7 +819,7 @@ def extract_cls_readout_source_tensors(
     """Encode ordered post-final-norm CLS sources and optional pooled patches.
 
     Returns ``(cls_layers [N, S, C], patch_pooled [N, C] | None)`` on CPU.
-    Used by frozen-source caching for v2 classification training.
+    Used by frozen-source caching for readout classification training.
     """
     from otuformer.utils.device import resolve_device
     from otuformer.vision.cls_readout import capture_cls_readout_sources

@@ -1,4 +1,4 @@
-"""Shared runtime for versioned global CLS readouts (design 2026-12-15).
+"""Shared runtime for unified global CLS readouts.
 
 Capture runs one standard ViT token path and returns pre-final-norm complete
 block outputs for the selected CLS sources plus, when requested, the spatial
@@ -17,12 +17,12 @@ import torch
 import torch.nn as nn
 
 from .features import (
-    ClsReadoutContract,
-    FeatureContract,
+    ClsFeatureContract,
     _backbone,
     _blocks,
     _norm_module,
     get_module_by_name,
+    validate_cls_readout_contract,
 )
 
 
@@ -52,7 +52,7 @@ def _contract_grid(contract: Any) -> tuple[int, int]:
 
 def capture_cls_readout_sources(
     encoder: torch.nn.Module,
-    contract: ClsReadoutContract | FeatureContract,
+    contract: ClsFeatureContract,
     images: torch.Tensor,
     *,
     patch_support: torch.Tensor | None = None,
@@ -65,8 +65,10 @@ def capture_cls_readout_sources(
     tokens are verified and excluded from patch pooling; the caller supplies
     exact per-view support weights shaped ``[B, grid_h, grid_w]``.
     """
-    if not isinstance(contract, (ClsReadoutContract, FeatureContract)):
-        raise ValueError("capture needs a verified CLS feature contract")
+    try:
+        contract = validate_cls_readout_contract(contract)
+    except ValueError as exc:
+        raise ValueError(f"capture needs a verified CLS readout contract: {exc}") from exc
     if images.ndim != 4:
         raise ValueError(f"expected (B, 3, H, W) input, got {tuple(images.shape)}")
     backbone = _backbone(encoder)
@@ -209,10 +211,11 @@ class ClsReadout(nn.Module):
 
     def __init__(
         self,
-        contract: ClsReadoutContract | FeatureContract,
+        contract: ClsFeatureContract,
         fitted_state: Mapping[str, torch.Tensor] | None = None,
     ) -> None:
         super().__init__()
+        contract = validate_cls_readout_contract(contract)
         self.contract = contract
         self.aggregation = str(contract.aggregation)
         self._weighted = self.aggregation == "weighted-sum"

@@ -1892,7 +1892,7 @@ def _compute_embeddings_from_csv(
             from ..vision.geometry import build_eval_view, patch_support_weights
 
             if readout_module is None:
-                raise ValueError("v2 metric embeddings need the fitted readout module")
+                raise ValueError("readout metric embeddings need the fitted readout module")
             spec = validate_patch_support_spec(patch_support_spec)
             imgs = []
             supports = []

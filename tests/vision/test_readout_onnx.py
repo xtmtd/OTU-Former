@@ -57,14 +57,13 @@ def test_weighted_patch_export_metadata_sidecar_parity_and_moved_root(tmp_path):
     proto = onnx.load(str(out / "encoder.onnx"), load_external_data=False)
     keys = {entry.key: entry.value for entry in proto.metadata_props}
     assert set(keys) >= {
-        "otuformer.embedding.features.v2",
-        "otuformer.global-readout.binding.v1",
+        "otuformer.embedding.features",
+        "otuformer.global-readout.binding",
     }
-    envelope = json.loads(keys["otuformer.embedding.features.v2"])
-    assert envelope["schema_version"] == 2
+    envelope = json.loads(keys["otuformer.embedding.features"])
     assert envelope["layout"] == "BC"
     assert envelope["contract"]["aggregation"] == "weighted-sum"
-    binding = json.loads(keys["otuformer.global-readout.binding.v1"])
+    binding = json.loads(keys["otuformer.global-readout.binding"])
     sidecar = out / binding["artifact_path"]
     assert sidecar.read_bytes() == artifact.read_bytes()
     assert binding["artifact_digest"] == binding["artifact_digest"]
@@ -78,7 +77,7 @@ def test_weighted_patch_export_metadata_sidecar_parity_and_moved_root(tmp_path):
     assert (numpy_helper.to_array(initializer) == expected).all()
     report = json.loads((out / "export_report.json").read_text())
     assert report["validated"] is True
-    assert report["metadata_key"] == "otuformer.embedding.features.v2"
+    assert report["metadata_key"] == "otuformer.embedding.features"
     assert set(report["batch_validation"]) == {"batch_1", "batch_2"}
 
     # Complete export directory moves and stays usable.
@@ -152,7 +151,7 @@ def test_fixed_aggregation_export_has_no_fitted_initializer(tmp_path):
     assert "otuformer_cls_layer_weight_logits" not in names
     sidecar = out / json.loads(
         {e.key: e.value for e in proto.metadata_props}[
-            "otuformer.global-readout.binding.v1"
+            "otuformer.global-readout.binding"
         ]
     )["artifact_path"]
     assert sidecar.read_bytes() == artifact.read_bytes()
@@ -218,7 +217,7 @@ def test_altered_or_bypassed_weighted_initializer_rejected_by_reader(tmp_path):
     shutil.copytree(out / "readouts", tmp_path / "readouts")
     binding = json.loads(
         {e.key: e.value for e in proto.metadata_props}[
-            "otuformer.global-readout.binding.v1"
+            "otuformer.global-readout.binding"
         ]
     )
     import torch

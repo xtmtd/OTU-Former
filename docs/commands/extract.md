@@ -196,7 +196,7 @@ otuformer extract \
 
 ### `--readout-artifact`
 
-- **Purpose:** Immutable otuformer.global-readout.v1 artifact. Requires --checkpoint and image input; writes fused_readout.csv. For fused v2 CLS extraction it also accepts an ONNX graph with a paired sidecar, validates artifact contract/context against the consumed encoder, and writes `output_kind="fused-readout"` provenance. Rejects feature-table or spatial modes and classifier-logit claims. The first supported representation is a named CLS preset plus optional final-block patch pooling; multi-layer patch selection is not included.
+- **Purpose:** Immutable otuformer.global-readout artifact. Requires --checkpoint and image input; writes fused_readout.csv. For fused CLS extraction it also accepts an ONNX graph with a paired sidecar, validates artifact contract/context against the consumed encoder, and writes `output_kind="fused-readout"` provenance. Rejects feature-table or spatial modes and classifier-logit claims. The first supported representation is a named CLS preset plus optional final-block patch pooling; multi-layer patch selection is not included.
 
 - **Type / default / values:** `Path`; default `none`.
 
@@ -636,8 +636,8 @@ of three spatial modes, resolved from the request only:
   packaging: it caps each shard below 256 MiB of uncompressed payload and never
   changes a logical array, its order or a diagnostic row.
 - **L2 is a representation choice.** `--feature-l2-normalize` records what the grid
-  contains; the cosine matcher normalizes after feature sampling anyway, so no v1
-  score requires a unit-norm export, and raw versus unit exports are distinct
+  contains; the cosine matcher normalizes after feature sampling anyway, so no current
+  spatial score requires a unit-norm export, and raw versus unit exports are distinct
   contracts rather than interchangeable ones.
 - **Limitation.** Fully valid patches exclude direct fill contamination, but ViT
   global attention can still propagate influence from invalid tokens.

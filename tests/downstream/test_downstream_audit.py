@@ -46,11 +46,10 @@ def test_head_digest_is_of_consumed_bytes(tmp_path):
     import io
     import torch
     from otuformer.downstream.classify.head import load_head
-    # The existing head fixture format is intentionally exercised through its public loader.
-    from otuformer.downstream.classify.head import HEAD_FORMAT_VERSION
-    payload = dict(format_version=HEAD_FORMAT_VERSION, classes=["a","b"],
+    payload = dict(classes=["a","b"],
                    linear={"weight":torch.zeros(2,2),"bias":torch.zeros(2)},
-                   feature_identity={"width":2}, settings={}, validation={})
+                   feature_identity={"width":2}, settings={}, validation={},
+                   fit_roles={})
     stream=io.BytesIO();torch.save(payload, stream);raw=stream.getvalue()
     p=tmp_path/"head.pth";p.write_bytes(raw)
     head=load_head(p, feature_identity={"width":2})
@@ -128,12 +127,12 @@ def test_retrieval_reports_per_depth_species_denominators(tmp_path):
 
 def test_head_rejects_conflicting_authenticated_source(tmp_path):
     import torch
-    from otuformer.downstream.classify.head import HEAD_FORMAT_VERSION, load_head
+    from otuformer.downstream.classify.head import load_head
     p=tmp_path/"head.pth"
-    torch.save(dict(format_version=HEAD_FORMAT_VERSION, classes=["A","B"],
+    torch.save(dict(classes=["A","B"],
                     linear={"weight":torch.zeros(2,2),"bias":torch.zeros(2)},
                     feature_identity={"width":2,"mode":"embedding_csv","feature_id":"f","source":{"checkpoint_sha256":"aaa"}},
-                    settings={},validation={}),p)
+                    settings={},validation={},fit_roles={}),p)
     with pytest.raises(ValueError,match="feature source"):
         load_head(p,feature_identity={"width":2,"mode":"embedding_csv","feature_id":"f","source":{"checkpoint_sha256":"bbb"}})
 

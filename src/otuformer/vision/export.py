@@ -13,12 +13,53 @@ import torch
 
 from otuformer.constants import (
     EMBEDDING_FEATURE_ONNX_METADATA_KEY,
-    EMBEDDING_FEATURE_SCHEMA_VERSION,
+    GLOBAL_READOUT_BINDING_METADATA_KEY,
     OUTPUT_KIND_CHOICES,
-    SPATIAL_ONNX_FUSED_METADATA_KEY,
     SPATIAL_ONNX_METADATA_KEY,
-    SPATIAL_SCHEMA_VERSION,
 )
+
+#: Retired branch-format ONNX metadata keys. Graphs carrying any of these are
+#: rejected before loading so callers regenerate them in the current structure.
+_RETIRED_METADATA_KEYS = frozenset(
+    {
+        "otuformer.embedding.features.v1",
+        "otuformer.embedding.features.v2",
+        "otuformer.global-readout.binding.v1",
+        "otuformer.spatial.v1",
+        "otuformer.spatial.v2",
+    }
+)
+_CURRENT_METADATA_KEYS = frozenset(
+    {
+        EMBEDDING_FEATURE_ONNX_METADATA_KEY,
+        GLOBAL_READOUT_BINDING_METADATA_KEY,
+        SPATIAL_ONNX_METADATA_KEY,
+    }
+)
+
+
+def _metadata_props_by_key(proto, *, what: str) -> dict[str, str]:
+    """Reject retired or duplicate managed metadata declarations."""
+    counts: dict[str, int] = {}
+    values: dict[str, str] = {}
+    for entry in proto.metadata_props:
+        if entry.key in _CURRENT_METADATA_KEYS or entry.key in _RETIRED_METADATA_KEYS:
+            counts[entry.key] = counts.get(entry.key, 0) + 1
+            values[entry.key] = entry.value
+    retired = sorted(set(counts) & _RETIRED_METADATA_KEYS)
+    if retired:
+        raise ValueError(
+            f"{what} carries retired versioned metadata key(s) {retired}; "
+            "regenerate the graph in the current unversioned format"
+        )
+    duplicates = sorted(key for key, count in counts.items() if count > 1)
+    if duplicates:
+        raise ValueError(
+            f"{what} declares duplicate metadata key(s) {duplicates}; one graph "
+            "has one meaning"
+        )
+    return values
+
 from otuformer.utils.checkpoint import (
     load_checkpoint,
     resolve_checkpoint,
@@ -161,7 +202,7 @@ def export_to_onnx(
     """
     if readout_artifact is not None:
         if output_kind != "embedding":
-            raise ValueError("v2 readout ONNX export requires output_kind='embedding'")
+            raise ValueError("readout ONNX export requires output_kind='embedding'")
         return _export_cls_readout(
             checkpoint_path,
             out_path,
@@ -379,13 +420,9 @@ class _SpatialExportModule(torch.nn.Module):
         return self.feature_forward(images)
 
 
-def spatial_metadata_key(contract) -> str:
-    """The graph key that matches this contract's product version."""
-    return (
-        SPATIAL_ONNX_METADATA_KEY
-        if int(contract.product_version) == 1
-        else SPATIAL_ONNX_FUSED_METADATA_KEY
-    )
+def spatial_metadata_key(contract=None) -> str:
+    """The one current spatial graph metadata key."""
+    return SPATIAL_ONNX_METADATA_KEY
 
 
 def spatial_output_names(contract) -> list[str]:
@@ -397,11 +434,9 @@ def spatial_output_names(contract) -> list[str]:
 def _contract_metadata_value(contract) -> str:
     from otuformer.data.provenance import canonical_json_bytes
 
-    version = int(contract.product_version)
     return canonical_json_bytes(
         {
-            "schema_version": version,
-            "contract": contract.to_json(version=version),
+            "contract": contract.to_json(),
             "outputs": spatial_output_names(contract),
             "layout": "BHWC",
             "per_image_layout": "HWC",
@@ -410,20 +445,32 @@ def _contract_metadata_value(contract) -> str:
 
 
 def _attach_contract_metadata(path: Path, contract) -> None:
-    entry = None
     proto = onnx.load(str(path), load_external_data=False)
     key = spatial_metadata_key(contract)
-    for existing in list(proto.metadata_props):
-        if existing.key in (SPATIAL_ONNX_METADATA_KEY, SPATIAL_ONNX_FUSED_METADATA_KEY) and existing.key != key:
-            # One graph carries one spatial contract; a stale key would let a
-            # reader trust a version this graph does not implement.
-            proto.metadata_props.remove(existing)
-    entry = None
-    for existing in proto.metadata_props:
-        if existing.key == key:
-            entry = existing
-            break
-    if entry is None:
+    conflicts = [
+        entry.key
+        for entry in proto.metadata_props
+        if (
+            entry.key in _RETIRED_METADATA_KEYS
+            or (
+                entry.key in _CURRENT_METADATA_KEYS
+                and entry.key != key
+            )
+        )
+    ]
+    if conflicts:
+        raise ValueError(
+            f"a spatial graph must not carry conflicting metadata keys "
+            f"{sorted(set(conflicts))}"
+        )
+    matches = [entry for entry in proto.metadata_props if entry.key == key]
+    if len(matches) > 1:
+        raise ValueError(
+            f"a spatial graph must not declare duplicate {key!r} metadata"
+        )
+    if matches:
+        entry = matches[0]
+    else:
         entry = proto.metadata_props.add()
         entry.key = key
     entry.value = _contract_metadata_value(contract)
@@ -431,58 +478,38 @@ def _attach_contract_metadata(path: Path, contract) -> None:
 
 
 def read_spatial_onnx_contract(path: Path) -> Any:
-    """Read the exported feature contract, or reject a graph that has none.
-
-    Metadata is treated as an assertion to validate against the graph, not as
-    proof that the graph computes it. The metadata key selects the envelope
-    version: a v2 key with envelope 1 (or the reverse) is rejected instead of
-    being read as whichever version the constant happens to be.
-    """
+    """Read the unified spatial feature contract or reject the graph."""
     import json
 
     from otuformer.vision.features import FeatureContract
 
     proto = onnx.load(str(Path(path)), load_external_data=False)
-    found = [
-        entry
-        for entry in proto.metadata_props
-        if entry.key
-        in (
-            SPATIAL_ONNX_METADATA_KEY,
-            SPATIAL_ONNX_FUSED_METADATA_KEY,
-            EMBEDDING_FEATURE_ONNX_METADATA_KEY,
-        )
-    ]
-    if not found:
+    values = _metadata_props_by_key(proto, what="this spatial graph")
+    if SPATIAL_ONNX_METADATA_KEY not in values:
+        if EMBEDDING_FEATURE_ONNX_METADATA_KEY in values:
+            raise ValueError(
+                "this is a CLS feature graph, not a spatial one; use CLS feature "
+                "extraction"
+            )
         raise ValueError(
             "this ONNX graph declares no spatial feature contract "
-            f"({SPATIAL_ONNX_METADATA_KEY} or {SPATIAL_ONNX_FUSED_METADATA_KEY}); "
-            "it can only be used by the embedding path"
+            f"({SPATIAL_ONNX_METADATA_KEY})"
         )
-    if len(found) > 1:
+    if len(values) > 1:
         raise ValueError(
             "this graph declares several feature contracts "
-            f"({[entry.key for entry in found]}); one graph has one meaning"
+            f"({sorted(values)}); one graph has one meaning"
         )
-    entry = found[0]
-    if entry.key == EMBEDDING_FEATURE_ONNX_METADATA_KEY:
-        raise ValueError(
-            "this is a CLS feature graph, not a spatial one; use CLS feature "
-            "extraction"
-        )
-    expected_version = (
-        1 if entry.key == SPATIAL_ONNX_METADATA_KEY else 2
+    entry = next(
+        entry
+        for entry in proto.metadata_props
+        if entry.key == SPATIAL_ONNX_METADATA_KEY
     )
     payload = json.loads(entry.value)
-    if set(payload) != {"schema_version", "contract", "outputs", "layout", "per_image_layout"}:
+    if set(payload) != {"contract", "outputs", "layout", "per_image_layout"}:
         raise ValueError(
-            "spatial graph metadata does not match the version fields: "
+            "spatial graph metadata does not match the current envelope fields: "
             f"{sorted(payload)}"
-        )
-    if isinstance(payload["schema_version"], bool) or int(payload["schema_version"]) != expected_version:
-        raise ValueError(
-            f"graph metadata key {entry.key!r} needs envelope version "
-            f"{expected_version}, got {payload['schema_version']!r}"
         )
     if payload["layout"] != "BHWC":
         raise ValueError(
@@ -493,14 +520,7 @@ def read_spatial_onnx_contract(path: Path) -> Any:
             "spatial graph per-image layout must be HWC, got "
             f"{payload['per_image_layout']!r}"
         )
-    contract = FeatureContract.from_json(
-        payload["contract"], version=expected_version
-    )
-    if spatial_metadata_key(contract) != entry.key:
-        raise ValueError(
-            f"graph metadata key {entry.key!r} does not match the contract it "
-            f"declares ({spatial_metadata_key(contract)!r})"
-        )
+    contract = FeatureContract.from_json(payload["contract"])
     _check_onnx_graph_contract(proto, contract, declared=payload["outputs"])
     return contract
 
@@ -841,11 +861,8 @@ def _export_spatial(
         "rtol": RTOL,
         "onnx_path": str(out_path),
         "spatial": {
-            "schema_version": int(contract.product_version),
             "metadata_key": spatial_metadata_key(contract),
-            "feature_contract": contract.to_json(
-                version=int(contract.product_version)
-            ),
+            "feature_contract": contract.to_json(),
             "output_names": output_names,
             **validation,
         },
@@ -978,8 +995,7 @@ def cls_metadata_value(contract) -> str:
 
     return canonical_json_bytes(
         {
-            "schema_version": EMBEDDING_FEATURE_SCHEMA_VERSION,
-            "contract": contract.to_cls_json(),
+            "contract": contract.to_json(),
             "outputs": [
                 cls_output_name(index)
                 for index in range(len(contract.representations))
@@ -991,77 +1007,76 @@ def cls_metadata_value(contract) -> str:
 
 def _attach_cls_metadata(path: Path, contract) -> None:
     proto = onnx.load(str(path), load_external_data=False)
-    for existing in list(proto.metadata_props):
-        if existing.key in (SPATIAL_ONNX_METADATA_KEY, SPATIAL_ONNX_FUSED_METADATA_KEY):
-            raise ValueError(
-                "a CLS feature graph must not also carry spatial metadata"
+    key = EMBEDDING_FEATURE_ONNX_METADATA_KEY
+    conflicts = [
+        entry.key
+        for entry in proto.metadata_props
+        if (
+            entry.key in _RETIRED_METADATA_KEYS
+            or (
+                entry.key in _CURRENT_METADATA_KEYS
+                and entry.key != key
             )
-    entry = None
-    for existing in proto.metadata_props:
-        if existing.key == EMBEDDING_FEATURE_ONNX_METADATA_KEY:
-            entry = existing
-            break
-    if entry is None:
+        )
+    ]
+    if conflicts:
+        raise ValueError(
+            "a CLS feature graph must not carry conflicting metadata keys "
+            f"{sorted(set(conflicts))}"
+        )
+    matches = [entry for entry in proto.metadata_props if entry.key == key]
+    if len(matches) > 1:
+        raise ValueError(
+            f"a CLS feature graph must not declare duplicate {key!r} metadata"
+        )
+    if matches:
+        entry = matches[0]
+    else:
         entry = proto.metadata_props.add()
-        entry.key = EMBEDDING_FEATURE_ONNX_METADATA_KEY
+        entry.key = key
     entry.value = cls_metadata_value(contract)
     onnx.save(proto, str(path))
 
 
 def read_cls_feature_onnx_contract(path: Path) -> Any:
-    """Read and validate a CLS feature graph's contract or reject the graph."""
+    """Read and validate a unified CLS feature graph's contract."""
     import json
 
-    from otuformer.vision.features import FeatureContract
+    from otuformer.vision.features import ClsFeatureContract
 
     proto = onnx.load(str(Path(path)), load_external_data=False)
-    keys = {
-        entry.key
-        for entry in proto.metadata_props
-        if entry.key
-        in (
-            SPATIAL_ONNX_METADATA_KEY,
-            SPATIAL_ONNX_FUSED_METADATA_KEY,
-            EMBEDDING_FEATURE_ONNX_METADATA_KEY,
-        )
-    }
-    if len(keys) > 1:
+    values = _metadata_props_by_key(proto, what="this CLS feature graph")
+    if GLOBAL_READOUT_BINDING_METADATA_KEY in values:
         raise ValueError(
-            f"this graph declares several feature contracts ({sorted(keys)}); one "
-            "graph has one meaning"
+            "this graph declares a global CLS readout binding; use the readout "
+            "graph reader instead of the plain CLS feature reader"
         )
-    entry = next(
-        (
-            item
-            for item in proto.metadata_props
-            if item.key == EMBEDDING_FEATURE_ONNX_METADATA_KEY
-        ),
-        None,
-    )
-    if entry is None:
+    if SPATIAL_ONNX_METADATA_KEY in values:
+        raise ValueError(
+            "this is a spatial feature graph, not a CLS feature graph; use "
+            "the spatial extraction path"
+        )
+    if EMBEDDING_FEATURE_ONNX_METADATA_KEY not in values:
         raise ValueError(
             "this graph declares no CLS feature contract "
             f"({EMBEDDING_FEATURE_ONNX_METADATA_KEY})"
         )
+    entry = next(
+        item
+        for item in proto.metadata_props
+        if item.key == EMBEDDING_FEATURE_ONNX_METADATA_KEY
+    )
     payload = json.loads(entry.value)
-    if set(payload) != {"schema_version", "contract", "outputs", "layout"}:
+    if set(payload) != {"contract", "outputs", "layout"}:
         raise ValueError(
-            "CLS feature graph metadata does not match version 1 fields: "
-            f"{sorted(payload)}"
-        )
-    if (
-        isinstance(payload["schema_version"], bool)
-        or payload["schema_version"] != EMBEDDING_FEATURE_SCHEMA_VERSION
-    ):
-        raise ValueError(
-            "unsupported CLS feature graph schema version "
-            f"{payload['schema_version']!r}"
+            "CLS feature graph metadata does not match the current envelope "
+            f"fields: {sorted(payload)}"
         )
     if payload["layout"] != "BC":
         raise ValueError(
             f"CLS feature graph layout must be BC, got {payload['layout']!r}"
         )
-    contract = FeatureContract.from_cls_json(payload["contract"])
+    contract = ClsFeatureContract.from_json(payload["contract"])
     _check_cls_graph_contract(proto, contract, declared=payload["outputs"])
     return contract
 
@@ -1296,15 +1311,14 @@ def _export_cls_features(
         "rtol": RTOL,
         "onnx_path": str(out_path),
         "metadata_key": EMBEDDING_FEATURE_ONNX_METADATA_KEY,
-        "schema_version": EMBEDDING_FEATURE_SCHEMA_VERSION,
-        "cls_feature_contract": contract.to_cls_json(),
+        "cls_feature_contract": contract.to_json(),
         "cls_feature_contract_sha256": cls_feature_contract_sha256(contract),
         "output_names": output_names,
         "output_dims": output_dims,
         "out_dim": out_dim,
         **validation,
         "note": (
-            "Exports complete-block CLS features with a fixed, versioned feature "
+            "Exports complete-block CLS features with a fixed unversioned feature "
             "contract. No projector or patch pooling is applied, and the graph "
             "cannot change layers, aggregation or normalization at extraction time."
         ),
@@ -1417,7 +1431,7 @@ class OnnxSpatialForward:
 
 
 class _CLSReadoutExportModule(torch.nn.Module):
-    """Image -> fused v2 readout vector for ONNX export."""
+    """Image -> fused readout vector for ONNX export."""
 
     def __init__(self, model, contract, readout) -> None:
         super().__init__()
@@ -1513,15 +1527,10 @@ def _prepare_cls_readout_export(
 
 def cls_readout_metadata_values(contract, binding) -> tuple[str, str]:
     from otuformer.data.provenance import canonical_json_bytes
-    from otuformer.constants import (
-        EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY,
-        GLOBAL_READOUT_BINDING_METADATA_KEY,
-    )
     from otuformer.vision.features import cls_feature_contract_sha256
 
     envelope = {
-        "schema_version": 2,
-        "contract": contract.to_cls_json(),
+        "contract": contract.to_json(),
         "outputs": [cls_output_name(0)],
         "layout": "BC",
     }
@@ -1534,25 +1543,36 @@ def cls_readout_metadata_values(contract, binding) -> tuple[str, str]:
 
 
 def _attach_cls_readout_metadata(path: Path, contract, binding) -> None:
-    from otuformer.constants import (
-        EMBEDDING_FEATURE_ONNX_METADATA_KEY,
-        EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY,
-        GLOBAL_READOUT_BINDING_METADATA_KEY,
-        SPATIAL_ONNX_METADATA_KEY,
-        SPATIAL_ONNX_FUSED_METADATA_KEY,
-    )
-
     proto = onnx.load(str(path), load_external_data=False)
-    forbidden = {
+    allowed = {
         EMBEDDING_FEATURE_ONNX_METADATA_KEY,
-        SPATIAL_ONNX_METADATA_KEY,
-        SPATIAL_ONNX_FUSED_METADATA_KEY,
+        GLOBAL_READOUT_BINDING_METADATA_KEY,
     }
-    if any(entry.key in forbidden for entry in proto.metadata_props):
-        raise ValueError("a v2 CLS readout graph must not carry another feature contract")
+    conflicts = [
+        entry.key
+        for entry in proto.metadata_props
+        if (
+            entry.key in _RETIRED_METADATA_KEYS
+            or (
+                entry.key in _CURRENT_METADATA_KEYS
+                and entry.key not in allowed
+            )
+        )
+    ]
+    if conflicts:
+        raise ValueError(
+            "a CLS readout graph must not carry conflicting metadata keys "
+            f"{sorted(set(conflicts))}"
+        )
+    for key in sorted(allowed):
+        matches = [entry for entry in proto.metadata_props if entry.key == key]
+        if len(matches) > 1:
+            raise ValueError(
+                f"a CLS readout graph must not declare duplicate {key!r} metadata"
+            )
     feature_value, binding_value = cls_readout_metadata_values(contract, binding)
     values = {
-        EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY: feature_value,
+        EMBEDDING_FEATURE_ONNX_METADATA_KEY: feature_value,
         GLOBAL_READOUT_BINDING_METADATA_KEY: binding_value,
     }
     for key, value in values.items():
@@ -1753,7 +1773,7 @@ def _export_cls_readout(
         _attach_cls_readout_metadata(temp_onnx, contract, binding)
         round_trip = read_cls_readout_onnx_contract(temp_onnx)
         if round_trip["contract"] != contract:
-            raise ValueError("v2 CLS readout metadata did not round-trip the contract")
+            raise ValueError("CLS readout metadata did not round-trip the contract")
         validation = validate_cls_onnx_outputs(
             temp_onnx, prepared["forward"], contract
         )
@@ -1768,9 +1788,8 @@ def _export_cls_readout(
         "input_shape": [1, 3, size, size],
         "opset": opset,
         "onnx_path": str(out_path),
-        "metadata_key": "otuformer.embedding.features.v2",
-        "schema_version": 2,
-        "cls_feature_contract": contract.to_cls_json(),
+        "metadata_key": EMBEDDING_FEATURE_ONNX_METADATA_KEY,
+        "cls_feature_contract": contract.to_json(),
         "cls_feature_contract_sha256": cls_feature_contract_sha256(contract),
         "readout_binding": binding,
         "readout_artifact": sidecar_rel,
@@ -1779,7 +1798,7 @@ def _export_cls_readout(
         "out_dim": int(contract.representations[0].channels),
         **validation,
         "note": (
-            "Exports the fixed v2 global CLS readout. The graph and sidecar carry "
+            "Exports the fixed global CLS readout. The graph and sidecar carry "
             "the same semantic contract and fitted state; no projector is used."
         ),
     }
@@ -1793,28 +1812,26 @@ def _export_cls_readout(
 
 
 def read_cls_readout_onnx_contract(path: Path) -> dict[str, Any]:
-    """Read and strictly validate a v2 CLS readout graph and its sidecar."""
+    """Read and strictly validate a current CLS readout graph and its sidecar."""
     import json
-    from otuformer.constants import (
-        EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY,
-        GLOBAL_READOUT_BINDING_METADATA_KEY,
-    )
-    from otuformer.vision.features import ClsReadoutContract
+    from otuformer.vision.features import ClsFeatureContract
     from otuformer.vision.readout_artifact import load_readout_artifact
 
     graph_path = Path(path)
     proto = onnx.load(str(graph_path), load_external_data=False)
-    values = {entry.key: entry.value for entry in proto.metadata_props}
-    if EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY not in values:
-        raise ValueError("graph declares no v2 CLS readout contract")
+    values = _metadata_props_by_key(proto, what="this CLS readout graph")
+    if EMBEDDING_FEATURE_ONNX_METADATA_KEY not in values:
+        raise ValueError("graph declares no CLS feature contract")
     if GLOBAL_READOUT_BINDING_METADATA_KEY not in values:
-        raise ValueError("v2 CLS readout graph is missing its sidecar binding")
-    envelope = json.loads(values[EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY])
-    if set(envelope) != {"schema_version", "contract", "outputs", "layout"}:
-        raise ValueError("v2 CLS readout metadata fields do not match the envelope")
-    if envelope["schema_version"] != 2 or envelope["layout"] != "BC":
-        raise ValueError("unsupported v2 CLS readout envelope version/layout")
-    contract = ClsReadoutContract.from_json(envelope["contract"])
+        raise ValueError("CLS readout graph is missing its sidecar binding")
+    if SPATIAL_ONNX_METADATA_KEY in values:
+        raise ValueError("a CLS readout graph cannot also carry spatial metadata")
+    envelope = json.loads(values[EMBEDDING_FEATURE_ONNX_METADATA_KEY])
+    if set(envelope) != {"contract", "outputs", "layout"}:
+        raise ValueError("CLS readout metadata fields do not match the envelope")
+    if envelope["layout"] != "BC":
+        raise ValueError("CLS readout envelope layout must be BC")
+    contract = ClsFeatureContract.from_json(envelope["contract"])
     _check_cls_graph_contract(proto, contract, declared=envelope["outputs"])
     binding = json.loads(values[GLOBAL_READOUT_BINDING_METADATA_KEY])
     artifact = load_readout_artifact(
@@ -1840,7 +1857,7 @@ def read_cls_readout_onnx_contract(path: Path) -> dict[str, Any]:
 
 
 class OnnxCLSReadoutForward:
-    """CPU ONNX Runtime adapter for a validated v2 global-CLS readout graph."""
+    """CPU ONNX Runtime adapter for a validated global-CLS readout graph."""
 
     def __init__(self, path: Path, *, explicit_artifact: Path | None = None) -> None:
         import onnxruntime as ort
@@ -1860,7 +1877,7 @@ class OnnxCLSReadoutForward:
             str(self.path), providers=["CPUExecutionProvider"]
         )
         if [output.name for output in self.session.get_outputs()] != [cls_output_name(0)]:
-            raise ValueError("v2 CLS readout graph must declare one embedding_0 output")
+            raise ValueError("CLS readout graph must declare one embedding_0 output")
         self.representation_ids = (self.contract.representation_paths[0],)
         self.normalization = dict(self.contract.normalization)
 
@@ -1870,7 +1887,7 @@ class OnnxCLSReadoutForward:
         batch = np.asarray(images)
         expected = (int(self.contract.input_hw[1]), int(self.contract.input_hw[0]))
         if batch.ndim != 4 or tuple(batch.shape[1:]) != (3, *expected):
-            raise ValueError(f"v2 readout ONNX input shape mismatch: {batch.shape}")
+            raise ValueError(f"readout ONNX input shape mismatch: {batch.shape}")
         produced = self.session.run([cls_output_name(0)], {"input": batch})[0]
         expected_shape = (batch.shape[0], int(self.contract.representations[0].channels))
         if tuple(produced.shape) != expected_shape:
@@ -1878,7 +1895,7 @@ class OnnxCLSReadoutForward:
                 f"graph output shape {tuple(produced.shape)} != {expected_shape}"
             )
         if produced.dtype != np.float32 or not np.all(np.isfinite(produced)):
-            raise ValueError("v2 readout graph output must be finite float32")
+            raise ValueError("readout graph output must be finite float32")
         return (np.asarray(produced, dtype=np.float32),)
 
     def close(self) -> None:  # pragma: no cover

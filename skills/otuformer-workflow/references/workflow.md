@@ -127,14 +127,15 @@ provenance and must not be turned into an automatic multi-round loop.
 so group ratios and the loss/prototype policy are unchanged. A resumed run keeps
 its saved mode, and SupCon-skipped batches do not consume LR progress.
 
-Versioned global CLS readouts are opt-in on `finetune` via
+Global CLS readouts are opt-in on `finetune` via
 `--feature-layer-preset` (`last`, `last4`, `distributed4`),
 `--feature-aggregation` and `--feature-patch-pool`.
-Omitted settings preserve the legacy v1 final-CLS path. Multi-source presets or
-patch pooling select CLS contract v2, write an immutable fitted readout artifact
-bound to each saved checkpoint, and evaluate metric embeddings from the fused
-vector; the supported first-stage candidates are named presets plus optional
-final-block patch pooling, not arbitrary layer lists or multi-layer patch fusion.
+Omitted settings preserve the default final-CLS path. Multi-source presets or
+patch pooling select global CLS readout mode, write an immutable fitted readout
+artifact bound to each saved checkpoint, and evaluate metric embeddings from the
+fused vector; the supported first-stage candidates are named presets plus
+optional final-block patch pooling, not arbitrary layer lists or multi-layer
+patch fusion.
 
 ## extract
 
@@ -159,22 +160,23 @@ per-layer outputs write `layers/blocks.<index>/embeddings.csv` with per-table
 metrics/UMAP/similarity and one shared image mapping; single, concat and mean keep
 `embeddings.csv`. Omission preserves existing behavior.
 
-`--readout-artifact` selects fused v2 global-CLS extraction and writes
+`--readout-artifact` selects fused global-CLS extraction and writes
 `fused_readout.csv` with `output_kind="fused-readout"` provenance; it validates
 the immutable artifact against the consumed encoder/context and rejects
-feature-table, spatial and classifier-logit uses. A v2 ONNX graph discovers its
-paired sidecar from `otuformer.global-readout.binding.v1` relative to the graph
-directory; moving only the graph fails closed, and v1 graphs keep their existing
-CLS contract and output names.
+feature-table, spatial and classifier-logit uses. A readout ONNX graph discovers
+its paired sidecar from `otuformer.global-readout.binding` relative to the graph
+directory; moving only the graph fails closed, and retired versioned graphs must
+be regenerated in the current unversioned format.
 
 For spatial extraction, `--feature-layers` names real complete blocks; the stored
 output is one grid per block (`per-layer`) or a single `concat`/`mean` grid of at
-least two blocks. Fused products are schema 2 with the final outputs identified as
-`concat`/`mean`, real sources kept as provenance and no per-source grids. Reads
-inherit the sealed representation, so an explicit aggregation/order change is
-rejected; diagnostics and correspondence run once per exported representation,
-PCA/query maps use the final grid, and attention stays per real source block.
-Segmentation accepts legacy-equivalent per-layer products only.
+least two blocks. All products share one unversioned current contract: the
+final outputs are identified as `concat`/`mean`, real sources stay as provenance
+and per-source grids are stored only for per-layer outputs. Reads inherit the
+sealed representation, so an explicit aggregation/order change is rejected;
+diagnostics and correspondence run once per exported representation, PCA/query
+maps use the final grid, and attention stays per real source block. Segmentation
+accepts legacy-equivalent per-layer products only.
 
 Supplying `--label-csv` or any `--coco-*` option selects the shared v2 data path: the
 CSV is parsed once with strict string semantics (literal `NA`, `N/A`, `unknown`, `0`
@@ -255,9 +257,9 @@ attribution guidance, not a validated class-discriminative explanation.
 
 ## export
 
-`--readout-artifact` exports a v2 global-CLS readout ONNX graph carrying
-`otuformer.embedding.features.v2` metadata and the companion
-`otuformer.global-readout.binding.v1` binding, with the immutable artifact copied
+`--readout-artifact` exports a global-CLS readout ONNX graph carrying
+`otuformer.embedding.features` metadata and the companion
+`otuformer.global-readout.binding` binding, with the immutable artifact copied
 byte-for-byte into `readouts/` under the export root. Weighted-sum graphs carry
 the exact `otuformer_cls_layer_weight_logits` initializer with in-graph softmax;
 fixed-aggregation graphs carry no fitted initializer. Moving only the graph
@@ -285,7 +287,7 @@ final-CLS encoder product. The product has one fixed branch: omit
 classify train/predict/calibrate/retrieve/knn or raw final-CLS `extract`. It is
 rejected by pretrain/finetune initialization, segment, spatial, CAM and ONNX
 export. A CSV exported from that encoder does not carry its binding, so it cannot
-satisfy a v2 head.
+satisfy a head bound to the encoder bytes.
 
 - `downstream classify train` — CPU AdamW linear head over frozen features,
   selected by validation accuracy by default or macro recall via
@@ -297,21 +299,21 @@ satisfy a v2 head.
   with the head in float32 on the encoder device; the whole encoder stays in eval
   mode and only those blocks plus the head are trainable, with
   `--backbone-learning-rate` defaulting to 0.1x `--learning-rate` and rejected
-  when N is 0. An online run publishes `encoder.pth` plus a `head.pth` v2 bound
-  to those bytes from the same selected epoch; N=0 keeps the frozen float64 path
+  when N is 0. An online run publishes `encoder.pth` plus a `head.pth` bound to
+  those bytes from the same selected epoch; N=0 keeps the frozen float64 path
   and, over a published encoder, binds the head to that unchanged input with no
   local copy. `--lr-schedule` is constant (default) or warmup-cosine, with
   fractional `--warmup-epochs` for the latter; the same trajectory applies to both
-  groups. Resume keeps the saved mode, snapshot version and trainable scope; a v1
-  snapshot continues as frozen and rejects the backbone controls and any schedule
-  switch.
+  groups. Resume keeps the saved mode and trainable scope; legacy versioned
+  snapshots must restart training.
   Opt-in global CLS readouts use `--feature-layer-preset`,
   `--feature-aggregation` and `--feature-patch-pool`; default/`last` per-layer
-  without patch stays v1. V2 choices require checkpoint plus images, reject
-  `--embeddings`, write a head v3 bound to an immutable readout artifact, and use
-  the fused vector (including exact patch support) for training and inference.
-  Headless v2 `retrieve`/`knn` accept `--readout-artifact` without a classifier
-  head; `predict`/`calibrate` discover the artifact from the head binding.
+  without patch stays on the default final-CLS path. Readout choices require
+  checkpoint plus images, reject `--embeddings`, write a head bound to an
+  immutable readout artifact, and use the fused vector (including exact patch
+  support) for training and inference. Headless `retrieve`/`knn` accept
+  `--readout-artifact` without a classifier head; `predict`/`calibrate` discover
+  the artifact from the head binding.
 - `downstream classify predict` — applies the head and, only when asked, a
   rejection rule: one manual threshold, both as AND, or a saved `--calibration`
   artifact pinned to the head, feature identity and cosine gallery. A rejected

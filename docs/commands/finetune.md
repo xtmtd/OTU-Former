@@ -164,7 +164,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 ### `--feature-layer-preset`
 
-- **Purpose:** Global CLS source preset: last, last4, or distributed4. Default is none (omitted); omitted resolves to legacy final CLS (last + per-layer, CLS contract v1). Explicitly passing last selects the same v1 identity. Multi-source presets select CLS contract v2 and require checkpoint-plus-images input.
+- **Purpose:** Global CLS source preset: last, last4, or distributed4. Default is none (omitted); omitted resolves to the default final-CLS path (last + per-layer, no patch). Explicitly passing last selects the same default path. Multi-source presets select global CLS readout mode and require checkpoint-plus-images input.
 
 - **Type / default / values:** `str`; default `none`. Values: last / last4 / distributed4.
 
@@ -176,7 +176,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 ### `--feature-patch-pool`
 
-- **Purpose:** Append the coverage-weighted final-block patch mean to the CLS vector (selects CLS contract v2). Uses exact per-view support for augmentation and evaluation; no L2 is applied. Metric-head input is the fused vector, distinct from raw CLS and metric embeddings; no claim of threshold compatibility or experimental efficacy is made.
+- **Purpose:** Append the coverage-weighted final-block patch mean to the CLS vector (selects global CLS readout mode). Uses exact per-view support for augmentation and evaluation; no L2 is applied. Metric-head input is the fused vector, distinct from raw CLS and metric embeddings; no claim of threshold compatibility or experimental efficacy is made.
 
 - **Type / default / values:** `bool`; default `false`.
 

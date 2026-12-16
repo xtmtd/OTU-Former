@@ -802,12 +802,14 @@ def test_feature_aggregation_invalid_combinations():
     )
     assert contract.representation_paths == ("concat",)
     assert contract.representations[0].sources == ("blocks.11", "blocks.5")
-    v1_with_v2_fields = dict(contract.to_json())
-    v1_with_v2_fields.pop("representations")
-    with pytest.raises(ValueError, match="version 1 cannot carry"):
-        FeatureContract.from_json(v1_with_v2_fields, version=1)
-    with pytest.raises(ValueError, match="not a version-1 product"):
-        contract.to_json(version=1)
+    missing_extension = dict(contract.to_json())
+    missing_extension.pop("representations")
+    with pytest.raises(ValueError, match="missing field"):
+        FeatureContract.from_json(missing_extension)
+    versioned = dict(contract.to_json())
+    versioned["schema_version"] = 1
+    with pytest.raises(ValueError, match="regenerate"):
+        FeatureContract.from_json(versioned)
 
     # Explicitly disabled operations reject their order options instead of
     # creating a meaningless distinct identity.
@@ -829,6 +831,4 @@ def test_feature_aggregation_invalid_combinations():
     )
     json_payload = contract.to_json()
     assert json_payload["aggregation"] == "concat"
-    assert FeatureContract.from_json(json_payload, version=2) == contract
-    with pytest.raises(ValueError, match="not a version-1 product"):
-        contract.to_json(version=1)
+    assert FeatureContract.from_json(json_payload) == contract

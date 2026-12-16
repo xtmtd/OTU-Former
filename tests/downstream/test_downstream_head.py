@@ -567,7 +567,7 @@ def test_head_file_records_requested_settings_and_provenance(tmp_path: Path) -> 
 
     payload = torch.load(path, map_location="cpu")
 
-    assert payload["format_version"] == 1
+    assert "format_version" not in payload
     assert payload["classes"] == list(result.classes)
     assert payload["feature_identity"]["feature_id"] == "test-features"
     assert payload["settings"]["requested"]["max_epochs"] == CFG_DEFAULT_MAX_EPOCHS
@@ -692,3 +692,27 @@ def test_cb_drw_records_describe_the_selected_epoch_not_the_last(monkeypatch) ->
     assert record.used_non_uniform_weights is False
     assert record.selected_before_effective_reweighting is True
     assert record.completed_steps < 400
+
+
+def test_old_versioned_head_and_identity_fields_are_rejected(tmp_path: Path) -> None:
+    import torch
+
+    features, labels = separable()
+    result = fit_linear_head(features, labels, features, labels, SETTINGS)
+    path = tmp_path / "head.pt"
+    save_head(path, result, feature_identity=identity(), label_schema=result.classes)
+    payload = torch.load(path, map_location="cpu", weights_only=True)
+
+    versioned = dict(payload, format_version=1)
+    torch.save(versioned, path)
+    with pytest.raises(ValueError, match="legacy versioned head"):
+        load_head(path, feature_identity=identity())
+
+    legacy_identity = dict(payload)
+    legacy_identity["feature_identity"] = {
+        **payload["feature_identity"],
+        "cls_feature_schema_version": 2,
+    }
+    torch.save(legacy_identity, path)
+    with pytest.raises(ValueError, match="cls_feature_schema_version"):
+        load_head(path, feature_identity=identity())

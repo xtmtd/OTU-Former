@@ -196,7 +196,7 @@ otuformer extract \
 
 ### `--readout-artifact`
 
-- **用途:** 融合 v2 CLS 提取使用的不可变 `otuformer.global-readout.v1` artifact。需要 `--checkpoint` 加图像输入（或带配对 sidecar 的 ONNX 图），会校验 artifact 契约/上下文与实际 encoder 一致，并写出 `fused_readout.csv` 与 `output_kind="fused-readout"` 溯源。拒绝特征表或空间模式，也不声称输出分类器 logits。当前仅支持指定 CLS 预设加可选最终块 patch pooling；不包含多层 patch 选择。
+- **用途:** 融合 CLS 提取使用的不可变 `otuformer.global-readout` artifact。需要 `--checkpoint` 加图像输入（或带配对 sidecar 的 ONNX 图），会校验 artifact 契约/上下文与实际 encoder 一致，并写出 `fused_readout.csv` 与 `output_kind="fused-readout"` 溯源。拒绝特征表或空间模式，也不声称输出分类器 logits。当前仅支持指定 CLS 预设加可选最终块 patch pooling；不包含多层 patch 选择。
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
@@ -596,7 +596,7 @@ JSON 先逐图计算，再按方向对图像做宏平均；两个方向都可用
   C=192 时，100 张图像每层约 172 MiB；224x224 视图下，存储的像素支撑在跨层共享后约 287 MiB。
   分片只改变物理打包方式：每个分片未压缩载荷上限 256 MiB，绝不改变逻辑数组、顺序或任何诊断行。
 - **L2 是表示选择。** `--feature-l2-normalize` 记录网格里装的是什么；余弦匹配在特征采样之后总会归一化，
-  因此 v1 没有任何评分必须依赖单位范数导出，原始导出与单位化导出是两个不同的契约，不可互换。
+  因此当前空间没有任何评分必须依赖单位范数导出，原始导出与单位化导出是两个不同的契约，不可互换。
 - **限制。** 完全有效的 patch 排除了直接的填充污染，但 ViT 的全局注意力仍可能把无效 token 的
   影响传播进来。
 

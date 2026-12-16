@@ -538,7 +538,7 @@ def finetune(
     ),
     feature_layer_preset: str | None = typer.Option(
         None, "--feature-layer-preset",
-        help="Global CLS source preset: last, last4, or distributed4. Default is none (omitted); omitted resolves to legacy final CLS (last + per-layer, CLS contract v1). Explicitly passing last selects the same v1 identity.",
+        help="Global CLS source preset: last, last4, or distributed4. Default is none (omitted); omitted resolves to the default final-CLS path (last + per-layer, no patch). Explicitly passing last selects the same default path.",
         rich_help_panel="Optimization",
     ),
     feature_aggregation: str | None = typer.Option(
@@ -548,7 +548,7 @@ def finetune(
     ),
     feature_patch_pool: bool = typer.Option(
         False, "--feature-patch-pool",
-        help="Append the coverage-weighted final-block patch mean to the CLS vector (selects CLS contract v2).",
+        help="Append the coverage-weighted final-block patch mean to the CLS vector (selects global CLS readout mode).",
         rich_help_panel="Optimization",
     ),
     log_every_n_steps: int = typer.Option(

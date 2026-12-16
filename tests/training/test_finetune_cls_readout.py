@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import torch
 
 from tests.support.downstream import write_downstream_fixture
@@ -58,11 +59,12 @@ def test_v2_weighted_readout_writes_artifact_checkpoint_binding_and_optimizer_gr
     assert result.returncode == 0, result.stderr[-2500:]
     checkpoint = torch.load(out / "finetune_epoch_0001.pth", map_location="cpu", weights_only=True)
     config = checkpoint["config"]
-    assert config["cls_feature_schema_version"] == 2
+    assert "cls_feature_schema_version" not in config
+    assert config["cls_feature_contract"]["kind"] == "cls"
     assert config["feature_layer_preset"] == "last4"
     assert config["feature_aggregation"] == "weighted-sum"
     assert config["feature_patch_pool"] is True
-    assert config["optimizer_groups"] == "v2_readout_supcon" or config["optimizer_groups"] == "v2_readout_prototype"
+    assert config["optimizer_groups"] in ("readout_supcon", "readout_prototype")
     names = [
         name
         for group in config["lr_schedule_state"]["groups"]
@@ -74,7 +76,7 @@ def test_v2_weighted_readout_writes_artifact_checkpoint_binding_and_optimizer_gr
     artifact_path = out / binding["artifact_path"]
     assert artifact_path.is_file()
     artifact = torch.load(artifact_path, map_location="cpu", weights_only=True)
-    assert artifact["format"] == "otuformer.global-readout.v1"
+    assert artifact["format"] == "otuformer.global-readout"
     assert artifact["feature_contract"]["aggregation"] == "weighted-sum"
     assert artifact["fitted_state"]["layer_weight_logits"].shape == (4,)
     assert artifact["artifact_digest"] == binding["artifact_digest"]
@@ -197,7 +199,7 @@ def test_v2_periodic_metrics_use_fused_readout_not_raw_cls(tmp_path, monkeypatch
     readout = ClsReadout(contract)
 
     def fail_raw(*args, **kwargs):
-        raise AssertionError("v2 periodic metrics must not use the raw CLS path")
+        raise AssertionError("readout periodic metrics must not use the raw CLS path")
 
     monkeypatch.setattr(reporting, "_extract_tokens", fail_raw)
     features, labels = reporting._compute_embeddings_from_csv(
@@ -230,3 +232,17 @@ def test_v2_periodic_metrics_use_fused_readout_not_raw_cls(tmp_path, monkeypatch
         )
         expected = readout(sources).numpy()[0]
     assert np.allclose(features[0], expected, atol=1e-6, rtol=1e-6)
+
+
+def test_old_readout_optimizer_layout_names_are_rejected():
+    from otuformer.training.finetune_support import _finetune_optimizer_layout
+
+    for old in ("v2_readout_supcon", "v2_readout_prototype"):
+        checkpoint = {
+            "config": {"optimizer_groups": old},
+            "optimizer": {"param_groups": [{}, {}, {}]},
+        }
+        with pytest.raises(ValueError, match="unknown recorded optimizer layout"):
+            _finetune_optimizer_layout(checkpoint, True, "arcface", True)
+    assert _finetune_optimizer_layout(None, False, "supcon", True) == "readout_supcon"
+    assert _finetune_optimizer_layout(None, False, "arcface", True) == "readout_prototype"

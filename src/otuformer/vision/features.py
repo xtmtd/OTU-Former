@@ -25,15 +25,12 @@ import torch
 import torch.nn.functional as F
 
 from ..constants import (
-    CLS_FEATURE_SCHEMA_VERSION,
     CLS_READOUT_AGGREGATIONS,
     CLS_READOUT_PRESETS,
     FEATURE_AGGREGATION_CHOICES,
     FEATURE_NORM_CHOICES,
     FEATURE_ORDER_CHOICES,
     PATCH_TARGET_PRESETS,
-    SPATIAL_FUSED_PRODUCT_SCHEMA_VERSION,
-    SPATIAL_PER_LAYER_PRODUCT_SCHEMA_VERSION,
 )
 from ..utils.position import validate_position_identity
 
@@ -41,9 +38,8 @@ from ..utils.position import validate_position_identity
 NORM_MODULE_FIELDS = frozenset({"path", "qualname"})
 
 __all__ = [
+    "ClsFeatureContract",
     "ClsReadoutChoice",
-    "ClsReadoutContract",
-    "ClsRepresentationSpec",
     "FeatureContract",
     "FeaturePipeline",
     "CLSFeatureForward",
@@ -54,6 +50,7 @@ __all__ = [
     "SpatialFeatureForward",
     "aggregate_feature_tensors",
     "cls_feature_contract_sha256",
+    "validate_cls_readout_contract",
     "resolve_cls_feature_contract",
     "resolve_feature_pipeline",
     "resolve_representations",
@@ -115,12 +112,11 @@ class LayerSpec:
 class RepresentationSpec:
     """One exported feature output, identified independently of its sources.
 
-    A per-layer output names one real block; a fused output names ``concat`` or
-    ``mean`` and lists the ordered real sources it was built from. Fused
-    representations never pretend to be a block of the backbone, so they carry no
-    block index, and spatial descriptors carry the output grid while CLS
-    descriptors omit it. Aggregation, normalization positions and the final-norm
-    identity belong to the enclosing contract, not to this descriptor.
+    A per-layer output names one real block; a fused output names its ordered
+    real sources (spatial: ``concat`` or ``mean``; CLS: ``mean``, ``concat``,
+    ``weighted-sum`` or the CLS-plus-patch output). Spatial descriptors carry
+    the output grid; CLS descriptors keep ``grid_hw`` null. The optional
+    ``cls_layer_slices`` field belongs only to a CLS-plus-patch descriptor.
     """
 
     id: str
@@ -128,41 +124,52 @@ class RepresentationSpec:
     channels: int
     grid_hw: tuple[int, int] | None = None
     channel_slices: tuple[tuple[int, int], ...] | None = None
+    cls_layer_slices: tuple[tuple[int, int], ...] | None = None
 
     @property
     def fused(self) -> bool:
         return len(self.sources) > 1
 
     def to_json(self, *, spatial: bool = True) -> dict[str, Any]:
-        payload: dict[str, Any] = {"id": self.id, "sources": list(self.sources)}
-        if spatial:
-            payload["grid_hw"] = (
+        payload: dict[str, Any] = {
+            "id": self.id,
+            "sources": list(self.sources),
+            "grid_hw": (
                 None
                 if self.grid_hw is None
                 else [int(self.grid_hw[0]), int(self.grid_hw[1])]
-            )
-        payload["channels"] = int(self.channels)
-        payload["channel_slices"] = (
-            None
-            if self.channel_slices is None
-            else [[int(start), int(stop)] for start, stop in self.channel_slices]
-        )
+            ),
+            "channels": int(self.channels),
+            "channel_slices": (
+                None
+                if self.channel_slices is None
+                else [[int(start), int(stop)] for start, stop in self.channel_slices]
+            ),
+        }
+        if not spatial and self.cls_layer_slices is not None:
+            payload["cls_layer_slices"] = [
+                [int(start), int(stop)] for start, stop in self.cls_layer_slices
+            ]
         return payload
 
     @classmethod
     def from_json(
         cls, payload: Mapping[str, Any], *, spatial: bool = True
     ) -> "RepresentationSpec":
-        fields = {"id", "sources", "channels", "channel_slices"}
-        if spatial:
-            fields.add("grid_hw")
-        _require_keys(payload, fields, "representation")
-        identifier = payload["id"]
+        if not isinstance(payload, Mapping):
+            raise ValueError("representation must be a mapping")
+        raw = dict(payload)
+        cls_slices_raw = None
+        if not spatial:
+            cls_slices_raw = raw.pop("cls_layer_slices", None)
+        fields = {"id", "sources", "channels", "grid_hw", "channel_slices"}
+        _require_keys(raw, fields, "representation")
+        identifier = raw["id"]
         if not isinstance(identifier, str) or not identifier:
             raise ValueError(
                 f"representation id must be a non-empty string, got {identifier!r}"
             )
-        sources = payload["sources"]
+        sources = raw["sources"]
         if not isinstance(sources, (list, tuple)) or not sources:
             raise ValueError(
                 f"representation {identifier!r} must name at least one source"
@@ -178,76 +185,95 @@ class RepresentationSpec:
                     f"representation {identifier!r} repeats source {source!r}"
                 )
             resolved_sources.append(source)
-        channels = _exact_int(payload["channels"], "representation channels")
+        channels = _exact_int(raw["channels"], "representation channels")
         if channels <= 0:
             raise ValueError(
                 f"representation {identifier!r} channels must be positive, got {channels}"
             )
-        grid_hw = None
-        if spatial:
-            raw_grid = payload["grid_hw"]
-            grid_hw = None if raw_grid is None else _positive_pair(raw_grid, "grid_hw")
-        raw_slices = payload["channel_slices"]
-        channel_slices = None
-        if raw_slices is not None:
-            if not isinstance(raw_slices, (list, tuple)) or not raw_slices:
-                raise ValueError(
-                    f"representation {identifier!r} channel_slices must be null or a "
-                    "non-empty list of [start, stop] pairs"
-                )
-            pairs = []
-            for item in raw_slices:
-                if not isinstance(item, (list, tuple)) or len(item) != 2:
-                    raise ValueError(
-                        f"representation {identifier!r} channel slice {item!r} is "
-                        "not a [start, stop] pair"
-                    )
-                start = _exact_int(item[0], "channel slice start")
-                stop = _exact_int(item[1], "channel slice stop")
-                if start < 0 or stop <= start:
-                    raise ValueError(
-                        f"representation {identifier!r} channel slice "
-                        f"{item!r} is not a positive interval"
-                    )
-                pairs.append((start, stop))
-            channel_slices = tuple(pairs)
+        raw_grid = raw["grid_hw"]
+        if raw_grid is None:
+            grid_hw = None
+        elif spatial:
+            grid_hw = _positive_pair(raw_grid, "grid_hw")
+        else:
+            raise ValueError(
+                f"CLS representation {identifier!r} does not carry a spatial grid"
+            )
+        if not spatial and raw_grid is not None:
+            raise ValueError(
+                f"CLS representation {identifier!r} must carry grid_hw null"
+            )
+        channel_slices = _parse_slice_pairs(
+            raw["channel_slices"], "channel_slices"
+        )
+        cls_layer_slices = _parse_slice_pairs(
+            cls_slices_raw, "cls_layer_slices"
+        ) if not spatial else None
         spec = cls(
             id=identifier,
             sources=tuple(resolved_sources),
             channels=channels,
             grid_hw=grid_hw,
             channel_slices=channel_slices,
+            cls_layer_slices=cls_layer_slices,
         )
         spec._validate(spatial=spatial)
         return spec
 
     def _validate(self, *, spatial: bool) -> None:
-        if self.fused:
-            if self.id not in ("concat", "mean"):
+        if not isinstance(self.id, str) or not self.id:
+            raise ValueError("representation id must be non-empty text")
+        if not self.sources:
+            raise ValueError(f"representation {self.id!r} must name at least one source")
+        if len(set(self.sources)) != len(self.sources):
+            raise ValueError(f"representation {self.id!r} repeats a source")
+        if int(self.channels) <= 0:
+            raise ValueError(
+                f"representation {self.id!r} channels must be positive"
+            )
+        if spatial:
+            if self.cls_layer_slices is not None:
+                raise ValueError(
+                    "a spatial representation cannot carry cls_layer_slices"
+                )
+            if self.fused and self.id not in ("concat", "mean"):
                 raise ValueError(
                     f"a fused representation is named 'concat' or 'mean', not "
                     f"{self.id!r}"
                 )
-        elif self.id != self.sources[0]:
-            raise ValueError(
-                f"per-layer representation id {self.id!r} must equal its source "
-                f"{self.sources[0]!r}"
-            )
-        if spatial and self.grid_hw is None:
-            raise ValueError(f"spatial representation {self.id!r} needs a grid_hw")
-        if not spatial and self.grid_hw is not None:
-            raise ValueError(
-                f"CLS representation {self.id!r} does not carry a spatial grid"
-            )
+            if not self.fused and self.id != self.sources[0]:
+                raise ValueError(
+                    f"per-layer representation id {self.id!r} must equal its source "
+                    f"{self.sources[0]!r}"
+                )
+            if self.grid_hw is None:
+                raise ValueError(f"spatial representation {self.id!r} needs a grid_hw")
+        else:
+            if self.grid_hw is not None:
+                raise ValueError(
+                    f"CLS representation {self.id!r} does not carry a spatial grid"
+                )
+            if self.cls_layer_slices is not None and self.id != "cls-patch-concat":
+                raise ValueError(
+                    "only the cls-patch-concat descriptor carries cls_layer_slices"
+                )
+            if self.cls_layer_slices is not None:
+                expected = 0
+                for start, stop in self.cls_layer_slices:
+                    if start != expected:
+                        raise ValueError(
+                            "cls_layer_slices must tile from 0 without gaps or overlap"
+                        )
+                    expected = stop
         if self.channel_slices is None:
-            if self.fused and self.id == "concat":
+            if spatial and self.fused and self.id == "concat":
                 raise ValueError("a concat representation needs channel slices")
             return
-        if not self.fused:
+        if spatial and not self.fused:
             raise ValueError(
                 f"representation {self.id!r} is not fused and cannot carry channel slices"
             )
-        if self.id != "concat":
+        if spatial and self.id != "concat":
             raise ValueError(
                 f"only a concat representation carries channel slices, not {self.id!r}"
             )
@@ -270,9 +296,10 @@ class RepresentationSpec:
             )
 
 
+
 @dataclass(frozen=True)
 class FeatureContract:
-    """Everything a stored grid needs to be interpreted without the model.
+    """Everything a stored spatial grid needs to be interpreted without the model.
 
     ``norm_module`` records the resolved backbone-relative module path and the
     fully qualified Python class when ``norm`` is ``backbone``; it is ``None``
@@ -295,8 +322,6 @@ class FeatureContract:
     norm_order: str = "per-layer"
     l2_order: str = "per-layer"
     representations: tuple[RepresentationSpec, ...] | None = None
-    kind: str = "spatial"
-    cls_feature_schema_version: int | None = None
 
     def __post_init__(self) -> None:
         if self.aggregation not in FEATURE_AGGREGATION_CHOICES:
@@ -326,6 +351,11 @@ class FeatureContract:
             raise ValueError(
                 "L2 normalization after aggregation needs an enabled L2 step"
             )
+        if self.l2_order == "after-aggregation" and self.aggregation == "per-layer":
+            raise ValueError(
+                "L2 normalization after aggregation is only valid for a mean, concat "
+                "or weighted-sum representation"
+            )
         if self.representations is not None:
             self._validate_representations(self.representations)
 
@@ -337,7 +367,6 @@ class FeatureContract:
         if len({item.id for item in representations}) != len(representations):
             raise ValueError("a feature contract repeats an output representation id")
         source_paths = self.layer_paths
-        spatial = self.kind != "cls"
         if self.aggregation == "per-layer":
             if tuple(item.id for item in representations) != source_paths:
                 raise ValueError(
@@ -350,7 +379,9 @@ class FeatureContract:
                 f"{self.aggregation!r}"
             )
         width = {layer.path: int(layer.channels) for layer in self.layers}
+        grid = self._lattice()
         for item in representations:
+            item._validate(spatial=True)
             if tuple(sorted(item.sources)) != tuple(sorted(source_paths)) and (
                 item.fused or self.aggregation != "per-layer"
             ):
@@ -376,8 +407,7 @@ class FeatureContract:
                         f"representation {item.id!r} width {item.channels} does not "
                         f"match its sources ({expected})"
                     )
-            grid = None if self.kind == "cls" else self._lattice()
-            if spatial and item.grid_hw != grid:
+            if item.grid_hw != grid:
                 raise ValueError(
                     f"representation {item.id!r} grid {item.grid_hw} does not match "
                     f"the contract lattice {grid}"
@@ -410,22 +440,13 @@ class FeatureContract:
                     id=layer.path,
                     sources=(layer.path,),
                     channels=int(layer.channels),
-                    grid_hw=None if self.kind == "cls" else tuple(layer.grid_hw),
+                    grid_hw=tuple(layer.grid_hw),
                 )
         raise ValueError(f"{identifier!r} is not an output of this feature contract")
 
-    def to_json(self, *, version: int | None = None) -> dict[str, Any]:
-        """Serialize the spatial contract; version 1 keeps the legacy payload."""
-        selected = self.product_version if version is None else int(version)
-        payload = self._shared_json()
-        if selected == SPATIAL_PER_LAYER_PRODUCT_SCHEMA_VERSION:
-            if self.aggregation != "per-layer":
-                raise ValueError(
-                    f"a {self.aggregation} representation is not a version-1 product"
-                )
-            return payload
-        if selected != SPATIAL_FUSED_PRODUCT_SCHEMA_VERSION:
-            raise ValueError(f"unsupported feature contract version {selected}")
+    def to_json(self) -> dict[str, Any]:
+        """Serialize the one current spatial feature contract structure."""
+        payload = _shared_contract_json(self)
         payload.update(
             {
                 "aggregation": self.aggregation,
@@ -438,35 +459,6 @@ class FeatureContract:
         )
         return payload
 
-    def to_cls_json(self) -> dict[str, Any]:
-        """Serialize the CLS feature contract: fixed version-1 feature schema."""
-        payload = self._shared_json()
-        payload.update(
-            {
-                "kind": "cls",
-                "cls_feature_schema_version": int(
-                    self.cls_feature_schema_version or 0
-                ),
-                "aggregation": self.aggregation,
-                "norm_order": self.norm_order,
-                "l2_order": self.l2_order,
-                "representations": [
-                    item.to_json(spatial=False)
-                    for item in self._resolved_representations()
-                ],
-            }
-        )
-        return payload
-
-    @property
-    def product_version(self) -> int:
-        """The spatial product version this contract is written as."""
-        return (
-            SPATIAL_FUSED_PRODUCT_SCHEMA_VERSION
-            if self.aggregation != "per-layer"
-            else SPATIAL_PER_LAYER_PRODUCT_SCHEMA_VERSION
-        )
-
     def _resolved_representations(self) -> tuple[RepresentationSpec, ...]:
         if self.representations is not None:
             return self.representations
@@ -475,229 +467,368 @@ class FeatureContract:
                 id=layer.path,
                 sources=(layer.path,),
                 channels=int(layer.channels),
-                grid_hw=None if self.kind == "cls" else tuple(layer.grid_hw),
+                grid_hw=tuple(layer.grid_hw),
             )
             for layer in self.layers
         )
 
-    def _shared_json(self) -> dict[str, Any]:
-        payload = {
-            "layers": [layer.to_json() for layer in self.layers],
-            "input_hw": [int(self.input_hw[0]), int(self.input_hw[1])],
-            "patch_hw": [int(self.patch_hw[0]), int(self.patch_hw[1])],
-            "prefix_tokens": int(self.prefix_tokens),
-            "norm": self.norm,
-            "norm_module": None if self.norm_module is None else dict(self.norm_module),
-            "l2": bool(self.l2),
-            "epsilon": float(self.epsilon),
-            "normalization": dict(self.normalization),
-            "model_identity": dict(self.model_identity),
-        }
-        # Legacy products omit the field entirely; only a recorded policy is
-        # written, so an absent field never implies a cross-size equivalence.
-        if self.position is not None:
-            payload["position"] = dict(self.position)
-        return payload
-
     @classmethod
-    def from_json(
-        cls, payload: Mapping[str, Any], *, version: int | None = None, kind: str = "spatial"
-    ) -> "FeatureContract":
-        """Parse a spatial (or, with ``kind='cls'``, a CLS feature) contract."""
-        cls_kind = kind == "cls"
-        payload = dict(payload)
-        if cls_kind:
-            if payload.get("kind") != "cls":
-                raise ValueError("a CLS feature contract must declare kind 'cls'")
-            declared = payload.get("cls_feature_schema_version")
-            if isinstance(declared, bool) or declared != 1:
-                raise ValueError(
-                    f"unsupported CLS feature schema version {declared!r}; this "
-                    "build implements version 1"
-                )
-            for name in ("kind", "cls_feature_schema_version"):
-                payload.pop(name)
-            version = SPATIAL_FUSED_PRODUCT_SCHEMA_VERSION
-        if "aggregation" in payload or "kind" in payload:
-            selected = (
-                SPATIAL_FUSED_PRODUCT_SCHEMA_VERSION if version is None else int(version)
-            )
-        else:
-            selected = (
-                SPATIAL_PER_LAYER_PRODUCT_SCHEMA_VERSION if version is None else int(version)
-            )
-        if selected not in (
-            SPATIAL_PER_LAYER_PRODUCT_SCHEMA_VERSION,
-            SPATIAL_FUSED_PRODUCT_SCHEMA_VERSION,
-        ):
-            raise ValueError(f"unsupported feature contract version {selected}")
-        extension: dict[str, Any] = {}
-        if selected == SPATIAL_FUSED_PRODUCT_SCHEMA_VERSION:
-            for name in ("aggregation", "norm_order", "l2_order", "representations"):
-                if name not in payload:
-                    raise ValueError(
-                        f"feature contract version 2 is missing field {name!r}"
-                    )
-                extension[name] = payload.pop(name)
-        else:
-            extra = {
-                "aggregation",
-                "norm_order",
-                "l2_order",
-                "representations",
-                "kind",
-                "cls_feature_schema_version",
-            } & set(payload)
-            if extra:
-                raise ValueError(
-                    "feature contract version 1 cannot carry "
-                    f"{', '.join(sorted(extra))}"
-                )
-        position = payload.pop("position", None)
-        if position is not None:
-            position = validate_position_identity(position)
-        _require_keys(
-            payload,
-            {
-                "layers",
-                "input_hw",
-                "patch_hw",
-                "prefix_tokens",
-                "norm",
-                "norm_module",
-                "l2",
-                "epsilon",
-                "normalization",
-                "model_identity",
-            },
-            "feature contract",
-        )
-        input_hw = _positive_pair(payload["input_hw"], "feature contract input_hw")
-        patch_hw = _positive_pair(payload["patch_hw"], "feature contract patch_hw")
-        if input_hw[0] % patch_hw[0] or input_hw[1] % patch_hw[1]:
+    def from_json(cls, payload: Mapping[str, Any]) -> "FeatureContract":
+        """Parse the one current spatial feature contract structure."""
+        if not isinstance(payload, Mapping):
+            raise ValueError("spatial feature contract must be a mapping")
+        raw = dict(payload)
+        if "schema_version" in raw or "cls_feature_schema_version" in raw:
             raise ValueError(
-                f"patch {patch_hw} does not tile the input canvas {input_hw}"
+                "legacy versioned feature contract is not supported as the current "
+                "spatial structure; regenerate the spatial product or graph"
             )
-        grid_hw = (input_hw[0] // patch_hw[0], input_hw[1] // patch_hw[1])
-        prefix_tokens = _exact_int(
-            payload["prefix_tokens"], "feature contract prefix_tokens"
-        )
-        if prefix_tokens < 0:
+        required = {
+            "layers",
+            "input_hw",
+            "patch_hw",
+            "prefix_tokens",
+            "norm",
+            "norm_module",
+            "l2",
+            "epsilon",
+            "normalization",
+            "model_identity",
+            "aggregation",
+            "norm_order",
+            "l2_order",
+            "representations",
+        }
+        missing = required - set(raw)
+        unexpected = set(raw) - required - {"position"}
+        if missing:
             raise ValueError(
-                f"feature contract prefix_tokens must be non-negative, got "
-                f"{prefix_tokens}"
+                "spatial feature contract is missing field(s): "
+                f"{', '.join(sorted(missing))}; regenerate the spatial product or "
+                "graph in the current unversioned format"
             )
-        norm = payload["norm"]
-        if norm not in FEATURE_NORM_CHOICES:
+        if unexpected:
+            raise ValueError(
+                "spatial feature contract has unexpected field(s): "
+                f"{', '.join(sorted(unexpected))}; regenerate the spatial product "
+                "or graph in the current unversioned format"
+            )
+        common = _parse_common_contract_fields(raw, what="feature contract")
+        aggregation = raw["aggregation"]
+        norm_order = raw["norm_order"]
+        l2_order = raw["l2_order"]
+        if not isinstance(aggregation, str) or not isinstance(norm_order, str) or not isinstance(l2_order, str):
+            raise ValueError("feature contract aggregation/order fields must be text")
+        raw_representations = raw["representations"]
+        if not isinstance(raw_representations, (list, tuple)):
+            raise ValueError("feature contract representations must be a list")
+        representations = tuple(
+            RepresentationSpec.from_json(item, spatial=True)
+            for item in raw_representations
+        )
+        return cls(
+            **common,
+            aggregation=aggregation,
+            norm_order=norm_order,
+            l2_order=l2_order,
+            representations=representations,
+        )
+
+
+@dataclass(frozen=True)
+class ClsFeatureContract:
+    """One unversioned CLS feature/readout contract.
+
+    The same schema serves explicit multi-layer CLS feature extraction, fixed
+    ONNX feature graphs, fitted readout artifacts and classify readout training.
+    Readout consumers add their own validation (norm=backbone, per-layer norm
+    order, preset/aggregation/patch combinations) on top of this shared parser.
+    """
+
+    layers: tuple[LayerSpec, ...]
+    input_hw: tuple[int, int]
+    patch_hw: tuple[int, int]
+    prefix_tokens: int
+    norm: str
+    norm_module: dict[str, str] | None
+    l2: bool
+    epsilon: float
+    normalization: dict[str, Any]
+    model_identity: dict[str, Any]
+    source_preset: str | None
+    aggregation: str
+    norm_order: str
+    l2_order: str
+    patch_pool: dict[str, Any] | None
+    representations: tuple[RepresentationSpec, ...]
+    position: dict[str, Any] | None = None
+
+    @property
+    def kind(self) -> str:
+        return "cls"
+
+    def __post_init__(self) -> None:
+        if self.norm not in FEATURE_NORM_CHOICES:
             raise ValueError(
                 f"feature contract norm must be one of {FEATURE_NORM_CHOICES}, "
-                f"got {norm!r}"
+                f"got {self.norm!r}"
             )
-        if not isinstance(payload["l2"], bool):
-            # ``bool("false")`` is True, so a string must not decide L2.
-            raise ValueError(
-                f"feature contract l2 must be a Boolean, got {payload['l2']!r}"
-            )
-        epsilon = payload["epsilon"]
-        if isinstance(epsilon, bool) or not isinstance(epsilon, (int, float)):
-            raise ValueError(
-                f"feature contract epsilon must be a number, got {epsilon!r}"
-            )
-        if not math.isfinite(float(epsilon)) or float(epsilon) <= 0.0:
-            raise ValueError(
-                f"feature contract epsilon must be finite and positive, got {epsilon!r}"
-            )
-        norm_module = payload["norm_module"]
-        if norm_module is not None:
-            if not isinstance(norm_module, Mapping):
-                raise ValueError("feature contract norm_module must be a mapping")
-            if set(norm_module) != NORM_MODULE_FIELDS:
-                raise ValueError(
-                    "feature contract norm_module must hold exactly "
-                    f"{sorted(NORM_MODULE_FIELDS)}, got {sorted(norm_module)}"
-                )
-            for field, value in norm_module.items():
-                if not isinstance(value, str) or not value.strip():
-                    raise ValueError(
-                        f"feature contract norm_module {field!r} must be a "
-                        f"non-empty string, got {value!r}"
-                    )
-            norm_module = dict(norm_module)
-            if norm == "none":
-                # ``none`` means no module is applied, so recording one contradicts
-                # the representation it describes.
+        if self.norm == "none":
+            if self.norm_module is not None:
                 raise ValueError(
                     "feature contract norm 'none' must not record a norm_module"
                 )
-        elif norm == "backbone":
-            # ``norm="backbone"`` means "apply this resolved module"; without its
-            # identity the stored representation cannot be reproduced.
+        elif self.norm_module is None:
             raise ValueError(
                 "feature contract norm 'backbone' needs the resolved norm_module"
             )
-        normalization = payload["normalization"]
-        model_identity = payload["model_identity"]
+        if not isinstance(self.l2, bool):
+            raise ValueError(
+                f"feature contract l2 must be a Boolean, got {self.l2!r}"
+            )
+        if self.aggregation not in CLS_READOUT_AGGREGATIONS:
+            raise ValueError(
+                f"CLS feature contract aggregation must be one of "
+                f"{CLS_READOUT_AGGREGATIONS}, got {self.aggregation!r}"
+            )
+        if self.source_preset is not None and self.source_preset not in CLS_READOUT_PRESETS:
+            raise ValueError(
+                f"unknown CLS source preset {self.source_preset!r}; choose from: "
+                f"{', '.join(CLS_READOUT_PRESETS)}"
+            )
         for name, value in (
-            ("normalization", normalization),
-            ("model_identity", model_identity),
+            ("norm_order", self.norm_order),
+            ("l2_order", self.l2_order),
         ):
-            if not isinstance(value, Mapping):
-                raise ValueError(f"feature contract {name} must be a mapping")
-        layers = tuple(LayerSpec.from_json(item) for item in payload["layers"])
-        if not layers:
-            raise ValueError("feature contract must declare at least one layer")
-        if len({layer.path for layer in layers}) != len(layers):
-            raise ValueError("feature contract repeats a layer path")
-        for layer in layers:
-            if layer.grid_hw != grid_hw:
+            if value not in FEATURE_ORDER_CHOICES:
+                raise ValueError(
+                    f"feature contract {name} must be one of {FEATURE_ORDER_CHOICES}, "
+                    f"got {value!r}"
+                )
+        if self.norm_order == "after-aggregation":
+            if self.norm != "backbone":
+                raise ValueError(
+                    "backbone normalization after aggregation needs an applied backbone norm"
+                )
+            if self.aggregation != "mean":
+                raise ValueError(
+                    "backbone normalization after aggregation is only valid for a mean "
+                    "representation; concat changes the fixed norm width"
+                )
+        if self.l2_order == "after-aggregation":
+            if not self.l2:
+                raise ValueError(
+                    "L2 normalization after aggregation needs an enabled L2 step"
+                )
+            if self.aggregation == "per-layer":
+                raise ValueError(
+                    "L2 normalization after aggregation is only valid for a mean, "
+                    "concat or weighted-sum representation"
+                )
+        if not self.layers:
+            raise ValueError("CLS feature contract must declare at least one layer")
+        if len({layer.path for layer in self.layers}) != len(self.layers):
+            raise ValueError("CLS feature contract repeats a layer path")
+        lattice = (int(self.input_hw[0]) // int(self.patch_hw[0]), int(self.input_hw[1]) // int(self.patch_hw[1]))
+        if self.input_hw[0] % self.patch_hw[0] or self.input_hw[1] % self.patch_hw[1]:
+            raise ValueError(
+                f"patch {self.patch_hw} does not tile the input canvas {self.input_hw}"
+            )
+        for layer in self.layers:
+            if tuple(layer.grid_hw) != lattice:
                 raise ValueError(
                     f"layer {layer.path!r} grid {layer.grid_hw} does not match the "
-                    f"input/patch lattice {grid_hw}"
+                    f"input/patch lattice {lattice}"
                 )
-        aggregation = "per-layer"
-        norm_order = "per-layer"
-        l2_order = "per-layer"
-        representations = resolve_representations(
-            [layer.path for layer in layers],
-            [int(layer.channels) for layer in layers],
-            aggregation="per-layer",
-            grid_hw=None if cls_kind else grid_hw,
-        )
-        if selected == SPATIAL_FUSED_PRODUCT_SCHEMA_VERSION:
-            aggregation = extension["aggregation"]
-            norm_order = extension["norm_order"]
-            l2_order = extension["l2_order"]
-            raw_representations = extension["representations"]
-            if not isinstance(raw_representations, (list, tuple)):
-                raise ValueError("feature contract representations must be a list")
-            representations = tuple(
-                RepresentationSpec.from_json(item, spatial=not cls_kind)
-                for item in raw_representations
+        paths = self.layer_paths
+        widths = [int(layer.channels) for layer in self.layers]
+        if self.source_preset is not None:
+            depth = max(int(layer.block_index) for layer in self.layers) + 1
+            expected_paths = resolve_block_preset(self.source_preset, depth)
+            if paths != expected_paths:
+                raise ValueError(
+                    f"layers {paths!r} do not match preset {self.source_preset!r} "
+                    f"at depth {depth}: expected {expected_paths!r}"
+                )
+            if self.source_preset == "last" and self.aggregation != "per-layer":
+                raise ValueError(
+                    "the 'last' preset permits only per-layer aggregation; choose "
+                    "last4 or distributed4 for multi-source aggregation"
+                )
+            if self.source_preset in ("last4", "distributed4") and self.aggregation == "per-layer":
+                raise ValueError(
+                    f"preset {self.source_preset!r} needs mean, concat or "
+                    "weighted-sum aggregation"
+                )
+        if self.patch_pool is not None:
+            if not isinstance(self.patch_pool, Mapping):
+                raise ValueError("patch_pool must be a mapping")
+            if self.norm != "backbone" or self.norm_module is None:
+                raise ValueError("CLS-plus-patch requires norm 'backbone'")
+            if self.norm_order != "per-layer":
+                raise ValueError("CLS-plus-patch requires norm_order 'per-layer'")
+            if self.l2 or self.l2_order != "per-layer":
+                raise ValueError(
+                    "CLS-plus-patch requires l2 false and l2_order per-layer"
+                )
+            _require_keys(
+                self.patch_pool,
+                {
+                    "source",
+                    "token_selection",
+                    "pooling",
+                    "coverage",
+                    "norm",
+                    "norm_order",
+                },
+                "patch_pool",
             )
-        return cls(
-            layers=layers,
-            input_hw=input_hw,
-            patch_hw=patch_hw,
-            prefix_tokens=prefix_tokens,
-            norm=str(norm),
-            norm_module=norm_module,
-            l2=bool(payload["l2"]),
-            epsilon=float(epsilon),
-            normalization=dict(normalization),
-            model_identity=dict(model_identity),
-            position=position,
-            aggregation=str(aggregation),
-            norm_order=str(norm_order),
-            l2_order=str(l2_order),
-            representations=representations,
-            kind="cls" if cls_kind else "spatial",
-            cls_feature_schema_version=1 if cls_kind else None,
+            expected_patch = {
+                "source": paths[-1],
+                "token_selection": "spatial-only",
+                "pooling": "coverage-weighted-mean",
+                "coverage": "view-support-fraction",
+                "norm": "backbone",
+                "norm_order": "per-layer",
+            }
+            if dict(self.patch_pool) != expected_patch:
+                raise ValueError(
+                    f"patch_pool must be exactly {expected_patch!r}, got "
+                    f"{dict(self.patch_pool)!r}"
+                )
+        if not self.representations:
+            raise ValueError("CLS feature contract needs a representation")
+        if len({item.id for item in self.representations}) != len(self.representations):
+            raise ValueError("CLS feature contract repeats a representation id")
+        for item in self.representations:
+            item._validate(spatial=False)
+        expected = _expected_cls_representations(
+            paths,
+            widths,
+            self.aggregation,
+            patch_source=paths[-1] if self.patch_pool is not None else None,
         )
+        if self.representations != expected:
+            raise ValueError(
+                "CLS feature contract representations do not match the current "
+                f"descriptor schema: expected {[item.to_json(spatial=False) for item in expected]!r}, "
+                f"got {[item.to_json(spatial=False) for item in self.representations]!r}"
+            )
+
+    @property
+    def layer_paths(self) -> tuple[str, ...]:
+        return tuple(layer.path for layer in self.layers)
+
+    @property
+    def representation_paths(self) -> tuple[str, ...]:
+        return tuple(item.id for item in self.representations)
+
+    def representation(self, identifier: str) -> RepresentationSpec:
+        for item in self.representations:
+            if item.id == identifier:
+                return item
+        raise ValueError(f"{identifier!r} is not an output of this CLS feature contract")
+
+    def to_json(self) -> dict[str, Any]:
+        """Serialize the one current unversioned CLS feature contract."""
+        payload = _shared_contract_json(self)
+        payload.update(
+            {
+                "kind": "cls",
+                "source_preset": self.source_preset,
+                "aggregation": self.aggregation,
+                "norm_order": self.norm_order,
+                "l2_order": self.l2_order,
+                "patch_pool": (
+                    None if self.patch_pool is None else dict(self.patch_pool)
+                ),
+                "representations": [
+                    item.to_json(spatial=False) for item in self.representations
+                ],
+            }
+        )
+        return payload
 
     @classmethod
-    def from_cls_json(cls, payload: Mapping[str, Any]) -> "FeatureContract":
-        """Parse the CLS feature contract; the shared parser owns the rules."""
-        return cls.from_json(payload, kind="cls")
+    def from_json(cls, payload: Mapping[str, Any]) -> "ClsFeatureContract":
+        """Parse and validate the one current unversioned CLS contract structure."""
+        if not isinstance(payload, Mapping):
+            raise ValueError("CLS feature contract must be a mapping")
+        raw = dict(payload)
+        if "cls_feature_schema_version" in raw or "schema_version" in raw:
+            raise ValueError(
+                "legacy versioned CLS feature contract is not supported; regenerate "
+                "the graph or artifact (or retrain the readout/head) instead of "
+                "reusing the old payload"
+            )
+        required = {
+            "kind",
+            "layers",
+            "input_hw",
+            "patch_hw",
+            "prefix_tokens",
+            "norm",
+            "norm_module",
+            "l2",
+            "epsilon",
+            "normalization",
+            "model_identity",
+            "source_preset",
+            "aggregation",
+            "norm_order",
+            "l2_order",
+            "patch_pool",
+            "representations",
+        }
+        missing = required - set(raw)
+        unexpected = set(raw) - required - {"position"}
+        if missing:
+            raise ValueError(
+                "CLS feature contract is missing field(s): "
+                f"{', '.join(sorted(missing))}; regenerate the graph or artifact "
+                "(or retrain) in the current unversioned format"
+            )
+        if unexpected:
+            raise ValueError(
+                "CLS feature contract has unexpected field(s): "
+                f"{', '.join(sorted(unexpected))}; regenerate the graph or artifact "
+                "(or retrain) in the current unversioned format"
+            )
+        if raw["kind"] != "cls":
+            raise ValueError("a CLS feature contract must declare kind 'cls'")
+        common = _parse_common_contract_fields(raw, what="feature contract")
+        source_preset = raw["source_preset"]
+        if source_preset is not None and not isinstance(source_preset, str):
+            raise ValueError("CLS feature contract source_preset must be text or null")
+        aggregation = raw["aggregation"]
+        norm_order = raw["norm_order"]
+        l2_order = raw["l2_order"]
+        for name, value in (
+            ("aggregation", aggregation),
+            ("norm_order", norm_order),
+            ("l2_order", l2_order),
+        ):
+            if not isinstance(value, str):
+                raise ValueError(f"CLS feature contract {name} must be text")
+        patch_raw = raw["patch_pool"]
+        if patch_raw is not None and not isinstance(patch_raw, Mapping):
+            raise ValueError("patch_pool must be null or a mapping")
+        representations_raw = raw["representations"]
+        if not isinstance(representations_raw, (list, tuple)) or not representations_raw:
+            raise ValueError("CLS feature contract representations must be a non-empty list")
+        representations = tuple(
+            RepresentationSpec.from_json(item, spatial=False)
+            for item in representations_raw
+        )
+        return cls(
+            **common,
+            source_preset=source_preset,
+            aggregation=aggregation,
+            norm_order=norm_order,
+            l2_order=l2_order,
+            patch_pool=None if patch_raw is None else dict(patch_raw),
+            representations=representations,
+        )
 
 
 def _exact_int(value: Any, what: str) -> int:
@@ -728,6 +859,243 @@ def _require_keys(payload: Mapping[str, Any], required: set[str], what: str) -> 
         raise ValueError(
             f"{what} has unexpected field(s): {', '.join(sorted(unexpected))}"
         )
+
+
+def _parse_slice_pairs(raw: Any, name: str) -> tuple[tuple[int, int], ...] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, (list, tuple)) or not raw:
+        raise ValueError(
+            f"{name} must be null or a non-empty list of [start, stop] pairs"
+        )
+    pairs: list[tuple[int, int]] = []
+    for item in raw:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise ValueError(f"{name} entry {item!r} is not a [start, stop] pair")
+        start = _exact_int(item[0], f"{name} start")
+        stop = _exact_int(item[1], f"{name} stop")
+        if start < 0 or stop <= start:
+            raise ValueError(f"{name} interval {item!r} is not a positive interval")
+        pairs.append((start, stop))
+    return tuple(pairs)
+
+
+def _shared_contract_json(contract: Any) -> dict[str, Any]:
+    payload = {
+        "layers": [layer.to_json() for layer in contract.layers],
+        "input_hw": [int(contract.input_hw[0]), int(contract.input_hw[1])],
+        "patch_hw": [int(contract.patch_hw[0]), int(contract.patch_hw[1])],
+        "prefix_tokens": int(contract.prefix_tokens),
+        "norm": contract.norm,
+        "norm_module": (
+            None if contract.norm_module is None else dict(contract.norm_module)
+        ),
+        "l2": bool(contract.l2),
+        "epsilon": float(contract.epsilon),
+        "normalization": dict(contract.normalization),
+        "model_identity": dict(contract.model_identity),
+    }
+    if contract.position is not None:
+        payload["position"] = dict(contract.position)
+    return payload
+
+
+def _parse_common_contract_fields(
+    raw: Mapping[str, Any], *, what: str
+) -> dict[str, Any]:
+    position = raw.get("position")
+    if position is not None:
+        position = validate_position_identity(position)
+    input_hw = _positive_pair(raw["input_hw"], f"{what} input_hw")
+    patch_hw = _positive_pair(raw["patch_hw"], f"{what} patch_hw")
+    if input_hw[0] % patch_hw[0] or input_hw[1] % patch_hw[1]:
+        raise ValueError(
+            f"patch {patch_hw} does not tile the input canvas {input_hw}"
+        )
+    grid_hw = (input_hw[0] // patch_hw[0], input_hw[1] // patch_hw[1])
+    prefix_tokens = _exact_int(raw["prefix_tokens"], f"{what} prefix_tokens")
+    if prefix_tokens < 0:
+        raise ValueError(
+            f"{what} prefix_tokens must be non-negative, got {prefix_tokens}"
+        )
+    norm = raw["norm"]
+    if norm not in FEATURE_NORM_CHOICES:
+        raise ValueError(
+            f"{what} norm must be one of {FEATURE_NORM_CHOICES}, got {norm!r}"
+        )
+    if not isinstance(raw["l2"], bool):
+        raise ValueError(f"{what} l2 must be a Boolean, got {raw['l2']!r}")
+    epsilon = raw["epsilon"]
+    if isinstance(epsilon, bool) or not isinstance(epsilon, (int, float)):
+        raise ValueError(f"{what} epsilon must be a number, got {epsilon!r}")
+    if not math.isfinite(float(epsilon)) or float(epsilon) <= 0.0:
+        raise ValueError(
+            f"{what} epsilon must be finite and positive, got {epsilon!r}"
+        )
+    norm_module = raw["norm_module"]
+    if norm_module is not None:
+        if not isinstance(norm_module, Mapping):
+            raise ValueError(f"{what} norm_module must be a mapping")
+        if set(norm_module) != NORM_MODULE_FIELDS:
+            raise ValueError(
+                f"{what} norm_module must hold exactly "
+                f"{sorted(NORM_MODULE_FIELDS)}, got {sorted(norm_module)}"
+            )
+        for field, value in norm_module.items():
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(
+                    f"{what} norm_module {field!r} must be a non-empty string, "
+                    f"got {value!r}"
+                )
+        norm_module = dict(norm_module)
+        if norm == "none":
+            raise ValueError(
+                f"{what} norm 'none' must not record a norm_module"
+            )
+    elif norm == "backbone":
+        raise ValueError(
+            f"{what} norm 'backbone' needs the resolved norm_module"
+        )
+    normalization = raw["normalization"]
+    model_identity = raw["model_identity"]
+    for name, value in (
+        ("normalization", normalization),
+        ("model_identity", model_identity),
+    ):
+        if not isinstance(value, Mapping):
+            raise ValueError(f"{what} {name} must be a mapping")
+    layers_raw = raw["layers"]
+    if not isinstance(layers_raw, (list, tuple)) or not layers_raw:
+        raise ValueError(f"{what} must declare at least one layer")
+    layers = tuple(LayerSpec.from_json(item) for item in layers_raw)
+    if len({layer.path for layer in layers}) != len(layers):
+        raise ValueError(f"{what} repeats a layer path")
+    for layer in layers:
+        if layer.grid_hw != grid_hw:
+            raise ValueError(
+                f"layer {layer.path!r} grid {layer.grid_hw} does not match the "
+                f"input/patch lattice {grid_hw}"
+            )
+    return {
+        "layers": layers,
+        "input_hw": input_hw,
+        "patch_hw": patch_hw,
+        "prefix_tokens": prefix_tokens,
+        "norm": str(norm),
+        "norm_module": norm_module,
+        "l2": bool(raw["l2"]),
+        "epsilon": float(epsilon),
+        "normalization": dict(normalization),
+        "model_identity": dict(model_identity),
+        "position": position,
+    }
+
+
+def _expected_cls_representations(
+    paths: Sequence[str],
+    widths: Sequence[int],
+    aggregation: str,
+    *,
+    patch_source: str | None,
+) -> tuple[RepresentationSpec, ...]:
+    paths = tuple(paths)
+    widths = tuple(int(width) for width in widths)
+    if not paths:
+        raise ValueError("CLS feature contract must declare at least one layer")
+    if len(paths) != len(widths):
+        raise ValueError("each CLS source needs exactly one channel width")
+    if len(set(paths)) != len(paths):
+        raise ValueError(f"duplicate CLS source layer(s) in {paths!r}")
+    if aggregation not in CLS_READOUT_AGGREGATIONS:
+        raise ValueError(
+            f"CLS feature contract aggregation must be one of "
+            f"{CLS_READOUT_AGGREGATIONS}, got {aggregation!r}"
+        )
+    if aggregation == "per-layer":
+        if patch_source is not None:
+            if len(paths) != 1:
+                raise ValueError("per-layer patch readout resolves exactly one layer")
+            width = widths[0]
+            return (
+                RepresentationSpec(
+                    id="cls-patch-concat",
+                    sources=("cls", f"patch_pool:{patch_source}"),
+                    channels=width + width,
+                    grid_hw=None,
+                    channel_slices=((0, width), (width, 2 * width)),
+                ),
+            )
+        return tuple(
+            RepresentationSpec(
+                id=path,
+                sources=(path,),
+                channels=width,
+                grid_hw=None,
+            )
+            for path, width in zip(paths, widths)
+        )
+    if len(paths) < 2:
+        raise ValueError(
+            f"{aggregation} needs at least two distinct source layers; a single "
+            "layer uses per-layer aggregation"
+        )
+    if aggregation in ("mean", "weighted-sum") and len(set(widths)) != 1:
+        raise ValueError(
+            f"{aggregation} needs equal source widths, got {dict(zip(paths, widths))}"
+        )
+    if patch_source is not None:
+        if patch_source != paths[-1]:
+            raise ValueError(
+                "CLS-plus-patch source must be the final selected block, got "
+                f"{patch_source!r}"
+            )
+        patch_width = widths[-1]
+        cls_slices = None
+        if aggregation == "concat":
+            cls_width = sum(widths)
+            slices: list[tuple[int, int]] = []
+            start = 0
+            for width in widths:
+                slices.append((start, start + width))
+                start += width
+            cls_slices = tuple(slices)
+        else:
+            cls_width = widths[0]
+        channel_slices = ((0, cls_width), (cls_width, cls_width + patch_width))
+        return (
+            RepresentationSpec(
+                id="cls-patch-concat",
+                sources=("cls", f"patch_pool:{patch_source}"),
+                channels=cls_width + patch_width,
+                grid_hw=None,
+                channel_slices=channel_slices,
+                cls_layer_slices=cls_slices,
+            ),
+        )
+    if aggregation == "concat":
+        total = sum(widths)
+        slices_list: list[tuple[int, int]] = []
+        start = 0
+        for width in widths:
+            slices_list.append((start, start + width))
+            start += width
+        return (
+            RepresentationSpec(
+                id="concat",
+                sources=paths,
+                channels=total,
+                grid_hw=None,
+                channel_slices=tuple(slices_list),
+            ),
+        )
+    return (
+        RepresentationSpec(
+            id=aggregation,
+            sources=paths,
+            channels=widths[0],
+            grid_hw=None,
+        ),
+    )
 
 
 def get_module_by_name(model: torch.nn.Module, name: str) -> torch.nn.Module:
@@ -1257,28 +1625,19 @@ class FeaturePipeline:
     l2_order: str = "per-layer"
 
 
-def resolve_feature_contract(
+def _resolve_backbone_contract_fields(
     encoder: torch.nn.Module,
     image_size: int,
     layers: Sequence[str],
     *,
-    norm: str = "backbone",
-    l2: bool = False,
-    model_identity: Mapping[str, Any] | None = None,
-    normalization: Mapping[str, Any] | None = None,
-    epsilon: float = 1e-12,
-    position: Mapping[str, Any] | None = None,
-    aggregation: str = "per-layer",
-    norm_order: str | None = None,
-    l2_order: str | None = None,
-) -> FeatureContract:
-    """Verify the backbone capability and freeze one :class:`FeatureContract`.
-
-    Everything here is a resolved fact: block sequence, positional-embedding
-    path, prefix/register count, patch lattice, final norm identity and channel
-    width. Unsupported architectures, duplicate/non-block/missing/empty paths
-    and hidden patch padding fail before any forward.
-    """
+    norm: str,
+    l2: bool,
+    model_identity: Mapping[str, Any] | None,
+    normalization: Mapping[str, Any] | None,
+    epsilon: float,
+    position: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], tuple[str, ...], int]:
+    """Resolve and validate the shared backbone facts for a feature contract."""
     backbone = _backbone(encoder)
     image_size = int(image_size)
     if image_size <= 0:
@@ -1315,17 +1674,9 @@ def resolve_feature_contract(
                 f"not match the backbone's {prefix} prefix token(s)"
             )
     norm_module, norm_module_meta = _norm_module(backbone, norm)
-
     channels = _channels(backbone, patch_hw)
     requested = resolve_feature_layers(
         backbone, ",".join(layers) if layers else None
-    )
-    pipeline = resolve_feature_pipeline(
-        aggregation=aggregation,
-        norm=norm,
-        norm_order=norm_order,
-        l2=l2,
-        l2_order=l2_order,
     )
     specs = tuple(
         LayerSpec(
@@ -1336,6 +1687,69 @@ def resolve_feature_contract(
         )
         for path in requested
     )
+    fields = {
+        "layers": specs,
+        "input_hw": (image_size, image_size),
+        "patch_hw": patch_hw,
+        "prefix_tokens": prefix,
+        "norm": norm,
+        "norm_module": norm_module_meta,
+        "l2": bool(l2),
+        "epsilon": float(epsilon),
+        "normalization": dict(
+            normalization
+            if normalization is not None
+            else {"mean": [], "std": [], "space": "unspecified"}
+        ),
+        "model_identity": dict(model_identity or {}),
+        "position": None if position is None else dict(position),
+    }
+    return fields, requested, channels
+
+
+def resolve_feature_contract(
+    encoder: torch.nn.Module,
+    image_size: int,
+    layers: Sequence[str],
+    *,
+    norm: str = "backbone",
+    l2: bool = False,
+    model_identity: Mapping[str, Any] | None = None,
+    normalization: Mapping[str, Any] | None = None,
+    epsilon: float = 1e-12,
+    position: Mapping[str, Any] | None = None,
+    aggregation: str = "per-layer",
+    norm_order: str | None = None,
+    l2_order: str | None = None,
+) -> FeatureContract:
+    """Verify the backbone capability and freeze one spatial :class:`FeatureContract`.
+
+    Everything here is a resolved fact: block sequence, positional-embedding
+    path, prefix/register count, patch lattice, final norm identity and channel
+    width. Unsupported architectures, duplicate/non-block/missing/empty paths
+    and hidden patch padding fail before any forward.
+    """
+    fields, requested, channels = _resolve_backbone_contract_fields(
+        encoder,
+        image_size,
+        layers,
+        norm=norm,
+        l2=l2,
+        model_identity=model_identity,
+        normalization=normalization,
+        epsilon=epsilon,
+        position=position,
+    )
+    pipeline = resolve_feature_pipeline(
+        aggregation=aggregation,
+        norm=norm,
+        norm_order=norm_order,
+        l2=l2,
+        l2_order=l2_order,
+    )
+    input_hw = fields["input_hw"]
+    patch_hw = fields["patch_hw"]
+    grid_hw = (input_hw[0] // patch_hw[0], input_hw[1] // patch_hw[1])
     representations = resolve_representations(
         requested,
         tuple(channels for _ in requested),
@@ -1343,21 +1757,7 @@ def resolve_feature_contract(
         grid_hw=grid_hw,
     )
     return FeatureContract(
-        layers=specs,
-        input_hw=(image_size, image_size),
-        patch_hw=patch_hw,
-        prefix_tokens=prefix,
-        norm=norm,
-        norm_module=norm_module_meta,
-        l2=bool(l2),
-        epsilon=float(epsilon),
-        normalization=dict(
-            normalization
-            if normalization is not None
-            else {"mean": [], "std": [], "space": "unspecified"}
-        ),
-        model_identity=dict(model_identity or {}),
-        position=None if position is None else dict(position),
+        **fields,
         aggregation=pipeline.aggregation,
         norm_order=pipeline.norm_order,
         l2_order=pipeline.l2_order,
@@ -1540,8 +1940,8 @@ class CLSFeatureForward:
     axis.
     """
 
-    def __init__(self, encoder: torch.nn.Module, contract: FeatureContract) -> None:
-        if contract.kind != "cls":
+    def __init__(self, encoder: torch.nn.Module, contract: ClsFeatureContract) -> None:
+        if not isinstance(contract, ClsFeatureContract):
             raise ValueError("CLS feature extraction needs a CLS feature contract")
         backbone = _backbone(encoder)
         if getattr(backbone, "cls_token", None) is None:
@@ -1620,55 +2020,76 @@ def resolve_cls_feature_contract(
     normalization: Mapping[str, Any] | None = None,
     epsilon: float = 1e-12,
     position: Mapping[str, Any] | None = None,
-) -> FeatureContract:
-    """Resolve the verified backbone and freeze a version-1 CLS contract.
-
-    The source descriptors keep the backbone lattice; the output descriptors
-    carry no grid, because a CLS vector is a plain ``[B, C]`` value.
-    """
-    base = resolve_feature_contract(
+) -> ClsFeatureContract:
+    """Resolve the verified backbone and freeze one explicit-layer CLS contract."""
+    fields, requested, channels = _resolve_backbone_contract_fields(
         encoder,
         image_size,
         layers,
         norm=norm,
         l2=l2,
-        aggregation=aggregation,
-        norm_order=norm_order,
-        l2_order=l2_order,
         model_identity=model_identity,
         normalization=normalization,
         epsilon=epsilon,
         position=position,
     )
-    representations = resolve_representations(
-        base.layer_paths,
-        tuple(int(layer.channels) for layer in base.layers),
-        aggregation=base.aggregation,
-        grid_hw=None,
+    pipeline = resolve_feature_pipeline(
+        aggregation=aggregation,
+        norm=norm,
+        norm_order=norm_order,
+        l2=l2,
+        l2_order=l2_order,
     )
-    return replace(
-        base,
-        kind="cls",
-        cls_feature_schema_version=1,
+    representations = _expected_cls_representations(
+        requested,
+        tuple(channels for _ in requested),
+        pipeline.aggregation,
+        patch_source=None,
+    )
+    return ClsFeatureContract(
+        **fields,
+        source_preset=None,
+        aggregation=pipeline.aggregation,
+        norm_order=pipeline.norm_order,
+        l2_order=pipeline.l2_order,
+        patch_pool=None,
         representations=representations,
     )
 
 
+def validate_cls_readout_contract(
+    contract: "ClsFeatureContract | Mapping[str, Any]",
+) -> ClsFeatureContract:
+    """Apply the readout-consumer restrictions on top of the shared CLS schema."""
+    if isinstance(contract, Mapping):
+        contract = ClsFeatureContract.from_json(contract)
+    if not isinstance(contract, ClsFeatureContract):
+        raise ValueError("a CLS readout requires a ClsFeatureContract")
+    if contract.source_preset is None:
+        raise ValueError(
+            "a CLS readout contract requires a named source preset, not an "
+            "explicit layer selection"
+        )
+    if contract.norm != "backbone" or contract.norm_module is None:
+        raise ValueError("a CLS readout contract requires norm 'backbone'")
+    if contract.norm_order != "per-layer":
+        raise ValueError("a CLS readout contract requires norm_order 'per-layer'")
+    return contract
+
+
 def cls_feature_contract_sha256(
-    contract: "FeatureContract | ClsReadoutContract",
+    contract: "ClsFeatureContract | Mapping[str, Any]",
 ) -> str:
-    """SHA-256 of the canonical CLS contract, shared by tables and graphs."""
+    """SHA-256 of the unified canonical CLS contract JSON."""
     import hashlib
 
     from ..data.provenance import canonical_json_bytes
 
-    if isinstance(contract, ClsReadoutContract):
-        return hashlib.sha256(
-            canonical_json_bytes(contract.to_cls_json())
-        ).hexdigest()
-    return hashlib.sha256(
-        canonical_json_bytes(contract.to_cls_json())
-    ).hexdigest()
+    if isinstance(contract, Mapping):
+        contract = ClsFeatureContract.from_json(contract)
+    if not isinstance(contract, ClsFeatureContract):
+        raise ValueError("cls_feature_contract_sha256 needs a ClsFeatureContract")
+    return hashlib.sha256(canonical_json_bytes(contract.to_json())).hexdigest()
 
 
 class SpatialFeatureForward:
@@ -1907,7 +2328,7 @@ def _complete_support(
 
 
 # ---------------------------------------------------------------------------
-# Global CLS readout contract v2 (design 2026-12-15 §6.2).
+# Global CLS readout choice and resolver (unified CLS contract).
 # ---------------------------------------------------------------------------
 
 
@@ -1918,7 +2339,15 @@ class ClsReadoutChoice:
     preset: str
     aggregation: str
     patch_pool: bool
-    contract_version: int
+
+    @property
+    def is_default_final_cls(self) -> bool:
+        """True for the historical last + per-layer + no-patch CLS path."""
+        return (
+            self.preset == "last"
+            and self.aggregation == "per-layer"
+            and not self.patch_pool
+        )
 
 
 def resolve_cls_readout_choice(
@@ -1928,9 +2357,9 @@ def resolve_cls_readout_choice(
 ) -> ClsReadoutChoice:
     """Resolve the CLI readout names to one canonical choice.
 
-    Omitted preset/aggregation (and no patch) is the legacy final-CLS v1 path.
-    Explicit ``last`` + ``per-layer`` without patch resolves to the same v1
-    identity. Any other permitted combination selects contract v2.
+    Omitted preset/aggregation (and no patch) is the default final-CLS path.
+    Explicit ``last`` + ``per-layer`` without patch resolves to the same
+    predicate identity. Any other permitted combination is readout mode.
     """
     if not isinstance(patch_pool, bool):
         raise ValueError(f"patch_pool must be a Boolean, got {patch_pool!r}")
@@ -1968,479 +2397,11 @@ def resolve_cls_readout_choice(
         raise ValueError(
             f"preset {preset!r} needs mean, concat or weighted-sum aggregation"
         )
-    v1 = preset == "last" and aggregation == "per-layer" and not patch_pool
     return ClsReadoutChoice(
         preset=preset,
         aggregation=aggregation,
         patch_pool=patch_pool,
-        contract_version=1 if v1 else CLS_FEATURE_SCHEMA_VERSION,
     )
-
-
-@dataclass(frozen=True)
-class ClsRepresentationSpec:
-    """One strict v2 CLS output descriptor."""
-
-    id: str
-    sources: tuple[str, ...]
-    channels: int
-    grid_hw: None = None
-    channel_slices: tuple[tuple[int, int], ...] | None = None
-    cls_layer_slices: tuple[tuple[int, int], ...] | None = None
-
-    def to_json(self, *, patch: bool = False) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "id": self.id,
-            "sources": list(self.sources),
-            "channels": int(self.channels),
-            "grid_hw": None,
-            "channel_slices": (
-                None
-                if self.channel_slices is None
-                else [[int(start), int(stop)] for start, stop in self.channel_slices]
-            ),
-        }
-        if patch:
-            payload["cls_layer_slices"] = (
-                None
-                if self.cls_layer_slices is None
-                else [
-                    [int(start), int(stop)] for start, stop in self.cls_layer_slices
-                ]
-            )
-        return payload
-
-
-def _validate_slices(
-    raw: Any,
-    *,
-    name: str,
-    expected_count: int,
-    width: int,
-) -> tuple[tuple[int, int], ...] | None:
-    if raw is None:
-        return None
-    if not isinstance(raw, (list, tuple)) or not raw:
-        raise ValueError(f"{name} must be null or a non-empty list of [start, stop] pairs")
-    pairs: list[tuple[int, int]] = []
-    for item in raw:
-        if not isinstance(item, (list, tuple)) or len(item) != 2:
-            raise ValueError(f"{name} entry {item!r} is not a [start, stop] pair")
-        start = _exact_int(item[0], f"{name} start")
-        stop = _exact_int(item[1], f"{name} stop")
-        if start < 0 or stop <= start:
-            raise ValueError(f"{name} interval {item!r} is not a positive interval")
-        pairs.append((start, stop))
-    expected = 0
-    for start, stop in pairs:
-        if start != expected:
-            raise ValueError(
-                f"{name} must tile from 0 without gaps or overlap, got {pairs}"
-            )
-        expected = stop
-    if expected != width:
-        raise ValueError(f"{name} ends at {expected} but width is {width}")
-    if len(pairs) != expected_count:
-        raise ValueError(f"{name} needs {expected_count} slice(s), got {len(pairs)}")
-    return tuple(pairs)
-
-
-@dataclass(frozen=True)
-class ClsReadoutContract:
-    """Fixed semantic contract for one v2 global CLS readout."""
-
-    layers: tuple[LayerSpec, ...]
-    input_hw: tuple[int, int]
-    patch_hw: tuple[int, int]
-    prefix_tokens: int
-    norm: str
-    norm_module: dict[str, str] | None
-    l2: bool
-    epsilon: float
-    normalization: dict[str, Any]
-    model_identity: dict[str, Any]
-    source_preset: str
-    aggregation: str
-    norm_order: str
-    l2_order: str
-    patch_pool: dict[str, Any] | None
-    representations: tuple[ClsRepresentationSpec, ...]
-    position: dict[str, Any] | None = None
-    kind: str = "cls"
-    cls_feature_schema_version: int = CLS_FEATURE_SCHEMA_VERSION
-
-    def __post_init__(self) -> None:
-        if self.kind != "cls":
-            raise ValueError("a CLS readout contract must declare kind 'cls'")
-        if self.cls_feature_schema_version != CLS_FEATURE_SCHEMA_VERSION:
-            raise ValueError(
-                f"unsupported CLS feature schema version "
-                f"{self.cls_feature_schema_version!r}; expected 2"
-            )
-        if self.source_preset not in CLS_READOUT_PRESETS:
-            raise ValueError(f"unknown source preset {self.source_preset!r}")
-        if self.aggregation not in CLS_READOUT_AGGREGATIONS:
-            raise ValueError(f"unknown aggregation {self.aggregation!r}")
-        if self.source_preset == "last" and self.aggregation != "per-layer":
-            raise ValueError("the 'last' preset permits only per-layer aggregation")
-        if self.source_preset in ("last4", "distributed4") and self.aggregation == "per-layer":
-            raise ValueError(
-                f"preset {self.source_preset!r} needs mean, concat or weighted-sum"
-            )
-        if self.norm != "backbone":
-            raise ValueError("CLS contract v2 requires norm 'backbone'")
-        if self.norm_module is None:
-            raise ValueError("CLS contract v2 requires the backbone norm_module")
-        if self.norm_order != "per-layer":
-            raise ValueError("CLS contract v2 requires norm_order 'per-layer'")
-        if self.l2_order not in FEATURE_ORDER_CHOICES:
-            raise ValueError(f"unknown l2_order {self.l2_order!r}")
-        if self.l2_order == "after-aggregation" and not self.l2:
-            raise ValueError("L2 after aggregation needs an enabled L2 step")
-        if not self.layers:
-            raise ValueError("CLS readout contract needs at least one layer")
-        paths = tuple(layer.path for layer in self.layers)
-        if len(set(paths)) != len(paths):
-            raise ValueError("CLS readout contract repeats a layer path")
-        channels = {int(layer.channels) for layer in self.layers}
-        if len(channels) != 1:
-            raise ValueError("CLS readout sources must share one channel width")
-        depth = max(int(layer.block_index) for layer in self.layers) + 1
-        expected_paths = resolve_block_preset(self.source_preset, depth)
-        if paths != expected_paths:
-            raise ValueError(
-                f"layers {paths!r} do not match preset {self.source_preset!r} "
-                f"at depth {depth}: expected {expected_paths!r}"
-            )
-        grid = (int(self.input_hw[0]) // int(self.patch_hw[0]), int(self.input_hw[1]) // int(self.patch_hw[1]))
-        for layer in self.layers:
-            if tuple(layer.grid_hw) != grid:
-                raise ValueError(
-                    f"layer {layer.path!r} grid {layer.grid_hw} does not match "
-                    f"the contract lattice {grid}"
-                )
-        if self.patch_pool is not None:
-            if self.l2 or self.l2_order != "per-layer":
-                raise ValueError("CLS-plus-patch requires l2 false and l2_order per-layer")
-            _require_keys(
-                self.patch_pool,
-                {
-                    "source",
-                    "token_selection",
-                    "pooling",
-                    "coverage",
-                    "norm",
-                    "norm_order",
-                },
-                "patch_pool",
-            )
-            expected_patch = {
-                "source": paths[-1],
-                "token_selection": "spatial-only",
-                "pooling": "coverage-weighted-mean",
-                "coverage": "view-support-fraction",
-                "norm": "backbone",
-                "norm_order": "per-layer",
-            }
-            if dict(self.patch_pool) != expected_patch:
-                raise ValueError(
-                    f"patch_pool must be exactly {expected_patch!r}, got "
-                    f"{dict(self.patch_pool)!r}"
-                )
-        self._validate_representations()
-
-    @property
-    def layer_paths(self) -> tuple[str, ...]:
-        return tuple(layer.path for layer in self.layers)
-
-    @property
-    def representation_paths(self) -> tuple[str, ...]:
-        return tuple(item.id for item in self.representations)
-
-    def representation(self, identifier: str) -> ClsRepresentationSpec:
-        for item in self.representations:
-            if item.id == identifier:
-                return item
-        raise ValueError(f"{identifier!r} is not an output of this CLS readout contract")
-
-    def _validate_representations(self) -> None:
-        if not self.representations:
-            raise ValueError("CLS readout contract needs a representation")
-        if len({item.id for item in self.representations}) != len(self.representations):
-            raise ValueError("CLS readout contract repeats a representation id")
-        paths = self.layer_paths
-        width = int(self.layers[0].channels)
-        patch = self.patch_pool is not None
-        for item in self.representations:
-            if item.grid_hw is not None:
-                raise ValueError("CLS v2 representations carry no spatial grid")
-            if int(item.channels) <= 0:
-                raise ValueError("representation channels must be positive")
-        if patch:
-            n = len(paths)
-            w_cls = n * width if self.aggregation == "concat" else width
-            cls_slices = (
-                tuple((index * width, (index + 1) * width) for index in range(n))
-                if self.aggregation == "concat"
-                else None
-            )
-            expected = ClsRepresentationSpec(
-                id="cls-patch-concat",
-                sources=("cls", f"patch_pool:{paths[-1]}"),
-                channels=w_cls + width,
-                grid_hw=None,
-                channel_slices=((0, w_cls), (w_cls, w_cls + width)),
-                cls_layer_slices=cls_slices,
-            )
-            if self.representations != (expected,):
-                raise ValueError(
-                    "CLS-plus-patch needs exactly one cls-patch-concat descriptor "
-                    f"{expected.to_json(patch=True)!r}"
-                )
-            if self.aggregation == "per-layer" and len(paths) != 1:
-                raise ValueError("per-layer patch readout resolves exactly one layer")
-            return
-        if self.aggregation == "per-layer":
-            expected = tuple(
-                ClsRepresentationSpec(
-                    id=path,
-                    sources=(path,),
-                    channels=width,
-                    grid_hw=None,
-                    channel_slices=None,
-                )
-                for path in paths
-            )
-            if self.representations != expected:
-                raise ValueError(
-                    "per-layer CLS representation must list each layer in order"
-                )
-            return
-        if len(self.representations) != 1:
-            raise ValueError(
-                f"{self.aggregation} aggregation needs exactly one representation"
-            )
-        item = self.representations[0]
-        if item.sources != paths:
-            raise ValueError("representation sources must equal ordered layers")
-        expected_width = len(paths) * width if self.aggregation == "concat" else width
-        if int(item.channels) != expected_width:
-            raise ValueError(
-                f"{self.aggregation} width must be {expected_width}, got {item.channels}"
-            )
-        if item.id != self.aggregation:
-            raise ValueError(f"representation id must be {self.aggregation!r}")
-        if self.aggregation == "concat":
-            slices = tuple(
-                (index * width, (index + 1) * width) for index in range(len(paths))
-            )
-            if item.channel_slices != slices:
-                raise ValueError(f"concat channel_slices must be {slices!r}")
-        elif item.channel_slices is not None:
-            raise ValueError(
-                f"{self.aggregation} representation has no channel_slices"
-            )
-        if item.cls_layer_slices is not None:
-            raise ValueError("CLS-only representations have no cls_layer_slices")
-
-    def to_cls_json(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "kind": "cls",
-            "cls_feature_schema_version": int(self.cls_feature_schema_version),
-            "layers": [layer.to_json() for layer in self.layers],
-            "input_hw": [int(self.input_hw[0]), int(self.input_hw[1])],
-            "patch_hw": [int(self.patch_hw[0]), int(self.patch_hw[1])],
-            "prefix_tokens": int(self.prefix_tokens),
-            "norm": self.norm,
-            "norm_module": None if self.norm_module is None else dict(self.norm_module),
-            "l2": bool(self.l2),
-            "epsilon": float(self.epsilon),
-            "normalization": dict(self.normalization),
-            "model_identity": dict(self.model_identity),
-            "source_preset": self.source_preset,
-            "aggregation": self.aggregation,
-            "norm_order": self.norm_order,
-            "l2_order": self.l2_order,
-            "patch_pool": None if self.patch_pool is None else dict(self.patch_pool),
-            "representations": [
-                item.to_json(patch=self.patch_pool is not None)
-                for item in self.representations
-            ],
-        }
-        if self.position is not None:
-            payload["position"] = dict(self.position)
-        return payload
-
-    @classmethod
-    def from_json(cls, payload: Mapping[str, Any]) -> "ClsReadoutContract":
-        if not isinstance(payload, Mapping):
-            raise ValueError("CLS readout contract must be a mapping")
-        raw = dict(payload)
-        required = {
-            "kind",
-            "cls_feature_schema_version",
-            "layers",
-            "input_hw",
-            "patch_hw",
-            "prefix_tokens",
-            "norm",
-            "norm_module",
-            "l2",
-            "epsilon",
-            "normalization",
-            "model_identity",
-            "source_preset",
-            "aggregation",
-            "norm_order",
-            "l2_order",
-            "patch_pool",
-            "representations",
-        }
-        missing = required - set(raw)
-        unexpected = set(raw) - required - {"position"}
-        if missing or unexpected:
-            raise ValueError(
-                "CLS readout contract v2 fields do not match "
-                f"(missing={sorted(missing)}, unexpected={sorted(unexpected)})"
-            )
-        if raw["kind"] != "cls":
-            raise ValueError("a CLS readout contract must declare kind 'cls'")
-        declared = raw["cls_feature_schema_version"]
-        if isinstance(declared, bool) or declared != CLS_FEATURE_SCHEMA_VERSION:
-            raise ValueError(
-                f"unsupported CLS feature schema version {declared!r}; expected 2"
-            )
-        if raw["norm"] != "backbone":
-            raise ValueError("CLS contract v2 requires norm 'backbone'")
-        norm_module = raw["norm_module"]
-        if not isinstance(norm_module, Mapping):
-            raise ValueError("CLS contract v2 requires the backbone norm_module")
-        norm_module = dict(norm_module)
-        _require_keys(norm_module, set(NORM_MODULE_FIELDS), "norm_module")
-        for field, value in norm_module.items():
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"norm_module {field!r} must be non-empty text")
-        input_hw = _positive_pair(raw["input_hw"], "contract input_hw")
-        patch_hw = _positive_pair(raw["patch_hw"], "contract patch_hw")
-        if input_hw[0] % patch_hw[0] or input_hw[1] % patch_hw[1]:
-            raise ValueError(
-                f"patch {patch_hw} does not tile the input canvas {input_hw}"
-            )
-        prefix = _exact_int(raw["prefix_tokens"], "contract prefix_tokens")
-        if prefix < 0:
-            raise ValueError("contract prefix_tokens must be non-negative")
-        l2 = raw["l2"]
-        if not isinstance(l2, bool):
-            raise ValueError(f"contract l2 must be a Boolean, got {l2!r}")
-        epsilon = raw["epsilon"]
-        if isinstance(epsilon, bool) or not isinstance(epsilon, (int, float)):
-            raise ValueError(f"contract epsilon must be a number, got {epsilon!r}")
-        if not math.isfinite(float(epsilon)) or float(epsilon) <= 0.0:
-            raise ValueError("contract epsilon must be finite and positive")
-        for name in ("normalization", "model_identity"):
-            if not isinstance(raw[name], Mapping):
-                raise ValueError(f"contract {name} must be a mapping")
-        layers_raw = raw["layers"]
-        if not isinstance(layers_raw, (list, tuple)) or not layers_raw:
-            raise ValueError("contract layers must be a non-empty list")
-        layers = tuple(LayerSpec.from_json(item) for item in layers_raw)
-        position = raw.get("position")
-        if position is not None:
-            position = validate_position_identity(position)
-        patch_raw = raw["patch_pool"]
-        if patch_raw is not None and not isinstance(patch_raw, Mapping):
-            raise ValueError("patch_pool must be null or a mapping")
-        representations_raw = raw["representations"]
-        if not isinstance(representations_raw, (list, tuple)) or not representations_raw:
-            raise ValueError("contract representations must be a non-empty list")
-        patch = patch_raw is not None
-        expected_desc_keys = {
-            "id",
-            "sources",
-            "channels",
-            "grid_hw",
-            "channel_slices",
-        } | ({"cls_layer_slices"} if patch else set())
-        representations: list[ClsRepresentationSpec] = []
-        for item in representations_raw:
-            _require_keys(item, expected_desc_keys, "CLS representation")
-            if item["grid_hw"] is not None:
-                raise ValueError("CLS v2 representations must carry grid_hw null")
-            identifier = item["id"]
-            if not isinstance(identifier, str) or not identifier:
-                raise ValueError("representation id must be non-empty text")
-            sources = item["sources"]
-            if not isinstance(sources, (list, tuple)) or not sources:
-                raise ValueError("representation sources must be a non-empty list")
-            for source in sources:
-                if not isinstance(source, str) or not source:
-                    raise ValueError(f"unusable representation source {source!r}")
-            channels = _exact_int(item["channels"], "representation channels")
-            if channels <= 0:
-                raise ValueError("representation channels must be positive")
-            raw_slices = item["channel_slices"]
-            slices = None
-            if raw_slices is not None:
-                if not isinstance(raw_slices, (list, tuple)) or len(raw_slices) != 2:
-                    # CLS-only concat descriptors carry one slice per source.
-                    count = len(sources)
-                else:
-                    count = 2
-                # Validate tiling generically; the exact count is rechecked below.
-                if raw_slices:
-                    count = len(raw_slices)
-                slices = _validate_slices(
-                    raw_slices,
-                    name="channel_slices",
-                    expected_count=count,
-                    width=channels,
-                )
-            cls_slices = None
-            if patch and item["cls_layer_slices"] is not None:
-                source_width = int(layers[0].channels)
-                cls_width = (
-                    len(layers) * source_width
-                    if raw["aggregation"] == "concat"
-                    else source_width
-                )
-                cls_slices = _validate_slices(
-                    item["cls_layer_slices"],
-                    name="cls_layer_slices",
-                    expected_count=len(layers),
-                    width=cls_width,
-                )
-            representations.append(
-                ClsRepresentationSpec(
-                    id=identifier,
-                    sources=tuple(sources),
-                    channels=channels,
-                    grid_hw=None,
-                    channel_slices=slices,
-                    cls_layer_slices=cls_slices,
-                )
-            )
-        contract = cls(
-            layers=layers,
-            input_hw=input_hw,
-            patch_hw=patch_hw,
-            prefix_tokens=prefix,
-            norm=str(raw["norm"]),
-            norm_module=norm_module,
-            l2=l2,
-            epsilon=float(epsilon),
-            normalization=dict(raw["normalization"]),
-            model_identity=dict(raw["model_identity"]),
-            source_preset=str(raw["source_preset"]),
-            aggregation=str(raw["aggregation"]),
-            norm_order=str(raw["norm_order"]),
-            l2_order=str(raw["l2_order"]),
-            patch_pool=None if patch_raw is None else dict(patch_raw),
-            representations=tuple(representations),
-            position=position,
-        )
-        # Reject silently ignored optional fields: patch descriptors require
-        # cls_layer_slices only for concat; validated in __post_init__.
-        return contract
 
 
 def resolve_cls_readout_contract(
@@ -2453,13 +2414,8 @@ def resolve_cls_readout_contract(
     l2: bool = False,
     epsilon: float = 1e-12,
     position: Mapping[str, Any] | None = None,
-) -> "FeatureContract | ClsReadoutContract":
-    """Freeze the resolved CLS readout contract for one choice.
-
-    The legacy v1 choice builds the existing :class:`FeatureContract` through
-    the unchanged v1 resolver. Every v2 choice resolves the named preset
-    against the actual backbone depth and constructs the strict v2 contract.
-    """
+) -> ClsFeatureContract:
+    """Freeze the readout-validated unified CLS contract for one choice."""
     if not isinstance(choice, ClsReadoutChoice):
         raise ValueError("choice must be a ClsReadoutChoice")
     backbone = _backbone(encoder)
@@ -2467,38 +2423,35 @@ def resolve_cls_readout_contract(
         raise ValueError("CLS readout requires a backbone CLS token")
     depth = len(_blocks(backbone))
     paths = resolve_block_preset(choice.preset, depth)
-    if choice.contract_version == 1:
-        if choice.preset != "last" or choice.aggregation != "per-layer" or choice.patch_pool:
-            raise ValueError("v1 CLS contract only represents last + per-layer, no patch")
-        return resolve_cls_feature_contract(
-            encoder,
-            image_size,
-            paths,
-            norm="backbone",
-            l2=False,
-            aggregation="per-layer",
-            model_identity=model_identity,
-            normalization=normalization,
-            epsilon=epsilon,
-            position=position,
+    if choice.preset == "last" and choice.aggregation != "per-layer":
+        raise ValueError(
+            "the 'last' preset permits only per-layer aggregation; choose "
+            "last4 or distributed4 for multi-source aggregation"
+        )
+    if choice.preset in ("last4", "distributed4") and choice.aggregation == "per-layer":
+        raise ValueError(
+            f"preset {choice.preset!r} needs mean, concat or weighted-sum aggregation"
         )
     if l2 and choice.patch_pool:
         raise ValueError("CLS-plus-patch requires L2 disabled")
-    l2_order = "after-aggregation" if l2 else "per-layer"
-    base = resolve_feature_contract(
+    fields, requested, channels = _resolve_backbone_contract_fields(
         encoder,
         image_size,
         paths,
         norm="backbone",
         l2=l2,
-        aggregation="mean" if l2 else "per-layer",
-        l2_order=l2_order if l2 else None,
         model_identity=model_identity,
         normalization=normalization,
         epsilon=epsilon,
         position=position,
     )
-    width = int(base.layers[0].channels)
+    if fields["norm_module"] is None:
+        raise ValueError("CLS readout requires the backbone norm_module")
+    l2_order = (
+        "after-aggregation"
+        if l2 and choice.aggregation != "per-layer"
+        else "per-layer"
+    )
     patch_pool = (
         {
             "source": paths[-1],
@@ -2511,73 +2464,20 @@ def resolve_cls_readout_contract(
         if choice.patch_pool
         else None
     )
-    if choice.patch_pool:
-        w_cls = len(paths) * width if choice.aggregation == "concat" else width
-        cls_slices = (
-            tuple((index * width, (index + 1) * width) for index in range(len(paths)))
-            if choice.aggregation == "concat"
-            else None
+    representations = _expected_cls_representations(
+        requested,
+        tuple(channels for _ in requested),
+        choice.aggregation,
+        patch_source=paths[-1] if choice.patch_pool else None,
+    )
+    return validate_cls_readout_contract(
+        ClsFeatureContract(
+            **fields,
+            source_preset=choice.preset,
+            aggregation=choice.aggregation,
+            norm_order="per-layer",
+            l2_order=l2_order,
+            patch_pool=patch_pool,
+            representations=representations,
         )
-        representations = (
-            ClsRepresentationSpec(
-                id="cls-patch-concat",
-                sources=("cls", f"patch_pool:{paths[-1]}"),
-                channels=w_cls + width,
-                grid_hw=None,
-                channel_slices=((0, w_cls), (w_cls, w_cls + width)),
-                cls_layer_slices=cls_slices,
-            ),
-        )
-    elif choice.aggregation == "per-layer":
-        representations = tuple(
-            ClsRepresentationSpec(
-                id=path,
-                sources=(path,),
-                channels=width,
-                grid_hw=None,
-                channel_slices=None,
-            )
-            for path in paths
-        )
-    elif choice.aggregation == "concat":
-        representations = (
-            ClsRepresentationSpec(
-                id="concat",
-                sources=paths,
-                channels=len(paths) * width,
-                grid_hw=None,
-                channel_slices=tuple(
-                    (index * width, (index + 1) * width)
-                    for index in range(len(paths))
-                ),
-            ),
-        )
-    else:
-        representations = (
-            ClsRepresentationSpec(
-                id=choice.aggregation,
-                sources=paths,
-                channels=width,
-                grid_hw=None,
-                channel_slices=None,
-            ),
-        )
-    return ClsReadoutContract(
-        layers=base.layers,
-        input_hw=base.input_hw,
-        patch_hw=base.patch_hw,
-        prefix_tokens=base.prefix_tokens,
-        norm=base.norm,
-        norm_module=None if base.norm_module is None else dict(base.norm_module),
-        l2=bool(base.l2),
-        epsilon=float(base.epsilon),
-        normalization=dict(base.normalization),
-        model_identity=dict(base.model_identity),
-        source_preset=choice.preset,
-        aggregation=choice.aggregation,
-        norm_order="per-layer",
-        l2_order=l2_order,
-        patch_pool=patch_pool,
-        representations=representations,
-        position=None if base.position is None else dict(base.position),
     )

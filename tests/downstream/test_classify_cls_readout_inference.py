@@ -1,4 +1,4 @@
-"""Classify v2 readout inference validation tests (Task 5)."""
+"""Classify readout inference validation tests."""
 
 from __future__ import annotations
 
@@ -100,7 +100,7 @@ def test_retrieve_and_knn_headless_use_fused_artifact(tmp_path):
     assert (tmp_path / "knn" / "predictions.csv").is_file()
 
 
-def test_v2_inference_fails_closed_on_missing_or_wrong_artifact(tmp_path):
+def test_readout_inference_fails_closed_on_missing_or_wrong_artifact(tmp_path):
     paths, out = _train(tmp_path)
     moved_head = tmp_path / "lonely" / "head.pth"
     moved_head.parent.mkdir()
@@ -117,7 +117,7 @@ def test_v2_inference_fails_closed_on_missing_or_wrong_artifact(tmp_path):
     assert missing.returncode == 2
     assert not (tmp_path / "pred_missing").exists()
 
-    # v2 head with embeddings input is rejected before output mutation.
+    # A readout head with embeddings input is rejected before output mutation.
     embeddings = _run(
         "downstream", "classify", "predict",
         "--head", str(out / "head.pth"),
