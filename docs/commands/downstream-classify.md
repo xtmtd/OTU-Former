@@ -318,7 +318,7 @@ recorded as unverified rather than assumed.
 
 ### `--feature-layer-preset`
 
-- **Purpose:** Global CLS source preset for `train`: `last`, `last4`, or `distributed4`. Omitted keeps the legacy v1 final-CLS readout; explicit `last` with `per-layer` and no patch is the same v1 identity. Multi-source presets select CLS contract v2, require checkpoint-plus-images input, and reject feature-table CSV mode.
+- **Purpose:** Global CLS source preset for `train`: `last`, `last4`, or `distributed4`. Default is none (omitted); omitted resolves to legacy final CLS (last + per-layer, CLS contract v1). Explicitly passing last selects the same v1 identity. Multi-source presets select CLS contract v2, require checkpoint-plus-images input, and reject feature-table CSV mode.
 
 - **Applies to:** `train`
 - **Type / default / values:** `str`; default `none`. Values: last / last4 / distributed4.
@@ -383,7 +383,7 @@ recorded as unverified rather than assumed.
 
 ### `--save-probabilities`
 
-- **Purpose:** `predict` only. Save pre-rejection full softmax vectors in `probabilities.csv`, including rejected samples. `summary.json` maps modeled labels to columns; they appear in head order. Export size scales with samples × classes.
+- **Purpose:** `predict` only. Save pre-rejection raw logits in `logits.csv` and full softmax vectors in `probabilities.csv`, including rejected samples. `summary.json` records `logit_columns` and `probability_columns` mappings for modeled labels; columns appear in head order. Export size scales with samples × classes.
 
 - **Applies to:** `predict`
 - **Type / default / values:** `bool`; default `false`.
@@ -554,7 +554,7 @@ In checkpoint mode, `image` is always required and resolves against `--input-ima
 | Operation | Files |
 | --- | --- |
 | `train` | `head.pth`, `head_latest.pth`, `head_epoch_NNNN.pth`, `training_run.json`, `validation.json`, `training.json`, `logs/epoch_metrics.classify.csv`, `logs/training_curves_classify.pdf`, `run_provenance.json` |
-| `predict` | `predictions.csv`, optional `probabilities.csv`, `summary.json`, `run_provenance.json` |
+| `predict` | `predictions.csv`, optional `logits.csv` and `probabilities.csv`, `summary.json`, `run_provenance.json` |
 | `retrieve` | `ranking.csv`, `summary.json`, `run_provenance.json` |
 | `knn` | `predictions.csv`, `evidence.csv`, `summary.json`, `run_provenance.json` |
 | `calibrate` | `calibration.json`, `run_provenance.json` |

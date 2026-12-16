@@ -74,7 +74,7 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
         batch_binding = binding(values, roles)
         if values.get("resume"):
             journal = BatchJournal.open(Path(values["out_dir"]), operation=operation, binding=batch_binding, resume=True)
-            for name in ("predictions.csv", "probabilities.csv", "ranking.csv", "evidence.csv", "summary.json", "run_provenance.json", "logs"):
+            for name in ("predictions.csv", "probabilities.csv", "logits.csv", "ranking.csv", "evidence.csv", "summary.json", "run_provenance.json", "logs"):
                 journal._safe_path(name)
     feature_values = values
     if operation == "train" and values.get("resume"):

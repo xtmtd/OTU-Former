@@ -164,7 +164,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 ### `--feature-layer-preset`
 
-- **用途:** 全局 CLS 来源预设：`last`、`last4` 或 `distributed4`。省略时保留旧版 v1 最终 CLS readout；多源预设选择 CLS 契约 v2，并要求 checkpoint 加图像输入。
+- **用途:** 全局 CLS 来源预设：`last`、`last4` 或 `distributed4`。默认值为 `none`（省略）；省略时会解析为旧版最终 CLS（`last` + `per-layer`，CLS 契约 v1）。显式传入 `last` 选择同一个 v1 身份。多源预设选择 CLS 契约 v2，并要求 checkpoint 加图像输入。
 
 - **类型/默认值/取值:** `str`; 默认 `none` · 取值： last / last4 / distributed4。
 

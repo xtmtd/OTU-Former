@@ -1261,18 +1261,40 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             dependencies = {"row": feature_row_generation(input_selection.role, key, vectors[position])}
             if uses_gallery:
                 dependencies["gallery"] = gallery_generation
-            result = {"prediction": row, "probabilities": probabilities[position].tolist() if values.get("save_probabilities") else None}
+            result = {
+                "prediction": row,
+                "probabilities": (
+                    probabilities[position].tolist()
+                    if values.get("save_probabilities")
+                    else None
+                ),
+                "logits": (
+                    logits[position].tolist()
+                    if values.get("save_probabilities")
+                    else None
+                ),
+            }
             saved = journal.read_unit("prediction", key)
             if saved != {"dependencies": dependencies, "result": result}:
                 journal.commit_unit("prediction", key, {"dependencies": dependencies, "result": result}, files=[])
     artifacts = [write_rows(out_dir / PREDICTIONS_FILE, rows_out)]
     probability_columns = None
+    logit_columns = None
     if values.get("save_probabilities"):
         probability_columns = {label: f"prob_{label}" for label in head.classes}
+        logit_columns = {label: f"logit_{label}" for label in head.classes}
         columns = list(probability_columns.values())
+        logit_column_names = list(logit_columns.values())
         artifacts.append(write_rows(out_dir / "probabilities.csv", [
             {"sample_id": sample_id, **dict(zip(columns, map(float, row), strict=True))}
             for sample_id, row in zip(input_selection.ids, probabilities, strict=True)
+        ]))
+        artifacts.append(write_rows(out_dir / "logits.csv", [
+            {
+                "sample_id": sample_id,
+                **dict(zip(logit_column_names, map(float, row), strict=True)),
+            }
+            for sample_id, row in zip(input_selection.ids, logits, strict=True)
         ]))
     summary = {
         "samples": len(rows_out),
@@ -1290,6 +1312,7 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     }
     if probability_columns is not None:
         summary["probability_columns"] = probability_columns
+        summary["logit_columns"] = logit_columns
     artifacts.append(write_json(out_dir / "summary.json", summary))
     roles = {"input": role_record(input_selection)}
     if gallery_sel is not None:

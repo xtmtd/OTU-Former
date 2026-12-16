@@ -164,7 +164,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 ### `--feature-layer-preset`
 
-- **Purpose:** Global CLS source preset: last, last4, or distributed4. Omitted keeps the legacy v1 final-CLS readout; multi-source presets select CLS contract v2 and require checkpoint-plus-images input.
+- **Purpose:** Global CLS source preset: last, last4, or distributed4. Default is none (omitted); omitted resolves to legacy final CLS (last + per-layer, CLS contract v1). Explicitly passing last selects the same v1 identity. Multi-source presets select CLS contract v2 and require checkpoint-plus-images input.
 
 - **Type / default / values:** `str`; default `none`. Values: last / last4 / distributed4.
 

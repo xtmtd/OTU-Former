@@ -103,7 +103,7 @@ def train_command(
     warmup_epochs: float = typer.Option(0.0, "--warmup-epochs", help="Warmup length in epochs for --lr-schedule warmup-cosine; finite and fractional. Rejected with constant.", rich_help_panel="Optimization"),
     trainable_blocks: int = typer.Option(0, "--trainable-blocks", help="Train the last N transformer blocks online with the head; 0 (default) keeps the frozen CPU float64 feature path. N > 0 requires --checkpoint with --input-images-dir.", rich_help_panel="Optimization"),
     backbone_learning_rate: float | None = typer.Option(None, "--backbone-learning-rate", help="AdamW learning rate for the selected blocks; default 0.1x --learning-rate. Rejected with --trainable-blocks 0.", rich_help_panel="Optimization"),
-    feature_layer_preset: str | None = typer.Option(None, "--feature-layer-preset", help="Global CLS source preset: last, last4, or distributed4. Omitted keeps the legacy v1 final-CLS readout.", rich_help_panel="Feature source"),
+    feature_layer_preset: str | None = typer.Option(None, "--feature-layer-preset", help="Global CLS source preset: last, last4, or distributed4. Default is none (omitted); omitted resolves to legacy final CLS (last + per-layer, CLS contract v1). Explicitly passing last selects the same v1 identity.", rich_help_panel="Feature source"),
     feature_aggregation: str | None = typer.Option(None, "--feature-aggregation", help="CLS aggregation: per-layer (last only), mean, concat, or weighted-sum (multi-source presets; must be explicit).", rich_help_panel="Feature source"),
     feature_patch_pool: bool = typer.Option(False, "--feature-patch-pool", help="Append the coverage-weighted final-block patch mean to the CLS vector (selects CLS contract v2).", rich_help_panel="Feature source"),
     weight_decay: float = typer.Option(1e-4, "--weight-decay", help="AdamW weight decay for the linear head. Must be finite and nonnegative.", rich_help_panel="Optimization"),
@@ -179,7 +179,7 @@ def predict_command(
     seed: int = typer.Option(42, "--seed", help="Random seed.", rich_help_panel="Runtime and reproducibility"),
     resume: bool = typer.Option(False, "--resume", help="Continue the same request in --out-dir; excludes --overwrite. Single writer only.", rich_help_panel="Output and safety"),
     include_input_column: list[str] | None = typer.Option(None, "--include-input-column", help="Copy named columns from the selection CSV into predictions.csv as input_<name>; repeatable.", rich_help_panel="Output and safety"),
-    save_probabilities: bool = typer.Option(False, "--save-probabilities", help="Also save pre-rejection softmax probabilities in probabilities.csv (one column per head class).", rich_help_panel="Output and safety"),
+    save_probabilities: bool = typer.Option(False, "--save-probabilities", help="Also save pre-rejection raw logits in logits.csv and softmax probabilities in probabilities.csv (one column per head class).", rich_help_panel="Output and safety"),
     out_dir: Path = typer.Option(..., "--out-dir", help="Output directory.", path_type=Path, rich_help_panel="Output and safety"),
     overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
 ) -> None:

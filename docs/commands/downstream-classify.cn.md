@@ -304,7 +304,7 @@ otuformer downstream classify predict \
 
 ### `--feature-layer-preset`
 
-- **用途:** `train` 的全局 CLS 来源预设：`last`、`last4` 或 `distributed4`。省略时保留旧版 v1 最终 CLS readout；显式 `last` 配 `per-layer` 且不启用 patch 时仍是同一个 v1 身份。多源预设会选择 CLS 契约 v2，要求 checkpoint 加图像输入，并拒绝特征表 CSV 模式。
+- **用途:** `train` 的全局 CLS 来源预设：`last`、`last4` 或 `distributed4`。默认值为 `none`（省略）；省略时会解析为旧版最终 CLS（`last` + `per-layer`，CLS 契约 v1）。显式传入 `last` 选择同一个 v1 身份。多源预设会选择 CLS 契约 v2，要求 checkpoint 加图像输入，并拒绝特征表 CSV 模式。
 
 - **适用于:** `train`
 - **类型/默认值/取值:** `str`; 默认 `none` · 取值： last / last4 / distributed4。
@@ -369,7 +369,7 @@ otuformer downstream classify predict \
 
 ### `--save-probabilities`
 
-- **用途:** 仅 `predict` 支持。`probabilities.csv` 保存拒判前的完整 softmax 向量，包含被拒样本。列按线性头类别顺序，`summary.json` 记录类别到列名的映射。输出大小随样本数 × 类别数增长。
+- **用途:** 仅 `predict` 支持。`logits.csv` 保存拒判前的原始 logits，`probabilities.csv` 保存完整的 softmax 向量，均包含被拒样本。`summary.json` 记录 `logit_columns` 与 `probability_columns` 的类别到列名映射；列按线性头类别顺序。输出大小随样本数 × 类别数增长。
 
 - **适用:** `predict`
 - **类型/默认值/取值:** `bool`; 默认 `false`。
@@ -540,7 +540,7 @@ checkpoint 模式始终要求 `image` 列，图像引用按 `--input-images-dir`
 | Operation | Files |
 | --- | --- |
 | `train` | `head.pth`, `head_latest.pth`, `head_epoch_NNNN.pth`, `training_run.json`, `validation.json`, `training.json`, `logs/epoch_metrics.classify.csv`, `logs/training_curves_classify.pdf`, `run_provenance.json` |
-| `predict` | `predictions.csv`、可选的 `probabilities.csv`、`summary.json`, `run_provenance.json` |
+| `predict` | `predictions.csv`、可选的 `logits.csv` 与 `probabilities.csv`、`summary.json`, `run_provenance.json` |
 | `retrieve` | `ranking.csv`, `summary.json`, `run_provenance.json` |
 | `knn` | `predictions.csv`, `evidence.csv`, `summary.json`, `run_provenance.json` |
 | `calibrate` | `calibration.json`, `run_provenance.json` |

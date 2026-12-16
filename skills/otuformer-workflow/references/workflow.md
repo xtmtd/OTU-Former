@@ -316,7 +316,8 @@ satisfy a v2 head.
   rejection rule: one manual threshold, both as AND, or a saved `--calibration`
   artifact pinned to the head, feature identity and cosine gallery. A rejected
   row keeps its candidate class but has no final label. `--save-probabilities`
-  exports all pre-rejection softmax values; `--include-input-column` copies selected
+  exports pre-rejection raw logits (`logits.csv`) and softmax probabilities
+  (`probabilities.csv`), both one column per head class; `--include-input-column` copies selected
   metadata for `predict` or `knn`, not evaluator truth.
 - `downstream classify retrieve` — deterministic cosine ranking of an explicit
   gallery for explicit queries; `--top-k` or `--full-ranking`.

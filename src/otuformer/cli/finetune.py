@@ -538,7 +538,7 @@ def finetune(
     ),
     feature_layer_preset: str | None = typer.Option(
         None, "--feature-layer-preset",
-        help="Global CLS source preset: last, last4, or distributed4. Omitted keeps the legacy v1 final-CLS readout.",
+        help="Global CLS source preset: last, last4, or distributed4. Default is none (omitted); omitted resolves to legacy final CLS (last + per-layer, CLS contract v1). Explicitly passing last selects the same v1 identity.",
         rich_help_panel="Optimization",
     ),
     feature_aggregation: str | None = typer.Option(
