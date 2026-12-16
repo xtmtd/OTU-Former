@@ -940,3 +940,22 @@ def test_skill_names_the_data_path_mode() -> None:
     assert "not biological absence" in skill
     assert "data_validation.json" in combined
     assert "run_provenance.json" in combined
+
+
+def test_workflow_skill_documents_global_cls_readouts() -> None:
+    skill = (
+        Path(__file__).resolve().parents[2]
+        / "skills" / "otuformer-workflow" / "references" / "workflow.md"
+    ).read_text(encoding="utf-8")
+    for token in (
+        "--feature-layer-preset",
+        "--feature-aggregation",
+        "--feature-patch-pool",
+        "--readout-artifact",
+        "fused_readout.csv",
+        "otuformer.embedding.features.v2",
+        "otuformer.global-readout.binding.v1",
+        "last4",
+        "distributed4",
+    ):
+        assert token in skill

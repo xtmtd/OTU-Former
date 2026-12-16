@@ -194,6 +194,12 @@ otuformer extract \
 
 - **Type / default / values:** `str`; default `per-layer`. Values: per-layer / after-aggregation.
 
+### `--readout-artifact`
+
+- **Purpose:** Immutable otuformer.global-readout.v1 artifact. Requires --checkpoint and image input; writes fused_readout.csv. For fused v2 CLS extraction it also accepts an ONNX graph with a paired sidecar, validates artifact contract/context against the consumed encoder, and writes `output_kind="fused-readout"` provenance. Rejects feature-table or spatial modes and classifier-logit claims. The first supported representation is a named CLS preset plus optional final-block patch pooling; multi-layer patch selection is not included.
+
+- **Type / default / values:** `Path`; default `none`.
+
 ### `--dump-model-structure`
 
 - **Purpose:** Checkpoint structure discovery: write module paths and block eligibility to model_layers.txt. With images it continues extraction; with no image or data input it stops after the report (CPU, no inference). Rejected for ONNX/read. Spatial and embedding-CLS eligibility are listed separately. The selected embedding layer is recorded in effective provenance for CSV/COCO runs.

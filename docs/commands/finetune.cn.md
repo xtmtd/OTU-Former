@@ -162,6 +162,24 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **类型/默认值/取值:** `int`; 默认 `4`。
 
+### `--feature-layer-preset`
+
+- **用途:** 全局 CLS 来源预设：`last`、`last4` 或 `distributed4`。省略时保留旧版 v1 最终 CLS readout；多源预设选择 CLS 契约 v2，并要求 checkpoint 加图像输入。
+
+- **类型/默认值/取值:** `str`; 默认 `none` · 取值： last / last4 / distributed4。
+
+### `--feature-aggregation`
+
+- **用途:** CLS 聚合方式：`per-layer`（仅 last）、`mean`、`concat` 或 `weighted-sum`。多源预设必须显式给出聚合；`weighted-sum` 增加一个拟合 readout AdamW 组，其学习率跟随 metric-head 学习率（省略时跟随 backbone 学习率），并沿用相同权重衰减、更新节奏、标量调度与 CB-DRW 重加权规则。
+
+- **类型/默认值/取值:** `str`; 默认 `none` · 取值： per-layer / mean / concat / weighted-sum。
+
+### `--feature-patch-pool`
+
+- **用途:** 将按覆盖率加权的最后完整块 patch 均值追加到 CLS 向量，并选择 CLS 契约 v2。增强与评估视图均使用精确支撑，且不应用 L2。metric-head 输入是融合向量，与原始 CLS 和 metric embedding 区分；不对阈值兼容性或实验效果作任何承诺。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
 #### Metric objective
 
 ### `--loss`

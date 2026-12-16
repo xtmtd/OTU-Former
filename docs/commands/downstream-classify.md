@@ -142,6 +142,13 @@ recorded as unverified rather than assumed.
 - **Applies to:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
 - **Type / default / values:** `str`; default `center-crop`. Values: center-crop / whole-specimen-pad.
 
+### `--readout-artifact`
+
+- **Purpose:** Path to an immutable `otuformer.global-readout.v1` artifact for headless v2 CLS retrieval or kNN. Requires checkpoint-plus-images input and rejects `--embeddings`; the artifact is validated against the loaded encoder/context and the fused vector, not raw CLS width, is used.
+
+- **Applies to:** `knn`, `retrieve`
+- **Type / default / values:** `Path`; default `none`.
+
 ### Runtime options, shared where they apply
 
 ### `--batch-size`
@@ -308,6 +315,27 @@ recorded as unverified rather than assumed.
 - **Type / default / values:** `float`; default `none` (0.1x `--learning-rate` when `N > 0`).
 
 - **Constraints / effects:** `--learning-rate` remains the classifier-head rate. A v1 snapshot continuation rejects this option. A new run with `N > 0` publishes `encoder.pth` and a head v2 bound to those exact bytes from the same selected epoch; `N = 0` publishes no local encoder and, over a published encoder, binds the head to that unchanged input.
+
+### `--feature-layer-preset`
+
+- **Purpose:** Global CLS source preset for `train`: `last`, `last4`, or `distributed4`. Omitted keeps the legacy v1 final-CLS readout; explicit `last` with `per-layer` and no patch is the same v1 identity. Multi-source presets select CLS contract v2, require checkpoint-plus-images input, and reject feature-table CSV mode.
+
+- **Applies to:** `train`
+- **Type / default / values:** `str`; default `none`. Values: last / last4 / distributed4.
+
+### `--feature-aggregation`
+
+- **Purpose:** How the selected CLS sources combine: `per-layer` (the `last` preset only), `mean`, `concat`, or `weighted-sum`. Multi-source presets require an explicit aggregation; `weighted-sum` stores fitted `layer_weight_logits` owned by the classify fit and rejects feature tables.
+
+- **Applies to:** `train`
+- **Type / default / values:** `str`; default `none`. Values: per-layer / mean / concat / weighted-sum.
+
+### `--feature-patch-pool`
+
+- **Purpose:** Append the coverage-weighted final-block patch mean to the CLS vector and select CLS contract v2. Patch pooling excludes prefix/register tokens, uses exact per-view support, requires checkpoint-plus-images input, and keeps L2 disabled. The first supported candidate is the named CLS preset plus final-block patch pooling; arbitrary layer lists and multi-layer patch fusion are not part of this surface.
+
+- **Applies to:** `train`
+- **Type / default / values:** `bool`; default `false`.
 
 ### `--weight-decay`### `--weight-decay`
 

@@ -84,6 +84,12 @@ otuformer export \
 
 - **Type / default / values:** `str`; default `per-layer`. Values: per-layer / after-aggregation.
 
+### `--readout-artifact`
+
+- **Purpose:** Immutable `otuformer.global-readout.v1` artifact selecting a v2 CLS readout ONNX export. Emits metadata key `otuformer.embedding.features.v2` with schema-version 2 envelope and companion binding `otuformer.global-readout.binding.v1`; copies the artifact byte-for-byte into the export root under `readouts/`, requires exact fitted initializer equality for weighted-sum and applies softmax in-graph. Fixed aggregations carry no fitted-weight initializer. Moving only the graph without its sidecar fails closed.
+
+- **Type / default / values:** `Path`; default `none`.
+
 ### `--feature-branch`
 
 - **Purpose:** Checkpoint branch to read: teacher (default) or student. Spatial export only: export the student weights; the graph records the weight source it actually used. Rejected for embedding export, whose graph has always exported the teacher/default weights.

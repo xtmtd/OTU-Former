@@ -84,6 +84,12 @@ otuformer export \
 
 - **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / after-aggregation。
 
+### `--readout-artifact`
+
+- **用途:** 选择 v2 CLS readout ONNX 导出的不可变 `otuformer.global-readout.v1` artifact。写出元数据键 `otuformer.embedding.features.v2`（schema 版本 2 信封）与伴随绑定 `otuformer.global-readout.binding.v1`；将 artifact 原样逐字节复制到导出根目录 `readouts/` 下，weighted-sum 要求初始值精确一致并在图内执行 softmax。固定聚合不带拟合权重初始化器。只移动图而不带 sidecar 会直接失败。
+
+- **类型/默认值/取值:** `Path`; 默认 `none`。
+
 ### `--feature-branch`
 
 - **用途:** 读取的检查点分支：teacher（默认）或 student。仅空间导出：导出学生权重；图中记录实际使用的权重来源。嵌入导出拒绝学生分支，因为该图一直导出教师/默认权重。

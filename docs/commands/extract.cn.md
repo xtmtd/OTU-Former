@@ -194,6 +194,12 @@ otuformer extract \
 
 - **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / after-aggregation。
 
+### `--readout-artifact`
+
+- **用途:** 融合 v2 CLS 提取使用的不可变 `otuformer.global-readout.v1` artifact。需要 `--checkpoint` 加图像输入（或带配对 sidecar 的 ONNX 图），会校验 artifact 契约/上下文与实际 encoder 一致，并写出 `fused_readout.csv` 与 `output_kind="fused-readout"` 溯源。拒绝特征表或空间模式，也不声称输出分类器 logits。当前仅支持指定 CLS 预设加可选最终块 patch pooling；不包含多层 patch 选择。
+
+- **类型/默认值/取值:** `Path`; 默认 `none`。
+
 ### `--dump-model-structure`
 
 - **用途:** Checkpoint 结构发现：把模块路径与 block 可选用性写入 model_layers.txt。给出图像时继续抽取；没有任何图像或数据输入时，写完报告即结束（CPU，不推理）。ONNX 与空间读取显式拒绝。spatial 与 embedding-CLS 可用性分列列出。CSV／COCO 路径的有效 provenance 会记录 embedding 所选层。

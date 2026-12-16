@@ -846,3 +846,40 @@ def test_pretrain_documents_patch_target_preset() -> None:
     assert "默认 `last4`" in chinese
     assert "接受同一组预设" in chinese
     assert "patch_target_layers: 4" in chinese
+
+
+def test_global_cls_readout_documentation_contracts() -> None:
+    docs = {
+        name: {
+            lang: (COMMAND_DOCS / f"{name}{suffix}").read_text(encoding="utf-8")
+            for lang, suffix in (("en", ".md"), ("cn", ".cn.md"))
+        }
+        for name in ("downstream-classify", "finetune", "extract", "export")
+    }
+    for name in ("downstream-classify", "finetune"):
+        for lang, text in docs[name].items():
+            for flag in (
+                "--feature-layer-preset",
+                "--feature-aggregation",
+                "--feature-patch-pool",
+            ):
+                assert f"### `{flag}`" in text, (name, lang, flag)
+            for token in ("last", "last4", "distributed4", "weighted-sum"):
+                assert token in text
+            assert "v2" in text and "v1" in text
+            if name == "downstream-classify":
+                assert "--embeddings" in text or "feature-table" in text or "特征表" in text
+    for lang, text in docs["downstream-classify"].items():
+        assert "### `--readout-artifact`" in text
+        assert "retrieve" in text and "knn" in text
+    for lang, text in docs["extract"].items():
+        assert "### `--readout-artifact`" in text
+        assert "fused_readout.csv" in text
+        assert "fused-readout" in text
+    for lang, text in docs["export"].items():
+        assert "### `--readout-artifact`" in text
+        assert "otuformer.embedding.features.v2" in text
+        assert "otuformer.global-readout.binding.v1" in text
+    # No efficacy or threshold-transfer promise is introduced.
+    assert "no claim" in docs["finetune"]["en"].lower()
+    assert "不对" in docs["finetune"]["cn"]

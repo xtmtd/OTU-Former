@@ -128,6 +128,13 @@ otuformer downstream classify predict \
 - **适用:** `calibrate`, `knn`, `predict`, `retrieve`, `train`
 - **类型/默认值/取值:** `str`; 默认 `center-crop` · 取值： center-crop / whole-specimen-pad。
 
+### `--readout-artifact`
+
+- **用途:** 无分类头 v2 CLS 检索或 kNN 使用的不可变 `otuformer.global-readout.v1` artifact 路径。要求 checkpoint 加图像输入并拒绝 `--embeddings`；artifact 会与实际加载的 encoder/上下文校验，并使用融合向量而非原始 CLS 宽度。
+
+- **适用于:** `knn`, `retrieve`
+- **类型/默认值/取值:** `Path`; 默认 `none`。
+
 ### 运行时参数（适用的叶子共享）
 
 ### `--batch-size`
@@ -294,6 +301,27 @@ otuformer downstream classify predict \
 - **类型/默认值/取值:** `float`; 默认 `none`（`N > 0` 时为 `--learning-rate` 的 0.1 倍）。
 
 - **约束/影响:** `--learning-rate` 仍是分类头学习率。v1 快照续跑会拒绝该选项。`N > 0` 的新运行发布 `encoder.pth` 以及与这些字节绑定、同一选中 epoch 的 head v2；`N = 0` 不发布本地编码器副本，若输入本身是发布的编码器，则头部绑定该不变的输入文件。
+
+### `--feature-layer-preset`
+
+- **用途:** `train` 的全局 CLS 来源预设：`last`、`last4` 或 `distributed4`。省略时保留旧版 v1 最终 CLS readout；显式 `last` 配 `per-layer` 且不启用 patch 时仍是同一个 v1 身份。多源预设会选择 CLS 契约 v2，要求 checkpoint 加图像输入，并拒绝特征表 CSV 模式。
+
+- **适用于:** `train`
+- **类型/默认值/取值:** `str`; 默认 `none` · 取值： last / last4 / distributed4。
+
+### `--feature-aggregation`
+
+- **用途:** 选定 CLS 来源的聚合方式：`per-layer`（只允许 `last`）、`mean`、`concat` 或 `weighted-sum`。多源预设必须显式给出聚合；`weighted-sum` 保存归 classify 拟合所有的 `layer_weight_logits`，并拒绝特征表。
+
+- **适用于:** `train`
+- **类型/默认值/取值:** `str`; 默认 `none` · 取值： per-layer / mean / concat / weighted-sum。
+
+### `--feature-patch-pool`
+
+- **用途:** 将按覆盖率加权的最后完整块 patch 均值追加到 CLS 向量，并选择 CLS 契约 v2。patch pooling 排除前缀/register token，使用每视图精确支撑，要求 checkpoint 加图像输入，且禁用 L2。当前仅支持指定 CLS 预设加最终块 patch pooling；任意层列表和多层 patch 融合不在此接口范围内。
+
+- **适用于:** `train`
+- **类型/默认值/取值:** `bool`; 默认 `false`。
 
 ### `--weight-decay`### `--weight-decay`
 

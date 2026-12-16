@@ -162,6 +162,24 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **Type / default / values:** `int`; default `4`.
 
+### `--feature-layer-preset`
+
+- **Purpose:** Global CLS source preset: last, last4, or distributed4. Omitted keeps the legacy v1 final-CLS readout; multi-source presets select CLS contract v2 and require checkpoint-plus-images input.
+
+- **Type / default / values:** `str`; default `none`. Values: last / last4 / distributed4.
+
+### `--feature-aggregation`
+
+- **Purpose:** CLS aggregation: per-layer (last only), mean, concat, or weighted-sum (multi-source presets; must be explicit). Multi-source presets require an explicit aggregation; `weighted-sum` adds a fitted readout AdamW group whose LR follows the metric-head LR (or backbone LR when omitted) and uses the same weight decay, update cadence, scalar schedule and CB-DRW reweighting rules.
+
+- **Type / default / values:** `str`; default `none`. Values: per-layer / mean / concat / weighted-sum.
+
+### `--feature-patch-pool`
+
+- **Purpose:** Append the coverage-weighted final-block patch mean to the CLS vector (selects CLS contract v2). Uses exact per-view support for augmentation and evaluation; no L2 is applied. Metric-head input is the fused vector, distinct from raw CLS and metric embeddings; no claim of threshold compatibility or experimental efficacy is made.
+
+- **Type / default / values:** `bool`; default `false`.
+
 #### Metric objective
 
 ### `--loss`
