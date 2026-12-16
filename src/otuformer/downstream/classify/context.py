@@ -177,6 +177,7 @@ def load_features(
             device=str(values.get("device", "auto")),
             eval_transform=str(values.get("eval_transform", "center-crop")),
             num_workers=int(values.get("num_workers", 4)),
+            progress=values.get("_encoder") is not None,
         )
         return batch.table, batch.settings
     if values.get("checkpoint") and values.get("_batch_resume") is not None:

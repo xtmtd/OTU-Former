@@ -8,12 +8,13 @@ stays in the extract command.
 
 from __future__ import annotations
 
-import hashlib
-from pathlib import Path
+import sys
+from time import monotonic
 from typing import Any
 
 import torch
 from torch.utils.data import DataLoader
+from tqdm import tqdm
 
 from otuformer.data.records import DataBundle
 from otuformer.embedding.record_dataset import RecordImageDataset
@@ -104,6 +105,7 @@ def extract_fused_readout(
     num_workers: int = 0,
     device: str = "auto",
     eval_transform: str = "center-crop",
+    progress: bool = False,
 ) -> tuple[Any, list[str], dict[str, Any]]:
     """Return a fused feature table, ids and extraction settings.
 
@@ -135,8 +137,17 @@ def extract_fused_readout(
     )
     ids: list[str] = []
     vectors: list[torch.Tensor] = []
+    started = monotonic()
+    if progress:
+        print(f"[Stage] Encoding {len(records.records)} fused-readout images")
+    terminal = getattr(sys.stderr, "terminal", sys.stderr)
+    show_progress = progress and bool(
+        getattr(terminal, "isatty", lambda: False)()
+    )
     with torch.no_grad():
-        for batch in loader:
+        for batch in tqdm(
+            loader, desc=f"Encode {out_id}", disable=not show_progress
+        ):
             images = batch[0].to(resolve)
             batch_ids = [str(value) for value in batch[1]]
             support = None
@@ -157,6 +168,11 @@ def extract_fused_readout(
         raise ValueError(
             f"fused readout produced {matrix.shape[0]} rows for "
             f"{len(records.records)} records"
+        )
+    if progress:
+        print(
+            f"[Stage] Encoded {matrix.shape[0]} fused-readout images in "
+            f"{monotonic() - started:.2f}s"
         )
     settings = {
         "feature_mode": "checkpoint",

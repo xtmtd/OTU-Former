@@ -2033,6 +2033,7 @@ def _extract_embeddings_result(
             num_workers=num_workers,
             device=device,
             eval_transform=eval_transform,
+            progress=True,
         )
         frame = pd.DataFrame(
             matrix,

@@ -696,6 +696,7 @@ def extract_cls_readout_features(
     augmentation: str = "none",
     seed: int = 42,
     epoch: int | None = None,
+    progress: bool = False,
 ) -> FeatureBatch:
     """Extract fused v2 readout vectors for one validated selection."""
     from otuformer.vision.cls_readout import ClsReadout, capture_cls_readout_sources
@@ -742,8 +743,20 @@ def extract_cls_readout_features(
     loader = DataLoader(dataset, batch_size=int(batch_size), shuffle=False, num_workers=int(num_workers))
     vectors: list[torch.Tensor] = []
     ids: list[str] = []
+    started = monotonic()
+    phase = (
+        selection.role
+        if epoch is None
+        else f"{selection.role} epoch={epoch} augmentation={augmentation}"
+    )
+    if progress:
+        print(f"[Stage] Encoding {selection.row_count} {phase} images")
+    terminal = getattr(sys.stderr, "terminal", sys.stderr)
+    show_progress = progress and terminal.isatty()
     with torch.no_grad():
-        for batch in loader:
+        for batch in tqdm(
+            loader, desc=f"Encode {selection.role}", disable=not show_progress
+        ):
             images = batch[0].to(resolve)
             image_ids = list(batch[1])
             support = None
@@ -767,6 +780,11 @@ def extract_cls_readout_features(
     if len(ids) != len(selection.ids):
         raise ValueError(
             f"readout encoded {len(ids)} rows for {len(selection.ids)} selected images"
+        )
+    if progress:
+        print(
+            f"[Stage] Encoded {len(ids)} {phase} images in "
+            f"{monotonic() - started:.2f}s"
         )
     descriptor = contract.representation_paths[0]
     width = int(contract.representations[0].channels)
