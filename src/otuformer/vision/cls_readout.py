@@ -85,23 +85,27 @@ def capture_cls_readout_sources(
     if patch_requested and patch_support is None:
         raise ValueError("CLS-plus-patch readout requires exact patch support weights")
     if patch_support is not None:
+        tracing = bool(
+            torch.jit.is_tracing() or torch.compiler.is_compiling()
+        )
         if patch_support.ndim != 3:
             raise ValueError(
                 "patch support must be [B, grid_h, grid_w], got "
                 f"{tuple(patch_support.shape)}"
             )
-        if tuple(patch_support.shape) != (int(images.shape[0]), grid_h, grid_w):
-            raise ValueError(
-                f"patch support shape {tuple(patch_support.shape)} does not match "
-                f"batch {int(images.shape[0])} and grid {(grid_h, grid_w)}"
-            )
-        if not bool(torch.isfinite(patch_support).all()):
-            raise ValueError("patch support weights must be finite")
-        if bool((patch_support < 0).any()) or bool((patch_support > 1.0 + 1e-6).any()):
-            raise ValueError("patch support weights must lie in [0, 1]")
-        sums = patch_support.to(torch.float64).reshape(int(images.shape[0]), -1).sum(dim=1)
-        if bool((sums <= 0).any()):
-            raise ValueError("a view has no positive valid patch support")
+        if not tracing:
+            if tuple(patch_support.shape) != (int(images.shape[0]), grid_h, grid_w):
+                raise ValueError(
+                    f"patch support shape {tuple(patch_support.shape)} does not match "
+                    f"batch {int(images.shape[0])} and grid {(grid_h, grid_w)}"
+                )
+            if not bool(torch.isfinite(patch_support).all()):
+                raise ValueError("patch support weights must be finite")
+            if bool((patch_support < 0).any()) or bool((patch_support > 1.0 + 1e-6).any()):
+                raise ValueError("patch support weights must lie in [0, 1]")
+            sums = patch_support.to(torch.float64).reshape(int(images.shape[0]), -1).sum(dim=1)
+            if bool((sums <= 0).any()):
+                raise ValueError("a view has no positive valid patch support")
 
     blocks = _blocks(backbone)
     selected: list[int] = []
@@ -183,7 +187,7 @@ def capture_cls_readout_sources(
         weights = patch_support.to(
             device=patch_tokens.device, dtype=patch_tokens.dtype
         )
-        flat = weights.reshape(int(images.shape[0]), grid_h * grid_w, 1)
+        flat = weights.reshape(-1, grid_h * grid_w, 1)
         denominator = flat.sum(dim=1).clamp_min(1e-12)
         patch_pooled = (patch_tokens * flat).sum(dim=1) / denominator
     return ClsReadoutSources(

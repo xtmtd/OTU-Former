@@ -148,6 +148,8 @@ def export_to_onnx(
     prepared_spatial: Mapping[str, Any] | None = None,
     prepared_embedding: Mapping[str, Any] | None = None,
     prepared_cls_features: Mapping[str, Any] | None = None,
+    readout_artifact: Path | None = None,
+    prepared_cls_readout: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Export an encoder graph.
 
@@ -157,6 +159,19 @@ def export_to_onnx(
     graph metadata. Spatial-only keyword values use ``None`` for omitted, so an
     explicit ``feature_norm="backbone"`` is still a spatial request.
     """
+    if readout_artifact is not None:
+        if output_kind != "embedding":
+            raise ValueError("v2 readout ONNX export requires output_kind='embedding'")
+        return _export_cls_readout(
+            checkpoint_path,
+            out_path,
+            readout_artifact_path=Path(readout_artifact),
+            imgsz=imgsz,
+            opset=opset,
+            model_name=model_name,
+            use_student=use_student,
+            prepared=prepared_cls_readout,
+        )
     if output_kind not in OUTPUT_KIND_CHOICES:
         raise ValueError(
             f"unknown output kind {output_kind!r}; expected one of "
@@ -1397,6 +1412,428 @@ class OnnxSpatialForward:
     def close(self) -> None:  # pragma: no cover - ORT sessions own no handle here
         self.session = None
 
+
+
+
+
+class _CLSReadoutExportModule(torch.nn.Module):
+    """Image -> fused v2 readout vector for ONNX export."""
+
+    def __init__(self, model, contract, readout) -> None:
+        super().__init__()
+        self.model = model
+        self.contract = contract
+        self.readout = readout
+
+    def forward(self, images: torch.Tensor):
+        from otuformer.vision.cls_readout import capture_cls_readout_sources
+
+        support = None
+        if getattr(self.contract, "patch_pool", None) is not None:
+            grid = (
+                int(self.contract.input_hw[0]) // int(self.contract.patch_hw[0]),
+                int(self.contract.input_hw[1]) // int(self.contract.patch_hw[1]),
+            )
+            support = torch.ones(
+                images.shape[0], grid[0], grid[1],
+                dtype=images.dtype, device=images.device,
+            )
+        sources = capture_cls_readout_sources(
+            self.model, self.contract, images, patch_support=support
+        )
+        return self.readout(sources)
+
+
+def _prepare_cls_readout_export(
+    checkpoint_path: Path,
+    readout_artifact_path: Path,
+    *,
+    imgsz: int | None,
+    model_name: str,
+    use_student: bool,
+) -> dict[str, Any]:
+    from otuformer.data.provenance import sha256_bytes
+    from otuformer.vision.cls_readout import ClsReadout
+    from otuformer.vision.readout_artifact import load_readout_artifact_path
+    from otuformer.utils.checkpoint import is_final_cls_payload
+    from otuformer.embedding.cls_readout_extractor import (
+        readout_patch_spec,
+        validate_readout_against_model,
+    )
+
+    artifact_path = Path(readout_artifact_path)
+    artifact = load_readout_artifact_path(artifact_path)
+    contract = artifact.contract
+    checkpoint_path = Path(checkpoint_path)
+    ckpt = load_checkpoint(checkpoint_path)
+    architecture = resolve_checkpoint(
+        ckpt, model_name, prefer_student=bool(use_student)
+    )
+    resolved_name = architecture.model_name
+    checkpoint_size = resolve_training_image_size(ckpt)
+    model, architecture = load_checkpoint_encoder(
+        ckpt, architecture, image_size=checkpoint_size
+    )
+    validate_input_size(checkpoint_size, model, resolved_name)
+    model.eval().to("cpu")
+    size = int(contract.input_hw[0])
+    if imgsz is not None and int(imgsz) != size:
+        raise ValueError(
+            f"--imgsz {imgsz} does not match the readout contract input size {size}"
+        )
+    validate_readout_against_model(
+        model,
+        contract,
+        artifact,
+        checkpoint_sha256=sha256_bytes(checkpoint_path.read_bytes()),
+        checkpoint_is_final_cls=bool(is_final_cls_payload(ckpt)),
+        eval_transform="center-crop",
+    )
+    readout = ClsReadout(contract, artifact.fitted_state or None).to("cpu").eval()
+    module = _CLSReadoutExportModule(model, contract, readout).eval()
+    return {
+        "artifact": artifact,
+        "artifact_bytes": artifact_path.read_bytes(),
+        "artifact_path": artifact_path,
+        "contract": contract,
+        "model_name": resolved_name,
+        "architecture": architecture,
+        "size": size,
+        "module": module,
+        "forward": lambda images: (module(images),),
+    }
+
+
+def cls_readout_metadata_values(contract, binding) -> tuple[str, str]:
+    from otuformer.data.provenance import canonical_json_bytes
+    from otuformer.constants import (
+        EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY,
+        GLOBAL_READOUT_BINDING_METADATA_KEY,
+    )
+    from otuformer.vision.features import cls_feature_contract_sha256
+
+    envelope = {
+        "schema_version": 2,
+        "contract": contract.to_cls_json(),
+        "outputs": [cls_output_name(0)],
+        "layout": "BC",
+    }
+    if cls_feature_contract_sha256(contract) != binding["feature_contract_sha256"]:
+        raise ValueError("readout binding contract digest does not match the graph contract")
+    return (
+        canonical_json_bytes(envelope).decode("utf-8"),
+        canonical_json_bytes(binding).decode("utf-8"),
+    )
+
+
+def _attach_cls_readout_metadata(path: Path, contract, binding) -> None:
+    from otuformer.constants import (
+        EMBEDDING_FEATURE_ONNX_METADATA_KEY,
+        EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY,
+        GLOBAL_READOUT_BINDING_METADATA_KEY,
+        SPATIAL_ONNX_METADATA_KEY,
+        SPATIAL_ONNX_FUSED_METADATA_KEY,
+    )
+
+    proto = onnx.load(str(path), load_external_data=False)
+    forbidden = {
+        EMBEDDING_FEATURE_ONNX_METADATA_KEY,
+        SPATIAL_ONNX_METADATA_KEY,
+        SPATIAL_ONNX_FUSED_METADATA_KEY,
+    }
+    if any(entry.key in forbidden for entry in proto.metadata_props):
+        raise ValueError("a v2 CLS readout graph must not carry another feature contract")
+    feature_value, binding_value = cls_readout_metadata_values(contract, binding)
+    values = {
+        EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY: feature_value,
+        GLOBAL_READOUT_BINDING_METADATA_KEY: binding_value,
+    }
+    for key, value in values.items():
+        entry = next((item for item in proto.metadata_props if item.key == key), None)
+        if entry is None:
+            entry = proto.metadata_props.add()
+            entry.key = key
+        entry.value = value
+    onnx.save(proto, str(path))
+
+
+def _rename_readout_initializer(path: Path, contract, artifact) -> None:
+    proto = onnx.load(str(path), load_external_data=False)
+    fitted = artifact.fitted_state
+    from onnx import numpy_helper
+    import numpy as np
+
+    named = [
+        initializer
+        for initializer in proto.graph.initializer
+        if "layer_weight_logits" in initializer.name
+    ]
+    if contract.aggregation == "weighted-sum":
+        expected = fitted["layer_weight_logits"].numpy().astype(np.float32)
+        def _equal(initializer):
+            try:
+                actual = numpy_helper.to_array(initializer)
+            except Exception:
+                return False
+            return actual.shape == expected.shape and np.array_equal(actual, expected)
+        matches = [item for item in named if _equal(item)]
+        if not matches:
+            matches = [item for item in proto.graph.initializer if _equal(item)]
+        if len(matches) != 1:
+            raise ValueError(
+                "weighted-sum graph must carry exactly one initializer equal to the "
+                f"sidecar logits, found {[item.name for item in matches]}"
+            )
+        old_name = matches[0].name
+        matches[0].name = "otuformer_cls_layer_weight_logits"
+        for node in proto.graph.node:
+            for index, value in enumerate(node.input):
+                if value == old_name:
+                    node.input[index] = "otuformer_cls_layer_weight_logits"
+    elif named:
+        raise ValueError("a fixed-aggregation readout graph must carry no fitted initializer")
+    elif any(
+        list(item.dims) == [len(contract.layers)]
+        for item in proto.graph.initializer
+    ):
+        # A shape-compatible leftover is not proof of a fitted initializer; keep
+        # the graph as exported.
+        pass
+    onnx.save(proto, str(path))
+
+
+def _verify_readout_initializer_use(path: Path, contract) -> None:
+    if contract.aggregation != "weighted-sum":
+        return
+    proto = onnx.load(str(path), load_external_data=False)
+    name = "otuformer_cls_layer_weight_logits"
+    if name not in {item.name for item in proto.graph.initializer}:
+        raise ValueError("weighted-sum graph is missing the named readout initializer")
+    producer: dict[str, Any] = {}
+    for node in proto.graph.node:
+        for output in node.output:
+            producer[output] = node
+    needed = [output.name for output in proto.graph.output]
+    seen: set[str] = set()
+    used = False
+    stack = list(needed)
+    while stack:
+        tensor = stack.pop()
+        if tensor in seen:
+            continue
+        seen.add(tensor)
+        node = producer.get(tensor)
+        if node is None:
+            continue
+        for value in node.input:
+            if value == name:
+                used = True
+            stack.append(value)
+    if not used:
+        raise ValueError(
+            "the named readout initializer is not on a dataflow path to every "
+            "declared output"
+        )
+
+
+def _export_cls_readout(
+    checkpoint_path: Path,
+    out_path: Path,
+    *,
+    readout_artifact_path: Path,
+    imgsz: int | None = None,
+    opset: int = 18,
+    model_name: str = "vit_tiny_pytorch_224",
+    use_student: bool = False,
+    prepared: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    from otuformer.vision.features import cls_feature_contract_sha256
+    from otuformer.vision.readout_artifact import readout_binding, readout_artifact_filename
+
+    if prepared is None:
+        prepared = _prepare_cls_readout_export(
+            Path(checkpoint_path),
+            Path(readout_artifact_path),
+            imgsz=imgsz,
+            model_name=model_name,
+            use_student=use_student,
+        )
+    contract = prepared["contract"]
+    artifact = prepared["artifact"]
+    module = prepared["module"]
+    size = int(prepared["size"])
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path = out_path.parent / "export_report.json"
+    sidecar_rel = f"readouts/{readout_artifact_filename(artifact)}"
+    binding = readout_binding(artifact, sidecar_rel)
+    sidecar_target = out_path.parent / sidecar_rel
+    sidecar_staged = sidecar_target.with_name(sidecar_target.name + ".part")
+    temp_onnx = out_path.with_name(f"{out_path.stem}.part{out_path.suffix}")
+    temp_data = temp_onnx.with_name(temp_onnx.name + ".data")
+    dummy = torch.randn(1, 3, size, size)
+    try:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            with torch.no_grad():
+                torch.onnx.export(
+                    module,
+                    dummy,
+                    str(temp_onnx),
+                    opset_version=opset,
+                    input_names=["input"],
+                    output_names=[cls_output_name(0)],
+                    dynamic_axes={
+                        "input": {0: "batch"},
+                        cls_output_name(0): {0: "batch"},
+                    },
+                    dynamo=True,
+                    optimize=False,
+                )
+        if temp_data.exists():
+            proto = onnx.load(str(temp_onnx), load_external_data=True)
+            onnx.save(proto, str(temp_onnx), save_as_external_data=False)
+            temp_data.unlink()
+        _rename_readout_initializer(temp_onnx, contract, artifact)
+        _verify_readout_initializer_use(temp_onnx, contract)
+        sidecar_target.parent.mkdir(parents=True, exist_ok=True)
+        sidecar_staged.write_bytes(prepared["artifact_bytes"])
+        if sidecar_staged.read_bytes() != prepared["artifact_bytes"]:
+            raise ValueError("export sidecar is not a byte-for-byte artifact copy")
+        os.replace(sidecar_staged, sidecar_target)
+        _attach_cls_readout_metadata(temp_onnx, contract, binding)
+        round_trip = read_cls_readout_onnx_contract(temp_onnx)
+        if round_trip["contract"] != contract:
+            raise ValueError("v2 CLS readout metadata did not round-trip the contract")
+        validation = validate_cls_onnx_outputs(
+            temp_onnx, prepared["forward"], contract
+        )
+    except Exception:
+        _remove_temp_files(temp_onnx, temp_data, sidecar_staged)
+        if sidecar_target.exists():
+            sidecar_target.unlink(missing_ok=True)
+        raise
+    report = {
+        "output_kind": "embedding",
+        "model_name": prepared["model_name"],
+        "input_shape": [1, 3, size, size],
+        "opset": opset,
+        "onnx_path": str(out_path),
+        "metadata_key": "otuformer.embedding.features.v2",
+        "schema_version": 2,
+        "cls_feature_contract": contract.to_cls_json(),
+        "cls_feature_contract_sha256": cls_feature_contract_sha256(contract),
+        "readout_binding": binding,
+        "readout_artifact": sidecar_rel,
+        "output_names": [cls_output_name(0)],
+        "output_dims": [int(contract.representations[0].channels)],
+        "out_dim": int(contract.representations[0].channels),
+        **validation,
+        "note": (
+            "Exports the fixed v2 global CLS readout. The graph and sidecar carry "
+            "the same semantic contract and fitted state; no projector is used."
+        ),
+    }
+    _atomic_write_json({**report, "validated": False}, report_path)
+    try:
+        os.replace(temp_onnx, out_path)
+    finally:
+        _remove_temp_files(temp_onnx, temp_data)
+    _atomic_write_json(report, report_path)
+    return report
+
+
+def read_cls_readout_onnx_contract(path: Path) -> dict[str, Any]:
+    """Read and strictly validate a v2 CLS readout graph and its sidecar."""
+    import json
+    from otuformer.constants import (
+        EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY,
+        GLOBAL_READOUT_BINDING_METADATA_KEY,
+    )
+    from otuformer.vision.features import ClsReadoutContract
+    from otuformer.vision.readout_artifact import load_readout_artifact
+
+    graph_path = Path(path)
+    proto = onnx.load(str(graph_path), load_external_data=False)
+    values = {entry.key: entry.value for entry in proto.metadata_props}
+    if EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY not in values:
+        raise ValueError("graph declares no v2 CLS readout contract")
+    if GLOBAL_READOUT_BINDING_METADATA_KEY not in values:
+        raise ValueError("v2 CLS readout graph is missing its sidecar binding")
+    envelope = json.loads(values[EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY])
+    if set(envelope) != {"schema_version", "contract", "outputs", "layout"}:
+        raise ValueError("v2 CLS readout metadata fields do not match the envelope")
+    if envelope["schema_version"] != 2 or envelope["layout"] != "BC":
+        raise ValueError("unsupported v2 CLS readout envelope version/layout")
+    contract = ClsReadoutContract.from_json(envelope["contract"])
+    _check_cls_graph_contract(proto, contract, declared=envelope["outputs"])
+    binding = json.loads(values[GLOBAL_READOUT_BINDING_METADATA_KEY])
+    artifact = load_readout_artifact(
+        graph_path.parent, binding, expected_contract=contract
+    )
+    _verify_readout_initializer_use(graph_path, contract)
+    # Exact sidecar logits are already checked by the artifact reader; verify the
+    # graph initializer exists with the required name for weighted-sum.
+    if contract.aggregation == "weighted-sum":
+        from onnx import numpy_helper
+        import numpy as np
+
+        names = {item.name: item for item in proto.graph.initializer}
+        if "otuformer_cls_layer_weight_logits" not in names:
+            raise ValueError("weighted-sum graph is missing the named initializer")
+        expected = artifact.fitted_state["layer_weight_logits"].numpy().astype(np.float32)
+        actual = numpy_helper.to_array(names["otuformer_cls_layer_weight_logits"])
+        if actual.shape != expected.shape or not np.array_equal(actual, expected):
+            raise ValueError(
+                "graph readout initializer does not equal the sidecar logits"
+            )
+    return {"contract": contract, "artifact": artifact, "binding": binding}
+
+
+class OnnxCLSReadoutForward:
+    """CPU ONNX Runtime adapter for a validated v2 global-CLS readout graph."""
+
+    def __init__(self, path: Path, *, explicit_artifact: Path | None = None) -> None:
+        import onnxruntime as ort
+
+        self.path = Path(path)
+        validated = read_cls_readout_onnx_contract(self.path)
+        self.contract = validated["contract"]
+        self.artifact = validated["artifact"]
+        if explicit_artifact is not None:
+            explicit = Path(explicit_artifact).resolve()
+            bound = (self.path.parent / validated["binding"]["artifact_path"]).resolve()
+            if explicit != bound:
+                raise ValueError(
+                    "--readout-artifact must resolve to the graph's bound sidecar"
+                )
+        self.session = ort.InferenceSession(
+            str(self.path), providers=["CPUExecutionProvider"]
+        )
+        if [output.name for output in self.session.get_outputs()] != [cls_output_name(0)]:
+            raise ValueError("v2 CLS readout graph must declare one embedding_0 output")
+        self.representation_ids = (self.contract.representation_paths[0],)
+        self.normalization = dict(self.contract.normalization)
+
+    def __call__(self, images):
+        import numpy as np
+
+        batch = np.asarray(images)
+        expected = (int(self.contract.input_hw[1]), int(self.contract.input_hw[0]))
+        if batch.ndim != 4 or tuple(batch.shape[1:]) != (3, *expected):
+            raise ValueError(f"v2 readout ONNX input shape mismatch: {batch.shape}")
+        produced = self.session.run([cls_output_name(0)], {"input": batch})[0]
+        expected_shape = (batch.shape[0], int(self.contract.representations[0].channels))
+        if tuple(produced.shape) != expected_shape:
+            raise ValueError(
+                f"graph output shape {tuple(produced.shape)} != {expected_shape}"
+            )
+        if produced.dtype != np.float32 or not np.all(np.isfinite(produced)):
+            raise ValueError("v2 readout graph output must be finite float32")
+        return (np.asarray(produced, dtype=np.float32),)
+
+    def close(self) -> None:  # pragma: no cover
+        self.session = None
 
 
 class OnnxCLSFeatureForward:

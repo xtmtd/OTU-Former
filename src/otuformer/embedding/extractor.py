@@ -1759,6 +1759,7 @@ def _extract_embeddings_result(
     feature_norm_order: str | None = None,
     feature_l2_normalize: bool | None = None,
     feature_l2_normalize_order: str | None = None,
+    readout_artifact: Path | None = None,
 ) -> ExtractionResult:
     """Extract embeddings and return the frames plus what actually ran.
 
@@ -1971,6 +1972,148 @@ def _extract_embeddings_result(
                 output_dim=_frame_dim(frame),
             )
         return _result(frame, frames)
+
+    if readout_artifact is not None and onnx_path is None:
+        from otuformer.embedding.cls_readout_extractor import (
+            extract_fused_readout,
+            validate_readout_against_model,
+        )
+        from otuformer.vision.readout_artifact import load_readout_artifact_path
+
+        if checkpoint_path is None or records is None:
+            raise ValueError(
+                "--readout-artifact requires --checkpoint with a records/image selection"
+            )
+        if onnx_path is not None:
+            raise ValueError("--readout-artifact cannot be combined with --onnx-path")
+        if token_mode != "cls" or use_projector_output or explicit_features:
+            raise ValueError(
+                "v2 fused readout extraction requires --token-mode cls without "
+                "--use-projector-output or explicit feature controls"
+            )
+        artifact = load_readout_artifact_path(Path(readout_artifact))
+        contract = artifact.contract
+        onnx_size = int(contract.input_hw[0])
+        if extract_size is not None and int(extract_size) != onnx_size:
+            raise ValueError(
+                f"--extract-size {extract_size} does not match the readout "
+                f"contract input size {onnx_size}"
+            )
+        payload = load_checkpoint(Path(checkpoint_path))
+        checkpoint_is_final = bool(is_final_cls_payload(payload))
+        model, _checkpoint_size = _load_model(
+            Path(checkpoint_path),
+            model_name,
+            resolve_device(device),
+            use_student=use_student,
+            payload=payload,
+            effective=effective,
+        )
+        validate_readout_against_model(
+            model,
+            contract,
+            artifact,
+            checkpoint_sha256=sha256_bytes(Path(checkpoint_path).read_bytes()),
+            checkpoint_is_final_cls=checkpoint_is_final,
+            eval_transform=eval_transform,
+        )
+        matrix, ids, settings = extract_fused_readout(
+            model,
+            contract,
+            artifact,
+            records,
+            batch_size=batch_size,
+            num_workers=num_workers,
+            device=device,
+            eval_transform=eval_transform,
+        )
+        frame = pd.DataFrame(
+            matrix,
+            columns=[f"dim_{index}" for index in range(matrix.shape[1])],
+        )
+        frame.insert(0, "id", ids)
+        effective.update(settings)
+        effective["feature_output"] = "fused_readout"
+        effective["output_kind"] = "fused-readout"
+        effective["feature_chain"] = {
+            "token_mode": "cls",
+            "ops": ["global_cls_readout", "fused_readout"],
+            "output_dim": int(matrix.shape[1]),
+        }
+        return _result(frame)
+
+    if onnx_path is not None:
+        from otuformer.constants import EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY
+        import onnx as _onnx
+
+        _keys = set()
+        if Path(onnx_path).is_file():
+            _proto = _onnx.load(str(Path(onnx_path)), load_external_data=False)
+            _keys = {entry.key for entry in _proto.metadata_props}
+        if EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY in _keys:
+            from otuformer.vision.export import OnnxCLSReadoutForward
+
+            if token_mode != "cls" or use_projector_output:
+                raise ValueError(
+                    "v2 CLS readout ONNX extraction requires --token-mode cls without "
+                    "--use-projector-output"
+                )
+            graph_path = Path(onnx_path)
+            forward = OnnxCLSReadoutForward(
+                graph_path, explicit_artifact=readout_artifact
+            )
+            feature_contract = forward.contract
+            match_onnx_feature_request(
+                feature_contract,
+                feature_layers=feature_layers,
+                feature_aggregation=feature_aggregation,
+                feature_norm=feature_norm,
+                feature_norm_order=feature_norm_order,
+                feature_l2_normalize=feature_l2_normalize,
+                feature_l2_normalize_order=feature_l2_normalize_order,
+            )
+            onnx_size = int(feature_contract.input_hw[0])
+            if extract_size is not None and int(extract_size) != onnx_size:
+                raise ValueError(
+                    f"--extract-size {extract_size} does not match the readout "
+                    f"graph input size {onnx_size}"
+                )
+            effective["input_size"] = onnx_size
+            effective["input_normalization"] = dict(feature_contract.normalization)
+            effective["device"] = "cpu (onnxruntime)"
+            effective["feature_output"] = "cls_readout_graph_output"
+            effective["output_kind"] = "fused-readout"
+            effective["cls_feature_contract"] = feature_contract.to_cls_json()
+            from otuformer.vision.features import cls_feature_contract_sha256
+
+            effective["cls_feature_contract_sha256"] = cls_feature_contract_sha256(
+                feature_contract
+            )
+            effective["readout_artifact_digest"] = forward.artifact.artifact_digest
+            record_dataset = (
+                RecordImageDataset(records, onnx_size, eval_transform)
+                if records is not None else None
+            )
+            produced = _extract_with_onnx(
+                onnx_path=graph_path,
+                images_dir=images_dir,
+                extract_size=onnx_size,
+                batch_size=batch_size,
+                num_workers=num_workers,
+                extract_csv=extract_csv,
+                eval_transform=eval_transform,
+                records=records,
+                dataset=record_dataset,
+                effective=effective,
+                used_files=used_files,
+                feature_forward=forward,
+            )
+            return _feature_result(produced)
+        if readout_artifact is not None:
+            raise ValueError(
+                "--readout-artifact was supplied but this ONNX graph declares no "
+                "v2 CLS readout contract"
+            )
 
     if onnx_path is not None and explicit_features:
         from otuformer.vision.export import OnnxCLSFeatureForward

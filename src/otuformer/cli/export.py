@@ -139,6 +139,11 @@ def export(
         Path("runs/export"), "--out-dir", help="Output directory.",
         rich_help_panel="Output and safety",
     ),
+    readout_artifact: Path | None = typer.Option(
+        None, "--readout-artifact",
+        help="Immutable otuformer.global-readout.v1 artifact selecting a v2 CLS readout ONNX export.",
+        path_type=Path, rich_help_panel="Model and feature source",
+    ),
     overwrite: bool = typer.Option(
         False, "--overwrite", help="Clear an existing non-empty output directory.",
         rich_help_panel="Output and safety",
@@ -207,6 +212,22 @@ def export(
     prepared_spatial = None
     prepared_embedding = None
     prepared_cls_features = None
+    prepared_cls_readout = None
+    if readout_artifact is not None:
+        if output_kind != "embedding":
+            raise typer.BadParameter("--readout-artifact requires --output-kind embedding")
+        from otuformer.vision.export import _prepare_cls_readout_export
+
+        try:
+            prepared_cls_readout = _prepare_cls_readout_export(
+                checkpoint,
+                readout_artifact,
+                imgsz=_parse_size(imgsz, stage="--imgsz"),
+                model_name=model_name,
+                use_student=use_student,
+            )
+        except (ValueError, OSError, FileNotFoundError) as exc:
+            raise typer.BadParameter(str(exc)) from None
     explicit_features = any(
         name in explicit
         for name in (
@@ -244,7 +265,7 @@ def export(
             )
         except (ValueError, OSError, FileNotFoundError) as exc:
             raise typer.BadParameter(str(exc)) from None
-    elif explicit_features:
+    elif explicit_features and readout_artifact is None:
         from otuformer.vision.export import _prepare_cls_feature_export
 
         try:
@@ -273,7 +294,7 @@ def export(
             )
         except (ValueError, OSError, FileNotFoundError) as exc:
             raise typer.BadParameter(str(exc)) from None
-    else:
+    elif readout_artifact is None:
         # Same boundary for the embedding graph: a checkpoint or size that cannot
         # be exported must not clear an existing publication first.
         from otuformer.vision.export import _prepare_embedding_export
@@ -288,7 +309,8 @@ def export(
             raise typer.BadParameter(str(exc)) from None
     try:
         prepare_output_dir(
-            out_dir, overwrite=overwrite, protected_paths=[checkpoint],
+            out_dir, overwrite=overwrite,
+            protected_paths=[checkpoint, *([readout_artifact] if readout_artifact is not None else [])],
         )
     except (ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
@@ -314,6 +336,7 @@ def export(
             "feature_l2_normalize": feature_l2_normalize,
             "feature_l2_normalize_order": feature_l2_normalize_order,
             "use_student": use_student,
+            "readout_artifact": str(readout_artifact) if readout_artifact is not None else "",
         }
         # The logged line must stay copy-runnable: the explicit branch selector
         # is echoed even though the persisted field is the resolved boolean.
@@ -352,6 +375,8 @@ def export(
             prepared_spatial=prepared_spatial,
             prepared_embedding=prepared_embedding,
             prepared_cls_features=prepared_cls_features,
+            readout_artifact=readout_artifact,
+            prepared_cls_readout=prepared_cls_readout,
         )
         typer.echo(f"[Saved] {onnx_path}")
         typer.echo(f"[Info] Model: {report['model_name']}")

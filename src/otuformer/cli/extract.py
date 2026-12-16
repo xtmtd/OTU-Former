@@ -810,6 +810,11 @@ def extract(
     seed: int = typer.Option(42, "--seed", help="Random seed.",
         rich_help_panel="Runtime and reproducibility",
     ),
+    readout_artifact: Path | None = typer.Option(
+        None, "--readout-artifact",
+        help="Immutable otuformer.global-readout.v1 artifact. Requires --checkpoint and image input; writes fused_readout.csv.",
+        path_type=Path, rich_help_panel="Feature source",
+    ),
     overwrite: bool = typer.Option(
         False, "--overwrite", help="Clear an existing non-empty output directory.",
         rich_help_panel="Safety",
@@ -845,6 +850,38 @@ def extract(
             output_kind=output_kind,
         )
         return
+
+    if readout_artifact is not None:
+        if input_images_dir is None:
+            raise typer.BadParameter(
+                "--readout-artifact requires --input-images-dir"
+            )
+        if onnx_path is None and checkpoint is None:
+            raise typer.BadParameter(
+                "--readout-artifact requires --checkpoint unless --onnx-path is supplied"
+            )
+        if output_kind != "embedding":
+            raise typer.BadParameter(
+                "--readout-artifact selects a CLS image extraction; it cannot be "
+                "combined with --output-kind spatial"
+            )
+        if token_mode != "cls" or use_projector_output:
+            raise typer.BadParameter(
+                "--readout-artifact requires --token-mode cls without "
+                "--use-projector-output"
+            )
+        explicit_readout = _cli_explicit_options(ctx, ctx.params)
+        if explicit_readout.intersection(
+            {
+                "feature_layers", "feature_aggregation", "feature_norm",
+                "feature_norm_order", "feature_l2_normalize",
+                "feature_l2_normalize_order",
+            }
+        ):
+            raise typer.BadParameter(
+                "--readout-artifact uses the artifact's fixed contract; explicit "
+                "feature controls are not accepted"
+            )
 
     if output_kind != "spatial":
         from otuformer.spatial.request import validate_extract_mode_options
@@ -975,6 +1012,20 @@ def extract(
     except ValueError as error:
         raise typer.BadParameter(str(error)) from None
 
+    v2_onnx = False
+    if onnx_path is not None:
+        try:
+            import onnx as _onnx_mod
+            from otuformer.constants import EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY
+            _proto_keys = {
+                entry.key
+                for entry in _onnx_mod.load(
+                    str(Path(onnx_path)), load_external_data=False
+                ).metadata_props
+            }
+            v2_onnx = EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY in _proto_keys
+        except Exception:
+            v2_onnx = False
     new_data = _new_data_inputs(
         label_csv=label_csv,
         coco_instances=coco_instances,
@@ -982,8 +1033,8 @@ def extract(
         coco_panoptic=coco_panoptic,
         panoptic_masks_dir=panoptic_masks_dir,
     )
-    if new_data:
-        reader_inputs = dict(new_data)
+    if new_data or readout_artifact is not None or v2_onnx:
+        reader_inputs = dict(new_data) if new_data else {}
         new_params = dict(
             output_kind=output_kind,
             cpus=cpus,
@@ -997,6 +1048,7 @@ def extract(
             use_projector_output=use_projector_output,
             use_student=use_student,
             token_mode=token_mode,
+            readout_artifact=str(readout_artifact) if readout_artifact is not None else "",
             feature_layers=feature_layers,
             feature_aggregation=feature_aggregation,
             feature_norm=feature_norm,
@@ -1035,6 +1087,9 @@ def extract(
         settings["label_csv"] = label_csv
         settings["checkpoint"] = checkpoint
         settings["onnx_path"] = onnx_path
+        settings["readout_artifact"] = (
+            str(readout_artifact) if readout_artifact is not None else None
+        )
         settings["extract_size"] = _parse_size(extract_size, stage="--extract-size")
         explicit = _cli_explicit_options(ctx, ctx.params)
         for name in (
@@ -1172,6 +1227,7 @@ def extract(
             use_projector_output=use_projector_output,
             use_student=use_student,
             token_mode=token_mode,
+            readout_artifact=str(readout_artifact) if readout_artifact is not None else "",
             feature_layers=feature_layers,
             feature_aggregation=feature_aggregation,
             feature_norm=feature_norm,
@@ -2001,7 +2057,7 @@ def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict)
     # Every file this run reads is protected before anything can be cleared,
     # including inputs derived from an explicitly passed path.
     protected = [*default_protected_paths(), images_dir, *inputs.values()]
-    for key in ("checkpoint", "onnx_path"):
+    for key in ("checkpoint", "onnx_path", "readout_artifact"):
         value = settings.get(key)
         if value is not None:
             protected.append(Path(value))
@@ -2148,6 +2204,11 @@ def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict)
             extract_csv=None,
             attention_pooling_checkpoint_path=pool_path,
             onnx_path=settings["onnx_path"],
+            readout_artifact=(
+                Path(settings["readout_artifact"])
+                if settings.get("readout_artifact")
+                else None
+            ),
             eval_transform=settings["eval_transform"],
             records=bundle,
             **({"feature_layers": settings["feature_layers"]} if settings.get("feature_layers") is not None else {}),
@@ -2165,7 +2226,12 @@ def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict)
             **({"model_structure_path": out_dir / "model_layers.txt"} if settings.get("dump_model_structure") else {}),
         )
         outputs = result.effective.get("feature_outputs") or {}
-        if result.frames is not None:
+        if result.effective.get("output_kind") == "fused-readout":
+            _frame = result.frame
+            if _frame is None and result.frames is not None:
+                _frame = next(iter(result.frames.values()))
+            tables = {"fused_readout.csv": _frame}
+        elif result.frames is not None:
             tables = {
                 outputs[identifier]["table"]: frame
                 for identifier, frame in result.frames.items()
@@ -2227,9 +2293,10 @@ def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict)
                 if produced is not None and Path(produced).exists():
                     created.append(Path(produced))
             evaluations[relative] = table_evaluation
+        _first_table = next(iter(tables))
         evaluation = (
-            evaluations["embeddings.csv"]
-            if len(evaluations) == 1 and "embeddings.csv" in evaluations
+            evaluations[_first_table]
+            if len(evaluations) == 1
             else {"outputs": evaluations}
         )
         state["evaluation"] = evaluation
@@ -2274,7 +2341,7 @@ def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict)
             similarity_statuses[relative] = status
             created.extend(directory / name for name in status.get("files", ()))
         evaluation["similarity"] = (
-            similarity_statuses["embeddings.csv"]
+            similarity_statuses[_first_table]
             if len(similarity_statuses) == 1
             else similarity_statuses
         )

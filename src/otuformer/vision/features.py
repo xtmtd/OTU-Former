@@ -2157,6 +2157,12 @@ class ClsReadoutContract:
     def representation_paths(self) -> tuple[str, ...]:
         return tuple(item.id for item in self.representations)
 
+    def representation(self, identifier: str) -> ClsRepresentationSpec:
+        for item in self.representations:
+            if item.id == identifier:
+                return item
+        raise ValueError(f"{identifier!r} is not an output of this CLS readout contract")
+
     def _validate_representations(self) -> None:
         if not self.representations:
             raise ValueError("CLS readout contract needs a representation")

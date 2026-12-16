@@ -108,6 +108,8 @@ CLS_FEATURE_METADATA_KEYS = (
     "otuformer.embedding.features.v2",
 )
 READOUT_ARTIFACT_FORMAT = "otuformer.global-readout.v1"
+EMBEDDING_FEATURE_READOUT_ONNX_METADATA_KEY = "otuformer.embedding.features.v2"
+GLOBAL_READOUT_BINDING_METADATA_KEY = "otuformer.global-readout.binding.v1"
 
 SPATIAL_L2_EPSILON = 1e-12
 SPATIAL_EVAL_SAMPLE_SIZE = 100
