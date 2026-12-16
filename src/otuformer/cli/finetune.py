@@ -59,6 +59,9 @@ PARAM_CLASSIFICATION: dict[str, str] = {
     "batch_size": "experiment",
     "seed": "experiment",
     "long_tail": "experiment",
+    "feature_layer_preset": "experiment",
+    "feature_aggregation": "experiment",
+    "feature_patch_pool": "experiment",
     # operational: no cross-run identity key
     "out_dir": "operational",
     "device": "operational",
@@ -110,6 +113,9 @@ EXPERIMENT_IDENTITY_KEYS: dict[str, tuple[str, ...]] = {
     "batch_size": ("batch_size",),
     "seed": ("seed",),
     "long_tail": ("long_tail",),
+    "feature_layer_preset": ("feature_layer_preset",),
+    "feature_aggregation": ("feature_aggregation",),
+    "feature_patch_pool": ("feature_patch_pool",),
 }
 
 # Derived identity keys without a direct CLI parameter; the fixed values are
