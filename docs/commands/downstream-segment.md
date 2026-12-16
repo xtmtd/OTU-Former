@@ -97,12 +97,39 @@ For prediction an omitted parser default is resolved from the fitted head; expli
 
 ### `--feature-layers`
 
-- **Purpose:** Exactly one complete transformer block, e.g. blocks.0 or blocks.11; multiple layers and CLS/head outputs are unsupported. Omitted: last block, or fitted head setting for predict.
+- **Purpose:** Ordered complete transformer block path(s), e.g. `blocks.2,blocks.11`. Discover accepts exactly one block; semantic train and predict accept multiple sources for fusion. Mutually exclusive with `--feature-layer-preset`. Omitted: last block for train, fitted identity for predict.
 
-Layer numbering follows the selected architecture. A same-width descriptor from a different block is not interchangeable.
+Layer numbering follows the selected architecture. Explicit paths record `source_preset=null`, distinct from a preset even when the resolved paths match. A same-width descriptor from a different block is not interchangeable.
 
 - **Applies to:** `discover`, `train`, `predict`
-- **Type / default / values:** `str`; default `none`: last complete block; predict inherits head. Values: `one complete blocks.N`. Values: one complete blocks.N.
+- **Type / default / values:** `str`; default `none`: last complete block for discover/train; predict inherits fitted head. Values: `one or more complete blocks.N`.
+
+### `--feature-layer-preset`
+
+- **Purpose:** Named ordered selection for semantic train and predict: `last`, `last4` or `distributed4`, resolved against actual backbone depth. Mutually exclusive with `--feature-layers`.
+
+Omitted training canonicalizes to `last`; prediction and resume inherit the fitted selector identity. An explicit conflicting preset fails even when both selections resolve to the same paths.
+
+- **Applies to:** `train`, `predict`
+- **Type / default / values:** `str`; default `none`. Values: `last | last4 | distributed4`.
+
+### `--feature-aggregation`
+
+- **Purpose:** Fusion aggregation: `per-layer`, `mean`, `concat` or `weighted-sum`. Multiple-source single-stage fusion defaults to `concat`; single-source single-stage and all same-grid/multi-scale recipes require `per-layer`.
+
+Prediction and resume inherit the fitted recipe; explicit incompatible combinations fail before output activation. Only per-layer raw sources are cached or consumed from explicit spatial products.
+
+- **Applies to:** `train`, `predict`
+- **Type / default / values:** `str`; default `none`. Values: `per-layer | mean | concat | weighted-sum`.
+
+### `--feature-fusion`
+
+- **Purpose:** Spatial fusion route: `single-stage` (default), `same-grid` or `multi-scale` (bounded scales from 4 to 0.5). This is a fusion option, not a head architecture option.
+
+Prediction and resume inherit the fitted recipe; explicit conflicts fail. `same-grid`/`multi-scale` are nonlinear trainable fusion, so using them with a linear head is not a linear probe of frozen raw features. Frozen-backbone runs cache only raw per-layer sources; fitted fusion remains trainable and is saved and selected with the task head.
+
+- **Applies to:** `train`, `predict`
+- **Type / default / values:** `str`; default `none`: new training uses `single-stage`; predict inherits fitted recipe. Values: `single-stage | same-grid | multi-scale`.
 
 ### `--feature-norm`
 
@@ -677,15 +704,32 @@ Prediction diagnostics include actual window rectangles, nominal stride and each
 
 ## Notes
 
-- **Help organization:** Input data describes selections and supervision; Feature source describes checkpoints, caches and RGB roots; Runtime and reproducibility describes device, loader workers, numerical threads and seeds. Optimization, Augmentation, Discovery, Inference, Validation and checkpoints, Evaluation and reporting, and Output and safety group the remaining task-specific controls. Identical panel names have the same purpose as in pretrain/downstream classify.
-- **Frozen model and loss:** training fits one 1x1 multiclass linear head with CE plus Dice, pooling eligible pixels across a minibatch. Selected-category overlap and crowd/void pixels do not become background. Every selected foreground class needs eligible training pixels. Best selection requires supported validation truth and uses foreground mIoU.
+### Spatial fusion modes
+
+`semantic train` and `semantic predict` accept ordered multiple block sources; `discover` remains single-source and rejects these options. `--feature-layers` and `--feature-layer-preset` are mutually exclusive. Omitted selectors default to `last` for new training; explicit paths record `source_preset=null`; prediction and resume inherit the fitted selector identity and reject explicit conflicts even when resolved paths coincide.
+
+`--feature-fusion single-stage` aggregates selected layers once before the task head on the original patch grid. One source accepts only `per-layer` (identity). Multiple sources default to `concat` and also accept `mean` (equal-width average) or `weighted-sum` (one learned softmax weight per source, shared across samples, channels and positions, initialized to equal weights). `--feature-aggregation` selects this combination and incompatible values are rejected.
+
+`--feature-fusion same-grid` independently projects each source to width 64 with a 1x1 convolution, starts from the deepest source on the original patch grid, and adds each shallower projection with a residual 3x3 local refinement (`x + conv3x3(GELU(conv3x3(x)))`). It requires at least two equal-width sources and `per-layer` aggregation; output retains the original patch grid.
+
+`--feature-fusion multi-scale` independently projects each source to width 64, assigns target scales from 4 down to 0.5 by shallow-to-deep source rank (for example 4, 2, 1, 0.5 for four sources; rounded integer grid, minimum 1), resizes each projection, and progressively fuses from deepest/coarsest to shallowest/finest with the same residual refinement. The shallowest/finest stage is the output (up to 4x the original patch grid); these constructed scales do not add native backbone detail. It also requires at least two equal-width sources and `per-layer` aggregation.
+
+Head final factors refer to the original patch grid: `linear` outputs the original grid and `decoder` outputs 2x or 4x. C-style 4x multi-scale output is resized to that target (for `linear`, downsampled to the original grid; for `decoder` factor 2, downsampled to 2x; factor 4 omits the equal-size resize), never enlarged to 16x. `same-grid` and `multi-scale` fusion are nonlinear and trainable even with a frozen encoder, so using either with a linear head is not a linear probe of raw frozen features. Fusion parameters are saved with the task head and included in best-state selection; caches store only raw per-layer sources.
+
+### Compatibility and recovery
+
+Semantic training and prediction use the current unversioned `segment-head` and `segment-training-snapshot` structures; historical numbered heads and snapshots are rejected with `retrain with the current version` or `restart training with the current version` and must be retrained. Explicit `--spatial-input` must be a current unversioned per-layer spatial product with recorded `whole-specimen-pad` view metadata, equal widths and exact source identity; fused, L2-normalized, reordered or incomplete products are rejected with `re-extract features` guidance and must be re-extracted. Prediction and resume restore the fitted selector and fusion recipe, and explicit conflicts fail before output activation. Prediction recovery journals bind complete `{feature, recipe}` as `semantic_fusion_binding`; missing or changed bindings refuse before activation and require a fresh output directory. Discover and offline prediction-product evaluation keep their existing contracts.
+
+### General notes
+
+- **Frozen model and loss:** training fits the configured task head (default one 1x1 multiclass linear head) with CE plus Dice, pooling eligible pixels across a minibatch. Selected-category overlap and crowd/void pixels do not become background. Every selected foreground class needs eligible training pixels. Best selection requires supported validation truth and uses the selected validation metric (foreground mIoU by default).
 - **Geometry:** view/patch geometry and coverage govern source reconstruction. Neither padding nor unobserved pixels vote as background. Sliding averages supported logits before argmax and extracts same-class connected regions from the final original-size labels; it does not merge already discrete tile counts.
 - **Counts:** discovery candidates, semantic regions, pasted objects and physical individuals have different meanings. Named parts do not sum to an insect count. Offline connectivity can recompute region counts but cannot invent probability-derived scores; AP uses saved scored regions.
 - **Metrics:** pixel IoU/Dice and local boundary diagnostics use eligible supported pixels. Boundary IoU follows Cheng et al.: the inner band is the mask minus its erosion by 2% of the image diagonal (at least one pixel), and the pooled value sums intersections and unions across classes and images; `boundary_iou_band_px` reports the median band. HD95 is the symmetric 95th-percentile surface distance between those bands, reported as the median over images where it is defined (`foreground_hd95_images`); it is `N/A` when a mask is empty, so compare runs on the same image count. Counts cannot be derived from these values. COCO segmentation AP/AR uses original instances, ranked masks, official crowd/area handling and maxDets=1,10,100. Area bins derive from detection RLE, not a large bounding rectangle. Evaluator-only positive GT IDs are mapped back to original annotation IDs. Empty/unavailable bins are N/A; custom void that makes instance truth unknown makes formal AP N/A rather than a modified protocol.
-- **Resource boundaries:** dense metric allocation is limited independently of PNG encoding capacity (1024 classes and 128 MiB; the stricter bound applies). Prediction does not allocate the evaluator confusion matrix. Discovery estimates 6*N*N*8 bytes against a provisional 512 MiB internal graph budget; measured solver peak memory at that boundary remains an acceptance prerequisite.
-- **Validation and safety:** validation and identity checks precede destructive output preparation. In-place resume checks the latest marker and every managed write path, including temporaries, epoch metrics, curves and log. Epoch metrics contain only completed epochs; interruptions resume from the last verified complete snapshot, not arbitrary partial optimizer work. Older snapshots require a fresh output directory. `--early-stopping-patience`, `--save-every-epochs` and `--resume` share the `Validation and checkpoints` panel; there is no separate recovery panel.
+- **Validation and safety:** validation and identity checks precede destructive output preparation. In-place resume checks the latest marker and every managed write path, including temporaries, epoch metrics, curves and log. Epoch metrics contain only completed epochs; interruptions resume from the last verified complete snapshot, not arbitrary partial optimizer work. Current-format mismatches fail with retrain/restart or re-extract guidance before output mutation. `--early-stopping-patience`, `--save-every-epochs` and `--resume` share the `Validation and checkpoints` panel; there is no separate recovery panel.
 - **Failures and exit codes:** 0 complete; 1 partial prediction, incomplete evaluation or post-preflight runtime failure; 2 invalid preflight; 130 interruption. Good predictions survive keyed image failures, which produce a retry list. A joint run stays partial if prediction had errors even when evaluation fully covers a smaller explicit truth list. Interrupted/unfinalized outputs do not claim completion. This mapping differs from downstream classify's current runtime mapping.
-- **Reproducibility:** ordered workers preserve selection order and seeded view geometry/RGB. Run logs record arguments, environment, numerical/source/data identities, epoch summaries and completion status without progress-bar control sequences. Backend differences can affect eigenvectors; the software makes no bitwise cross-backend promise.
+
+
 
 ### Resume batch inference
 

@@ -23,7 +23,14 @@ class _TunedSource(_FakeSource):
 
     def __init__(self, device="cpu"):
         super().__init__(patch=8, size=32)
-        self.identity["layer"] = self.layer
+        selected = "blocks.1"
+        self.identity["layers"] = [selected]
+        self.identity["source_preset"] = None
+        self.identity["source_widths"] = [8]
+        self.layers = (selected,)
+        self.layer = selected
+        self.source_preset = None
+        self.source_widths = (8,)
         self.torch_device = torch.device(device)
         backbone = torch.nn.Module()
         with torch.random.fork_rng(devices=[]):
@@ -124,7 +131,7 @@ def test_best_epoch_restores_decoder_and_tuned_blocks_after_resume(tmp_path, mon
     def validate(source, head, *args, **kwargs):
         metrics = dict(original_validate(source, head, *args, **kwargs))
         grid = training._base_grid(source, val.rows[0])
-        epoch_outputs.append(head(grid.descriptors).detach().cpu())
+        epoch_outputs.append(head((grid.descriptors,)).detach().cpu())
         metrics["foreground_miou"] = 1.0 / len(epoch_outputs)
         return metrics
 
@@ -196,7 +203,7 @@ def test_best_epoch_restores_decoder_and_tuned_blocks_after_resume(tmp_path, mon
     head, _, metadata = training.load_head(out / "head.pth", expected_feature=source.identity)
     set_tuned_blocks(resumed_source, metadata["tuned"])
     grid = training._base_grid(resumed_source, val.rows[0])
-    assert torch.equal(head(grid.descriptors).detach().cpu(), epoch_outputs[0])
+    assert torch.equal(head((grid.descriptors,)).detach().cpu(), epoch_outputs[0])
 
     legacy = torch.load(out / "head_epoch_0002.pth", weights_only=True)
     legacy["best"].pop("tuned", None)

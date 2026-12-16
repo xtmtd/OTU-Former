@@ -84,23 +84,50 @@ class _FakeSource:
     """CPU-only double for the encoder: stable grids from the handled rows."""
 
     def __init__(self, patch: int = 16, size: int = 32, feature=None):
+        from otuformer.constants import IMAGENET_MEAN, IMAGENET_STD
+
         self.contract = type("_Contract", (), {"layers": [type("_Layer", (), {"channels": 8})()]})()
         self.network_size = size
         self.identity = feature or {
             "mode": "checkpoint",
+            "product_id": None,
             "checkpoint_sha256": "c" * 64,
             "branch": "teacher",
-            "layer": "blocks.11",
+            "model_name": "vit_tiny_patch16_224",
+            "source_preset": "last",
+            "layers": ["blocks.11"],
+            "source_widths": [8],
             "norm": "backbone",
+            "norm_module": {"path": "norm", "qualname": "torch.nn.LayerNorm"},
+            "epsilon": 1e-12,
+            "l2": False,
+            "norm_order": "per-layer",
+            "l2_order": "per-layer",
             "input_hw": [size, size],
             "patch_hw": [patch, patch],
             "grid_hw": [size // patch, size // patch],
             "position": None,
-            "product_id": None,
+            "normalization": {
+                "mean": list(IMAGENET_MEAN),
+                "std": list(IMAGENET_STD),
+                "space": "rgb01",
+            },
+            "prefix_tokens": 1,
+            "register_tokens": 0,
+            "added_register_tokens": 0,
+            "eval_transform": "whole-specimen-pad",
         }
+        self.layers = tuple(self.identity.get("layers", ("blocks.11",)))
+        self.source_preset = self.identity.get("source_preset")
+        self.source_widths = tuple(self.identity.get("source_widths", (8,)))
+        self.layer = self.layers[0]
         self.patch = patch
         self.prepared = 0
         self.encoded = 0
+
+    @property
+    def online(self) -> bool:
+        return True
 
     @property
     def device(self) -> str:

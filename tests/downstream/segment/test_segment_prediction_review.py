@@ -23,16 +23,20 @@ def test_cli_refuses_invalid_tta_without_touching_existing_output(tmp_path, monk
 
     monkeypatch.setattr(prediction, "predict_semantic", unexpected_inference)
     checkpoint = write_checkpoint(tmp_path / "checkpoint.pth")
-    with prepare_source(checkpoint=checkpoint, device="cpu") as source:
+    with prepare_source(checkpoint=checkpoint, device="cpu", purpose="semantic") as source:
         identity = dict(source.identity)
-        head = _make_head(source.contract.layers[0].channels, 2, torch.device("cpu"))
+    from tests.downstream.segment.support.segment_formats import make_model_payload
+
     path = tmp_path / "head.pth"
-    torch.save({
-        "format": HEAD_FORMAT, "arch": "linear", "upsample": 1,
-        "tuned_blocks": 0, "tuned_names": [], "tuned": {}, "tuned_digest": None,
-        "head": head.state_dict(), "schema": ClassSchema.build(("Head",), (7,)).to_json(),
-        "feature": identity, "network_size": 32,
-    }, path)
+    torch.save(
+        make_model_payload(
+            schema=ClassSchema.build(("Head",), (7,)),
+            feature=identity,
+            arch="linear",
+            upsample=1,
+        ),
+        path,
+    )
     import otuformer.downstream.segment.features as features
 
     opened = []

@@ -475,3 +475,60 @@ def test_segment_rejects_fused_representation_preflight(tmp_path):
     assert result["status"] == "completed"
     with prepare_source(spatial_input=legacy, feature_norm="backbone") as cached:
         assert cached.identity["mode"] == "spatial-product"
+
+
+def test_semantic_source_mode_allows_layers_and_requires_complete_expected(tmp_path):
+    checkpoint = _checkpoint(tmp_path / "ssl.pth", {"model_state_dict": _state(8)})
+    with prepare_source(
+        checkpoint=checkpoint,
+        branch="teacher",
+        extract_size=32,
+        device="cpu",
+        layer="blocks.0,blocks.1",
+        purpose="semantic",
+    ) as source:
+        assert source.layers == ("blocks.0", "blocks.1")
+        assert source.source_preset is None
+        assert source.source_widths == (192, 192)
+        assert source.identity["layers"] == ["blocks.0", "blocks.1"]
+        assert source.identity["source_preset"] is None
+        complete = dict(source.identity)
+    # Discover keeps partial expected matching; semantic requires all fields.
+    with prepare_source(
+        checkpoint=checkpoint,
+        branch="teacher",
+        extract_size=32,
+        device="cpu",
+        expected={"norm": "backbone"},
+    ) as discover:
+        assert discover.layers == ("blocks.11",)
+    with prepare_source(
+        checkpoint=checkpoint,
+        branch="teacher",
+        extract_size=32,
+        device="cpu",
+        layer="blocks.0,blocks.1",
+        purpose="semantic",
+        expected=complete,
+    ):
+        pass
+    with pytest.raises(SegmentFeatureError, match="complete current schema"):
+        prepare_source(
+            checkpoint=checkpoint,
+            branch="teacher",
+            extract_size=32,
+            device="cpu",
+            layer="blocks.0,blocks.1",
+            purpose="semantic",
+            expected={"norm": "backbone"},
+        )
+    with pytest.raises(SegmentFeatureError, match="does not match"):
+        prepare_source(
+            checkpoint=checkpoint,
+            branch="teacher",
+            extract_size=32,
+            device="cpu",
+            layer="blocks.0,blocks.1",
+            purpose="semantic",
+            expected={**complete, "checkpoint_sha256": "f" * 64},
+        )

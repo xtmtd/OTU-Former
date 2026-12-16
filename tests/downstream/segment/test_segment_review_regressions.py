@@ -262,7 +262,7 @@ def test_predict_restores_fitted_layer_size_and_norm(tmp_path):
     checkpoint = _checkpoint(tmp_path / "ssl.pth", {"teacher": _state(3)})
     training = load_supervision(train, coco_instances=coco, image_root=root)
     validation = load_supervision(val, coco_instances=coco, image_root=root)
-    with prepare_source(checkpoint=checkpoint, layer="blocks.0", feature_norm="none", extract_size=64, device="cpu") as source:
+    with prepare_source(checkpoint=checkpoint, layer="blocks.0", feature_norm="none", extract_size=64, device="cpu", purpose="semantic") as source:
         fit = head.fit_head(source, training, validation, out_dir=tmp_path / "fit", settings={"learning_rate": .01, "max_epochs": 1})
     request = {"checkpoint": checkpoint, "head": fit["head"], "input_images_dir": root,
                "out_dir": tmp_path / "predicted", "cpus": 1}
@@ -446,7 +446,11 @@ def test_normalized_cut_rejects_finite_but_invalid_eigenvectors(monkeypatch):
 def test_marker_requires_matching_run_id(tmp_path):
     import json
     import torch
-    state = {"format": snapshots.SNAPSHOT_FORMAT, "identity": {}, "epoch": 1, "run_id": "a"}
+    from tests.downstream.segment.support.segment_formats import (
+        make_segment_snapshot,
+    )
+
+    state = make_segment_snapshot(run_id="a", epoch=1)
     path = tmp_path / "head_latest.pth"
     torch.save(state, path)
     from otuformer.data.provenance import sha256_bytes

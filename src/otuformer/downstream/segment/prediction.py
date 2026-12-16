@@ -14,7 +14,14 @@ from typing import Any
 import numpy as np
 import torch
 
-from .records import ImagePrediction, SegmentRow, ViewRequest, ClassSchema, category_ids
+from .records import (
+    ImagePrediction,
+    SegmentRow,
+    ViewRequest,
+    ClassSchema,
+    category_ids,
+    segment_grid_inputs,
+)
 from .reconstruction import reconstruct_source, scaled_coverage
 
 __all__ = [
@@ -167,7 +174,7 @@ def _accumulate(
         if geometry is not None:
             geometry.append({"source_rect": [0, 0, width, height], "trace": grid.trace.to_json()})
         with torch.no_grad():
-            logits = head(grid.descriptors).to(torch.float64)
+            logits = head(segment_grid_inputs(grid)).to(torch.float64)
         fine_coverage, patch_hw = scaled_coverage(
             grid.trace, token_patch_hw=tuple(int(v) for v in grid.identity.get("patch_hw")),
             upsample=upsample,
@@ -196,7 +203,7 @@ def _accumulate(
             if geometry is not None:
                 geometry.append({"source_rect": list(view.source_rect), "trace": grid.trace.to_json()})
             with torch.no_grad():
-                logits = head(grid.descriptors).to(torch.float64)
+                logits = head(segment_grid_inputs(grid)).to(torch.float64)
             fine_coverage, patch_hw = scaled_coverage(
                 grid.trace,
                 token_patch_hw=tuple(int(v) for v in grid.identity.get("patch_hw")),

@@ -10,10 +10,21 @@ def test_auto_epoch_pair_recovers_previous_commit_after_marker_interruption(tmp_
     import pytest
     from otuformer.downstream.segment import snapshots
 
+    from tests.downstream.segment.support.segment_formats import (
+        make_segment_snapshot,
+    )
+
     out = tmp_path / "fit"
     out.mkdir()
-    state = {"format": snapshots.SNAPSHOT_FORMAT, "run_id": "test-run", "epoch": 1,
-             "execution": {"version": 1, "mode": "auto-spatial-cache"}, "head": {"w": torch.tensor([1.0])}}
+    state = make_segment_snapshot(
+        run_id="test-run",
+        epoch=1,
+        execution={
+            "version": 1,
+            "mode": "auto-spatial-cache",
+            "product_id": "test-product",
+        },
+    )
     snapshots.publish_training_pair(out, state)
     original = snapshots.write_run_marker
     def interrupted(*args, **kwargs):
@@ -33,9 +44,13 @@ def test_auto_epoch_pair_recovers_previous_commit_after_marker_interruption(tmp_
 @pytest.mark.parametrize("damage", ["latest", "previous", "marker"])
 def test_auto_interrupted_pair_refuses_unexplained_damage(tmp_path, monkeypatch, damage):
     from otuformer.downstream.segment import snapshots
+    from tests.downstream.segment.support.segment_formats import (
+        make_segment_snapshot,
+    )
+
     out = tmp_path / "fit"
     out.mkdir()
-    state = {"format": SNAPSHOT_FORMAT, "run_id": "run", "epoch": 1}
+    state = make_segment_snapshot(run_id="run", epoch=1)
     snapshots.publish_training_pair(out, state)
     def interrupted(*args, **kwargs):
         raise KeyboardInterrupt()
@@ -218,7 +233,11 @@ def test_real_tiny_training_smoke_with_device_auto(tmp_path):
     train = load_supervision(training, coco_instances=coco, image_root=root)
     val = load_supervision(validation, coco_instances=coco, image_root=root)
     with prepare_source(
-        checkpoint=checkpoint, branch="teacher", extract_size=32, device="auto"
+        checkpoint=checkpoint,
+        branch="teacher",
+        extract_size=32,
+        device="auto",
+        purpose="semantic",
     ) as source:
         result = fit_head(
             source,
@@ -280,7 +299,11 @@ def test_native_224_checkpoint_fits_at_448_and_only_predicts_there(tmp_path):
     train = load_supervision(train_csv, coco_instances=coco, image_root=root)
     val = load_supervision(val_csv, coco_instances=coco, image_root=root)
     with prepare_source(
-        checkpoint=checkpoint, branch="teacher", extract_size=448, device="cpu"
+        checkpoint=checkpoint,
+        branch="teacher",
+        extract_size=448,
+        device="cpu",
+        purpose="semantic",
     ) as source:
         result = fit_head(
             source,

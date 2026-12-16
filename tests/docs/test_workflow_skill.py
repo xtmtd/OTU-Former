@@ -969,3 +969,28 @@ def test_workflow_skill_documents_global_cls_readouts() -> None:
         "cls_feature_schema_version",
     ):
         assert stale not in skill, stale
+
+
+def test_workflow_skill_documents_spatial_fusion_scope() -> None:
+    workflow = (
+        Path(__file__).resolve().parents[2]
+        / "skills"
+        / "otuformer-workflow"
+        / "references"
+        / "workflow.md"
+    ).read_text(encoding="utf-8")
+    for token in (
+        "--feature-fusion",
+        "--feature-aggregation",
+        "--feature-layer-preset",
+        "single-stage",
+        "same-grid",
+        "multi-scale",
+        "segment-head",
+        "segment-training-snapshot",
+        "semantic_fusion_binding",
+        "re-extract",
+    ):
+        assert token in workflow, token
+    for stale in ("segment-head-v2", "segment-training-snapshot-v1"):
+        assert stale not in workflow, stale

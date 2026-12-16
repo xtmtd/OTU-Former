@@ -68,7 +68,7 @@ def test_one_multiclass_head_and_frozen_encoder(tmp_path):
     assert schema == train.schema
     assert head.in_channels == 8 and head.out_channels == 3
     assert not any(parameter.requires_grad for parameter in head.parameters())
-    assert metadata["format"] == "segment-head-v2"
+    assert metadata["format"] == "segment-head"
     latest = torch.load(tmp_path / "fit" / "head_latest.pth", weights_only=True)
     assert latest["format"] == SNAPSHOT_FORMAT
     assert latest["epoch"] == 2
@@ -233,8 +233,8 @@ def test_head_rejects_a_mismatched_or_wrongly_shaped_checkpoint(tmp_path):
     metadata = torch.load(result["head"], weights_only=True)
     metadata["format"] = "segment-training-snapshot-v1"
     torch.save(metadata, tmp_path / "fit" / "not_a_head.pth")
-    with pytest.raises(ValueError, match="inference head"):
-        load_head(tmp_path / "fit" / "not_a_head.pth", expected_feature={})
+    with pytest.raises(ValueError, match="retrain with the current version"):
+        load_head(tmp_path / "fit" / "not_a_head.pth", expected_feature=source.identity)
 
 
 def test_boundary_weight_only_weights_cross_entropy():
@@ -310,15 +310,24 @@ def test_validation_boundary_iou_uses_the_shared_surface_math(tmp_path):
     val = load_supervision(validation, coco_instances=coco, image_root=root)
     source = _FakeSource()
     torch.manual_seed(0)
-    from otuformer.downstream.segment.head import _make_head
-    head = _make_head(8, train.schema.class_count, torch.device("cpu"))
+    from otuformer.downstream.segment.model import build_segment_model
+    from otuformer.vision.spatial_fusion import resolve_spatial_fusion
+    head = build_segment_model(
+        resolve_spatial_fusion(
+            ("blocks.11",), (8,), kind="single-stage", aggregation=None
+        ),
+        train.schema.class_count,
+        arch="linear",
+        upsample=1,
+        device=torch.device("cpu"),
+    )
     metrics = _validate(source, head, val.rows, val.schema, train.schema.class_count)
 
     intersection = union = 0
     with torch.no_grad():
         for row in val.rows:
             grid = next(iter(source.iter_grids([row], feature_source="block-grid", batch_size=1, num_workers=0)))
-            logits = head(grid.descriptors.unsqueeze(0))[0]
+            logits = head((grid.descriptors,))
             from otuformer.downstream.segment.reconstruction import reconstruct_source
             reconstruction = reconstruct_source(
                 logits, grid.coverage, grid.trace,

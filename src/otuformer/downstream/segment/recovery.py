@@ -95,6 +95,13 @@ def preflight_resume(request, operation):
     if not path.is_file():
         raise ValueError("missing recovery state; use a new output directory")
     manifest = BatchJournal._load(path)
+    if operation == "predict" and request.get("semantic_fusion_binding") is not None:
+        options = (manifest.get("binding") or {}).get("options") or {}
+        if options.get("semantic_fusion_binding") != request.get("semantic_fusion_binding"):
+            raise ValueError(
+                "prediction recovery binding does not match the current contract; "
+                "use a fresh output directory"
+            )
     keys = manifest.get("binding", {}).get("requested_keys", [])
     journal = BatchJournal.open(root, operation=operation, binding=request_binding(request, keys), resume=True)
     for name in ("labels", "regions", "crops", "masked", "overlay", "predictions", "evaluation", "logs", "prediction_manifest.json", "per_image.csv", "objects.csv", "class_map.json", "run_provenance.json"):

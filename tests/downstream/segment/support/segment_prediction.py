@@ -107,12 +107,24 @@ class _WindowSource:
 
 
 
-def _head() -> torch.nn.Conv2d:
+def _head():
+    from otuformer.downstream.segment.model import SegmentSpatialModel
+    from otuformer.vision.spatial_fusion import SpatialFusion, resolve_spatial_fusion
+
+    recipe = resolve_spatial_fusion(
+        ("blocks.11",), (2,), kind="single-stage", aggregation=None
+    )
     head = torch.nn.Conv2d(2, 2, 1)
     with torch.no_grad():
         head.weight.copy_(torch.tensor([[[[0.0]], [[3.0]]], [[[3.0]], [[0.0]]]]))
         head.bias.zero_()
-    return head
+    model = SegmentSpatialModel(
+        SpatialFusion(recipe), head, arch="linear", upsample=1
+    )
+    model.eval()
+    for parameter in model.parameters():
+        parameter.requires_grad_(False)
+    return model
 
 
 

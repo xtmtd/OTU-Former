@@ -168,7 +168,7 @@ its paired sidecar from `otuformer.global-readout.binding` relative to the graph
 directory; moving only the graph fails closed, and retired versioned graphs must
 be regenerated in the current unversioned format.
 
-For spatial extraction, `--feature-layers` names real complete blocks; the stored
+For spatial extraction, `--feature-layers` names real complete blocks (per-layer products remain the only form segmentation consumes; fused spatial products are rejected with a re-extract instruction); the stored
 output is one grid per block (`per-layer`) or a single `concat`/`mean` grid of at
 least two blocks. All products share one unversioned current contract: the
 final outputs are identified as `concat`/`mean`, real sources stay as provenance
@@ -424,18 +424,40 @@ performs automatic measurement, and a semantic region is not an instance.
   a valid prediction, and candidate scores are rank-derived, not calibrated
   probabilities. It never fits a downstream model. `--predictions` switches to
   offline evaluation of a saved product (no model, no RGB).
-- `downstream segment semantic train` — one frozen-backbone 1x1 linear head for
-  mutually exclusive pixel classes (background plus selected names). Head
-  selection is foreground validation mIoU; augmentation and long-tail weights are
-  opt-in. Snapshot resume verifies feature, data, void bytes and settings before
-  writing.
+- `downstream segment semantic train` — one frozen-backbone task head for mutually
+  exclusive pixel classes (background plus selected names). Head selection uses
+  foreground validation mIoU or Boundary IoU; augmentation and long-tail weights
+  are opt-in. Snapshot resume verifies feature, data, void bytes, settings and
+  current-format identity before writing.
+- `downstream segment semantic train` and `predict` accept ordered multiple
+  source blocks through `--feature-layers` or mutually exclusive
+  `--feature-layer-preset last|last4|distributed4`. Fusion is selected by
+  `--feature-fusion single-stage|same-grid|multi-scale` (default new training
+  `single-stage`) and `--feature-aggregation per-layer|mean|concat|weighted-sum`:
+  single-source single-stage is identity `per-layer`, multiple-source
+  single-stage defaults to `concat`, and B/C require at least two per-layer
+  sources. B/C are nonlinear trainable fusion, so B/C+linear is not a linear
+  probe of frozen raw features. Only raw per-layer encoder features are cached
+  or read from current per-layer spatial products; frozen-backbone runs still
+  train, save and select fitted fusion with the head. Discover remains
+  single-layer with no fusion controls.
 - `downstream segment semantic train` also takes `--select-by miou|boundary-iou`,
   `--boundary-weight`, `--head-arch decoder` (which upsamples) instead of a linear probe, `--head-upsample` and
-  `--trainable-blocks/--backbone-learning-rate` (decoder only, last block as read
-  layer, online encoding). Head artifacts are `segment-head-v2`; v1 heads are refused.
-- `downstream segment semantic predict` — restores the fitted branch, layer, norm
-  and network size (an explicit `--extract-size` is hidden and rejected); whole or
-  bounded sliding inference; class PNGs always travel with their prediction support.
+  `--trainable-blocks/--backbone-learning-rate` (decoder only, final block among
+  selected sources, online encoding). Current segmentation artifacts are the one
+  unversioned `segment-head` and `segment-training-snapshot` structures, with
+  ordered source identity, fusion recipe/state and paired best head/fusion/backbone
+  state. Historical numbered heads/snapshots are refused with retrain/restart
+  instructions; incomplete caches require re-extraction.
+- `downstream segment semantic predict` — restores the fitted branch, selector
+  identity, fusion recipe, norm and network size (an explicit `--extract-size` is
+  hidden and rejected); omitted selectors/fusion inherit the fitted recipe and
+  explicit conflicts fail before output activation. Head final factors refer to
+  the original patch grid: C's 4x fusion output is resized to the linear grid or
+  decoder factor 2x/4x without a second 4x enlargement. Whole or bounded sliding
+  inference; class PNGs always travel with their prediction support. Prediction
+  journals record `semantic_fusion_binding = {feature, recipe}`; old or changed
+  bindings are refused before activation with a fresh-output-directory message.
   `--min-region-score` (0 disables it) and `--min-region-area-fraction` drop
   low-probability or tiny same-class regions; rejected region pixels become
   background so labels/, objects.csv, counts and crops stay consistent.
@@ -498,7 +520,7 @@ errors differently).
 
 ### Downstream batch inference recovery
 
-For classify predict/retrieve/knn and segment semantic predict/inference discover, repeat the exact original request and `--out-dir` with boolean `--resume`. Exclude `--overwrite`. Keep automatically generated `.batch-resume/`; it consumes disk and is private recovery evidence, not a portable feature format. Legacy products remain readable but cannot be adopted without state; use a new directory. Training still takes `--resume SNAPSHOT`. Offline discover/evaluate/calibrate do not gain batch resume. No simultaneous writers.
+For classify predict/retrieve/knn and segment semantic predict/inference discover, repeat the exact original request and `--out-dir` with boolean `--resume`. Exclude `--overwrite`. Keep automatically generated `.batch-resume/`; it consumes disk and is private recovery evidence, not a portable feature format. Legacy products remain readable but cannot be adopted without state; use a new directory. Training still takes `--resume SNAPSHOT`. Segment prediction journals bind complete `{feature, recipe}` as `semantic_fusion_binding`; missing or changed bindings refuse before activation with a fresh-output-directory instruction. Offline discover/evaluate/calibrate do not gain batch resume. No simultaneous writers.
 
 Allow execution device/batch/workers/CPU changes, not source bytes or analysis/export options. Resume skips healthy work and retries missing units. A previously missing explicit segment key may acquire its first source digest after restoration; a bound key cannot change. Segment export-only repair skips encoding; changed numeric-generation digests rebuild that image's exports and remove only obsolete owned files. Attached discovery evaluation can restart without inference.
 

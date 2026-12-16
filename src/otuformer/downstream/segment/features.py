@@ -33,6 +33,7 @@ from ...utils.size import resolve_training_image_size, validate_input_size
 from ...vision.features import (
     SpatialFeatureForward,
     capture_attention_keys,
+    resolve_block_preset,
     resolve_feature_contract,
     resolve_feature_layers,
 )
@@ -199,10 +200,42 @@ class SegmentFeatureSource:
         prepared: _Prepared | None = None,
         reader: Any = None,
         position: Mapping[str, object] | None = None,
+        layers: Sequence[str] | None = None,
+        source_preset: str | None = None,
+        source_widths: Sequence[int] | None = None,
+        purpose: str = "discover",
     ) -> None:
         self.identity = dict(identity)
         self.branch = branch
-        self.layer = layer
+        self.layers = tuple(layers) if layers is not None else (layer,)
+        # Legacy callers read one source path; multi-source callers use .layers.
+        self.layer = self.layers[0]
+        self.source_preset = source_preset
+        if source_widths is None:
+            widths = tuple(
+                int(layer_spec.channels)
+                for layer_spec in getattr(
+                    prepared.contract if prepared is not None else reader.contract,
+                    "layers",
+                    (),
+                )
+                if getattr(layer_spec, "path", None) in self.layers
+            )
+            width_by_path = {
+                str(getattr(layer_spec, "path", "")): int(layer_spec.channels)
+                for layer_spec in getattr(
+                    prepared.contract if prepared is not None else reader.contract,
+                    "layers",
+                    (),
+                )
+            }
+            self.source_widths = tuple(
+                width_by_path.get(path, widths[0] if widths else 0)
+                for path in self.layers
+            )
+        else:
+            self.source_widths = tuple(int(value) for value in source_widths)
+        self.purpose = str(purpose)
         self.norm = norm
         self.position = None if position is None else dict(position)
         self._prepared = prepared
@@ -396,39 +429,63 @@ class SegmentFeatureSource:
                     f"the contract fixes 3x{size}x{size}"
                 )
         batch = torch.stack([view.rgb for view in views]).to(prepared.device)
+        if feature_source == "attention-k" and len(self.layers) != 1:
+            raise SegmentFeatureError(
+                "attention-k feature source requires exactly one feature layer"
+            )
         with torch.set_grad_enabled(bool(requires_grad)):
             if feature_source == "block-grid":
                 outputs = prepared.forward(batch)
-                index = prepared.contract.layer_paths.index(self.layer)
-                grid_batch = outputs[index]
+                contract_paths = tuple(prepared.contract.layer_paths)
+                grid_batches: list[torch.Tensor] = []
+                for path in self.layers:
+                    try:
+                        index = contract_paths.index(path)
+                    except ValueError as exc:
+                        raise SegmentFeatureError(
+                            f"the online contract does not provide feature layer {path!r}"
+                        ) from exc
+                    grid_batches.append(outputs[index])
             else:
                 keys = capture_attention_keys(
                     prepared.encoder, batch, layer=self.layer
                 )
-                grid_batch = keys.permute(0, 2, 3, 1)
+                grid_batches = [keys.permute(0, 2, 3, 1)]
         grid_hw = tuple(int(value) for value in self.contract.grid_hw) if hasattr(
             self.contract, "grid_hw"
         ) else (
             int(self.contract.input_hw[0]) // int(self.contract.patch_hw[0]),
             int(self.contract.input_hw[1]) // int(self.contract.patch_hw[1]),
         )
-        if requires_grad:
-            descriptors = grid_batch
-        elif keep_device:
-            descriptors = grid_batch.detach()
-        else:
-            descriptors = grid_batch.detach().cpu()
-        if tuple(descriptors.shape[1:3]) != grid_hw:
-            raise SegmentFeatureError(
-                f"encoder produced grid {tuple(descriptors.shape[1:3])} but the "
-                f"contract fixes {grid_hw}"
-            )
+        selected_batches: list[torch.Tensor] = []
+        for grid_batch in grid_batches:
+            if requires_grad:
+                descriptors = grid_batch
+            elif keep_device:
+                descriptors = grid_batch.detach()
+            else:
+                descriptors = grid_batch.detach().cpu()
+            if tuple(descriptors.shape[1:3]) != grid_hw:
+                raise SegmentFeatureError(
+                    f"encoder produced grid {tuple(descriptors.shape[1:3])} but the "
+                    f"contract fixes {grid_hw}"
+                )
+            selected_batches.append(descriptors)
         grids: list[SegmentGrid] = []
         for position, view in enumerate(views):
+            layer_tensors = tuple(
+                batch_tensor[position].permute(2, 0, 1)
+                for batch_tensor in selected_batches
+            )
+            layer_descriptors = (
+                layer_tensors
+                if len(layer_tensors) > 1 or self.purpose == "semantic"
+                else None
+            )
             grids.append(
                 SegmentGrid(
                     image_key=view.image_key,
-                    descriptors=descriptors[position].permute(2, 0, 1),
+                    descriptors=layer_tensors[0],
                     trace=view.trace,
                     coverage=view.coverage,
                     conservative_valid=view.conservative_valid,
@@ -437,6 +494,7 @@ class SegmentFeatureSource:
                         "feature_source": feature_source,
                         "source_rect": list(view.source_rect),
                     },
+                    layer_descriptors=layer_descriptors,
                 )
             )
         return tuple(grids)
@@ -500,15 +558,20 @@ class SegmentFeatureSource:
                     f"{row.image_key!r}/base geometry {tuple(view.trace.view_wh)} does "
                     f"not match the contract {size}"
                 )
-            layer = self.layer
-            if layer not in view.features:
-                raise SegmentFeatureError(
-                    f"{row.image_key!r}/base does not store layer {layer!r}"
+            layer_tensors: list[torch.Tensor] = []
+            for layer in self.layers:
+                if layer not in view.features:
+                    raise SegmentFeatureError(
+                        f"{row.image_key!r}/base does not store layer {layer!r}"
+                    )
+                features = np.asarray(view.features[layer], dtype=np.float32)
+                layer_tensors.append(
+                    torch.from_numpy(features).permute(2, 0, 1)
                 )
-            features = np.asarray(view.features[layer], dtype=np.float32)
-            grids = SegmentGrid(
+            tensors = tuple(layer_tensors)
+            grid = SegmentGrid(
                 image_key=row.image_key,
-                descriptors=torch.from_numpy(features).permute(2, 0, 1),
+                descriptors=tensors[0],
                 trace=view.trace,
                 coverage=torch.from_numpy(
                     np.asarray(view.geometric_coverage, dtype=np.float32)
@@ -522,8 +585,13 @@ class SegmentFeatureSource:
                     "view_id": "base",
                     "source_rect": [0, 0, row.width, row.height],
                 },
+                layer_descriptors=(
+                    tensors
+                    if len(tensors) > 1 or self.purpose == "semantic"
+                    else None
+                ),
             )
-            yield grids
+            yield grid
         _ = batch_size  # cached numeric reads are already per-image and lazy
 
 
@@ -555,7 +623,20 @@ def _validated_rect(
 
 
 def feature_contract(identity: Mapping[str, Any]) -> dict[str, Any]:
-    """The comparable numeric part of a feature identity."""
+    """The comparable part of a feature identity.
+
+    Current semantic identities compare every current field except provenance
+    (mode/product_id); legacy discover identities keep their historical subset.
+    """
+    if "layers" in identity and "layer" not in identity:
+        from .model_io import validate_segment_feature
+
+        normalized = validate_segment_feature(identity)
+        return {
+            key: value
+            for key, value in normalized.items()
+            if key not in ("mode", "product_id")
+        }
     return {key: identity.get(key) for key in FEATURE_CONTRACT_KEYS}
 
 
@@ -569,6 +650,125 @@ def _expected_mismatches(
     return problems
 
 
+def _validate_semantic_expected(
+    expected: Mapping[str, object] | None,
+) -> dict[str, Any] | None:
+    if expected is None:
+        return None
+    from .model_io import validate_segment_feature
+
+    try:
+        return validate_segment_feature(expected)
+    except ValueError as exc:
+        raise SegmentFeatureError(
+            f"expected feature identity is not the complete current schema: {exc}"
+        ) from exc
+
+
+def _semantic_expected_problems(
+    stored: Mapping[str, Any], expected: Mapping[str, Any]
+) -> list[str]:
+    problems: list[str] = []
+    for key, value in expected.items():
+        if key in ("mode", "product_id"):
+            continue
+        if stored.get(key) != value:
+            problems.append(f"{key}: stored {stored.get(key)!r} != expected {value!r}")
+    return problems
+
+
+def _resolve_semantic_layers(
+    backbone: torch.nn.Module,
+    layer: str | None,
+    layer_preset: str | None,
+    expected: Mapping[str, Any] | None,
+) -> tuple[tuple[str, ...], str | None]:
+    if layer is not None and not isinstance(layer, str):
+        raise SegmentFeatureError("feature layers must be text or omitted")
+    layer_text = layer if isinstance(layer, str) and layer.strip() else None
+    if layer_preset is not None:
+        if not isinstance(layer_preset, str) or not layer_preset.strip():
+            raise SegmentFeatureError("feature layer preset must be non-empty text")
+        if layer_text is not None:
+            raise SegmentFeatureError(
+                "feature layers and feature layer preset are mutually exclusive"
+            )
+    if layer_text is None and layer_preset is None:
+        if expected is not None:
+            if expected["source_preset"] is not None:
+                layer_preset = str(expected["source_preset"])
+            else:
+                layer_text = ",".join(str(path) for path in expected["layers"])
+        else:
+            layer_preset = "last"
+    if layer_preset is not None:
+        try:
+            depth = len(getattr(backbone, "blocks", ()))
+            resolved = resolve_block_preset(layer_preset, depth)
+        except ValueError as exc:
+            raise SegmentFeatureError(str(exc)) from exc
+        return tuple(resolved), str(layer_preset)
+    try:
+        resolved = resolve_feature_layers(backbone, layer_text)
+    except ValueError as exc:
+        raise SegmentFeatureError(str(exc)) from exc
+    return tuple(resolved), None
+
+
+def _semantic_identity(
+    *,
+    mode: str,
+    product_id: str | None,
+    checkpoint_sha256: object,
+    branch: object,
+    model_name: object,
+    source_preset: str | None,
+    layers: Sequence[str],
+    contract: Any,
+    width_by_path: Mapping[str, int],
+    norm: str,
+    register_tokens: object,
+    added_register_tokens: object,
+) -> dict[str, Any]:
+    from .model_io import validate_segment_feature
+
+    grid_hw = (
+        int(contract.input_hw[0]) // int(contract.patch_hw[0]),
+        int(contract.input_hw[1]) // int(contract.patch_hw[1]),
+    )
+    identity: dict[str, object] = {
+        "mode": mode,
+        "product_id": product_id,
+        "checkpoint_sha256": checkpoint_sha256,
+        "branch": branch,
+        "model_name": model_name,
+        "source_preset": source_preset,
+        "layers": list(layers),
+        "source_widths": [int(width_by_path[path]) for path in layers],
+        "norm": norm,
+        "norm_module": contract.norm_module,
+        "epsilon": contract.epsilon,
+        "l2": contract.l2,
+        "norm_order": contract.norm_order,
+        "l2_order": contract.l2_order,
+        "input_hw": [int(contract.input_hw[0]), int(contract.input_hw[1])],
+        "patch_hw": [int(contract.patch_hw[0]), int(contract.patch_hw[1])],
+        "grid_hw": [grid_hw[0], grid_hw[1]],
+        "position": contract.position,
+        "normalization": dict(contract.normalization),
+        "prefix_tokens": int(contract.prefix_tokens),
+        "register_tokens": register_tokens,
+        "added_register_tokens": added_register_tokens,
+        "eval_transform": "whole-specimen-pad",
+    }
+    try:
+        return validate_segment_feature(identity)
+    except ValueError as exc:
+        raise SegmentFeatureError(
+            f"segment feature identity does not match the current format: {exc}"
+        ) from exc
+
+
 def prepare_source(
     *,
     checkpoint: Path | None = None,
@@ -579,8 +779,14 @@ def prepare_source(
     extract_size: int | str | None = "auto",
     device: str = "auto",
     expected: Mapping[str, object] | None = None,
+    purpose: str = "discover",
+    layer_preset: str | None = None,
 ) -> SegmentFeatureSource:
     """Verify and open exactly one frozen feature source."""
+    if purpose not in ("discover", "semantic"):
+        raise SegmentFeatureError(
+            f"unknown feature source purpose {purpose!r}; expected discover or semantic"
+        )
     if (checkpoint is None) == (spatial_input is None):
         raise SegmentFeatureError(
             "exactly one of a checkpoint or a completed spatial product is required"
@@ -593,6 +799,8 @@ def prepare_source(
         raise SegmentFeatureError(
             f"unknown feature norm {feature_norm!r}; expected 'backbone' or 'none'"
         )
+    if layer is not None and not isinstance(layer, str):
+        raise SegmentFeatureError("feature layers must be text or omitted")
     if spatial_input is not None:
         source = _prepare_cached(
             Path(spatial_input),
@@ -600,6 +808,8 @@ def prepare_source(
             layer=layer,
             feature_norm=feature_norm,
             expected=expected,
+            purpose=purpose,
+            layer_preset=layer_preset,
         )
         stored_branch = source.identity["branch"]
         if (stored_branch in FEATURE_BRANCHES and stored_branch != branch) or (
@@ -642,23 +852,97 @@ def prepare_source(
         payload, architecture, image_size=size, allow_position_resample=True
     )
     validate_input_size(size, encoder, resolved.model_name)
-    try:
-        resolved_layers = resolve_feature_layers(encoder.backbone, layer)
-    except ValueError as exc:
-        raise SegmentFeatureError(str(exc)) from exc
-    if len(resolved_layers) != 1:
-        raise SegmentFeatureError(
-            "segment features need exactly one complete block, got "
-            f"{list(resolved_layers)}"
+
+    if purpose == "discover":
+        if layer_preset is not None:
+            raise SegmentFeatureError(
+                "feature layer presets are not supported for discover; "
+                "use --feature-layers to select one complete block"
+            )
+        try:
+            resolved_layers = resolve_feature_layers(encoder.backbone, layer)
+        except ValueError as exc:
+            raise SegmentFeatureError(str(exc)) from exc
+        if len(resolved_layers) != 1:
+            raise SegmentFeatureError(
+                "segment features need exactly one complete block, got "
+                f"{list(resolved_layers)}"
+            )
+        resolved_layer = resolved_layers[0]
+        position = encoder_position_identity(encoder)
+        if position is not None and position["policy"] == NATIVE_POLICY:
+            position = None
+        contract = resolve_feature_contract(
+            encoder,
+            size,
+            (resolved_layer,),
+            norm=feature_norm,
+            model_identity={
+                "architecture": resolved.model_name,
+                "checkpoint_sha256": snapshot.sha256,
+                "weight_source": resolved.source_key,
+                "register_tokens": resolved.actual_register_tokens,
+                "added_register_tokens": resolved.added_register_tokens,
+            },
+            normalization={"mean": list(MEAN), "std": list(STD), "space": "rgb01"},
+            position=position,
         )
-    resolved_layer = resolved_layers[0]
+        resolved_device = resolve_device(device)
+        encoder.to(resolved_device)
+        encoder.eval()
+        encoder.requires_grad_(False)
+        grid_hw = (
+            int(contract.input_hw[0]) // int(contract.patch_hw[0]),
+            int(contract.input_hw[1]) // int(contract.patch_hw[1]),
+        )
+        identity: dict[str, object] = {
+            "mode": "checkpoint",
+            "checkpoint_sha256": snapshot.sha256,
+            "branch": str(resolved.source_key),
+            "model_name": str(resolved.model_name),
+            "layer": resolved_layer,
+            "norm": feature_norm,
+            "input_hw": [size, size],
+            "patch_hw": [int(contract.patch_hw[0]), int(contract.patch_hw[1])],
+            "grid_hw": [grid_hw[0], grid_hw[1]],
+            "position": None if position is None else dict(position),
+            "product_id": None,
+        }
+        problems = _expected_mismatches(identity, expected or {})
+        if problems:
+            raise SegmentFeatureError(
+                "the checkpoint does not match the fitted feature contract: "
+                + "; ".join(problems)
+            )
+        return SegmentFeatureSource(
+            identity=identity,
+            branch=branch,
+            layer=resolved_layer,
+            norm=feature_norm,
+            prepared=_Prepared(
+                encoder=encoder,
+                contract=contract,
+                forward=SpatialFeatureForward(encoder, contract),
+                device=resolved_device,
+            ),
+            position=position,
+            layers=(resolved_layer,),
+            source_preset=None,
+            source_widths=(int(contract.layers[0].channels),),
+            purpose="discover",
+        )
+
+    expected_norm = _validate_semantic_expected(expected)
+    resolved_layers, preset = _resolve_semantic_layers(
+        encoder.backbone, layer, layer_preset, expected_norm
+    )
     position = encoder_position_identity(encoder)
     if position is not None and position["policy"] == NATIVE_POLICY:
         position = None
     contract = resolve_feature_contract(
         encoder,
         size,
-        (resolved_layer,),
+        resolved_layers,
         norm=feature_norm,
         model_identity={
             "architecture": resolved.model_name,
@@ -670,37 +954,39 @@ def prepare_source(
         normalization={"mean": list(MEAN), "std": list(STD), "space": "rgb01"},
         position=position,
     )
+    width_by_path = {
+        str(layer_spec.path): int(layer_spec.channels)
+        for layer_spec in contract.layers
+    }
+    identity = _semantic_identity(
+        mode="checkpoint",
+        product_id=None,
+        checkpoint_sha256=snapshot.sha256,
+        branch=str(resolved.source_key),
+        model_name=str(resolved.model_name),
+        source_preset=preset,
+        layers=resolved_layers,
+        contract=contract,
+        width_by_path=width_by_path,
+        norm=feature_norm,
+        register_tokens=int(resolved.actual_register_tokens),
+        added_register_tokens=int(resolved.added_register_tokens),
+    )
+    if expected_norm is not None:
+        problems = _semantic_expected_problems(identity, expected_norm)
+        if problems:
+            raise SegmentFeatureError(
+                "the checkpoint does not match the fitted feature contract: "
+                + "; ".join(problems)
+            )
     resolved_device = resolve_device(device)
     encoder.to(resolved_device)
     encoder.eval()
     encoder.requires_grad_(False)
-    grid_hw = (
-        int(contract.input_hw[0]) // int(contract.patch_hw[0]),
-        int(contract.input_hw[1]) // int(contract.patch_hw[1]),
-    )
-    identity: dict[str, object] = {
-        "mode": "checkpoint",
-        "checkpoint_sha256": snapshot.sha256,
-        "branch": str(resolved.source_key),
-        "model_name": str(resolved.model_name),
-        "layer": resolved_layer,
-        "norm": feature_norm,
-        "input_hw": [size, size],
-        "patch_hw": [int(contract.patch_hw[0]), int(contract.patch_hw[1])],
-        "grid_hw": [grid_hw[0], grid_hw[1]],
-        "position": None if position is None else dict(position),
-        "product_id": None,
-    }
-    problems = _expected_mismatches(identity, expected or {})
-    if problems:
-        raise SegmentFeatureError(
-            "the checkpoint does not match the fitted feature contract: "
-            + "; ".join(problems)
-        )
     return SegmentFeatureSource(
         identity=identity,
         branch=branch,
-        layer=resolved_layer,
+        layer=resolved_layers[0],
         norm=feature_norm,
         prepared=_Prepared(
             encoder=encoder,
@@ -709,6 +995,10 @@ def prepare_source(
             device=resolved_device,
         ),
         position=position,
+        layers=resolved_layers,
+        source_preset=preset,
+        source_widths=tuple(int(width_by_path[path]) for path in resolved_layers),
+        purpose="semantic",
     )
 
 
@@ -719,7 +1009,23 @@ def _prepare_cached(
     layer: str | None,
     feature_norm: str,
     expected: Mapping[str, object] | None,
+    purpose: str = "discover",
+    layer_preset: str | None = None,
 ) -> SegmentFeatureSource:
+    if purpose == "semantic":
+        return _prepare_cached_semantic(
+            path,
+            branch=branch,
+            layer=layer,
+            feature_norm=feature_norm,
+            expected=expected,
+            layer_preset=layer_preset,
+        )
+    if layer_preset is not None:
+        raise SegmentFeatureError(
+            "feature layer presets are not supported for discover; "
+            "use --feature-layers to select one complete block"
+        )
     from ...spatial.storage import open_spatial_product
 
     try:
@@ -776,6 +1082,10 @@ def _prepare_cached(
             "the spatial product does not match the fitted feature contract: "
             + "; ".join(problems)
         )
+    width_by_path = {
+        str(layer_spec.path): int(layer_spec.channels)
+        for layer_spec in contract.layers
+    }
     return SegmentFeatureSource(
         identity=identity,
         branch=branch,
@@ -783,13 +1093,244 @@ def _prepare_cached(
         norm=feature_norm,
         reader=reader,
         position=contract.position,
+        layers=(resolved_layer,),
+        source_preset=None,
+        source_widths=(width_by_path.get(resolved_layer, 0),),
+        purpose="discover",
     )
+
+
+def _prepare_cached_semantic(
+    path: Path,
+    *,
+    branch: str,
+    layer: str | None,
+    feature_norm: str,
+    expected: Mapping[str, object] | None,
+    layer_preset: str | None,
+) -> SegmentFeatureSource:
+    import json
+    from ...spatial.storage import open_spatial_product
+
+    expected_norm = _validate_semantic_expected(expected)
+    reader = None
+    try:
+        try:
+            reader = open_spatial_product(path)
+        except Exception as exc:  # noqa: BLE001 - one actionable feature error
+            raise SegmentFeatureError(
+                f"cannot open the spatial product: {exc}"
+            ) from exc
+        contract = reader.contract
+        if contract.aggregation != "per-layer" or list(
+            contract.representation_paths
+        ) != list(contract.layer_paths):
+            raise SegmentFeatureError(
+                "segmentation consumes per-layer block grids only; "
+                "fused spatial products are unsupported"
+            )
+        # Semantic eligibility checks base-view metadata before any source work.
+        try:
+            record = json.loads(
+                (Path(path) / "run_provenance.json").read_text(encoding="utf-8")
+            )
+            effective = record.get("effective") if isinstance(record, Mapping) else None
+            transform = (
+                effective.get("eval_transform")
+                if isinstance(effective, Mapping)
+                else None
+            )
+        except (OSError, ValueError, TypeError):
+            transform = None
+        if not isinstance(transform, str) or not transform:
+            raise SegmentFeatureError(
+                "semantic fusion requires recorded "
+                "eval_transform=whole-specimen-pad; product metadata is missing; "
+                "re-extract features"
+            )
+        if transform != "whole-specimen-pad":
+            raise SegmentFeatureError(
+                "semantic fusion requires eval_transform=whole-specimen-pad; "
+                f"product records {transform}; re-extract features"
+            )
+        if int(contract.norm == "backbone") != int(feature_norm == "backbone"):
+            raise SegmentFeatureError(
+                f"the product stores norm {contract.norm!r}; requested {feature_norm!r}"
+            )
+
+        metadata = contract.model_identity if isinstance(
+            contract.model_identity, Mapping
+        ) else {}
+        architecture = metadata.get("architecture")
+        if not isinstance(architecture, str) or not architecture.strip():
+            raise SegmentFeatureError(
+                "the spatial product architecture metadata is missing; "
+                "re-extract features"
+            )
+        recorded_register = metadata.get("register_tokens")
+        added_register = metadata.get("added_register_tokens")
+        if (
+            isinstance(recorded_register, bool)
+            or not isinstance(recorded_register, int)
+            or recorded_register < 0
+            or isinstance(added_register, bool)
+            or not isinstance(added_register, int)
+            or added_register not in (0, 4)
+        ):
+            raise SegmentFeatureError(
+                "the spatial product register metadata is missing or invalid; "
+                "re-extract features"
+            )
+
+        from ...utils.checkpoint import preserved_rng
+
+        probe = None
+        backbone = None
+        blocks = None
+        probe_patch: tuple[int, int] | None = None
+        prefix = -1
+        registers = -1
+        width = -1
+        resolved_layers: tuple[str, ...] = ()
+        preset: str | None = None
+        with preserved_rng(), torch.device("cpu"):
+            try:
+                from ...vision.model import OTUFormerEncoder, native_register_count
+
+                kwargs: dict[str, Any] = {
+                    "model_name": architecture,
+                    "img_size": int(contract.input_hw[0]),
+                    "pretrained": False,
+                }
+                if added_register == 4:
+                    kwargs["reg_tokens"] = 4
+                try:
+                    probe = OTUFormerEncoder(**kwargs)
+                except Exception as exc:  # noqa: BLE001 - architecture is untrusted metadata
+                    raise SegmentFeatureError(
+                        "the spatial product architecture is unavailable or "
+                        f"inconsistent: {exc}"
+                    ) from exc
+                backbone = probe.backbone
+                blocks = getattr(backbone, "blocks", None)
+                if blocks is None or not hasattr(blocks, "__len__") or len(blocks) == 0:
+                    raise SegmentFeatureError(
+                        "the spatial product architecture exposes no transformer blocks"
+                    )
+                depth = len(blocks)
+                width = int(
+                    getattr(backbone, "num_features", 0)
+                    or getattr(backbone, "embed_dim", 0)
+                )
+                if width <= 0:
+                    raise SegmentFeatureError(
+                        "the spatial product architecture exposes no channel width"
+                    )
+                patch_embed = getattr(backbone, "patch_embed", None)
+                patch_size = getattr(patch_embed, "patch_size", None)
+                if patch_size is None:
+                    raise SegmentFeatureError(
+                        "the spatial product architecture exposes no patch size"
+                    )
+                if isinstance(patch_size, int):
+                    probe_patch = (int(patch_size), int(patch_size))
+                else:
+                    values = tuple(int(value) for value in patch_size)
+                    if len(values) != 2:
+                        raise SegmentFeatureError(
+                            "the spatial product architecture reports an unsupported patch size"
+                        )
+                    probe_patch = values
+                prefix = int(getattr(backbone, "num_prefix_tokens", -1))
+                registers = int(native_register_count(backbone))
+                resolved_layers, preset = _resolve_semantic_layers(
+                    backbone, layer, layer_preset, expected_norm
+                )
+            finally:
+                del blocks
+                del backbone
+                del probe
+
+        contract_patch = (int(contract.patch_hw[0]), int(contract.patch_hw[1]))
+        if probe_patch != contract_patch:
+            raise SegmentFeatureError(
+                f"the spatial product patch size {contract_patch} does not match "
+                f"the architecture patch size {probe_patch}; re-extract features"
+            )
+        for layer_spec in contract.layers:
+            if int(layer_spec.channels) != width:
+                raise SegmentFeatureError(
+                    f"the spatial product channel width {int(layer_spec.channels)} "
+                    f"does not match the architecture width {width}"
+                )
+        if prefix != int(contract.prefix_tokens):
+            raise SegmentFeatureError(
+                f"the spatial product prefix token count {int(contract.prefix_tokens)} "
+                f"does not match the architecture prefix count {prefix}"
+            )
+        if registers != recorded_register:
+            raise SegmentFeatureError(
+                f"the spatial product register metadata records {recorded_register} "
+                f"token(s) but the architecture has {registers}"
+            )
+
+        paths = list(contract.layer_paths)
+        for path_name in resolved_layers:
+            if path_name not in paths:
+                raise SegmentFeatureError(
+                    f"the spatial product stores {paths}, not {path_name!r}; "
+                    "re-extract features"
+                )
+        width_by_path = {
+            str(layer_spec.path): int(layer_spec.channels)
+            for layer_spec in contract.layers
+        }
+        identity = _semantic_identity(
+            mode="spatial-product",
+            product_id=reader.product_id,
+            checkpoint_sha256=metadata.get("checkpoint_sha256"),
+            branch=metadata.get("weight_source"),
+            model_name=metadata.get("architecture"),
+            source_preset=preset,
+            layers=resolved_layers,
+            contract=contract,
+            width_by_path=width_by_path,
+            norm=feature_norm,
+            register_tokens=int(recorded_register),
+            added_register_tokens=int(added_register),
+        )
+        if expected_norm is not None:
+            problems = _semantic_expected_problems(identity, expected_norm)
+            if problems:
+                raise SegmentFeatureError(
+                    "the spatial product does not match the fitted feature contract: "
+                    + "; ".join(problems)
+                )
+        return SegmentFeatureSource(
+            identity=identity,
+            branch=branch,
+            layer=resolved_layers[0],
+            norm=feature_norm,
+            reader=reader,
+            position=contract.position,
+            layers=resolved_layers,
+            source_preset=preset,
+            source_widths=tuple(
+                int(width_by_path[path_name]) for path_name in resolved_layers
+            ),
+            purpose="semantic",
+        )
+    except BaseException:
+        if reader is not None:
+            reader.close()
+        raise
 
 
 def cache_training_source(
     source: SegmentFeatureSource, rows: Sequence[SegmentRow], *,
     cache_dir: Path, batch_size: int, num_workers: int,
     phase_callback=None,
+    purpose: str | None = None,
 ) -> SegmentFeatureSource:
     """Seal deterministic base views with the standard spatial writer."""
     import time
@@ -797,6 +1338,12 @@ def cache_training_source(
     from ...spatial.records import SpatialSample
     from ...spatial.extractor import _base_view_views, publish_spatial_run
 
+    resolved_purpose = purpose or getattr(source, "purpose", "discover")
+    if resolved_purpose not in ("discover", "semantic"):
+        raise SegmentFeatureError(
+            f"unknown feature source purpose {resolved_purpose!r}"
+        )
+    semantic = resolved_purpose == "semantic"
     started = time.monotonic()
     identity = dict(source.identity)
     if not Path(cache_dir).exists():
@@ -805,15 +1352,54 @@ def cache_training_source(
             samples=[SpatialSample(r.image_key, r.image_sha256, r.width, r.height) for r in rows],
         )
         for grid in source.iter_grids(rows, feature_source="block-grid", batch_size=batch_size, num_workers=num_workers):
-            output = grid.descriptors.permute(1, 2, 0).numpy()[None]
-            writer.write(_base_view_views(grid, grid.trace, source.contract, [output], 0))
+            descriptors = (
+                grid.layer_descriptors
+                if grid.layer_descriptors is not None
+                else (grid.descriptors,)
+            )
+            if len(descriptors) != len(source.layers):
+                raise SegmentFeatureError(
+                    "encoded source layers do not match the selected feature layers"
+                )
+            by_path = {
+                path: tensor
+                for path, tensor in zip(source.layers, descriptors)
+            }
+            outputs = [
+                by_path[path].permute(1, 2, 0).numpy()[None]
+                for path in source.contract.representation_paths
+            ]
+            writer.write(_base_view_views(grid, grid.trace, source.contract, outputs, 0))
         writer.finish()
         if phase_callback is not None:
             phase_callback("manifest_written")
-        publish_spatial_run(Path(cache_dir), {"status": "completed"}, include_log=False)
+        record: dict[str, Any] = {"status": "completed"}
+        if semantic:
+            record["effective"] = {"eval_transform": "whole-specimen-pad"}
+        publish_spatial_run(Path(cache_dir), record, include_log=False)
         if phase_callback is not None:
             phase_callback("provenance_written")
-    cached = prepare_source(spatial_input=Path(cache_dir), branch=source.branch, layer=source.layer, feature_norm=source.norm)
+    if semantic:
+        selector: dict[str, Any] = {}
+        if source.source_preset is not None:
+            selector["layer_preset"] = source.source_preset
+        else:
+            selector["layer"] = ",".join(source.layers)
+        cached = prepare_source(
+            spatial_input=Path(cache_dir),
+            branch=source.branch,
+            feature_norm=source.norm,
+            expected=identity,
+            purpose="semantic",
+            **selector,
+        )
+    else:
+        cached = prepare_source(
+            spatial_input=Path(cache_dir),
+            branch=source.branch,
+            layer=source.layer,
+            feature_norm=source.norm,
+        )
     try:
         cached._reader.verify_logical_id()
         if list(cached._reader.image_keys) != [r.image_key for r in rows]:
@@ -832,7 +1418,6 @@ def cache_training_source(
         raise
     source.close()
     return cached
-
 
 def grid_identity_digest(identity: Mapping[str, object]) -> str:
     return canonical_digest(dict(identity))

@@ -245,6 +245,9 @@ TRAIN_FIELDS = {
     "backbone_learning_rate",
     "lr_schedule",
     "warmup_epochs",
+    "feature_layer_preset",
+    "feature_aggregation",
+    "feature_fusion",
 }
 PREDICT_FIELDS = {
     "resume",
@@ -264,6 +267,9 @@ PREDICT_FIELDS = {
     "refine_boundaries",
     "tta_scales",
     "categories",
+    "feature_layer_preset",
+    "feature_aggregation",
+    "feature_fusion",
 }
 EVALUATE_FIELDS = {
     *_COMMON_FIELDS,
@@ -345,6 +351,30 @@ def validate_request(
                           "feature_source": ("block-grid", "attention-k"), "output_bbox_format": ("xywh", "xyxy")}.items():
         if values.get(name) is not None and values[name] not in choices:
             raise SegmentInputError("invalid_parameter", f"{name} must be one of {choices}")
+    if operation in ("train", "predict"):
+        preset = values.get("feature_layer_preset")
+        if preset is not None and preset not in ("last", "last4", "distributed4"):
+            raise SegmentInputError(
+                "invalid_parameter",
+                "feature_layer_preset must be one of ('last', 'last4', 'distributed4')",
+            )
+        fusion = values.get("feature_fusion")
+        if fusion is not None and fusion not in ("single-stage", "same-grid", "multi-scale"):
+            raise SegmentInputError(
+                "invalid_parameter",
+                "feature_fusion must be one of ('single-stage', 'same-grid', 'multi-scale')",
+            )
+        aggregation = values.get("feature_aggregation")
+        if aggregation is not None and aggregation not in ("per-layer", "mean", "concat", "weighted-sum"):
+            raise SegmentInputError(
+                "invalid_parameter",
+                "feature_aggregation must be one of ('per-layer', 'mean', 'concat', 'weighted-sum')",
+            )
+        if values.get("feature_layers") not in (None, "") and preset is not None:
+            raise SegmentInputError(
+                "invalid_parameter",
+                "--feature-layers and --feature-layer-preset are mutually exclusive",
+            )
     if operation == "discover":
         from .discovery import DiscoveryPolicy
 
@@ -517,10 +547,21 @@ _TTA_INVARIANT_KEYS = (
     "checkpoint_sha256",
     "model_name",
     "branch",
-    "layer",
+    "source_preset",
+    "layers",
+    "source_widths",
     "norm",
+    "norm_module",
+    "epsilon",
+    "l2",
+    "norm_order",
+    "l2_order",
+    "normalization",
+    "prefix_tokens",
+    "register_tokens",
+    "added_register_tokens",
+    "eval_transform",
     "patch_hw",
-    "product_id",
 )
 #: Positional fields that legitimately change with the requested size. The native
 #: grid is *not* here: every scale must resample from the same native lattice.
@@ -579,12 +620,24 @@ def _tta_sources(request: Mapping[str, Any], base: Mapping[str, Any], sizes: "tu
     sources = []
     for size in sizes:
         kwargs = _source_kwargs({**request, "extract_size": size})
-        sources.append(prepare_source(**kwargs))
+        sources.append(prepare_source(**kwargs, purpose="semantic"))
     return sources
 
 
+def _request_fusion_recipe(source: Any, request: Mapping[str, Any]):
+    from ...vision.spatial_fusion import resolve_spatial_fusion
+
+    layers = tuple(getattr(source, "layers", (source.layer,)))
+    widths = tuple(int(value) for value in source.source_widths)
+    kind = str(request.get("feature_fusion") or "single-stage")
+    aggregation = request.get("feature_aggregation")
+    return resolve_spatial_fusion(
+        layers, widths, kind=kind, aggregation=aggregation
+    )
+
+
 def _source_kwargs(values: Mapping[str, Any]) -> dict[str, Any]:
-    return {
+    kwargs = {
         "checkpoint": Path(values["checkpoint"]) if _given(values, "checkpoint") else None,
         "spatial_input": Path(values["spatial_input"]) if _given(values, "spatial_input") else None,
         "branch": str(values.get("feature_branch") or "teacher"),
@@ -593,6 +646,9 @@ def _source_kwargs(values: Mapping[str, Any]) -> dict[str, Any]:
         "extract_size": values.get("extract_size", "auto"),
         "device": str(values.get("device") or "auto"),
     }
+    if values.get("feature_layer_preset") is not None:
+        kwargs["layer_preset"] = values.get("feature_layer_preset")
+    return kwargs
 
 
 def _input_paths(request: Mapping[str, Any], *extra: Path) -> tuple[Path, ...]:
@@ -995,7 +1051,7 @@ def run_discover(
         )
     from . import recovery
     observed = {}
-    with prepare_source(**_source_kwargs(request)) as source:
+    with prepare_source(**_source_kwargs(request), purpose="discover") as source:
         inventory = load_prediction_inventory(
             image_root=Path(request["input_images_dir"]) if source.online else None,
             selection=Path(request["input_data"]) if _given(request, "input_data") else (
@@ -1215,9 +1271,16 @@ def _automatic_training(source, train, val, settings, request, protected, resume
     marker = pending / "attempt.json"
     resolved = _validate_settings(settings)
     _require_disjoint(train, val)
-    expected = {"feature": dict(source.identity), "schema": train.schema.to_json(),
-                "train": train.identity.get("digest"), "val": val.identity.get("digest"),
-                "settings": _checkpoint_identity(source, resolved)["settings"]}
+    recipe = _request_fusion_recipe(source, request)
+    checkpoint_identity = _checkpoint_identity(source, resolved, recipe)
+    expected = {
+        "feature": checkpoint_identity["feature"],
+        "schema": train.schema.to_json(),
+        "train": train.identity.get("digest"),
+        "val": val.identity.get("digest"),
+        "settings": checkpoint_identity["settings"],
+        "fusion": checkpoint_identity["fusion"],
+    }
     if state is not None:
         _compare_identity(state.get("identity", {}), expected)
         _resume_ledger(state["lr_ledger"], resolved, None, expected)
@@ -1312,7 +1375,9 @@ def _automatic_training(source, train, val, settings, request, protected, resume
             _attempt_write(marker, attempt)
         if state and cached.execution["product_id"] != state["execution"]["product_id"]:
             raise ValueError("rebuilt training cache logical product_id changed")
-        cached.fit_preflight = preflight_fit(cached, train, val, settings=settings)
+        cached.fit_preflight = preflight_fit(
+            cached, train, val, settings=settings, fusion_recipe=recipe
+        )
         if state:
             _compare_identity(state["identity"], cached.fit_preflight["expected"])
             if state["lr_ledger"]["updates_per_epoch"] != cached.fit_preflight["updates_per_epoch"]:
@@ -1350,7 +1415,19 @@ def _automatic_training(source, train, val, settings, request, protected, resume
                 cached._reader.close()
                 cache.replace(out / "feature_cache")
                 from .features import prepare_source
-                reopened = prepare_source(spatial_input=out / "feature_cache", branch=source.branch, layer=source.layer, feature_norm=source.norm)
+                selector = {}
+                if getattr(source, "source_preset", None) is not None:
+                    selector["layer_preset"] = source.source_preset
+                else:
+                    selector["layer"] = ",".join(source.layers)
+                reopened = prepare_source(
+                    spatial_input=out / "feature_cache",
+                    branch=source.branch,
+                    feature_norm=source.norm,
+                    purpose="semantic",
+                    expected=dict(cached.identity),
+                    **selector,
+                )
                 cached._reader = reopened._reader
                 reopened._reader = None
                 cached.execution["cache_path"] = str(out / "feature_cache")
@@ -1432,9 +1509,50 @@ def run_train(
             raise ValueError("unknown or invalid training execution record")
     if pending.exists() and resume_state is not None and not resume_state.get("execution"):
         raise ValueError("pending automatic training attempt cannot switch to legacy resume")
+    source_expected = None
+    if resume_state is not None:
+        stored_identity = resume_state.get("identity") or {}
+        stored_feature = stored_identity.get("feature")
+        stored_recipe = stored_identity.get("fusion")
+        if isinstance(stored_feature, Mapping) and isinstance(stored_recipe, Mapping):
+            source_expected = dict(stored_feature)
+            updates = {}
+            if not (request.get("feature_layers") or request.get("feature_layer_preset")):
+                if stored_feature.get("source_preset") is not None:
+                    updates["feature_layer_preset"] = stored_feature["source_preset"]
+                    updates["feature_layers"] = None
+                else:
+                    updates["feature_layers"] = ",".join(stored_feature["layers"])
+                    updates["feature_layer_preset"] = None
+            if request.get("feature_fusion") is None:
+                updates["feature_fusion"] = stored_recipe["kind"]
+            if request.get("feature_aggregation") is None:
+                updates["feature_aggregation"] = stored_recipe["aggregation"]
+            for option, field, default in (
+                ("feature_branch", "branch", "teacher"),
+                ("feature_norm", "norm", "backbone"),
+                ("extract_size", "input_hw", "auto"),
+            ):
+                if option in explicit_options:
+                    continue
+                current = request.get(option, default)
+                if current in (None, "", default):
+                    if option == "feature_branch" and stored_feature.get(field) not in ("teacher", "student"):
+                        continue
+                    updates[option] = (
+                        stored_feature["input_hw"][0]
+                        if field == "input_hw"
+                        else stored_feature[field]
+                    )
+            if updates:
+                request = {**request, **updates}
     cpus = _apply_cpu_budget(request.get("cpus"))
     image_root = Path(request["input_images_dir"]) if _given(request, "input_images_dir") else None
-    sources = prepare_source(**_source_kwargs(request))
+    sources = prepare_source(
+        **_source_kwargs(request),
+        purpose="semantic",
+        expected=source_expected,
+    )
     with sources:
         published = None
         if not sources.online:
@@ -1504,9 +1622,11 @@ def run_train(
         if auto:
             sources = _automatic_training(sources, train, val, settings, request, protected, resume, resume_state)
         try:
+            recipe = _request_fusion_recipe(sources, request)
             result = fit_head(
                 sources, train, val, out_dir=out, settings=settings, resume=resume,
                 prepare_output=sources.activate_output if auto else lambda: _prepare_out_dir(request, protected, allow_existing=in_place),
+                fusion_recipe=recipe,
             )
         finally:
             if auto:
@@ -1527,16 +1647,19 @@ def run_predict(
     request = {"refine_boundaries": "guided", "min_region_score": 0.5, **request}
     validate_request("predict", request, explicit_options=explicit_options)
     from . import recovery
-    recovery.preflight_resume(request, "predict")
     _precheck_out_dir(request)
     cpus = _apply_cpu_budget(request.get("cpus"))
     # Restore fitted numerical settings unless the caller explicitly supplied them.
-    from .head import HEAD_FORMAT
+    from .model_io import validate_segment_model_payload
+    from ...vision.spatial_fusion import SpatialFusionRecipe
     import torch
     saved = torch.load(Path(request["head"]), map_location="cpu", weights_only=True)
-    if saved.get("format") != HEAD_FORMAT:
-        raise SegmentInputError("invalid_head", "expected a segment inference head")
+    try:
+        saved = validate_segment_model_payload(saved)
+    except ValueError as exc:
+        raise SegmentInputError("invalid_head", str(exc)) from exc
     fitted = saved["feature"]
+    recipe = SpatialFusionRecipe.from_json(saved["fusion"]["recipe"])
     resolved_request = dict(request)
     tta_sizes = tuple(int(size) for size in (request.get("tta_scales") or ()))
     all_sizes = (int(fitted["input_hw"][0]), *tta_sizes)
@@ -1546,14 +1669,54 @@ def run_predict(
         )
     defaults = {"feature_branch": "teacher", "feature_layers": None,
                 "feature_norm": "backbone", "extract_size": "auto"}
-    settings_map = {"feature_branch": "branch", "feature_layers": "layer",
-                    "feature_norm": "norm", "extract_size": "input_hw"}
+    settings_map = {"feature_branch": "branch", "feature_norm": "norm",
+                    "extract_size": "input_hw"}
     for option, field in settings_map.items():
         value = fitted[field][0] if field == "input_hw" else fitted[field]
         if option not in explicit_options and resolved_request.get(option, defaults[option]) == defaults[option]:
             if option != "feature_branch" or value in ("teacher", "student"):
                 resolved_request[option] = value
-    source = prepare_source(**_source_kwargs(resolved_request))
+    if (
+        request.get("feature_layers") in (None, "")
+        and request.get("feature_layer_preset") is None
+    ):
+        if fitted["source_preset"] is not None:
+            resolved_request["feature_layer_preset"] = fitted["source_preset"]
+            resolved_request["feature_layers"] = None
+        else:
+            resolved_request["feature_layers"] = ",".join(fitted["layers"])
+            resolved_request["feature_layer_preset"] = None
+    for option, expected_value in (
+        ("feature_fusion", recipe.kind),
+        ("feature_aggregation", recipe.aggregation),
+    ):
+        value = request.get(option)
+        if value in (None, ""):
+            resolved_request[option] = expected_value
+        elif value != expected_value:
+            raise SegmentInputError(
+                "fusion_conflict",
+                f"--{option.replace('_', '-')} {value!r} conflicts with the fitted "
+                f"fusion recipe {expected_value!r}",
+            )
+        else:
+            resolved_request[option] = value
+    resolved_request["semantic_fusion_binding"] = {
+        "feature": dict(fitted),
+        "recipe": recipe.to_json(),
+    }
+    recovery.preflight_resume(resolved_request, "predict")
+    source = prepare_source(
+        **_source_kwargs(resolved_request),
+        purpose="semantic",
+        expected=fitted,
+    )
+    if _request_fusion_recipe(source, resolved_request) != recipe:
+        source.close()
+        raise SegmentInputError(
+            "fusion_conflict",
+            "the prediction source does not match the fitted fusion recipe",
+        )
     extra = _tta_sources(resolved_request, source.identity, tta_sizes) if tta_sizes else []
     with source:
         head, schema, metadata = load_head(
@@ -1580,6 +1743,8 @@ def run_predict(
                 set_tuned_blocks(other, tuned)
         for other in extra:
             problems = _tta_identity_problems(dict(source.identity), dict(other.identity))
+            if not problems and _request_fusion_recipe(other, resolved_request) != recipe:
+                problems.append("fusion recipe mismatch")
             if problems:
                 for item in extra:
                     item.close()
@@ -1597,17 +1762,17 @@ def run_predict(
             on_source_bytes=lambda key, digest: observed.__setitem__(key, digest),
         )
         observed.update({row.image_key: row.image_sha256 for row in inventory.rows})
-        binding, journal = recovery.prepare(request, inventory, observed, "predict")
+        binding, journal = recovery.prepare(resolved_request, inventory, observed, "predict")
         try:
-            _preflight_tta_windows(request, inventory, 1 + len(extra))
-            _preflight_prediction(request, inventory, source)
+            _preflight_tta_windows(resolved_request, inventory, 1 + len(extra))
+            _preflight_prediction(resolved_request, inventory, source)
         except Exception:
             for other in extra:
                 other.close()
             raise
-        protected = _input_paths(request, *inventory.protected_paths)
-        out = _prepare_out_dir(request, protected)
-        journal = recovery.activate(request, binding, journal, observed, "predict")
+        protected = _input_paths(resolved_request, *inventory.protected_paths)
+        out = _prepare_out_dir(resolved_request, protected)
+        journal = recovery.activate(resolved_request, binding, journal, observed, "predict")
         (out / "prediction_manifest.json").unlink(missing_ok=True)
         writer = PredictionWriter(
             out,

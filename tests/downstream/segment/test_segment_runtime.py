@@ -326,7 +326,9 @@ def test_auto_deleted_cache_regenerates_and_inference_uses_checkpoint(tmp_path):
     _assert_training_states_equal(saved, current)
     assert current["execution"]["product_id"] == saved["execution"]["product_id"]
     shutil.rmtree(out / "feature_cache")
-    with prepare_source(checkpoint=request["checkpoint"], device="cpu") as source:
+    with prepare_source(
+        checkpoint=request["checkpoint"], device="cpu", purpose="semantic"
+    ) as source:
         model, schema, metadata = load_head(out / "head.pth", expected_feature=source.identity)
         assert metadata["feature"]["mode"] == "checkpoint"
     from otuformer.downstream.segment.runtime import PREDICT_FIELDS
@@ -367,7 +369,9 @@ def test_auto_matches_direct_online_training(tmp_path):
     from otuformer.downstream.segment.head import fit_head
     request = _auto_request(tmp_path, max_epochs=3)
     assert run_train(request).exit_code == 0
-    with prepare_source(checkpoint=request["checkpoint"], device="cpu") as source:
+    with prepare_source(
+        checkpoint=request["checkpoint"], device="cpu", purpose="semantic"
+    ) as source:
         selections = [load_supervision(request[key], coco_instances=request["coco_instances"],
                                       image_root=request["input_images_dir"], categories=(), annotations_complete=True)
                       for key in ("train_data", "val_data")]
@@ -401,7 +405,7 @@ def test_auto_sealed_descriptor_mutation_rejects_before_writes(tmp_path, stale_i
         payload = (cache / item["path"]).read_bytes()
         item.update(sha256=hashlib.sha256(payload).hexdigest(), bytes=len(payload))
     manifest_path.write_text(json.dumps(manifest))
-    (cache / "run_provenance.json").write_text(json.dumps({"status": "completed", "artifacts": [
+    (cache / "run_provenance.json").write_text(json.dumps({"status": "completed", "effective": {"eval_transform": "whole-specimen-pad"}, "artifacts": [
         {"path": manifest_path.name, "sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest()}]}))
     if not stale_id:
         with open_spatial_product(cache) as reader:
@@ -410,7 +414,7 @@ def test_auto_sealed_descriptor_mutation_rejects_before_writes(tmp_path, stale_i
         manifest = json.loads(manifest_path.read_text())
         manifest["product_id"] = logical_id
         manifest_path.write_text(json.dumps(manifest))
-        (cache / "run_provenance.json").write_text(json.dumps({"status": "completed", "artifacts": [
+        (cache / "run_provenance.json").write_text(json.dumps({"status": "completed", "effective": {"eval_transform": "whole-specimen-pad"}, "artifacts": [
             {"path": manifest_path.name, "sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest()}]}))
     before = {str(p): p.read_bytes() for p in out.rglob("*") if p.is_file()}
     with pytest.raises(ValueError, match="logical product_id"):
@@ -498,7 +502,7 @@ def test_auto_invalid_resume_refuses_before_cache_regeneration(tmp_path, change)
             state["execution"]["version"] = 99
         else:
             state["lr_ledger"]["next_update"] += 1
-        snapshots.save_training_snapshot(latest, state, out_dir=out)
+        torch.save(state, latest)
         snapshots.write_run_marker(out, {"run_id": state["run_id"], "latest_epoch": state["epoch"],
                                         "latest_sha256": sha256_bytes(latest.read_bytes())})
     elif change == "checkpoint":
@@ -598,7 +602,11 @@ def test_auto_repacked_cache_keeps_verified_logical_identity(tmp_path):
             writer.write(view)
         writer.finish()
         assert writer.logical_id() == reader.product_id
-    publish_spatial_run(repacked, {"status": "completed"}, include_log=False)
+    publish_spatial_run(
+        repacked,
+        {"status": "completed", "effective": {"eval_transform": "whole-specimen-pad"}},
+        include_log=False,
+    )
     shutil.rmtree(cache)
     repacked.replace(cache)
     assert run_train({**request, "resume": out / "head_latest.pth"}).exit_code == 0
@@ -1426,39 +1434,32 @@ def test_batch_dice_pools_pixels_across_images():
 
 def test_load_head_ignores_source_provenance_but_not_the_contract(tmp_path):
     from otuformer.downstream.segment.head import load_head
+    from tests.downstream.segment.support.segment_formats import (
+        make_feature,
+        make_model_payload,
+    )
 
-    contract = {
-        "mode": "spatial-product",
-        "checkpoint_sha256": "c" * 64,
-        "branch": "teacher",
-        "model_name": "vit_tiny_patch16_224",
-        "layer": "blocks.11",
-        "norm": "backbone",
-        "input_hw": [32, 32],
-        "patch_hw": [16, 16],
-        "grid_hw": [2, 2],
-        "position": None,
-        "product_id": "product-a",
-    }
-    head = torch.nn.Conv2d(8, SCHEMA.class_count, 1)
-    payload = {
-        "format": "segment-head-v2",
-        "arch": "linear",
-        "upsample": 1,
-        "tuned_blocks": 0, "tuned_names": [], "tuned": {}, "tuned_digest": None,
-        "head": head.state_dict(),
-        "schema": SCHEMA.to_json(),
-        "feature": contract,
-        "network_size": 32,
-    }
+    spatial = make_feature(
+        mode="spatial-product", product_id="product-a", source_preset=None
+    )
+    online = make_feature(mode="checkpoint", product_id=None, source_preset=None)
+    payload = make_model_payload(
+        schema=SCHEMA, feature=spatial, arch="linear", upsample=1
+    )
     torch.save(payload, tmp_path / "head.pth")
-    online = {**contract, "mode": "checkpoint", "product_id": None}
     loaded, schema, _ = load_head(tmp_path / "head.pth", expected_feature=online)
     assert schema == SCHEMA and loaded.out_channels == SCHEMA.class_count
-    with pytest.raises(ValueError, match="layer"):
+    with pytest.raises(ValueError, match="layers"):
         load_head(
             tmp_path / "head.pth",
-            expected_feature={**online, "layer": "blocks.5"},
+            expected_feature={**online, "layers": ["blocks.5"]},
         )
     with pytest.raises(ValueError, match="norm"):
-        load_head(tmp_path / "head.pth", expected_feature={**online, "norm": "none"})
+        load_head(
+            tmp_path / "head.pth",
+            expected_feature={
+                **online,
+                "norm": "none",
+                "norm_module": None,
+            },
+        )

@@ -95,12 +95,39 @@ predict 区分省略和显式设置；显式不匹配会拒绝。
 
 ### `--feature-layers`
 
-- **用途:** 只接受一个完整 transformer block，如 blocks.0、blocks.11；不接受多层、CLS 或 head 输出。一般省略时用最后一层，predict 省略时用拟合 head 的层。
+- **用途:** 有序完整 transformer block 路径，如 `blocks.2,blocks.11`。discover 只接受一个 block；semantic train/predict 可为融合选择多层来源。与 `--feature-layer-preset` 互斥。省略时 train 用最后一层，predict 继承拟合身份。
 
-层编号取决于架构；同通道数的不同 block 描述子不能互换。
+层编号取决于架构。显式路径记录 `source_preset=null`，即使解析出的路径相同也与预设身份不同。同通道数的不同 block 描述子不能互换。
 
 - **适用:** `discover`, `train`, `predict`
-- **类型/默认值/取值:** `str`; 默认 `none`: last complete block; predict inherits head。 取值： `one complete blocks。N`。
+- **类型/默认值/取值:** `str`; 默认 `none`: discover/train 用最后一层，predict 继承拟合 head。 取值： `one or more complete blocks.N`。
+
+### `--feature-layer-preset`
+
+- **用途:** semantic train/predict 的命名有序选择：`last`、`last4` 或 `distributed4`，按实际 backbone 深度解析。与 `--feature-layers` 互斥。
+
+训练省略时规范化为 `last`；预测与续训继承拟合的选择身份。显式冲突预设即使解析路径相同也会拒绝。
+
+- **适用:** `train`, `predict`
+- **类型/默认值/取值:** `str`; 默认 `none`。 取值： `last | last4 | distributed4`。
+
+### `--feature-aggregation`
+
+- **用途:** 融合聚合方式：`per-layer`、`mean`、`concat` 或 `weighted-sum`。多源 single-stage 默认 `concat`；单源 single-stage 与所有 same-grid/multi-scale 配方要求 `per-layer`。
+
+预测与续训继承拟合配方；显式不兼容组合在激活输出前拒绝。缓存或显式 spatial 产品只消费原始 per-layer 来源。
+
+- **适用:** `train`, `predict`
+- **类型/默认值/取值:** `str`; 默认 `none`。 取值： `per-layer | mean | concat | weighted-sum`。
+
+### `--feature-fusion`
+
+- **用途:** 空间融合路线：`single-stage`（默认）、`same-grid` 或 `multi-scale`（尺度限定在 4 到 0.5）。它是融合选项，不是 head 架构选项。
+
+预测与续训继承拟合配方；显式冲突失败。`same-grid`/`multi-scale` 是非线性可训练融合，因此它们配 linear head 不是冻结原始特征的线性探针。冻结 backbone 运行只缓存原始 per-layer 来源；拟合融合参数保持可训练，并与任务 head 一起保存和选择。
+
+- **适用:** `train`, `predict`
+- **类型/默认值/取值:** `str`; 默认 `none`: 新训练用 `single-stage`，predict 继承拟合配方。 取值： `single-stage | same-grid | multi-scale`。
 
 ### `--feature-norm`
 
@@ -675,15 +702,32 @@ nested/empty.png,complete,true,,specimen-b
 
 ## 说明
 
-- **Help 分组：** Input data 放选择和监督；Feature source 放 checkpoint、cache、RGB 根目录；Runtime and reproducibility 放 device、加载 workers、数值线程与 seed。其它控制按 Optimization、Augmentation、Discovery、Inference、Validation and checkpoints、Evaluation and reporting、Output and safety 分类；相同组名与 pretrain/downstream classify 的职责一致。
-- **冻结模型与 loss：** 一个 1x1 多类 linear head，使用 CE+Dice，minibatch 内合并有效像素。所选类别 overlap、crowd/void 不变成背景。每个前景类别须有训练像素。best 用 foreground mIoU，验证真值必须有预测支持。
+### 空间融合方式
+
+`semantic train` 与 `semantic predict` 接受有序多层 block 来源；`discover` 仍是单源并拒绝这些选项。`--feature-layers` 与 `--feature-layer-preset` 互斥。训练省略选择时默认 `last`；显式路径记录 `source_preset=null`；预测与续训继承拟合选择身份，显式冲突即使解析路径相同也拒绝。
+
+`--feature-fusion single-stage` 在原始 patch 网格上、任务 head 之前一次性聚合所选层。单源只接受 `per-layer`（恒等）；多源默认 `concat`，也接受 `mean`（等宽平均）或 `weighted-sum`（每个来源一个学习的 softmax 权重，跨样本、通道和位置共享，初始相等）。`--feature-aggregation` 选择该组合，不兼容值会被拒绝。
+
+`--feature-fusion same-grid` 用 1x1 卷积分别把每个来源投影到宽度 64，从最深层开始在原始 patch 网格上逐步加入更浅层投影，并在每次加入后应用残差 3x3 局部细化（`x + conv3x3(GELU(conv3x3(x)))`）。它要求至少两个等宽来源和 `per-layer` 聚合，输出保持原始 patch 网格。
+
+`--feature-fusion multi-scale` 同样用 1x1 卷积分别投影到宽度 64，按浅到深来源排名分配从 4 递减到 0.5 的目标尺度（四个来源例如 4、2、1、0.5；网格四舍五入为整数且至少为 1），将各投影 resize 到目标网格，并从最深/最粗到最浅/最细使用相同残差细化逐级融合。输出为最浅/最细一级（最高为原始 patch 网格的 4 倍）；这些构造尺度不会增加 backbone 原生细节。它同样要求至少两个等宽来源和 `per-layer` 聚合。
+
+head 的最终因子始终相对原始 patch 网格：`linear` 输出原始网格，`decoder` 输出 2x 或 4x。多尺度的 4x 输出会 resize 到该目标（`linear` 下采样回原始网格；`decoder` 2x 下采样到 2x，4x 跳过等尺寸 resize），不会放大到 16x。`same-grid` 与 `multi-scale` 即使冻结 encoder 也是非线性可训练融合，因此它们配 linear head 不是冻结原始特征的线性探针。融合参数与任务 head 一起保存并参与最佳状态选择；缓存只保存原始 per-layer 来源。
+
+### 兼容性与恢复
+
+semantic 训练与预测使用当前无版本的 `segment-head` 与 `segment-training-snapshot` 结构；历史编号 head/snapshot 会被拒绝并提示 `retrain with the current version` 或 `restart training with the current version`，需用当前版本重新训练。显式 `--spatial-input` 必须是当前无版本 per-layer spatial 产品，带有记录的 `whole-specimen-pad` 视图元数据、等宽来源和精确来源身份；融合、启用 L2、重排或元数据不完整的产品会被拒绝并提示 `re-extract features`，需重新提取。预测与续训恢复拟合的选择与融合配方，显式冲突在激活输出前失败。预测恢复日志把完整 `{feature, recipe}` 绑定为 `semantic_fusion_binding`；缺失或变化会在激活前拒绝并要求使用新输出目录。discover 与离线预测产品评价保持原有契约。
+
+### 通用说明
+
+- **冻结模型与 loss：** 训练拟合配置的任务 head（默认一个 1x1 多类 linear head），使用 CE+Dice，minibatch 内合并有效像素。所选类别 overlap、crowd/void 不变成背景。每个前景类别须有训练像素。best 需要验证真值有预测支持，并采用所选验证指标（默认 foreground mIoU）。
 - **几何：** view/patch geometry 与 coverage 控制源空间重建，padding 和未观察像素不投票为背景。sliding 先平均有支持的 logits，再 argmax，并从最终原图 labels 提取同类 region；不直接相加 tile 离散计数。
 - **计数：** discovery candidates、semantic regions、粘贴对象和真实个体不同，解剖部位不能相加当虫数。离线 connectivity 可重算 counts，不能创造概率分数；AP 使用已保存 scored regions。
 - **指标：** pixel IoU/Dice 与局部 boundary 诊断使用有效且有支持像素。Boundary IoU 按 Cheng et al.：内边界带 = mask 减去其被 2% 对角线（至少 1 像素）腐蚀的结果；汇总值对所有类别与图像累积交集/并集，`boundary_iou_band_px` 给出带宽中位数。HD95 是两侧边界带之间对称的第 95 百分位表面距离，取已定义图像的中位数（`foreground_hd95_images`）；单侧为空时为 N/A，比较时需同图数。这些值不用于推导计数。COCO segmentation AP/AR 使用原始实例、排名 mask、官方 crowd/area 规则及 maxDets=1,10,100。检测面积分组来自 RLE 而非大 bbox。评价内部正 GT ID 有持久原 annotation ID 映射。空/不可用分组为 N/A；custom void 使实例真值未知时正式 AP 为 N/A，不篡改协议。
-- **资源边界：** dense metrics 与 PNG 编码上限独立（1024 类及 128 MiB，取更严格者）；predict 不分配评价 confusion matrix。discovery 用 6*N*N*8 字节估算与临时的 512 MiB graph budget 比较；边界处实际 solver peak memory 仍待验收。
-- **验证与安全：** 输入/身份校验先于破坏性输出准备。原地恢复检查 marker 和所有受管写路径，含临时文件、逐轮指标、曲线和 log。逐轮指标只含完整 epoch；中断从最后完整且可验证 snapshot 继续，不恢复任意半步 optimizer 状态。旧 snapshot 必须使用新输出目录。`--early-stopping-patience`、`--save-every-epochs` 与 `--resume` 同属 `Validation and checkpoints` 面板，不再有独立的 recovery 面板。
+- **验证与安全：** 输入/身份校验先于破坏性输出准备。原地恢复检查 marker 和所有受管写路径，含临时文件、逐轮指标、曲线和 log。逐轮指标只含完整 epoch；中断从最后完整且可验证 snapshot 继续，不恢复任意半步 optimizer 状态。当前格式不匹配会在写输出前失败并给出重新训练/续训或重新提取提示。`--early-stopping-patience`、`--save-every-epochs` 与 `--resume` 同属 `Validation and checkpoints` 面板，不再有独立的 recovery 面板。
 - **失败与退出码：** 0 完成；1 部分预测、评价 incomplete 或预检后的运行失败；2 无效预检；130 中断。逐图失败保留成功产品和 retry。即使较小 truth 清单评价覆盖完整，只要联合预测有错误，整个 run 仍为 partial。中断/未 finalized 不宣称完成；此映射与 classify 当前运行异常映射不同。
-- **复现：** 有序 workers 保持选择顺序与 seeded RGB/geometry；log 记录参数、环境、数值/来源/数据身份、epoch 和状态，无进度条控制序列。数值后端可能改变特征向量，不承诺跨后端逐位一致。
+
+
 
 ### 批量推理续跑
 

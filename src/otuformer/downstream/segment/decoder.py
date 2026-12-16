@@ -60,13 +60,43 @@ class SegmentDecoder(nn.Module):
         self.activation = nn.GELU()
         self.width = int(width)
 
-    def forward(self, descriptors: torch.Tensor) -> torch.Tensor:
-        """`[C, h, w]` -> `[classes, h*upsample, w*upsample]`."""
+    def forward(
+        self,
+        descriptors: torch.Tensor,
+        *,
+        target_hw: tuple[int, int] | None = None,
+    ) -> torch.Tensor:
+        """`[C, h, w]` -> `[classes, h*upsample, w*upsample]`.
+
+        ``target_hw`` is the exact output grid relative to the original patch
+        grid. Omitted, the historical scale-factor interpolation path runs
+        unchanged.
+        """
         values = descriptors.unsqueeze(0)
         values = self.proj(values)
-        values = nn.functional.interpolate(
-            values, scale_factor=self.upsample, mode="bilinear", align_corners=False
-        )
+        if target_hw is None:
+            values = nn.functional.interpolate(
+                values, scale_factor=self.upsample, mode="bilinear", align_corners=False
+            )
+        else:
+            if (
+                not isinstance(target_hw, (tuple, list))
+                or len(target_hw) != 2
+                or any(
+                    isinstance(value, bool)
+                    or not isinstance(value, int)
+                    or value <= 0
+                    for value in target_hw
+                )
+            ):
+                raise ValueError(
+                    f"target_hw must be two positive integers, got {target_hw!r}"
+                )
+            target = (int(target_hw[0]), int(target_hw[1]))
+            if (int(values.shape[-2]), int(values.shape[-1])) != target:
+                values = nn.functional.interpolate(
+                    values, size=target, mode="bilinear", align_corners=False
+                )
         values = self.activation(self.block_one(values))
         values = self.activation(self.block_two(values))
         return self.classifier(values)[0]

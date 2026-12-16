@@ -901,3 +901,39 @@ def test_global_cls_readout_documentation_contracts() -> None:
     # No efficacy or threshold-transfer promise is introduced.
     assert "no claim" in docs["finetune"]["en"].lower()
     assert "不对" in docs["finetune"]["cn"]
+
+
+def test_spatial_fusion_documentation_contracts() -> None:
+    for lang, suffix in (("en", ".md"), ("cn", ".cn.md")):
+        text = (COMMAND_DOCS / f"downstream-segment{suffix}").read_text(encoding="utf-8")
+        for option in (
+            "--feature-layer-preset",
+            "--feature-aggregation",
+            "--feature-fusion",
+        ):
+            assert f"### `{option}`" in text, (lang, option)
+        for token in (
+            "single-stage",
+            "same-grid",
+            "multi-scale",
+            "weighted-sum",
+            "segment-head",
+            "segment-training-snapshot",
+            "semantic_fusion_binding",
+            "whole-specimen-pad",
+        ):
+            assert token in text, (lang, token)
+        for stale in (
+            "segment-head-v2",
+            "segment-training-snapshot-v1",
+        ):
+            assert stale not in text, (lang, stale)
+    en = (COMMAND_DOCS / "downstream-segment.md").read_text(encoding="utf-8")
+    cn = (COMMAND_DOCS / "downstream-segment.cn.md").read_text(encoding="utf-8")
+    assert "nonlinear" in en and "非线性" in cn
+    assert "retrain with the current version" in en
+    assert "re-extract" in en
+    assert "重新训练" in cn and "重新提取" in cn
+    # Generic spatial product support is unchanged and fused products stay
+    # rejected for segmentation.
+    assert "per-layer" in en and "per-layer" in cn

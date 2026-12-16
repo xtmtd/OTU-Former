@@ -22,9 +22,11 @@ from ...training.lr_ledger import (  # noqa: F401 - compatibility re-exports
     extend_lr_ledger,
     lr_at,
 )
+from .model_io import SNAPSHOT_FORMAT, validate_segment_snapshot_payload
 
 __all__ = [
     "LR_SCHEDULES",
+    "SNAPSHOT_FORMAT",
     "build_lr_ledger",
     "extend_lr_ledger",
     "lr_at",
@@ -32,7 +34,6 @@ __all__ = [
 
 # -- restricted snapshots ------------------------------------------------
 
-SNAPSHOT_FORMAT = "segment-training-snapshot-v1"
 MARKER_FILENAME = "run_marker.json"
 
 
@@ -102,16 +103,15 @@ def save_training_snapshot(
     """
     import torch
 
-    if state.get("format") != SNAPSHOT_FORMAT:
-        raise ValueError(f"snapshot format must be {SNAPSHOT_FORMAT!r}")
-    _basic_types(dict(state), "snapshot")
+    validated = validate_segment_snapshot_payload(dict(state))
+    _basic_types(validated, "snapshot")
     target = Path(path)
     temporary = target.with_name(f".{target.name}.tmp")
     if out_dir is not None:
         require_managed_path(target, out_dir)
         require_managed_path(temporary, out_dir)
     target.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(dict(state), temporary)
+    torch.save(validated, temporary)
     temporary.replace(target)
 
 
@@ -200,11 +200,19 @@ def read_snapshot_bytes(snapshot_bytes: bytes) -> dict[str, Any]:
     try:
         state = torch.load(io.BytesIO(snapshot_bytes), map_location="cpu", weights_only=True)
     except (pickle.UnpicklingError, EOFError, RuntimeError) as exc:
-        raise ValueError("training snapshot bytes are unreadable") from exc
-    if not isinstance(state, dict) or state.get("format") != SNAPSHOT_FORMAT:
-        raise ValueError("invalid training snapshot format")
-    _basic_types(state, "snapshot")
-    return state
+        raise ValueError(
+            "segmentation training snapshot does not match the current format; "
+            "restart training with the current version: training snapshot bytes "
+            "are unreadable"
+        ) from exc
+    if not isinstance(state, dict):
+        raise ValueError(
+            "segmentation training snapshot does not match the current format; "
+            "restart training with the current version: snapshot must be an object"
+        )
+    validated = validate_segment_snapshot_payload(state)
+    _basic_types(validated, "snapshot")
+    return validated
 
 
 def _pair_state(snapshot_bytes: bytes, marker: Mapping[str, Any]) -> dict[str, Any]:
@@ -278,6 +286,7 @@ def publish_training_pair(out_dir: Path, state: Mapping[str, Any]) -> None:
     """Keep the last committed pair until its successor is fully published."""
     import json
     from ...data.provenance import sha256_bytes
+    state = validate_segment_snapshot_payload(dict(state))
     out = Path(out_dir)
     latest = out / "head_latest.pth"
     previous = None
@@ -329,8 +338,13 @@ def load_training_snapshot(
     if not target.is_file():
         raise ValueError(f"training snapshot does not exist: {target}")
     payload = torch.load(target, map_location="cpu", weights_only=True)
-    if not isinstance(payload, dict) or payload.get("format") != SNAPSHOT_FORMAT:
-        raise ValueError(f"{target} is not a segment training snapshot")
+    if not isinstance(payload, dict):
+        raise ValueError(
+            "segmentation training snapshot does not match the current format; "
+            f"restart training with the current version: {target} is not a segment "
+            "training snapshot"
+        )
+    payload = validate_segment_snapshot_payload(payload)
     _basic_types(payload, "snapshot")
     _compare_identity(payload.get("identity") or {}, expected)
     if in_place and target.name == "head_latest.pth":

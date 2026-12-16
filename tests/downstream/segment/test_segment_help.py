@@ -54,7 +54,10 @@ def test_help_explains_invocation_choices_and_mode_specific_defaults():
         ("train", "batch_size"): ("head", "encoding"),
         ("train", "num_workers"): ("preparation", "0"),
         ("predict", "extract_size"): ("head", "match"),
-        ("predict", "feature_layers"): ("head",),
+        ("predict", "feature_layers"): ("head", "preset", "complete"),
+        ("train", "feature_layer_preset"): ("last", "last4", "distributed4", "mutually exclusive"),
+        ("train", "feature_aggregation"): ("per-layer", "mean", "concat", "weighted-sum"),
+        ("train", "feature_fusion"): ("single-stage", "same-grid", "multi-scale"),
         ("predict", "inference_mode"): ("sliding", "cache", "rgb"),
         ("predict", "categories"): ("trained", "filters", "ids"),
         ("evaluate", "categories"): ("saved", "report", "full truth"),
@@ -88,11 +91,11 @@ def test_command_reference_explains_modes_and_contracts_beyond_help(suffix):
     text = (root / f"docs/commands/downstream-segment{suffix}").read_text()
     for term in ("annotation_status=complete", "confirmed_empty=true", "void_mask",
                  "head_latest.pth", "prediction_manifest.json", "retry.csv",
-                 "0.0025", "512 MiB", "1024", "maxDets=1,10,100",
+                 "0.0025", "maxDets=1,10,100", "single-stage", "same-grid", "multi-scale",
                  "--inference-mode sliding", "--resume parts-fit/head_latest.pth"):
         assert term in text
     blocks = text.split("### `--")[1:]
-    assert len(blocks) == 60
+    assert len(blocks) == 63
     for block in blocks:
         parameter = block.split("`", 1)[0]
         paragraphs = [part for part in block.split("\n\n") if part.strip()]
@@ -105,7 +108,7 @@ def test_command_reference_explains_modes_and_contracts_beyond_help(suffix):
     for operation in ("discover", "train", "predict", "evaluate"):
         assert f"### {operation}\n" in params
     names = re.findall(r"^### `--([^`]+)`", params, flags=re.MULTILINE)
-    assert len(set(names)) == len(names) == 60
+    assert len(set(names)) == len(names) == 63
     assert names.index("megaregion-distance-px") == names.index("save-object-crops") + 1
 
 

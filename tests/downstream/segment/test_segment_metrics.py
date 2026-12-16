@@ -42,7 +42,18 @@ def test_training_validation_skips_hd95_and_preserves_metrics(tmp_path, monkeypa
     root, coco, train_csv, val_csv = _training_fixture(tmp_path)
     val = load_supervision(val_csv, coco_instances=coco, image_root=root)
     source = _FakeSource()
-    model = torch.nn.Conv2d(8, val.schema.class_count, 1)
+    from otuformer.downstream.segment.model import build_segment_model
+    from otuformer.vision.spatial_fusion import resolve_spatial_fusion
+    torch.manual_seed(0)
+    model = build_segment_model(
+        resolve_spatial_fusion(
+            ("blocks.11",), (8,), kind="single-stage", aggregation=None
+        ),
+        val.schema.class_count,
+        arch="linear",
+        upsample=1,
+        device=torch.device("cpu"),
+    )
     original = head.boundary_surface
     def full_surface(*args, **kwargs):
         kwargs["include_hd95"] = True

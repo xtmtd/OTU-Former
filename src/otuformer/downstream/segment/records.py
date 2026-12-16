@@ -197,6 +197,21 @@ class SegmentGrid:
     coverage: "torch.Tensor"
     conservative_valid: "torch.Tensor"
     identity: Mapping[str, object] = field(default_factory=dict)
+    layer_descriptors: "tuple[torch.Tensor, ...] | None" = None
+
+
+def segment_grid_inputs(
+    grid: SegmentGrid, *, device: "torch.device | None" = None
+) -> "tuple[torch.Tensor, ...]":
+    """Return ordered per-source CHW tensors without detaching gradients."""
+    sources = (
+        tuple(grid.layer_descriptors)
+        if grid.layer_descriptors is not None
+        else (grid.descriptors,)
+    )
+    if device is None:
+        return sources
+    return tuple(tensor.to(device) for tensor in sources)
 
 
 @dataclass(frozen=True)

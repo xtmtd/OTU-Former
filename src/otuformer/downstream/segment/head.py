@@ -40,6 +40,7 @@ from .records import (
     SegmentSelection,
     SemanticTruth,
     ViewRequest,
+    segment_grid_inputs,
 )
 from .features import feature_contract
 from .snapshots import (
@@ -52,6 +53,19 @@ from .snapshots import (
     save_training_snapshot,
     write_run_marker,
 )
+from .model import make_task_head as _make_head
+from .model_io import (
+    HEAD_FORMAT,
+    build_fusion_payload,
+    validate_segment_model_payload,
+    validate_segment_snapshot_payload,
+)
+from ...vision.spatial_fusion import (
+    SpatialFusion,
+    SpatialFusionRecipe,
+    fusion_output_channels,
+    resolve_spatial_fusion,
+)
 
 __all__ = [
     "ValidationCoverageError",
@@ -60,8 +74,6 @@ __all__ = [
     "pixel_class_weights",
     "semantic_loss",
 ]
-
-HEAD_FORMAT = "segment-head-v2"
 #: Supported head architectures; v1 artifacts are refused outright.
 HEAD_ARCHS = ("linear", "decoder")
 #: Allowed sub-patch factors; linear heads are always 1.
@@ -206,9 +218,51 @@ def _class_pixel_counts(
     return counts.to(torch.int64)
 
 
-def _checkpoint_identity(source: Any, settings: Mapping[str, Any]) -> dict[str, Any]:
+def _resolve_fit_recipe(
+    source: Any, fusion_recipe: SpatialFusionRecipe | None
+) -> SpatialFusionRecipe:
+    layers = tuple(getattr(source, "layers", (source.layer,)))
+    if hasattr(source, "source_widths"):
+        widths = tuple(int(value) for value in source.source_widths)
+    else:
+        widths = tuple(
+            int(item.channels) for item in source.contract.layers
+        )
+    if fusion_recipe is None:
+        recipe = resolve_spatial_fusion(
+            layers, widths, kind="single-stage", aggregation=None
+        )
+    else:
+        if not isinstance(fusion_recipe, SpatialFusionRecipe):
+            raise ValueError("fusion_recipe must be a SpatialFusionRecipe")
+        recipe = fusion_recipe
+    if tuple(recipe.layers) != layers:
+        raise ValueError(
+            "fusion recipe layers must match the selected feature layers in order: "
+            f"{list(recipe.layers)!r} != {list(layers)!r}"
+        )
+    if tuple(recipe.source_widths) != widths:
+        raise ValueError(
+            "fusion recipe source widths must match the selected feature widths: "
+            f"{list(recipe.source_widths)!r} != {list(widths)!r}"
+        )
+    return recipe
+
+
+def _checkpoint_identity(
+    source: Any,
+    settings: Mapping[str, Any],
+    fusion_recipe: SpatialFusionRecipe | None = None,
+) -> dict[str, Any]:
+    from .model_io import validate_segment_feature
+
+    recipe = (
+        fusion_recipe
+        if fusion_recipe is not None
+        else _resolve_fit_recipe(source, None)
+    )
     identity = {
-        "feature": dict(source.identity),
+        "feature": validate_segment_feature(dict(source.identity)),
         "settings": {
             key: settings[key]
             # max_epochs is intentionally absent: extending the horizon keeps
@@ -233,6 +287,7 @@ def _checkpoint_identity(source: Any, settings: Mapping[str, Any]) -> dict[str, 
             )
             if key in settings
         },
+        "fusion": recipe.to_json(),
     }
     if settings.get("boundary_weight", 0.0) > 0 or settings.get("long_tail", "none") == "ce":
         identity["settings"]["loss_version"] = "eligible-inner-band-composed-ce-v1"
@@ -434,27 +489,6 @@ def _batch_grids(
     )
 
 
-def _make_head(
-    channels: int,
-    class_count: int,
-    device: torch.device,
-    *,
-    arch: str = "linear",
-    upsample: int = 1,
-    width: int = 64,
-) -> torch.nn.Module:
-    """Build the pixel head: a 1x1 probe or the sub-patch decoder."""
-    if arch == "decoder":
-        from .decoder import SegmentDecoder
-
-        return SegmentDecoder(channels, class_count, upsample=upsample, width=width).to(device)
-    if arch != "linear":
-        raise ValueError(f"unknown head arch {arch!r}")
-    head = torch.nn.Conv2d(channels, class_count, 1)
-    torch.nn.init.zeros_(head.bias)
-    torch.nn.init.xavier_uniform_(head.weight)
-    return head.to(device)
-
 
 def head_patch_hw(patch_hw: tuple[int, int], upsample: int) -> tuple[int, int]:
     """Patch size of one predicted cell: `patch / upsample`."""
@@ -494,12 +528,90 @@ def _tuned_state(source: Any, tuned_names: "list[str]") -> dict[str, dict]:
     return tuned_blocks_state(source, len(tuned_names))
 
 
-def _make_optimizer(head, source, tuned_names, resolved):
+def _make_fit_model(
+    recipe: SpatialFusionRecipe,
+    class_count: int,
+    device: torch.device,
+    resolved: Mapping[str, Any],
+    *,
+    fusion_state: Mapping[str, torch.Tensor] | None = None,
+    head_state: Mapping[str, torch.Tensor] | None = None,
+    isolated: bool = False,
+):
+    from contextlib import nullcontext
+    from ...utils.checkpoint import preserved_rng
+    from .model import (
+        SegmentSpatialModel,
+        build_segment_model,
+        make_task_head,
+    )
+
+    arch = str(resolved["arch"])
+    upsample = int(resolved["upsample"])
+    if fusion_state is None and head_state is None:
+        return build_segment_model(
+            recipe,
+            int(class_count),
+            arch=arch,
+            upsample=upsample,
+            device=device,
+        )
+    context = preserved_rng() if isolated else nullcontext()
+    with context:
+        task_head = make_task_head(
+            fusion_output_channels(recipe),
+            int(class_count),
+            torch.device(device),
+            arch=arch,
+            upsample=upsample,
+        )
+        fusion = SpatialFusion(recipe, fitted_state=fusion_state or {}).to(device)
+        model = SegmentSpatialModel(
+            fusion, task_head, arch=arch, upsample=upsample
+        )
+    if head_state is not None:
+        model.task_head.load_state_dict(dict(head_state))
+    return model
+
+
+def _optimizer_parameter_names(
+    head,
+    source,
+    tuned_names,
+    fusion=None,
+) -> list[list[str]]:
+    group0 = [f"head.{name}" for name, _ in head.named_parameters()]
+    if fusion is not None:
+        group0.extend(
+            f"fusion.{name}" for name, _ in fusion.canonical_named_parameters()
+        )
+    groups = [group0]
+    if tuned_names:
+        from ...vision.features import get_module_by_name
+
+        backbone = source._prepared.encoder.backbone
+        backbone_names: list[str] = []
+        for block_name in tuned_names:
+            module = get_module_by_name(backbone, block_name)
+            backbone_names.extend(
+                f"backbone.{block_name}.{name}"
+                for name, _ in module.named_parameters()
+            )
+        groups.append(backbone_names)
+    return groups
+
+
+def _make_optimizer(head, source, tuned_names, resolved, *, fusion=None):
     """Two AdamW groups when blocks are tuned: head at lr, blocks at backbone lr."""
     import torch
 
+    head_params = list(head.parameters())
+    if fusion is not None:
+        head_params.extend(
+            parameter for _, parameter in fusion.canonical_named_parameters()
+        )
     groups = [
-        {"params": list(head.parameters()), "lr": resolved["learning_rate"]},
+        {"params": head_params, "lr": resolved["learning_rate"]},
     ]
     if tuned_names:
         from ...vision.features import get_module_by_name
@@ -519,9 +631,20 @@ def _make_optimizer(head, source, tuned_names, resolved):
     return torch.optim.AdamW(groups, weight_decay=resolved["weight_decay"])
 
 
-def preflight_fit(source, train, val, *, settings: Mapping[str, Any]) -> Mapping[str, Any]:
+def preflight_fit(
+    source,
+    train,
+    val,
+    *,
+    settings: Mapping[str, Any],
+    fusion_recipe: SpatialFusionRecipe | None = None,
+) -> Mapping[str, Any]:
     """Resolve effective supervision before any output is activated."""
+    from .model_io import validate_segment_feature
+
     resolved = _validate_settings(settings)
+    recipe = _resolve_fit_recipe(source, fusion_recipe)
+    feature = validate_segment_feature(dict(source.identity))
     class_count = train.schema.class_count
     preflight_dense_metrics(class_count)
     from .targets import build_truth
@@ -578,16 +701,29 @@ def preflight_fit(source, train, val, *, settings: Mapping[str, Any]) -> Mapping
     ce_weights = (
         pixel_class_weights(counts) if resolved["long_tail"] == "ce" else None
     )
+    checkpoint_identity = _checkpoint_identity(source, resolved, recipe)
     expected = {
-        "feature": dict(source.identity),
+        "feature": checkpoint_identity["feature"],
         "schema": train.schema.to_json(),
         "train": train.identity.get("digest"),
         "val": val.identity.get("digest"),
-        "settings": _checkpoint_identity(source, resolved)["settings"],
+        "settings": checkpoint_identity["settings"],
+        "fusion": checkpoint_identity["fusion"],
     }
-    return dict(resolved=resolved, class_count=class_count, retained=retained, excluded=excluded,
-                updates_per_epoch=updates_per_epoch, ledger=ledger, counts=counts,
-                val_counts=val_counts, ce_weights=ce_weights, expected=expected)
+    return dict(
+        resolved=resolved,
+        class_count=class_count,
+        retained=retained,
+        excluded=excluded,
+        updates_per_epoch=updates_per_epoch,
+        ledger=ledger,
+        counts=counts,
+        val_counts=val_counts,
+        ce_weights=ce_weights,
+        expected=expected,
+        feature=feature,
+        recipe=recipe,
+    )
 
 
 def fit_head(
@@ -599,17 +735,24 @@ def fit_head(
     settings: Mapping[str, Any],
     resume: Path | None = None,
     prepare_output: Any = None,
+    fusion_recipe: SpatialFusionRecipe | None = None,
 ) -> Mapping[str, Any]:
-    """Train one frozen-backbone linear head with best/latest recovery."""
+    """Train one frozen-backbone task head with best/latest recovery."""
     from ...utils.progress import progress
     from .targets import build_truth
+    from .model_io import validate_segment_feature
 
     out_dir = Path(out_dir)
-    preflight = getattr(source, "fit_preflight", None) or preflight_fit(source, train, val, settings=settings)
+    preflight = getattr(source, "fit_preflight", None) or preflight_fit(
+        source, train, val, settings=settings, fusion_recipe=fusion_recipe
+    )
     resolved, class_count = preflight["resolved"], preflight["class_count"]
     retained, excluded = preflight["retained"], preflight["excluded"]
     updates_per_epoch, ledger = preflight["updates_per_epoch"], preflight["ledger"]
     counts, ce_weights, expected = preflight["counts"], preflight["ce_weights"], preflight["expected"]
+    recipe = preflight.get("recipe") or _resolve_fit_recipe(source, fusion_recipe)
+    feature = validate_segment_feature(dict(expected["feature"]))
+    grid_hw = (int(feature["grid_hw"][0]), int(feature["grid_hw"][1]))
     device = torch.device("cpu")
     tuned_names: list[str] = []
     if resolved["trainable_blocks"]:
@@ -626,11 +769,13 @@ def fit_head(
                 f"requested trainable_blocks={resolved['trainable_blocks']}, "
                 f"but the backbone has only {len(names)} blocks"
             )
-        if str(source.layer) != names[-1]:
+        selected_layers = tuple(getattr(source, "layers", (source.layer,)))
+        if names[-1] not in selected_layers:
             raise ValueError(
-                "trainable_blocks requires the last block as the read layer: "
-                f"reading {source.layer!r} while unfreezing up to {names[-1]!r} would "
-                "leave those blocks out of the loss path"
+                "trainable_blocks requires the final complete block among the "
+                f"selected feature layers: selected {list(selected_layers)!r} while "
+                f"unfreezing up to {names[-1]!r} would leave those blocks out of "
+                "the loss path"
             )
         tuned_names = names[-int(resolved["trainable_blocks"]):]
         if encoder_device.type == "mps":
@@ -649,27 +794,40 @@ def fit_head(
         state = getattr(source, "resume_state", None) or load_training_snapshot(
             Path(resume), expected=expected, out_dir=out_dir
         )
+        state = validate_segment_snapshot_payload(state)
         _validate_tuned_state(
             state.get("tuned", {}), tuned_names, len(tuned_names), where="snapshot current"
         )
         best_scores = state.get("best")
-        if best_scores:
+        if best_scores and best_scores.get("head") is not None:
             _validate_tuned_state(
                 best_scores.get("tuned", {}), tuned_names, len(tuned_names), where="snapshot best"
             )
-        head = _make_head(
-            int(source.contract.layers[0].channels),
+        model = _make_fit_model(
+            recipe,
             class_count,
             device,
-            arch=resolved["arch"],
-            upsample=resolved["upsample"],
+            resolved,
+            fusion_state=state["fusion"]["state"],
+            head_state=state["head"],
+            isolated=True,
         )
-        head.load_state_dict(state["head"])
         if tuned_names:
             from .features import set_tuned_blocks
 
             set_tuned_blocks(source, state.get("tuned") or {})
-        optimizer = _make_optimizer(head, source, tuned_names, resolved)
+        optimizer = _make_optimizer(
+            model.task_head, source, tuned_names, resolved, fusion=model.fusion
+        )
+        optimizer_names = _optimizer_parameter_names(
+            model.task_head, source, tuned_names, model.fusion
+        )
+        if state["optimizer_param_names"] != optimizer_names:
+            raise ValueError(
+                "segmentation training snapshot does not match the current "
+                "format; restart training with the current version: optimizer "
+                "parameter names do not match the current model"
+            )
         optimizer.load_state_dict(state["optimizer"])
         ledger = _resume_ledger(state["lr_ledger"], resolved, counts, expected)
         stopping = state.get("stopping") or {}
@@ -684,15 +842,14 @@ def fit_head(
         # The run seed initializes the head: an ambient torch RNG must not change
         # the weights a given --seed produces.
         torch.manual_seed(resolved["seed"])
-        head = _make_head(
-            int(source.contract.layers[0].channels),
-            class_count,
-            device,
-            arch=resolved["arch"],
-            upsample=resolved["upsample"],
-        )
+        model = _make_fit_model(recipe, class_count, device, resolved)
         torch_state = torch.get_rng_state()
-        optimizer = _make_optimizer(head, source, tuned_names, resolved)
+        optimizer = _make_optimizer(
+            model.task_head, source, tuned_names, resolved, fusion=model.fusion
+        )
+        optimizer_names = _optimizer_parameter_names(
+            model.task_head, source, tuned_names, model.fusion
+        )
         since_best = 0
     random.setstate(python_state)
     numpy_rng = np.random.default_rng()
@@ -700,9 +857,12 @@ def fit_head(
     torch.set_rng_state(torch_state)
 
     best_head: dict[str, torch.Tensor] | None = (
-        None if best_scores is None else dict(best_scores.get("head") or {})
+        None
+        if best_scores is None or best_scores.get("head") is None
+        else {key: value.detach().clone() for key, value in best_scores["head"].items()}
     )
     best_tuned = {} if best_scores is None else dict(best_scores.get("tuned") or {})
+    best_fusion = None if best_scores is None else best_scores.get("fusion")
     best_score = None if best_scores is None else best_scores.get("score")
     best_epoch = None if best_scores is None else best_scores.get("epoch")
     run_id = getattr(source, "attempt_run_id", None) or _run_id(out_dir)
@@ -751,7 +911,7 @@ def fit_head(
     already_stopped = patience is not None and since_best >= patience
     epochs = range(start_epoch, start_epoch if already_stopped else resolved["max_epochs"])
     for epoch in progress(epochs, desc="Segment train", unit="epoch"):
-        head.train()
+        model.train()
         order = numpy_rng.permutation(len(retained)).tolist()
         epoch_losses = {"ce": 0.0, "dice": 0.0, "total": 0.0}
         batches = 0
@@ -801,7 +961,8 @@ def fit_head(
                         )
                 height, width = int(grid.trace.view_wh[1]), int(grid.trace.view_wh[0])
                 xy = _view_pixel_centers(height, width).to(device)
-                logits = head(grid.descriptors.to(device))
+                inputs = segment_grid_inputs(grid, device=device)
+                logits = model(inputs)
                 fine_coverage, patch_hw = scaled_coverage(
                     grid.trace,
                     token_patch_hw=(
@@ -865,7 +1026,7 @@ def fit_head(
 
         metrics = _validate(
             source,
-            head,
+            model,
             val.rows,
             val.schema,
             class_count,
@@ -899,8 +1060,10 @@ def fit_head(
             best_score = score
             best_epoch = epoch + 1
             best_head = {
-                key: value.detach().clone() for key, value in head.state_dict().items()
+                key: value.detach().clone()
+                for key, value in model.task_head.state_dict().items()
             }
+            best_fusion = build_fusion_payload(recipe, model.fusion, grid_hw)
             best_tuned = _tuned_state(source, tuned_names)
             since_best = 0
         else:
@@ -910,7 +1073,7 @@ def fit_head(
             "run_id": run_id,
             "epoch": epoch + 1,
             "global_update": global_update,
-            "head": head.state_dict(),
+            "head": model.task_head.state_dict(),
             "optimizer": optimizer.state_dict(),
             "best": {
                 "head": best_head,
@@ -918,6 +1081,7 @@ def fit_head(
                 "score": best_score,
                 "score_name": score_name,
                 "epoch": best_epoch,
+                "fusion": best_fusion,
             },
             "history": history,
             "stopping": {"since_best": int(since_best)},
@@ -928,6 +1092,8 @@ def fit_head(
             "numpy_rng": numpy_rng.bit_generator.state,
             "torch_rng": torch.get_rng_state(),
             "excluded_rows": excluded,
+            "fusion": build_fusion_payload(recipe, model.fusion, grid_hw),
+            "optimizer_param_names": optimizer_names,
         }
         if getattr(source, "execution", None):
             from .snapshots import publish_training_pair
@@ -954,7 +1120,14 @@ def fit_head(
         raise ValueError("no epoch produced a selectable foreground mIoU")
     if not epochs:
         # A no-update branch still needs recovery state bound to its own run.
-        snapshot = {**state, "run_id": run_id, "identity": expected, "lr_ledger": ledger}
+        snapshot = {
+            **state,
+            "run_id": run_id,
+            "identity": expected,
+            "lr_ledger": ledger,
+            "fusion": build_fusion_payload(recipe, model.fusion, grid_hw),
+            "optimizer_param_names": optimizer_names,
+        }
         if getattr(source, "execution", None):
             from .snapshots import publish_training_pair
             snapshot["execution"] = dict(source.execution)
@@ -971,7 +1144,9 @@ def fit_head(
             })
         save_training_snapshot(out_dir / f"head_epoch_{start_epoch:04d}.pth", snapshot, out_dir=out_dir)
         _write_history(history_path, history, out_dir)
-    head.load_state_dict(best_head)
+    model.task_head.load_state_dict(best_head)
+    if best_fusion is not None:
+        model.fusion.load_state_dict(dict(best_fusion["state"]))
     if tuned_names:
         from .features import set_tuned_blocks
 
@@ -991,9 +1166,12 @@ def fit_head(
             "score_name": score_name,
             "score": best_score,
         },
-        "head": {key: value.detach().clone() for key, value in head.state_dict().items()},
+        "head": {
+            key: value.detach().clone()
+            for key, value in model.task_head.state_dict().items()
+        },
         "schema": train.schema.to_json(),
-        "feature": dict(source.identity),
+        "feature": feature,
         "network_size": int(source.network_size),
         "selected_epoch": best_epoch,
         "score": best_score,
@@ -1002,7 +1180,9 @@ def fit_head(
         "lr_ledger": ledger,
         "excluded_rows": excluded,
         "long_tail": {"mode": resolved["long_tail"], "counts": counts.tolist()},
+        "fusion": best_fusion,
     }
+    metadata = validate_segment_model_payload(metadata)
     require_managed_path(head_path, out_dir)
     temporary = head_path.with_name(f".{head_path.name}.tmp")
     require_managed_path(temporary, out_dir)
@@ -1168,8 +1348,12 @@ def _validate(
     with torch.no_grad():
         for row in progress(rows, desc="Segment validation", unit="image", leave=False):
             grid = _base_grid(source, row)
-            descriptors = grid.descriptors.to(device) if device is not None else grid.descriptors
-            logits = head(descriptors)
+            inputs = (
+                segment_grid_inputs(grid, device=device)
+                if device is not None
+                else segment_grid_inputs(grid)
+            )
+            logits = head(inputs)
             from .targets import build_truth
 
             truth = build_truth(row, schema)
@@ -1224,52 +1408,69 @@ def _validate(
 
 def load_head(
     path: Path, *, expected_feature: Mapping[str, Any]
-) -> tuple[torch.nn.Conv2d, ClassSchema, Mapping[str, Any]]:
-    """Load an inference head and verify it matches the expected features."""
-    payload = torch.load(Path(path), map_location="cpu", weights_only=True)
-    if payload.get("format") != HEAD_FORMAT:
+) -> tuple[torch.nn.Module, ClassSchema, Mapping[str, Any]]:
+    """Load the current fitted model wrapper and verify its feature contract."""
+    from ...utils.checkpoint import preserved_rng
+    from .features import feature_contract
+    from .model import SegmentSpatialModel, make_task_head
+    from .model_io import (
+        FEATURE_IDENTITY_FIELDS,
+        validate_segment_feature,
+    )
+
+    prefix = (
+        "segmentation model does not match the current format; retrain with "
+        "the current version"
+    )
+    import pickle
+
+    try:
+        payload = torch.load(Path(path), map_location="cpu", weights_only=True)
+    except (pickle.UnpicklingError, EOFError, RuntimeError, OSError) as exc:
         raise ValueError(
-            f"{path} is not a {HEAD_FORMAT} inference head "
-            f"(found {payload.get('format')!r}); v1 heads are refused"
-        )
-    stored = feature_contract(payload.get("feature") or {})
-    expected = feature_contract(expected_feature)
-    for key, value in expected.items():
-        if stored.get(key) != value:
+            f"{prefix}: {path} is not a readable fitted segment model"
+        ) from exc
+    payload = validate_segment_model_payload(payload)
+    try:
+        expected_norm = validate_segment_feature(dict(expected_feature))
+    except ValueError as exc:
+        raise ValueError(
+            f"{prefix}: expected feature identity is not the complete current "
+            f"schema: {exc}"
+        ) from exc
+    stored_contract = feature_contract(payload["feature"])
+    expected_contract = feature_contract(expected_norm)
+    for key in expected_contract:
+        if stored_contract.get(key) != expected_contract[key]:
             raise ValueError(
-                f"head feature {key!r} is {stored.get(key)!r}, expected {value!r}"
+                f"{prefix}: head feature {key!r} is "
+                f"{stored_contract.get(key)!r}, expected {expected_contract[key]!r}"
             )
     schema = ClassSchema.from_json(payload["schema"])
-    arch = payload.get("arch")
-    upsample = payload.get("upsample")
-    _validate_architecture(arch, upsample)
-    for field in ("tuned", "tuned_names", "tuned_blocks", "tuned_digest"):
-        if field not in payload:
-            raise ValueError(f"{path} is missing required v2 field {field!r}")
-    tuned = payload["tuned"]
-    _validate_tuned_state(
-        tuned, payload["tuned_names"], payload["tuned_blocks"], where=str(path)
-    )
-    if payload["tuned_digest"] != (tuned_digest(tuned) if tuned else None):
-        raise ValueError(f"{path} carries tuned block weights with a mismatched digest")
-    head_state = payload["head"]
-    if arch == "decoder":
-        from .decoder import SegmentDecoder
-
-        width = int((payload.get("decoder") or {}).get("width") or 64)
-        in_channels = int(head_state["proj.weight"].shape[1])
-        head = SegmentDecoder(
-            in_channels, schema.class_count, upsample=upsample, width=width
+    arch = str(payload["arch"])
+    upsample = int(payload["upsample"])
+    recipe = SpatialFusionRecipe.from_json(payload["fusion"]["recipe"])
+    decoder = payload["decoder"]
+    width = 64 if decoder is None else int(decoder["width"])
+    with preserved_rng():
+        task_head = make_task_head(
+            fusion_output_channels(recipe),
+            schema.class_count,
+            torch.device("cpu"),
+            arch=arch,
+            upsample=upsample,
+            width=width,
         )
-    else:
-        in_channels = int(head_state["weight"].shape[1])
-        head = torch.nn.Conv2d(in_channels, schema.class_count, 1)
-    head.load_state_dict(head_state)
-    head.eval()
+        fusion = SpatialFusion(recipe, fitted_state=payload["fusion"]["state"])
+        loaded = SegmentSpatialModel(
+            fusion, task_head, arch=arch, upsample=upsample
+        )
+    loaded.task_head.load_state_dict(dict(payload["head"]))
+    loaded.eval()
     metadata = dict(payload)
-    metadata["tuned"] = tuned
+    metadata["tuned"] = payload["tuned"]
     metadata["arch"] = arch
     metadata["upsample"] = upsample
-    for parameter in head.parameters():
+    for parameter in loaded.parameters():
         parameter.requires_grad_(False)
-    return head, schema, metadata
+    return loaded, schema, metadata
