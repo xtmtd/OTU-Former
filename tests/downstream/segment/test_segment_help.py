@@ -95,7 +95,7 @@ def test_command_reference_explains_modes_and_contracts_beyond_help(suffix):
                  "--inference-mode sliding", "--resume parts-fit/head_latest.pth"):
         assert term in text
     blocks = text.split("### `--")[1:]
-    assert len(blocks) == 63
+    assert len(blocks) == 76
     for block in blocks:
         parameter = block.split("`", 1)[0]
         paragraphs = [part for part in block.split("\n\n") if part.strip()]
@@ -108,7 +108,7 @@ def test_command_reference_explains_modes_and_contracts_beyond_help(suffix):
     for operation in ("discover", "train", "predict", "evaluate"):
         assert f"### {operation}\n" in params
     names = re.findall(r"^### `--([^`]+)`", params, flags=re.MULTILINE)
-    assert len(set(names)) == len(names) == 63
+    assert len(set(names)) == len(names) == 76
     assert names.index("megaregion-distance-px") == names.index("save-object-crops") + 1
 
 

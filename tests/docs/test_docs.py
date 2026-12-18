@@ -93,6 +93,7 @@ TASK_MANUALS = {
         "downstream segment",
         (
             "downstream segment discover",
+            "downstream segment regions",
             "downstream segment semantic train",
             "downstream segment semantic predict",
             "downstream segment semantic evaluate",

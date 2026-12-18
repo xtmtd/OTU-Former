@@ -6,6 +6,8 @@
 
 Discover class-agnostic foreground with MaskCut-style bounded proposals, or fit one frozen-backbone linear head for mutually exclusive pixel classes. Both workflows publish lossless masks in original-image coordinates, explicit prediction support, scored region RLE and enough identity information for offline evaluation.
 
+For unsupervised region discovery, cluster frozen patch descriptors or Part-DINO-style regions without training; clusters are region groups, not verified anatomical parts, and full-image patch mode is exploratory, not object discovery.
+
 Discovery candidates, semantic connected regions and physical specimens are different quantities. The discovery descriptors, orientation and stopping defaults remain provisional until the named real-data development gates are completed. Software checks do not establish model quality, six-object recall or throughput.
 
 ## Examples
@@ -18,6 +20,13 @@ otuformer downstream segment discover --predictions discovery --truth-data test.
 otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-dir images --train-data train.csv --val-data val.csv --coco-instances parts.json --assume-annotations-complete --categories Head --out-dir fit
 otuformer downstream segment semantic predict --head fit/head.pth --spatial-input cache --refine-boundaries none --out-dir predictions
 otuformer downstream segment semantic evaluate --predictions predictions --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --out-dir evaluation
+otuformer downstream segment regions --spatial-input cache --method patch --k 1 --foreground-source full-image --out-dir regions-full
+otuformer downstream segment regions --checkpoint ssl.pth --input-images-dir images --method part-dino --k 8 --foreground-source alpha --out-dir regions-parts
+otuformer downstream segment regions --checkpoint ssl.pth --input-images-dir images --foreground-source coco_truth --coco-foreground masks.json --foreground-categories Head --k 8 --out-dir parts-coco
+otuformer downstream segment regions --spatial-input cache --method patch --k 4 --foreground-source full_image --reference-data reference.csv --n-reference 6000 --out-dir regions-fit
+otuformer downstream segment regions --spatial-input cache --prototypes regions-fit/prototypes.npz --foreground-source full_image --out-dir regions-reuse
+otuformer downstream segment regions --predictions regions-fit --truth-data test.csv --coco-instances parts.json --categories Head --assume-annotations-complete --out-dir regions-eval
+otuformer downstream segment regions --spatial-input cache --method patch --k 1 --foreground-source full-image --coco-representation merged --out-dir regions-merged
 ```
 
 The standalone discovery product is `discovery/`. Adding `--truth-data` switches to joint publication under `<out-dir>/predictions` and `<out-dir>/evaluation`; subsequent offline evaluation must point at that predictions child.
@@ -66,7 +75,7 @@ Does not bypass input protection or permit evaluation inside its input product. 
 - **Type / default / values:** `bool`; default `false`.
 - **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
 
-### Feature source (discover, train, predict)
+### Feature source (discover, train, predict, regions)
 
 ### `--checkpoint`
 
@@ -74,7 +83,7 @@ Does not bypass input protection or permit evaluation inside its input product. 
 
 Use the SSL teacher/student branch requested below. Pure offline evaluation neither loads nor needs a checkpoint.
 
-- **Applies to:** `discover`, `train`, `predict`
+- **Applies to:** `discover`, `train`, `predict`, `regions`.
 - **Type / default / values:** `Path`; default `none` (unset).
 
 ### `--spatial-input`
@@ -83,7 +92,7 @@ Use the SSL teacher/student branch requested below. Pure offline evaluation neit
 
 The verified numerical contract must match layer, norm, branch, geometry and positional policy. Storage provenance alone is not a numerical mismatch.
 
-- **Applies to:** `discover`, `train`, `predict`
+- **Applies to:** `discover`, `train`, `predict`, `regions`.
 - **Type / default / values:** `Path`; default `none`
 
 ### `--feature-branch`
@@ -92,7 +101,7 @@ The verified numerical contract must match layer, norm, branch, geometry and pos
 
 For prediction an omitted parser default is resolved from the fitted head; explicitly supplying a conflicting branch is rejected.
 
-- **Applies to:** `discover`, `train`, `predict`
+- **Applies to:** `discover`, `train`, `predict`, `regions`.
 - **Type / default / values:** `str`; default `teacher` Values: `teacher | student`.
 
 ### `--feature-layers`
@@ -101,7 +110,7 @@ For prediction an omitted parser default is resolved from the fitted head; expli
 
 Layer numbering follows the selected architecture. Explicit paths record `source_preset=null`, distinct from a preset even when the resolved paths match. A same-width descriptor from a different block is not interchangeable.
 
-- **Applies to:** `discover`, `train`, `predict`
+- **Applies to:** `discover`, `train`, `predict`, `regions`.
 - **Type / default / values:** `str`; default `none`: last complete block for discover/train; predict inherits fitted head. Values: `one or more complete blocks.N`.
 
 ### `--feature-layer-preset`
@@ -110,7 +119,7 @@ Layer numbering follows the selected architecture. Explicit paths record `source
 
 Omitted training canonicalizes to `last`; prediction and resume inherit the fitted selector identity. An explicit conflicting preset fails even when both selections resolve to the same paths.
 
-- **Applies to:** `train`, `predict`
+- **Applies to:** `train`, `predict`, `regions`.
 - **Type / default / values:** `str`; default `none`. Values: `last | last4 | distributed4`.
 
 ### `--feature-aggregation`
@@ -119,7 +128,7 @@ Omitted training canonicalizes to `last`; prediction and resume inherit the fitt
 
 Prediction and resume inherit the fitted recipe; explicit incompatible combinations fail before output activation. Only per-layer raw sources are cached or consumed from explicit spatial products.
 
-- **Applies to:** `train`, `predict`
+- **Applies to:** `train`, `predict`, `regions`.
 - **Type / default / values:** `str`; default `none`. Values: `per-layer | mean | concat | weighted-sum`.
 
 ### `--feature-fusion`
@@ -128,8 +137,8 @@ Prediction and resume inherit the fitted recipe; explicit incompatible combinati
 
 Prediction and resume inherit the fitted recipe; explicit conflicts fail. `same-grid`/`multi-scale` are nonlinear trainable fusion, so using them with a linear head is not a linear probe of frozen raw features. Frozen-backbone runs cache only raw per-layer sources; fitted fusion remains trainable and is saved and selected with the task head.
 
-- **Applies to:** `train`, `predict`
-- **Type / default / values:** `str`; default `none`: new training uses `single-stage`; predict inherits fitted recipe. Values: `single-stage | same-grid | multi-scale`.
+- **Applies to:** `train`, `predict`, `regions`.
+- **Type / default / values:** `str`; default `none` for discover/train/predict and default `single-stage` for regions. Values: `single-stage | same-grid | multi-scale`.
 
 ### `--feature-norm`
 
@@ -137,7 +146,7 @@ Prediction and resume inherit the fitted recipe; explicit conflicts fail. `same-
 
 The norm is part of the fitted numerical feature contract, not a display preference.
 
-- **Applies to:** `discover`, `train`, `predict`
+- **Applies to:** `discover`, `train`, `predict`, `regions`.
 - **Type / default / values:** `str`; default `backbone` Values: `backbone | none`.
 
 ### `--extract-size`
@@ -148,7 +157,7 @@ Prediction always uses the fitted head size, so `predict` hides this option and 
 
 For example, fitting at 448 with native-224 weights records position resampling; prediction must reproduce that contract. This is separate from source-space tile size.
 
-- **Applies to:** `discover`, `predict`, `train`
+- **Applies to:** `discover`, `predict`, `train`, `regions`.
 - **Type / default / values:** `str`; default `auto` Values: `auto | positive patch-compatible integer`.
 
 ### `--input-images-dir`
@@ -157,7 +166,7 @@ For example, fitting at 448 with native-224 weights records position resampling;
 
 Do not place output inside this root, even if the selected CSV uses only some images. Offline evaluation uses product identities without RGB decoding.
 
-- **Applies to:** `discover`, `train`, `predict`
+- **Applies to:** `discover`, `train`, `predict`, `regions`.
 - **Type / default / values:** `Path`; default `none`
 
 ### Runtime and reproducibility
@@ -168,7 +177,7 @@ Do not place output inside this root, even if the selected CSV uses only some im
 
 Training initializes the linear head from the run seed and restores saved RNG state on resume.
 
-- **Applies to:** `discover`, `train`
+- **Applies to:** `discover`, `train`, `regions`.
 - **Type / default / values:** `int`; default `42`
 
 ### `--device`
@@ -177,7 +186,7 @@ Training initializes the linear head from the run seed and restores saved RNG st
 
 auto follows the project device-selection policy. Choosing an accelerator does not constitute evidence that its numerical/replay behavior has been accepted. The run log reports `encoder_device` and `head_device` separately: the linear head always trains on CPU, and a spatial cache reports `none (spatial cache)` because no encoder runs.
 
-- **Applies to:** `discover`, `train`, `predict`
+- **Applies to:** `discover`, `train`, `predict`, `regions`.
 - **Type / default / values:** `str`; default `auto` Values: `auto | cpu | cuda | mps`.
 
 ### `--batch-size`
@@ -186,7 +195,7 @@ auto follows the project device-selection policy. Choosing an accelerator does n
 
 It is not an object count or a sliding-window limit. Changing training batch size changes the update schedule and cannot silently reuse an incompatible recovery trajectory.
 
-- **Applies to:** `discover`, `train`, `predict`
+- **Applies to:** `discover`, `train`, `predict`, `regions`.
 - **Type / default / values:** `int`; default `32`
 
 ### `--num-workers`
@@ -195,7 +204,7 @@ It is not an object count or a sliding-window limit. Changing training batch siz
 
 Workers prepare image views; model encoding stays on the caller. Separate from the numerical thread budget below.
 
-- **Applies to:** `discover`, `train`, `predict`
+- **Applies to:** `discover`, `train`, `predict`, `regions`.
 - **Type / default / values:** `int`; default `4`
 
 ### `--cpus`
@@ -215,7 +224,7 @@ A numerical stage budget does not cap the entire process tree or convert model w
 
 Selected-category overlap/crowd affects pixel eligibility; formal instance AP retains the original instance protocol.
 
-- **Applies to:** `discover`, `train`, `evaluate`
+- **Applies to:** `discover`, `train`, `evaluate`, `regions`.
 - **Type / default / values:** `Path` in `discover` (default `none`); `Path` in `evaluate`, `train` (required).
 
 ### `--categories`
@@ -233,16 +242,16 @@ otuformer downstream segment semantic predict --head parts-fit/head.pth --checkp
 otuformer downstream segment semantic evaluate --predictions head-only --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --categories Head --out-dir head-eval
 ```
 
-- **Applies to:** `discover`, `train`, `predict`, `evaluate`
+- **Applies to:** `discover`, `train`, `predict`, `evaluate`, `regions`.
 - **Type / default / values:** `str`; default `none`: mode-dependent.
 
 ### `--assume-annotations-complete`
 
-- **Purpose:** Confirm no selected-category annotations are missing in supervised rows without an explicit status. CSV `annotation_status=complete` is read automatically; explicit partial/unknown status still fails. Empty rows also need `confirmed_empty=true`.
+- **Purpose:** Confirm no selected-category annotations are missing in supervised rows without an explicit status. CSV `annotation_status=complete` is read automatically; explicit partial/unknown status fails supervised training rather than being overridden. In regions evaluation, explicit partial/unknown rows are accepted as annotated-only with background excluded; empty supervised rows still need `confirmed_empty=true`.
 
 The reader automatically validates image/annotation presence, shape and categories, but cannot infer whether a visible object was missed by an annotator. This flag declares completeness rather than filling missing labels. Training needs completeness for both train and validation; pure prediction does not.
 
-- **Applies to:** `discover`, `train`, `evaluate`
+- **Applies to:** `discover`, `train`, `evaluate`, `regions`.
 - **Type / default / values:** `bool`; default `false`.
 
 ### `--input-bbox-format`
@@ -251,17 +260,17 @@ The reader automatically validates image/annotation presence, shape and categori
 
 For xywh, values are x, y, width, height; for xyxy they are x0, y0, x1, y1. Converted boxes remain tied to original-image geometry.
 
-- **Applies to:** `discover`, `train`, `evaluate`
+- **Applies to:** `discover`, `train`, `evaluate`, `regions`.
 - **Type / default / values:** `str`; default `xywh` Values: `xywh | xyxy | auto`.
 - **Constraints / effects:** xywh is the COCO default, xyxy uses corner coordinates, auto detects from the file.
 
 ### `--predictions`
 
-- **Purpose:** Finalized prediction product directory, including partial products, for offline evaluation. No model is loaded; output must be separate from this product.
+- **Purpose:** Finalized prediction product directory for offline evaluation. Discover and semantic evaluation accept a finalized partial product where supported; regions offline evaluation requires a complete region prediction product and rejects partial products. No model is loaded; output must be separate from this product.
 
 For joint discovery use <run>/predictions; for standalone discovery use the run root itself. Edited artifacts with stale or contradictory contents are rejected.
 
-- **Applies to:** `discover`, `evaluate`
+- **Applies to:** `discover`, `evaluate`, `regions`.
 - **Type / default / values:** `Path` in `discover` (default `none`); `Path` in `evaluate` (required).
 
 ### `--truth-data`
@@ -270,7 +279,7 @@ For joint discovery use <run>/predictions; for standalone discovery use the run 
 
 A truth row without a successful prediction produces incomplete coverage and exit 1, not a reduced-subset aggregate.
 
-- **Applies to:** `discover`, `evaluate`
+- **Applies to:** `discover`, `evaluate`, `regions`.
 - **Type / default / values:** `Path` in `discover` (default `none`); `Path` in `evaluate` (required).
 
 ### `--group-column`
@@ -300,7 +309,7 @@ Offline count recomputation cannot invent probability scores. Pixel metrics and 
 - **Applies to:** `predict`, `evaluate`
 - **Type / default / values:** `int` in `predict` (default `8`); `int` in `evaluate` (default `none`).
 
-### Shared selection and RGB exports (discover, predict)
+### Shared selection (discover, predict, regions) and RGB exports (discover, predict)
 
 ### `--input-data`
 
@@ -308,7 +317,7 @@ Offline count recomputation cannot invent probability scores. Pixel metrics and 
 
 An explicit prediction selection may be larger than the truth list. Evaluation still uses exactly the explicit truth rows, never a silently reduced subset.
 
-- **Applies to:** `discover`, `predict`
+- **Applies to:** `discover`, `predict`, `regions`.
 - **Type / default / values:** `Path`; default `none`
 
 ### `--save-object-crops`
@@ -661,12 +670,134 @@ Discovery compares the **retained candidate count**, even when touching candidat
 
 Uses the shared truth and evaluation options above, plus --out-dir, --overwrite and --cpus; no model is loaded.
 
+### regions
+
+The regions leaf consumes shared options above with these mode rules: exactly one of checkpoint/spatial-input for online runs (none with offline `--predictions`); ordered feature layers or a preset, feature branch/norm, extract size and fixed single-stage aggregation/fusion resolve for fitting and are inherited from `--prototypes` when omitted, while learned same-grid/multi-scale/weighted-sum routes are rejected. `--seed`, `--device`, `--num-workers` and `--cpus` control fitting/inference (`--batch-size` is accepted on the shared CLI surface but does not change regions per-row/micro-batch behavior), `--predictions` selects offline evaluation, and truth options (`--truth-data`, `--coco-instances`, `--categories`, `--assume-annotations-complete`, `--input-bbox-format`) apply to same-run or offline evaluation.
+
+### `--method`
+
+- **Purpose:** Region discovery method: `patch` clusters frozen spatial patch descriptors; `part-dino` generates structure-only RAMP/watershed regions and pools frozen descriptors.
+
+With `--prototypes`, an omitted method inherits the artifact; an explicit conflicting method is rejected before output. Full-image patch clustering is exploratory and is not object discovery; discovered clusters are not anatomical part labels.
+
+- **Applies to:** `regions`
+- **Type / default / values:** `str`; default `patch`. Values: `patch | part-dino`.
+
+### `--k`
+
+- **Purpose:** Number of discovered clusters; a fixed convenience default overridable by the user and never inferred from truth.
+
+With `--prototypes`, an omitted value inherits the stored artifact and an explicit conflict is rejected.
+
+- **Applies to:** `regions`
+- **Type / default / values:** `int`; default `8`: positive.
+
+### `--reference-data`
+
+- **Purpose:** Reference selection CSV for cross-image prototype fitting. Mutually exclusive with `--prototypes`; reference rows are sampled absolutely without replacement and recorded with keys and digests.
+
+Prediction rows remain separate; overlap with reference keys is recorded as in-reference rather than independent held-out generalization.
+
+- **Applies to:** `regions`
+- **Type / default / values:** `Path`; default `none`
+
+### `--prototypes`
+
+- **Purpose:** Explicit saved `prototypes.npz` to load for query assignment. It is never auto-reused from an output directory; omitted method, K, region parameters, feature selectors, normalization, size and fixed fusion recipe inherit artifact metadata, while explicit conflicts fail before output.
+
+Feature identity comparison allows provenance-only `mode` and `product_id` differences; numerical identity, exact single-stage aggregation recipe, output width, region resolution, region parameters and foreground policy must match.
+
+- **Applies to:** `regions`
+- **Type / default / values:** `Path`; default `none`
+
+### `--n-reference`
+
+- **Purpose:** Absolute number of reference images to sample for cross-image fitting, capped at available rows. Requested and actual counts, seed, selected keys, image digests and foreground identities are recorded in `prototypes.npz` metadata and provenance.
+
+Explicit use requires `--reference-data`; it is inactive for offline evaluation.
+
+- **Applies to:** `regions`
+- **Type / default / values:** `int`; default `6000`: positive.
+
+### `--foreground-source`
+
+- **Purpose:** Foreground source: `alpha` uses online original RGBA alpha greater than zero (antialiased pixels included); `coco_truth` uses a non-crowd, non-ignored selected-category union with oracle provenance; `full_image` is allowed only for patch clustering and is recorded explicitly.
+
+Spatial products reject alpha foreground because they store no RGBA pixels. Part-DINO rejects full image foreground. Empty alpha/COCO union fails clearly; for a query image with zero eligible units, the prediction succeeds as all background and is recorded in `zero_unit_keys`. Foreground membership never assigns cluster labels; supported pixels outside foreground receive reserved background label 0.
+
+- **Applies to:** `regions`
+- **Type / default / values:** `str`; default `alpha`. Values: `alpha | coco_truth | full_image` (CLI also accepts `full-image`).
+
+### `--coco-foreground`
+
+- **Purpose:** COCO instances JSON supplying original-space foreground masks for `--foreground-source coco_truth`. Selected category names filter the non-crowd instance union; crowd and ignored regions are never foreground.
+
+The foreground source and its digest/category evidence are recorded as oracle provenance. This option is inactive for other foreground sources.
+
+- **Applies to:** `regions`
+- **Type / default / values:** `Path`; default `none`
+
+### `--foreground-categories`
+
+- **Purpose:** Repeatable exact COCO category name used by `--foreground-source coco_truth`; omitted uses all named categories. Unknown names fail before output.
+
+Categories are matched by exact name and recorded in the foreground identity; no implicit category mapping or ignore protocol is applied.
+
+- **Applies to:** `regions`
+- **Type / default / values:** `str`; repeatable; default `none`: all named categories.
+
+### `--region-resolution`
+
+- **Purpose:** Working resolution for Part-DINO-style regions: `model-view` uses the recorded model-view trace view; `original` uses the original source canvas and requires explicit `--ramp-width`, `--watershed-min-distance` and `--min-region-area` when fitting.
+
+With `--prototypes`, omitted resolution inherits the artifact and explicit conflicts fail before output. Categorical region labels are projected with nearest-neighbor rules, never interpolated.
+
+- **Applies to:** `regions`
+- **Type / default / values:** `str`; default `model-view`. Values: `model-view | original`.
+
+### `--ramp-width`
+
+- **Purpose:** RAMP one-dimensional max/min filter width in working pixels (reference default 5). Pixel parameters are literal working-resolution pixels and never silently rescaled.
+
+With `--prototypes`, omitted values inherit the stored artifact; original-resolution fitting requires explicit values.
+
+- **Applies to:** `regions`
+- **Type / default / values:** `int`; default `5`: positive.
+
+### `--watershed-min-distance`
+
+- **Purpose:** Minimum Chebyshev separation between deterministic foreground watershed seeds in working pixels (reference default 2), with the reference border-exclusion and flat-basin handling.
+
+This project-owned foreground-only priority-flood watershed uses entry-time FIFO plateau ties and monotone flood levels. With `--prototypes`, omitted values inherit the stored artifact.
+
+- **Applies to:** `regions`
+- **Type / default / values:** `int`; default `2`: nonnegative.
+
+### `--min-region-area`
+
+- **Purpose:** Regions smaller than this many working pixels are iteratively absorbed into the adjacent region with nearest unnormalized area-weighted normalized-pixel mean, or removed when no adjacent region exists; 0 disables absorption.
+
+The prototype-fit 999-region safeguard applies only while fitting prototypes; query assignment uses uncapped absorbed regions. With `--prototypes`, omitted values inherit the stored artifact.
+
+- **Applies to:** `regions`
+- **Type / default / values:** `int`; default `10`: nonnegative.
+
+### `--coco-representation`
+
+- **Purpose:** Additive COCO instances export for semantic prediction, discover prediction runs and regions: `merged` | `components` | `both` (default). `both` writes separate `coco_instances.merged.json` and `coco_instances.components.json`; files use compressed RLE masks and preserve task extension identities.
+
+The manifest gains authenticated `coco_exports` paths, hashes and counts; historical products without the key remain readable. Offline evaluation leaves reject an explicit value.
+
+- **Applies to:** `discover` (prediction runs), `semantic predict`, `regions`
+- **Type / default / values:** `str`; default `both`. Values: `merged | components | both`.
+
+
 ## Inputs
 
 - **Online features:** SSL checkpoint plus `--input-images-dir`. Selected images are verified by key, size and content identity. No basename fallback is applied. A supported image suffix with unreadable/corrupt bytes is retained as a keyed prediction failure; unsafe/escaping paths and duplicate identities reject the whole request.
 - **Cached features:** a completed spatial product with verified dependency digests, one base view per selected image, explicit geometry, patch support, layer/norm and positional policy. Cache-only numeric consumption needs no RGB. See [extract](extract.md) for spatial production and non-native position resampling.
 - **Supervised CSVs:** `image` is required in `train-data`, `val-data`, and `truth-data`. `input-data` is only a prediction selection; it needs no COCO supervision. Image spelling must match the root-relative path or exact cache/product key. Arbitrary metadata columns are retained for identity; `--group-column` names one such non-empty column.
-- **Completeness:** CSV `annotation_status=complete` is read automatically; otherwise supply `--assume-annotations-complete` to confirm no selected-category labels are missing. Finding annotations does not prove exhaustive labeling. `partial` and `unlabeled` declarations cannot supervise this workflow. A row with no annotations requires `confirmed_empty=true` plus completeness; missing annotation is not implicit background.
+- **Completeness:** CSV `annotation_status=complete` is read automatically; otherwise supply `--assume-annotations-complete` to confirm no selected-category labels are missing. Finding annotations does not prove exhaustive labeling. `partial` and `unlabeled` declarations cannot supervise training; in regions evaluation explicit partial/unknown rows are accepted as annotated-only with background excluded. A row with no annotations requires `confirmed_empty=true` plus completeness; missing annotation is not implicit background.
 - **Optional void:** `void_mask` names a single-channel 8-bit PNG relative to its CSV, with original image dimensions and only values 0 (known) and 255 (ignored). Annotation overlap/crowd rules and this custom void determine eligible pixels. Void files are inputs protected from output cleanup.
 - **Truth masks:** COCO original dimensions and instance segmentation must match selected images. Category names are exact and unique in the selected schema. Training and validation must be disjoint by keys, file identity and content; declared groups must also be disjoint.
 - **Saved predictions:** pass the entire finalized product directory with its manifest, class map, masks, support, RLE and digests. A finalized partial product can be reopened; an interrupted/unfinalized product cannot be presented as complete. Automatic evaluation rejects edited or internally contradictory products rather than accepting a PNG alone.
@@ -702,6 +833,9 @@ Prediction diagnostics include actual window rectangles, nominal stride and each
 
 **Evaluation:** complete reports include `metrics.csv`, `per_class.csv`, `per_image.csv`, `per_object_coverage.csv`, `per_image_boundaries.csv`, raw/normalized `confusion_matrix*.csv`, bounded `confusion.pdf`, `coco_metrics.csv`, `coco_id_map.json` when applicable, `summary.json`, provenance and log. `metrics.csv` carries `foreground_boundary_iou` (pooled), its per-image median, `foreground_hd95_median_px`, and the foreground false-negative/false-positive decomposition with `foreground_fn_share`; `per_class.csv` adds per-class boundary IoU, HD95 and FN/FP; `per_image.csv` adds those per image so the worst images can be ranked. Object coverage counts only supported predictions matching each truth object's class; another foreground class is not correct coverage. Missing truth predictions or unsupported truth pixels produce an incomplete summary rather than formal aggregates over a reduced subset. Incomplete per_image.csv enumerates every missing/coverage_incomplete/available image and pixel gaps; summary.json records missing outputs, coverage_incomplete_images and covered_images. Eligible/supported/missing pixel fields cover every requested image: missing predictions contribute their full eligible truth area; complete images report zero missing. Returned and summary totals use the whole request. Joint discovery keeps this report under `evaluation/` without rewriting prediction status.
 
+
+**Unsupervised regions:** `otuformer downstream segment regions` writes the current prediction product at the output root (`prediction_manifest.json`, `class_map.json`, `labels/*.png` plus `.support.json`, `regions/*.json`, `objects.csv`, `per_image.csv`) with `task="regions"`, additive `coco_instances.*.json` and authenticated `coco_exports`; cross-image reference fitting also writes `prototypes.npz` (centers float32 plus exact JSON metadata and reference identities), while reuse loads that file and image-local mode writes none. Local class names are `cluster-1`… and cross-image names `cluster-0001`…; COCO uses one `discovered-region` category with `image_local_cluster_id` locally and prototype categories with `prototype_id` cross-image; background 0 is not exported. Region scores are mean assignment cosine shifted by `(mean_cosine + 1) / 2` (not calibrated probabilities). Optional truth evaluation writes Gate A `metrics.csv`, `per_image.csv`, `per_class.csv` and `evaluation_provenance.json`; joint truth runs put them under `evaluation/`. Logs are `logs/downstream-segment-regions.log`; `reference_overlap` and `zero_unit_keys` record in-reference keys and successful all-background queries. Semantic and discover prediction runs also add separate COCO files and hashed `coco_exports` entries; historical products without that manifest key stay readable.
+
 ## Notes
 
 ### Spatial fusion modes
@@ -719,6 +853,14 @@ Head final factors refer to the original patch grid: `linear` outputs the origin
 ### Compatibility and recovery
 
 Semantic training and prediction use the current unversioned `segment-head` and `segment-training-snapshot` structures; historical numbered heads and snapshots are rejected with `retrain with the current version` or `restart training with the current version` and must be retrained. Explicit `--spatial-input` must be a current unversioned per-layer spatial product with recorded `whole-specimen-pad` view metadata, equal widths and exact source identity; fused, L2-normalized, reordered or incomplete products are rejected with `re-extract features` guidance and must be re-extracted. Prediction and resume restore the fitted selector and fusion recipe, and explicit conflicts fail before output activation. Prediction recovery journals bind complete `{feature, recipe}` as `semantic_fusion_binding`; missing or changed bindings refuse before activation and require a fresh output directory. Discover and offline prediction-product evaluation keep their existing contracts.
+
+### Unsupervised region discovery
+
+Patch mode clusters frozen spatial patch descriptors; Part-DINO mode aligns as closely as practical with the paper's structure-only global-prototype configuration (four-orientation grayscale RAMP, foreground-only entry-priority watershed, small-region absorption, cosine average-linkage cap only during prototype fitting, then pooled descriptor clustering). RAMP uses project float64 linear interpolation with forward-replicate/inverse-zero borders; it is a project numeric contract, not OpenCV fixed-point equivalence. Discovered clusters are region groups, not object instances or biological part labels; full-image patch mode may cluster background and is exploratory. Thin structures may be missed by patch centers, unequal image unit counts are not specimen counts, and per-image Hungarian matching is not cross-image semantic consistency.
+
+- **Prototype lifecycle:** single-image mode fits local K-means on eligible units and needs at least K units per image; cross-image mode fits one prototype set from sampled reference rows and predicts queries, capping atomic regions only during fitting; `--prototypes` loads a compatible saved artifact, inherits omitted numerical options and rejects conflicts before output. Query images with zero eligible units succeed as all background (`zero_unit_keys`); local images with fewer than K units are row failures. Reference overlap is recorded as in-reference rather than independent generalization.
+- **Evaluation scope:** formal region evaluation covers every truth-valid pixel in its declared population. Complete rows include known background outside void/crowd/conflict; partial/unknown rows are annotated-only and background is not known; an explicit partial/unknown status wins over global attestation. Prediction support must cover every truth-valid pixel or coverage is incomplete without shrinking denominators. NMI/ARI/AMI require at least two pixels, two truth classes and two predicted labels; purity and Hungarian matched IoU/Dice are defined for any positive valid-pixel set, with image-stratified denominators and unmatched slots contributing zero. Pooled local metrics use composite `(image_key, local_label)` identities, cross-image metrics use prototype IDs, and absent/undefined metric cells are empty with reason codes rather than zero.
+- **Dependencies and COCO:** COCO truth/foreground and region-semantic-discover exports require the existing optional `annotations` extra (`pycocotools`); missing dependency fails with installation guidance. COCO masks are compressed RLE, never polygonized, and carry deterministic extension identities (`candidate_id`, `component_id`, `image_local_cluster_id`, `prototype_id`). Standard COCO instance AP is not implied for semantic or discovered-region exports.
 
 ### General notes
 
