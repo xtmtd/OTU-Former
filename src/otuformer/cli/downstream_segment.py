@@ -16,6 +16,7 @@ app = typer.Typer(
     help=(
         "Foreground discovery and frozen-backbone semantic masks.\n\n"
         "  discover  find foreground candidates without fitting a model\n"
+        "  regions   cluster frozen patch or Part-DINO-style regions\n"
         "  semantic  train, predict or evaluate one linear pixel head\n\n"
         "Docs:\n"
         f"  {docs_url('downstream-segment')}"
@@ -49,6 +50,7 @@ def _explicit(ctx: typer.Context) -> frozenset[str]:
 def _run(operation: str, values: dict, ctx: typer.Context) -> None:
     from otuformer.downstream.segment.inputs import SegmentInputError
     from otuformer.downstream.segment.runtime import (
+        EXIT_COMPLETE,
         EXIT_INVALID,
         run_discover,
         run_evaluate,
@@ -57,13 +59,45 @@ def _run(operation: str, values: dict, ctx: typer.Context) -> None:
         validate_request,
     )
 
+    explicit = _explicit(ctx)
+    if operation == "regions":
+        from otuformer.downstream.segment.region_discovery.inputs import (
+            RegionInputError,
+            resolve_region_request,
+        )
+        from otuformer.downstream.segment.region_discovery.runtime import run_regions
+
+        try:
+            request = resolve_region_request(values, explicit)
+        except (RegionInputError, ValueError) as exc:
+            typer.echo(f"segment regions rejected: {exc}", err=True)
+            raise typer.Exit(EXIT_INVALID) from None
+        try:
+            from otuformer.cli import format_user_command
+
+            command_line = format_user_command(ctx, values, f"{COMMAND} regions")
+            runtime_explicit = set(explicit)
+            if "watershed_min_distance" in explicit:
+                runtime_explicit.add("seed_distance")
+            if "coco_foreground" in explicit:
+                runtime_explicit.add("foreground_coco")
+            outcome = run_regions(
+                request,
+                explicit_options=frozenset(runtime_explicit),
+                command_line=command_line,
+            )
+        except (ValueError, FileExistsError) as exc:
+            typer.echo(f"segment regions rejected: {exc}", err=True)
+            raise typer.Exit(EXIT_INVALID) from None
+        typer.echo(f"segment regions: {outcome.status}")
+        raise typer.Exit(outcome.exit_code)
+
     runner = {
         "discover": run_discover,
         "train": run_train,
         "predict": run_predict,
         "evaluate": run_evaluate,
     }[operation]
-    explicit = _explicit(ctx)
     try:
         validate_request(operation, values, explicit_options=explicit)
     except (SegmentInputError, ValueError) as exc:
@@ -178,6 +212,105 @@ def discover_command(
             "save_overlay": save_overlay,
             "output_bbox_format": output_bbox_format,
             "coco_representation": coco_representation,
+        },
+        ctx,
+    )
+
+
+def regions_command(
+    ctx: typer.Context,
+    method: str = typer.Option("patch", "--method", help="Discovery method: patch (default) | part-dino. Omitted with --prototypes inherits the artifact.", rich_help_panel="Region discovery"),
+    k: int = typer.Option(8, "--k", help="Number of clusters (default 8; positive). Omitted with --prototypes inherits the artifact.", rich_help_panel="Region discovery"),
+    seed: int = typer.Option(42, "--seed", help="Random seed (default 42; non-negative).", rich_help_panel="Runtime and reproducibility"),
+    out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Output directory.", rich_help_panel="Output and safety"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight.", rich_help_panel="Output and safety"),
+    checkpoint: Path | None = _SOURCE_OPTIONS["checkpoint"],
+    spatial_input: Path | None = _SOURCE_OPTIONS["spatial_input"],
+    feature_branch: str = _SOURCE_OPTIONS["feature_branch"],
+    feature_layers: str | None = typer.Option(None, "--feature-layers", help="Ordered complete transformer block paths, e.g. blocks.2,blocks.11. Mutually exclusive with --feature-layer-preset.", rich_help_panel="Feature source"),
+    feature_layer_preset: str | None = typer.Option(None, "--feature-layer-preset", help="Spatial source preset: last, last4, or distributed4. Mutually exclusive with --feature-layers.", rich_help_panel="Feature source"),
+    feature_norm: str = typer.Option("backbone", "--feature-norm", help="Feature normalization: backbone (default) | none. Omitted with --prototypes inherits the artifact.", rich_help_panel="Feature source"),
+    feature_aggregation: str | None = typer.Option(None, "--feature-aggregation", help="Fixed fusion aggregation: per-layer | mean | concat. Omitted resolves from the source count or prototype recipe; weighted-sum is unsupported.", rich_help_panel="Feature source"),
+    feature_fusion: str = typer.Option("single-stage", "--feature-fusion", help="Fusion mode: single-stage (default only). same-grid/multi-scale are unsupported.", rich_help_panel="Feature source"),
+    extract_size: str = typer.Option("auto", "--extract-size", help="Network side: auto (default) or a positive patch-compatible integer. Omitted with --prototypes inherits the artifact.", rich_help_panel="Feature source"),
+    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", path_type=Path, help="Root of original images. Required with --checkpoint, for alpha foreground, and for Part-DINO RAMP pixels.", rich_help_panel="Feature source"),
+    input_data: Path | None = typer.Option(None, "--input-data", path_type=Path, help="Selection CSV with an image column. Omitted: all source images.", rich_help_panel="Input data"),
+    reference_data: Path | None = typer.Option(None, "--reference-data", path_type=Path, help="Reference CSV selecting cross-image prototype fitting rows; mutually exclusive with --prototypes.", rich_help_panel="Input data"),
+    n_reference: int = typer.Option(6000, "--n-reference", help="Absolute number of reference images to sample (default 6000; capped at availability). Requires reference mode.", rich_help_panel="Input data"),
+    prototypes: Path | None = typer.Option(None, "--prototypes", path_type=Path, help="Saved prototypes.npz to load; never auto-reused from an output directory.", rich_help_panel="Input data"),
+    foreground_source: str = typer.Option("alpha", "--foreground-source", help="Foreground source: alpha (default, online RGBA) | coco_truth | full_image (patch only).", rich_help_panel="Foreground"),
+    coco_foreground: Path | None = typer.Option(None, "--coco-foreground", path_type=Path, help="COCO instances JSON supplying oracle non-crowd foreground masks for coco_truth.", rich_help_panel="Foreground"),
+    foreground_categories: list[str] | None = typer.Option(None, "--foreground-categories", help="Repeatable exact COCO foreground category name; omitted uses all named categories.", rich_help_panel="Foreground"),
+    region_resolution: str = typer.Option("model-view", "--region-resolution", help="Region working resolution: model-view (default) | original. Original requires explicit ramp/seed/min-area parameters.", rich_help_panel="Region generation"),
+    ramp_width: int = typer.Option(5, "--ramp-width", help="RAMP 1-D filter width in working pixels (default 5).", rich_help_panel="Region generation"),
+    watershed_min_distance: int = typer.Option(2, "--watershed-min-distance", help="Minimum seed distance in working pixels (default 2).", rich_help_panel="Region generation"),
+    min_region_area: int = typer.Option(10, "--min-region-area", help="Absorb regions smaller than this many working pixels (default 10; 0 disables).", rich_help_panel="Region generation"),
+    truth_data: Path | None = typer.Option(None, "--truth-data", path_type=Path, help="Truth CSV selecting evaluation images. Online prediction with truth also evaluates.", rich_help_panel="Evaluation and reporting"),
+    coco_instances: Path | None = typer.Option(None, "--coco-instances", path_type=Path, help="COCO instances JSON supplying truth masks; required with --truth-data.", rich_help_panel="Evaluation and reporting"),
+    categories: list[str] | None = typer.Option(None, "--categories", help="Repeatable exact truth COCO category name, in truth-class order; required when truth COCO has multiple categories.", rich_help_panel="Evaluation and reporting"),
+    assume_annotations_complete: bool = typer.Option(False, "--assume-annotations-complete", help="Confirm rows without explicit annotation_status are complete; an explicit partial/unknown row wins.", rich_help_panel="Evaluation and reporting"),
+    input_bbox_format: str = typer.Option("xywh", "--input-bbox-format", help="COCO truth/foreground box format: xywh (default), xyxy or auto.", rich_help_panel="Evaluation and reporting"),
+    predictions: Path | None = typer.Option(None, "--predictions", path_type=Path, help="Saved region prediction product for offline evaluation; no checkpoint, source, reference or prototypes.", rich_help_panel="Input data"),
+    coco_representation: str = typer.Option("both", "--coco-representation", help="Additive COCO instances export: merged | components | both (default). Online prediction only.", rich_help_panel="Output and safety"),
+    device: str = typer.Option("auto", "--device", help="Device: auto | cpu | cuda | mps.", rich_help_panel="Runtime and reproducibility"),
+    batch_size: int = typer.Option(32, "--batch-size", help="Batch size for checkpoint feature encoding.", rich_help_panel="Runtime and reproducibility"),
+    num_workers: int = typer.Option(4, "--num-workers", help="Workers for image loading/preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
+    cpus: int = typer.Option(8, "--cpus", help="CPU threads for PyTorch and numerical operations.", rich_help_panel="Runtime and reproducibility"),
+) -> None:
+    """Cluster frozen patch descriptors or discover Part-DINO-style regions.
+
+    One invocation fits single-image local clustering, fits cross-image
+    prototypes from --reference-data, reuses saved --prototypes, or evaluates
+    an existing product offline with --predictions. Full-image patch clustering
+    is exploratory and not object discovery; clusters are not anatomical part
+    labels.
+
+    Example:
+      otuformer downstream segment regions --checkpoint ssl.pth --input-images-dir images --foreground-source alpha --k 8 --out-dir regions
+    """
+    _run(
+        "regions",
+        {
+            "method": method,
+            "k": k,
+            "seed": seed,
+            "out_dir": out_dir,
+            "overwrite": overwrite,
+            "checkpoint": checkpoint,
+            "spatial_input": spatial_input,
+            "feature_branch": feature_branch,
+            "feature_layers": feature_layers,
+            "feature_layer_preset": feature_layer_preset,
+            "feature_norm": feature_norm,
+            "feature_aggregation": feature_aggregation,
+            "feature_fusion": feature_fusion,
+            "extract_size": extract_size,
+            "input_images_dir": input_images_dir,
+            "input_data": input_data,
+            "reference_data": reference_data,
+            "n_reference": n_reference,
+            "prototypes": prototypes,
+            "foreground_source": {
+                "full-image": "full_image",
+                "coco-truth": "coco_truth",
+            }.get(foreground_source, foreground_source),
+            "coco_foreground": coco_foreground,
+            "foreground_categories": tuple(foreground_categories or ()),
+            "region_resolution": region_resolution,
+            "ramp_width": ramp_width,
+            "watershed_min_distance": watershed_min_distance,
+            "min_region_area": min_region_area,
+            "truth_data": truth_data,
+            "coco_instances": coco_instances,
+            "categories": tuple(categories or ()),
+            "assume_annotations_complete": assume_annotations_complete,
+            "input_bbox_format": input_bbox_format,
+            "predictions": predictions,
+            "coco_representation": coco_representation,
+            "device": device,
+            "batch_size": batch_size,
+            "num_workers": num_workers,
+            "cpus": cpus,
         },
         ctx,
     )
@@ -428,6 +561,7 @@ def semantic_evaluate_command(
 
 
 app.command("discover", help=f"{discover_command.__doc__}\nDocs:\n  {docs_url('downstream-segment')}")(discover_command)
+app.command("regions", help=f"{regions_command.__doc__}\nDocs:\n  {docs_url('downstream-segment')}")(regions_command)
 semantic_app.command("train", help=f"{semantic_train_command.__doc__}\nDocs:\n  {docs_url('downstream-segment')}")(semantic_train_command)
 semantic_app.command("predict", help=f"{semantic_predict_command.__doc__}\nDocs:\n  {docs_url('downstream-segment')}")(semantic_predict_command)
 semantic_app.command("evaluate", help=f"{semantic_evaluate_command.__doc__}\nDocs:\n  {docs_url('downstream-segment')}")(semantic_evaluate_command)
