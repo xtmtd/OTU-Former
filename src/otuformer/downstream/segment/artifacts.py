@@ -388,7 +388,7 @@ class PredictionWriter:
         requested_keys: Iterable[str] = (),
         images: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> None:
-        if task not in ("discovery", "semantic"):
+        if task not in ("discovery", "semantic", "regions"):
             raise ValueError(f"unknown prediction task {task!r}")
         if output_bbox_format not in _OBJECT_COLUMNS:
             raise ValueError("output_bbox_format must be xywh or xyxy")
@@ -504,9 +504,14 @@ class PredictionWriter:
         status: str,
         failures: Mapping[str, Iterable[str]] | None = None,
         alias_sources: Mapping[str, str] | None = None,
+        coco_representation: str = "both",
     ) -> Mapping[str, Any]:
         if status not in ("complete", "partial"):
             raise ValueError("final prediction status must be complete or partial")
+        from .coco_exports import publish_coco_exports
+
+        if coco_representation not in ("merged", "components", "both"):
+            raise ValueError("coco_representation must be merged, components or both")
         failures = {key: tuple(value) for key, value in (failures or {}).items()}
         if status == "complete":
             unsuccessful = set(failures) | (set(self.requested_keys) - self.rows.keys())
@@ -575,6 +580,12 @@ class PredictionWriter:
             "objects_sha256": _sha256(self.root / OBJECTS),
             "per_image_sha256": _sha256(self.root / PER_IMAGE),
         }
+        manifest["coco_exports"] = publish_coco_exports(
+            self.root,
+            task=self.task,
+            manifest=manifest,
+            representation=coco_representation,
+        )
         _atomic_write(self.root / MANIFEST, _json(manifest))
         return manifest
 
@@ -878,6 +889,9 @@ def open_predictions(root: Path, *, expected_task: str | None = None) -> Predict
                 base = next((part for part in directory if value.startswith(part + "/")), directory[0])
                 _require_product_path(root, value, base, key)
         index[key] = row
+    from .coco_exports import validate_manifest_coco_exports
+
+    validate_manifest_coco_exports(root, manifest)
     return PredictionProduct(
         root=root.resolve(), manifest=manifest, schema=schema, index=index
     )

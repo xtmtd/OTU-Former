@@ -215,6 +215,7 @@ DISCOVER_FIELDS = {
     "group_column",
     "boundary_tolerance_px",
     "counts_reference",
+    "coco_representation",
 }
 TRAIN_FIELDS = {
     *_COMMON_FIELDS,
@@ -270,6 +271,7 @@ PREDICT_FIELDS = {
     "feature_layer_preset",
     "feature_aggregation",
     "feature_fusion",
+    "coco_representation",
 }
 EVALUATE_FIELDS = {
     *_COMMON_FIELDS,
@@ -348,7 +350,8 @@ def validate_request(
         if any(_given(values, name) for name in ("coco_instances", "categories", "annotations_complete", "group_column", "boundary_tolerance_px", "counts_reference")):
             raise SegmentInputError("inactive_truth", "evaluation options require --truth-data")
     for name, choices in {"inference_mode": ("whole", "sliding"), "connectivity": (4, 8),
-                          "feature_source": ("block-grid", "attention-k"), "output_bbox_format": ("xywh", "xyxy")}.items():
+                          "feature_source": ("block-grid", "attention-k"), "output_bbox_format": ("xywh", "xyxy"),
+                          "coco_representation": ("merged", "components", "both")}.items():
         if values.get(name) is not None and values[name] not in choices:
             raise SegmentInputError("invalid_parameter", f"{name} must be one of {choices}")
     if operation in ("train", "predict"):
@@ -393,12 +396,25 @@ def validate_request(
                     "inactive_option",
                     f"{name} is inactive for offline discovery evaluation",
                 )
+        if "coco_representation" in explicit_options:
+            raise SegmentInputError(
+                "inactive_option",
+                "coco_representation is inactive for offline discovery evaluation",
+            )
         if not _given(values, "truth_data") or not _given(values, "coco_instances"):
             raise SegmentInputError(
                 "missing_truth",
                 "offline discovery evaluation needs --truth-data and --coco-instances",
             )
         return
+    if operation == "predict" or (operation == "discover" and not offline_discovery):
+        from .coco_exports import preflight_coco_export
+        from ...data.masks import MaskDependencyError
+
+        try:
+            preflight_coco_export(str(values.get("coco_representation") or "both"))
+        except MaskDependencyError as exc:
+            raise SegmentInputError("missing_dependency", str(exc)) from exc
     if operation != "evaluate" and source != 1:
         raise SegmentInputError(
             "ambiguous_source",
@@ -1178,7 +1194,13 @@ def run_discover(
                 except Exception as exc:  # noqa: BLE001 - keep successful rows
                     failures[row.image_key] = (type(exc).__name__,)
         status = "complete" if not failures else "partial"
-        recovery.finalize(writer, journal, status=status, failures=failures)
+        recovery.finalize(
+            writer,
+            journal,
+            status=status,
+            failures=failures,
+            coco_representation=str(request.get("coco_representation") or "both"),
+        )
     record: dict[str, Any] = {"product": str(product_dir), "failures": failures}
     if truth is not None:
         evaluation = evaluate_product(
@@ -1858,7 +1880,13 @@ def run_predict(
             except Exception as exc:  # noqa: BLE001 - keep successful rows
                 failures[row.image_key] = (type(exc).__name__, str(exc))
         status = "complete" if not failures else "partial"
-        recovery.finalize(writer, journal, status=status, failures=failures)
+        recovery.finalize(
+            writer,
+            journal,
+            status=status,
+            failures=failures,
+            coco_representation=str(request.get("coco_representation") or "both"),
+        )
         recovery.publish(journal, out, complete=status == "complete")
     for other in extra:
         other.close()

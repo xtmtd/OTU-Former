@@ -129,7 +129,8 @@ def discover_command(
     megaregion_distance_px: float = typer.Option(5.0, "--megaregion-distance-px", help="Inclusive original-pixel foreground distance for transitive spatial groups; finite and >=0 (default 5). Does not change masks or region counts.", rich_help_panel="Output and safety"),
     save_masked_image: str = typer.Option("none", "--save-masked-image", help="Masked image: none (default, no export) | black (foreground black, RGB background) | binary (white foreground, black background; no RGB needed).", rich_help_panel="Output and safety"),
     save_overlay: str = typer.Option("none", "--save-overlay", help="Overlay on original RGB: none (default, no export) | color (class colors) | monochrome (black/white double contours and IDs).", rich_help_panel="Output and safety"),
-    output_bbox_format: str = typer.Option("xywh", "--output-bbox-format", help="Object CSV box format: xywh (default) or xyxy.", rich_help_panel="Output and safety")
+    output_bbox_format: str = typer.Option("xywh", "--output-bbox-format", help="Object CSV box format: xywh (default) or xyxy.", rich_help_panel="Output and safety"),
+    coco_representation: str = typer.Option("both", "--coco-representation", help="Additive COCO instances export: merged | components | both (default). Offline evaluation rejects an explicit value.", rich_help_panel="Output and safety")
 ) -> None:
     """Find class-agnostic foreground candidates without fitting a model.
 
@@ -176,6 +177,7 @@ def discover_command(
             "save_masked_image": save_masked_image,
             "save_overlay": save_overlay,
             "output_bbox_format": output_bbox_format,
+            "coco_representation": coco_representation,
         },
         ctx,
     )
@@ -325,7 +327,8 @@ def semantic_predict_command(
     megaregion_distance_px: float = typer.Option(5.0, "--megaregion-distance-px", help="Inclusive original-pixel foreground distance for transitive spatial groups; finite and >=0 (default 5). Does not change masks or region counts.", rich_help_panel="Output and safety"),
     save_masked_image: str = typer.Option("none", "--save-masked-image", help="Masked image: none (default, no export) | black (foreground black, RGB background) | binary (white foreground, black background; no RGB needed).", rich_help_panel="Output and safety"),
     save_overlay: str = typer.Option("none", "--save-overlay", help="Overlay on original RGB: none (default, no export) | color (class colors) | monochrome (black/white double contours and IDs).", rich_help_panel="Output and safety"),
-    output_bbox_format: str = typer.Option("xywh", "--output-bbox-format", help="Object CSV box format: xywh (default) or xyxy.", rich_help_panel="Output and safety")
+    output_bbox_format: str = typer.Option("xywh", "--output-bbox-format", help="Object CSV box format: xywh (default) or xyxy.", rich_help_panel="Output and safety"),
+    coco_representation: str = typer.Option("both", "--coco-representation", help="Additive COCO instances export: merged | components | both (default).", rich_help_panel="Output and safety")
 ) -> None:
     """Predict class masks from a fitted head at its trained network size.
 
@@ -368,6 +371,7 @@ def semantic_predict_command(
             "save_masked_image": save_masked_image,
             "save_overlay": save_overlay,
             "output_bbox_format": output_bbox_format,
+            "coco_representation": coco_representation,
             "device": device,
             "batch_size": batch_size,
             "num_workers": num_workers,

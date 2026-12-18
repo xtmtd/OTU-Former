@@ -53,6 +53,11 @@ def test_navigation_and_help_are_available_without_running_anything():
     discover_help = _invoke(["downstream", "segment", "discover", "--help"]).output
     assert "--assume-annotations-complete" in discover_help
     assert "--tile-size" not in discover_help
+    assert "--coco-representation" in discover_help
+    semantic_predict_help = _invoke([
+        "downstream", "segment", "semantic", "predict", "--help"
+    ]).output
+    assert "--coco-representation" in semantic_predict_help
 
 
 def test_invalid_preflight_combinations_exit_two(tmp_path):
@@ -93,6 +98,19 @@ def test_invalid_preflight_combinations_exit_two(tmp_path):
     )
     assert result.exit_code == 2
     assert "tile-size" in result.output
+
+    result = _invoke(
+        [
+            "downstream", "segment", "discover",
+            "--predictions", str(tmp_path / "product"),
+            "--truth-data", str(tmp_path / "truth.csv"),
+            "--coco-instances", str(tmp_path / "coco.json"),
+            "--coco-representation", "merged",
+            "--out-dir", out,
+        ]
+    )
+    assert result.exit_code == 2
+    assert "inactive" in result.output
 
     result = _invoke(
         [

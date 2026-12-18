@@ -106,6 +106,9 @@ def preflight_resume(request, operation):
     journal = BatchJournal.open(root, operation=operation, binding=request_binding(request, keys), resume=True)
     for name in ("labels", "regions", "crops", "masked", "overlay", "predictions", "evaluation", "logs", "prediction_manifest.json", "per_image.csv", "objects.csv", "class_map.json", "run_provenance.json"):
         journal._safe_path(name)
+    for prefix in ("", "predictions/"):
+        for name in ("coco_instances.merged.json", "coco_instances.components.json"):
+            journal._safe_path(prefix + name)
     if request.get("input_images_dir") and not request.get("spatial_input"):
         observed = {}
         inventory = load_prediction_inventory(
@@ -175,10 +178,15 @@ def reuse(writer, journal, key, *, rgb, export_options):
     return True
 
 
-def finalize(writer, journal, *, status, failures):
+def finalize(writer, journal, *, status, failures, coco_representation="both"):
     requested = set(writer.requested_keys)
     aliases = {key: journal.alias_source(key) for key in writer.rows if key not in requested}
-    return writer.finalize(status=status, failures=failures, alias_sources=aliases)
+    return writer.finalize(
+        status=status,
+        failures=failures,
+        alias_sources=aliases,
+        coco_representation=coco_representation,
+    )
 
 
 def publish(journal, product_dir, *, complete):
@@ -195,6 +203,10 @@ def publish(journal, product_dir, *, complete):
                 product_dir / "per_image.csv": product.manifest["per_image_sha256"],
                 product_dir / "objects.csv": product.manifest["objects_sha256"]}
     files = list(expected)
+    for entry in ((product.manifest.get("coco_exports") or {}).get("exports") or {}).values():
+        path = product_dir / entry["path"]
+        files.append(path)
+        expected[path] = entry["sha256"]
     if product.manifest.get("retry"):
         files.append(product_dir / "retry.csv")
     for key in product.keys:
