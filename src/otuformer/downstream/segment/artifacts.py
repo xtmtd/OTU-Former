@@ -211,7 +211,7 @@ def write_prediction(
         megaregions.append({"megaregion_id": f"megaregion-{number:04d}",
                             "object_ids": [prediction.objects[index].object_id for index in indices],
                             "bbox": [x0, y0, x1-x0, y1-y0]})
-    if save_masked_image not in ("none", "black", "binary") or save_overlay not in ("none", "color", "monochrome"):
+    if save_masked_image not in ("none", "black", "binary", "color") or save_overlay not in ("none", "color", "color-fill", "monochrome"):
         raise ValueError("invalid masked image or overlay value")
     if output_bbox_format not in _OBJECT_COLUMNS:
         raise ValueError("output_bbox_format must be xywh or xyxy")
@@ -505,6 +505,7 @@ class PredictionWriter:
         failures: Mapping[str, Iterable[str]] | None = None,
         alias_sources: Mapping[str, str] | None = None,
         coco_representation: str = "both",
+        coco_mask_format: str = "rle",
     ) -> Mapping[str, Any]:
         if status not in ("complete", "partial"):
             raise ValueError("final prediction status must be complete or partial")
@@ -512,6 +513,8 @@ class PredictionWriter:
 
         if coco_representation not in ("merged", "components", "both"):
             raise ValueError("coco_representation must be merged, components or both")
+        if coco_mask_format not in ("rle", "polygon", "both"):
+            raise ValueError("coco_mask_format must be rle, polygon or both")
         failures = {key: tuple(value) for key, value in (failures or {}).items()}
         if status == "complete":
             unsuccessful = set(failures) | (set(self.requested_keys) - self.rows.keys())
@@ -585,6 +588,7 @@ class PredictionWriter:
             task=self.task,
             manifest=manifest,
             representation=coco_representation,
+            mask_format=coco_mask_format,
         )
         _atomic_write(self.root / MANIFEST, _json(manifest))
         return manifest

@@ -15,7 +15,9 @@ from typing import Any, Mapping
 import numpy as np
 
 from ...data.coco_export import (
+    CocoExportError,
     build_coco_document,
+    encode_polygon_mask,
     encode_rle_mask,
     mask_bbox_area,
     write_coco_document,
@@ -23,9 +25,14 @@ from ...data.coco_export import (
 from ...data.masks import decode_instance_mask, quiet_pycocotools_decode, require_pycocotools
 
 COCO_REPRESENTATIONS = ("merged", "components", "both")
+COCO_MASK_FORMATS = ("rle", "polygon", "both")
 COCO_FILENAMES = {
     "merged": "coco_instances.merged.json",
     "components": "coco_instances.components.json",
+}
+COCO_POLYGON_FILENAMES = {
+    "merged": "coco_instances.merged.polygon.json",
+    "components": "coco_instances.components.polygon.json",
 }
 COCO_TASKS = ("semantic", "discovery", "regions")
 
@@ -38,9 +45,20 @@ def _representation(value: str) -> str:
     return value
 
 
-def preflight_coco_export(representation: str = "both") -> None:
+def _mask_format(value: str) -> str:
+    if value not in COCO_MASK_FORMATS:
+        raise ValueError(
+            f"coco_mask_format must be one of {COCO_MASK_FORMATS}, got {value!r}"
+        )
+    return value
+
+
+def preflight_coco_export(
+    representation: str = "both", mask_format: str = "rle"
+) -> None:
     """Fail with the existing optional-decoder message before output mutation."""
     _representation(representation)
+    _mask_format(mask_format)
     require_pycocotools()
 
 
@@ -370,15 +388,32 @@ def _region_entries(
     return merged, components
 
 
-def _info(task: str, representation: str) -> dict[str, Any]:
-    return {
-        "otuformer": {
-            "format": "otuformer-coco-instances",
-            "task": task,
-            "representation": representation,
-            "support_manifest": "prediction_manifest.json",
-        }
+def _info(
+    task: str,
+    representation: str,
+    mask_format: str,
+    polygon_stats: Mapping[str, int] | None = None,
+) -> dict[str, Any]:
+    otuformer: dict[str, Any] = {
+        "format": "otuformer-coco-instances",
+        "task": task,
+        "representation": representation,
+        "mask_format": mask_format,
+        "support_manifest": "prediction_manifest.json",
     }
+    if mask_format == "polygon":
+        stats = polygon_stats or {
+            "hole_annotation_count": 0,
+            "filled_hole_pixels": 0,
+        }
+        otuformer.update(
+            {
+                "polygon_fidelity": "exact_or_holes_filled",
+                "hole_annotation_count": int(stats["hole_annotation_count"]),
+                "filled_hole_pixels": int(stats["filled_hole_pixels"]),
+            }
+        )
+    return {"otuformer": otuformer}
 
 
 def publish_coco_exports(
@@ -387,9 +422,11 @@ def publish_coco_exports(
     task: str,
     manifest: Mapping[str, Any],
     representation: str = "both",
+    mask_format: str = "rle",
 ) -> dict[str, Any]:
     """Write selected COCO instances files and return the manifest record."""
     representation = _representation(representation)
+    mask_format = _mask_format(mask_format)
     task = _task(task)
     root = Path(root)
     schema = _schema(manifest, task)
@@ -452,28 +489,127 @@ def publish_coco_exports(
         "merged": ("merged",),
         "components": ("components",),
     }[representation]
+    selected_formats = {
+        "rle": ("rle",),
+        "polygon": ("polygon",),
+        "both": ("rle", "polygon"),
+    }[mask_format]
+    dimensions = {
+        int(image["id"]): (int(image["width"]), int(image["height"]))
+        for image in images
+    }
+
+    def annotations_for(
+        name: str, file_format: str
+    ) -> tuple[list[dict[str, Any]], dict[str, int] | None]:
+        source = merged_annotations if name == "merged" else component_annotations
+        if file_format == "rle":
+            return [dict(annotation) for annotation in source], None
+        image_names = {
+            int(image["id"]): str(image["file_name"]) for image in images
+        }
+        converted: list[dict[str, Any]] = []
+        hole_annotation_count = 0
+        filled_hole_pixels = 0
+        for annotation in source:
+            width, height = dimensions[int(annotation["image_id"])]
+            mask = _decode_rle(
+                annotation["segmentation"], width=width, height=height
+            )
+            try:
+                polygons, filled_pixels = encode_polygon_mask(mask)
+            except CocoExportError as exc:
+                identity = ", ".join(
+                    f"{key}={annotation[key]}"
+                    for key in (
+                        "candidate_id",
+                        "component_id",
+                        "image_local_cluster_id",
+                        "prototype_id",
+                    )
+                    if key in annotation
+                )
+                suffix = f" ({identity})" if identity else ""
+                raise CocoExportError(
+                    exc.code,
+                    f"{task} {name} polygon export failed for image "
+                    f"{image_names[int(annotation['image_id'])]!r}{suffix}: "
+                    f"{exc}; use --coco-mask-format rle to avoid polygon conversion",
+                ) from exc
+            if filled_pixels:
+                filled_mask = decode_instance_mask(
+                    {"segmentation": polygons}, width, height
+                ).astype(bool)
+                bbox, area = mask_bbox_area(filled_mask)
+                updated = {
+                    **annotation,
+                    "segmentation": polygons,
+                    "bbox": bbox,
+                    "area": int(area),
+                    "polygon_fidelity": "holes_filled",
+                    "filled_hole_pixels": int(filled_pixels),
+                }
+                hole_annotation_count += 1
+                filled_hole_pixels += int(filled_pixels)
+            else:
+                updated = {
+                    **annotation,
+                    "segmentation": polygons,
+                }
+            converted.append(updated)
+        return converted, {
+            "hole_annotation_count": hole_annotation_count,
+            "filled_hole_pixels": filled_hole_pixels,
+        }
+
     exports: dict[str, Any] = {}
     for name in selected:
-        annotations = merged_annotations if name == "merged" else component_annotations
-        ordered_annotations = []
-        for index, annotation in enumerate(annotations, 1):
-            item = {"id": index, **annotation}
-            ordered_annotations.append(item)
-        document = build_coco_document(
-            images=images,
-            categories=categories,
-            annotations=ordered_annotations,
-            info=_info(task, name),
-        )
-        filename = COCO_FILENAMES[name]
-        metadata = write_coco_document(root / filename, document)
-        exports[name] = {
-            "path": filename,
-            "sha256": metadata["sha256"],
-            "annotation_count": metadata["annotation_count"],
-            "category_count": metadata["category_count"],
-        }
-    return {"representation": representation, "exports": exports}
+        for file_format in selected_formats:
+            annotations, polygon_stats = annotations_for(name, file_format)
+            ordered_annotations = []
+            for index, annotation in enumerate(annotations, 1):
+                item = {"id": index, **annotation}
+                ordered_annotations.append(item)
+            document = build_coco_document(
+                images=images,
+                categories=categories,
+                annotations=ordered_annotations,
+                info=_info(task, name, file_format, polygon_stats),
+            )
+            if file_format == "rle":
+                key = name
+                filename = COCO_FILENAMES[name]
+            else:
+                key = f"{name}.polygon"
+                filename = COCO_POLYGON_FILENAMES[name]
+            metadata = write_coco_document(root / filename, document)
+            entry: dict[str, Any] = {
+                "path": filename,
+                "sha256": metadata["sha256"],
+                "annotation_count": metadata["annotation_count"],
+                "category_count": metadata["category_count"],
+            }
+            if file_format == "polygon":
+                assert polygon_stats is not None
+                entry.update(
+                    {
+                        "hole_annotation_count": int(
+                            polygon_stats["hole_annotation_count"]
+                        ),
+                        "filled_hole_pixels": int(
+                            polygon_stats["filled_hole_pixels"]
+                        ),
+                    }
+                )
+            exports[key] = entry
+    record: dict[str, Any] = {
+        "representation": representation,
+        "mask_format": mask_format,
+        "exports": exports,
+    }
+    if mask_format in ("polygon", "both"):
+        record["polygon_fidelity"] = "exact_or_holes_filled"
+    return record
 
 
 def validate_manifest_coco_exports(root: Path, manifest: Mapping[str, Any]) -> None:
@@ -486,20 +622,34 @@ def validate_manifest_coco_exports(root: Path, manifest: Mapping[str, Any]) -> N
     representation = payload.get("representation")
     if representation not in COCO_REPRESENTATIONS:
         raise ValueError("prediction manifest coco_exports representation is invalid")
-    expected_names = {
-        "both": {"merged", "components"},
-        "merged": {"merged"},
-        "components": {"components"},
+    mask_format = payload.get("mask_format", "rle")
+    if mask_format not in COCO_MASK_FORMATS:
+        raise ValueError("prediction manifest coco_exports mask_format is invalid")
+    selected = {
+        "both": ("merged", "components"),
+        "merged": ("merged",),
+        "components": ("components",),
     }[representation]
+    expected_paths: dict[str, str] = {}
+    if mask_format in ("rle", "both"):
+        for name in selected:
+            expected_paths[name] = COCO_FILENAMES[name]
+    if mask_format in ("polygon", "both"):
+        if payload.get("polygon_fidelity") != "exact_or_holes_filled":
+            raise ValueError("prediction manifest coco_exports polygon_fidelity is invalid")
+        for name in selected:
+            expected_paths[f"{name}.polygon"] = COCO_POLYGON_FILENAMES[name]
+    elif "polygon_fidelity" in payload:
+        raise ValueError("prediction manifest coco_exports polygon_fidelity is invalid")
     exports = payload.get("exports")
-    if not isinstance(exports, Mapping) or set(exports) != expected_names:
+    if not isinstance(exports, Mapping) or set(exports) != set(expected_paths):
         raise ValueError("prediction manifest coco_exports inventory is incomplete")
     root = Path(root).resolve()
-    for name in sorted(expected_names):
+    for name in sorted(expected_paths):
         entry = exports.get(name)
         if not isinstance(entry, Mapping):
             raise ValueError(f"coco export {name!r} metadata must be an object")
-        filename = COCO_FILENAMES[name]
+        filename = expected_paths[name]
         if entry.get("path") != filename:
             raise ValueError(f"coco export {name!r} has an unexpected path")
         annotation_count = entry.get("annotation_count")
@@ -516,6 +666,15 @@ def validate_manifest_coco_exports(root: Path, manifest: Mapping[str, Any]) -> N
             or len(sha256) != 64
         ):
             raise ValueError(f"coco export {name!r} has malformed metadata")
+        if name.endswith(".polygon"):
+            for field in ("hole_annotation_count", "filled_hole_pixels"):
+                value = entry.get(field)
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, int)
+                    or value < 0
+                ):
+                    raise ValueError(f"coco export {name!r} has malformed metadata")
         path = root / filename
         if any(parent.is_symlink() for parent in (path, *path.parents) if parent.is_relative_to(root)):
             raise ValueError(f"coco export {name!r} traverses a symlink")

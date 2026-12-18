@@ -122,8 +122,10 @@ def render_crops(
 
 
 def render_masked_image(path: Path, prediction: ImagePrediction, rgb: np.ndarray | None, *, mode: str = "black") -> None:
-    """Display foreground as black on RGB, or white on a black canvas."""
-    foreground = (np.asarray(prediction.labels) > 0) & np.asarray(prediction.support)
+    """Display foreground as black, binary, or class-colored mask."""
+    labels = np.asarray(prediction.labels)
+    support = np.asarray(prediction.support, dtype=bool)
+    foreground = (labels > 0) & support
     if mode == "binary":
         shown = np.repeat((foreground.astype(np.uint8) * 255)[..., None], 3, axis=2)
     elif mode == "black":
@@ -131,9 +133,13 @@ def render_masked_image(path: Path, prediction: ImagePrediction, rgb: np.ndarray
             raise ValueError("black masked display needs original RGB pixels")
         shown = _display_rgb(rgb)
         shown[foreground] = 0
+    elif mode == "color":
+        shown = np.zeros((*labels.shape, 3), dtype=np.uint8)
+        for class_id in sorted(int(value) for value in np.unique(labels[support]) if int(value) > 0):
+            shown[support & (labels == class_id)] = _class_color(class_id)
     else:
-        raise ValueError("masked image mode must be black or binary")
-    _mark_unsupported(shown, prediction.support)
+        raise ValueError("masked image mode must be black, binary or color")
+    _mark_unsupported(shown, support)
     _save(Path(path), shown)
 
 
@@ -151,12 +157,22 @@ def _class_color(class_id: int) -> tuple[int, int, int]:
 
 
 def render_overlay(path: Path, prediction: ImagePrediction, rgb: np.ndarray, *, mode: str = "color") -> None:
-    """Class-colored or black/white double contours over the original RGB."""
-    if mode not in ("color", "monochrome"):
-        raise ValueError("overlay mode must be color or monochrome")
+    """Class-colored contours, translucent color fill or monochrome outlines."""
+    if mode not in ("color", "color-fill", "monochrome"):
+        raise ValueError("overlay mode must be color, color-fill or monochrome")
     from PIL import Image, ImageDraw
 
     source = _display_rgb(rgb)
+    if mode == "color-fill":
+        labels = np.asarray(prediction.labels)
+        support = np.asarray(prediction.support, dtype=bool)
+        base = source.astype(np.float32)
+        alpha = np.float32(0.45)
+        for class_id in sorted(int(value) for value in np.unique(labels[support]) if int(value) > 0):
+            mask = support & (labels == class_id)
+            color = np.asarray(_class_color(class_id), dtype=np.float32)
+            base[mask] = base[mask] * (np.float32(1.0) - alpha) + color * alpha
+        source = np.clip(np.rint(base), 0, 255).astype(np.uint8)
     image = Image.fromarray(source)
     draw = ImageDraw.Draw(image)
     for obj in prediction.objects:
@@ -165,7 +181,7 @@ def render_overlay(path: Path, prediction: ImagePrediction, rgb: np.ndarray, *, 
 
         outline = mask & ~binary_erosion(mask, border_value=0)
         rows, columns = np.nonzero(outline)
-        color = _class_color(obj.class_id) if mode == "color" else (0, 0, 0)
+        color = _class_color(obj.class_id) if mode in ("color", "color-fill") else (0, 0, 0)
         if mode == "monochrome":
             from scipy.ndimage import binary_dilation
 

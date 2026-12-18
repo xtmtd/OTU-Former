@@ -10,7 +10,10 @@
 
 **Spec:** [Downstream Unsupervised Feature and Region Discovery Design](../specs/2026-12-17-downstream-unsupervised-region-discovery-design.md). Read it with the master design and the normative owners linked below before execution.
 
-**Status:** Approved by operator on 2026-12-18 for execution of Tasks 1–10, including the Commit and Approval Policy and Artifact Gate A. No push, tag, release, or package-version change is authorized by this plan.
+**Status (2026-12-18):**
+- **Implementation and focused verification:** Tasks 1–12 plus the operator-requested follow-ups (polygon compatibility exports, shared region inspection exports, CLI help ordering, relative-root fix, progress, original-resolution defaults, in-place `--resume`, Part-DINO-only labels and foreground/truth diagnostics) are implemented and focused-verified.
+- **Commit state:** Tasks 1–10 are committed (`f77b72c` … `d494c45`). On 2026-12-18 the operator explicitly approved committing the reviewed Task 11/12 follow-up change set locally and pushing it to GitHub; those changes are included in this commit and push.
+- **Operator acceptance:** Commit/push authorization was granted on 2026-12-18. Final scientific/implementation acceptance remains separate from this operational approval; no tag, release, or package-version change is authorized.
 
 ## Commit and Approval Policy
 
@@ -23,13 +26,13 @@
 - Command spelling is `otuformer downstream segment regions`. One invocation performs the selected operation; do not add `train`, `predict`, or `evaluate` subcommands.
 - Methods are `patch` and `part-dino`; default `K=8`, explicitly overridable, never inferred from truth. Default mode is single-image/local clustering; cross-image mode requires an explicit reference CSV; `--prototypes` loads an explicit saved artifact and never auto-reuses an output directory. Default random seed is 42 and default absolute reference count is `n_reference=6000`; fewer available rows are used and recorded.
 - Patch descriptors are L2-normalized before K-means and cosine assignment. For `part-dino`, bilinearly resample to the working resolution and L2-normalize each per-pixel descriptor once before absorption/cap/pooling; absorption/cap compare unnormalized area-weighted means of those normalized pixels; after final region labels, L2-normalize region means before K-means/assignment and L2-normalize fitted centers. Apply the reference `999` atomic-region safeguard only in the prototype-fit phase; query assignment uses uncapped absorbed regions, matching the reference query path.
-- Part-DINO reference alignment is the paper's structure-only RAMP path and the repository's global-prototype configuration (`alpha=0.0`, `skip_gradient_merge=True`): four orientations, RAMP width 5 px, seed distance 2 px, small-region threshold 10 px in model-view pixels, forward/inverse rotation border conventions and entry-time plateau watershed ties pinned in tests. Do not add DINO-gradient edge fusion, gradient hierarchy merge, CLS category routing, SAM3, or TokenCut. Original-resolution region generation requires explicit pixel parameters; no implicit rescaling.
+- Part-DINO reference alignment is the paper's structure-only RAMP path and the repository's global-prototype configuration (`alpha=0.0`, `skip_gradient_merge=True`): four orientations, RAMP width 5 px, seed distance 2 px, small-region threshold 10 px in model-view pixels, forward/inverse rotation border conventions and entry-time plateau watershed ties pinned in tests. Do not add DINO-gradient edge fusion, gradient hierarchy merge, CLS category routing, SAM3, or TokenCut. Original-resolution region generation uses the 5/2/10 defaults when explicit pixel parameters are omitted; Part-DINO-only options are labeled in help and manuals.
 - Foreground rules: alpha > 0 from online original RGBA only; COCO non-crowd instance union with optional selected categories and oracle provenance; `full_image` only for patch mode. `--spatial-input` rejects alpha foreground. Empty foreground support fails preflight. Foreground membership is not a cluster label.
 - Prediction support is geometric original-canvas support. Supported pixels outside supplied foreground, or outside an eligible patch, receive reserved background label 0; unsupported pixels are fill 0 with support=false. Categorical labels use nearest-neighbor mapping and are never interpolated.
 - Features use the current segment feature contract, selectors, branch/norm, input geometry and compatible current spatial products. First implementation accepts fixed single-stage aggregation only: single-source `per-layer`, or multi-source `mean`/`concat`. Reject `weighted-sum`, `same-grid`, and `multi-scale` with an unsupported message; never train or fabricate fusion weights. Bind the exact resolved `SpatialFusionRecipe` and output width in prototype metadata and compatibility checks; same source identity with different aggregation is incompatible.
-- COCO export is additive and default for `segment semantic predict`, `segment discover` prediction runs, and `segment regions`: `--coco-representation merged|components|both` defaults to `both`; write separate `coco_instances.merged.json` and `coco_instances.components.json` files. Do not polygonize masks. Keep existing masks, tables, manifests and numerical semantics unchanged.
+- COCO export is additive and default for `segment semantic predict`, `segment discover` prediction runs, and `segment regions`: `--coco-representation merged|components|both` defaults to `both`; default `--coco-mask-format rle` writes separate `coco_instances.merged.json` and `coco_instances.components.json` compressed-RLE files and never polygonizes authoritative masks. Explicit `--coco-mask-format polygon|both` may additionally publish deterministic pixel-edge polygon compatibility JSON under the Task 11 contract; polygons fill interior holes deterministically and record fidelity metadata while RLE remains the exact authoritative copy. Keep existing masks, tables, manifests and numerical semantics unchanged.
 - Evaluation is optional in the same command or offline through `--predictions`; never fit prototypes or choose K from truth. Reuse annotation completeness, void, crowd, conflict, support-coverage and `confirmed_empty` rules. Undefined metrics follow the Gate A decision table and are unavailable, not zero. Local pooled metrics use composite `(image_key, local_label)` identities; matched metrics use image-stratified Hungarian denominators.
-- Follow the normative owners: [testing policy](../specs/2026-11-07-development-testing-policy.md), [CLI output and logging](../specs/2026-12-10-cli-output-and-run-logging-design.md), [artifact/table contracts](../specs/2026-12-10-artifact-and-table-contracts-design.md), [documentation conventions](../specs/2026-09-29-otuformer-documentation-conventions-design.md), [workflow Skill](../specs/2026-09-30-otuformer-workflow-skill-design.md), [spatial fusion](../specs/2026-12-16-reusable-spatial-feature-fusion-design.md), and [spatial geometry](../specs/2026-11-12-spatial-geometry-features-design.md). Prediction runs have no in-place resume; offline evaluation requires a separate output directory.
+- Follow the normative owners: [testing policy](../specs/2026-11-07-development-testing-policy.md), [CLI output and logging](../specs/2026-12-10-cli-output-and-run-logging-design.md), [artifact/table contracts](../specs/2026-12-10-artifact-and-table-contracts-design.md), [documentation conventions](../specs/2026-09-29-otuformer-documentation-conventions-design.md), [workflow Skill](../specs/2026-09-30-otuformer-workflow-skill-design.md), [spatial fusion](../specs/2026-12-16-reusable-spatial-feature-fusion-design.md), and [spatial geometry](../specs/2026-11-12-spatial-geometry-features-design.md). Online region prediction runs support in-place `--resume` through the shared `.batch-resume` journal and reject `--overwrite`; offline evaluation requires a separate output directory.
 - Development docs are English-only. Affected user command manuals are bilingual (`docs/commands/downstream-segment.md` and `.cn.md`). Update the workflow Skill and tests when runtime behavior changes.
 - Focused tests are selected by file/node ID under the testing policy. Do not claim full-suite, accelerator, large-data, performance or scientific acceptance without running and reporting it. Do not commit, push, release, or change the version unless the operator explicitly authorizes it.
 
@@ -43,7 +46,7 @@
 
 ## Artifact Gate A: COCO exports, region products, prototypes and evaluation tables
 
-**Status: APPROVED by operator on 2026-12-18 — runtime tasks that change or publish artifacts (Tasks 2, 6, 7, 8 and 9) are authorized under this Gate A. Existing behavior and artifact contracts remain unchanged except for the additive changes specified here; post-completion revisions still require the operator commit approval described in the Commit and Approval Policy.**
+**Status: APPROVED by operator on 2026-12-18, and amended by operator on 2026-12-18 for Task 11 optional polygon compatibility exports and Task 12 inspection outputs — runtime tasks that change or publish artifacts (Tasks 2, 6, 7, 8, 9, 11 and 12) are authorized under this Gate A. Existing behavior and artifact contracts remain unchanged except for the additive changes specified here; this is authorization to implement, not operator acceptance of the implemented result. The operator granted explicit approval on 2026-12-18 to commit the reviewed change set locally and push it to GitHub; final acceptance remains separate and no tag, release, or version change is authorized.**
 
 ### Producers, paths and formats
 
@@ -54,6 +57,13 @@
 | No region prediction product | New `regions` product using the current `PredictionWriter` layout (`prediction_manifest.json`, `labels/*.png`, `labels/*.support.json`, `regions/*.json`, `objects.csv`, `per_image.csv`, `class_map.json`) plus `coco_instances.*.json`; `prototypes.npz` only in cross-image fit mode; evaluation files in `evaluation/` or the offline output root | New `region_discovery` runtime, `open_predictions`, new tests and docs | **Accept new artifact family**. No migration of existing files. |
 | No prototype artifact | New `prototypes.npz`: exactly `centers` float32 `[K,D]` normalized rows and `metadata` UTF-8 JSON with exact keys `{format, method, k, descriptor, feature_identity, aggregation_recipe, output_width, region_resolution, region_params, foreground_policy, reference, implementation}`; `aggregation_recipe` is the exact `SpatialFusionRecipe.to_json()` object and `output_width` is its positive integer fused width; `format="segment-region-prototypes"`; no pickle | Task 6 loader, Task 7 runtime, new tests | **Accept new artifact**; same source feature identity with a different aggregation recipe/output width is incompatible; no compatibility with unknown arrays/fields. |
 | No region evaluation tables | New `evaluation/metrics.csv`, `evaluation/per_image.csv`, `evaluation/per_class.csv`, `evaluation/evaluation_provenance.json` (offline mode writes them at the output root) with the exact schemas below | New region evaluation and docs | **Accept new tables** with fixed columns/order/missing values. |
+
+### External consumer uncertainty decision (2026-12-18)
+
+- **Disposition:** **Accept with documented mitigation and defer external-tool verification.** The additive root `coco_instances.*.json` files and manifest `coco_exports` key are approved for in-repository products; external annotation tools/scripts are not assumed compatible or tested.
+- **Recorded uncertainty:** external readers that enumerate every root JSON file may now see additional COCO files; external manifest readers that reject unknown keys may fail on `coco_exports`; polygon compatibility JSON is not a native LabelMe format and still needs conversion; external tools may ignore OTU-Former extension fields/category IDs outside contiguous ranges.
+- **Mitigation in this delivery:** existing files/semantics are unchanged and default COCO output remains compressed RLE; `open_predictions`, recovery receipts and resume validation authenticate every listed export; historical manifests without `coco_exports` remain readable; bilingual manuals document exact filenames/keys, polygon-hole fidelity metadata, LabelMe conversion limits and the separation of `--coco-foreground` from `--coco-instances`.
+- **Evidence boundary:** external annotation-tool ecosystem compatibility, full project suite, accelerator/real-data scientific quality and large-image rendering performance are unverified and remain deferred; revisit this decision before any external tool integration is promised.
 
 ### Exact COCO contract
 
@@ -139,7 +149,7 @@ Do not add a new training pipeline or move existing segment trainers. New interf
 - Produces `encode_rle_mask(mask: np.ndarray) -> dict[str, Any]`, `build_coco_document(*, images: Sequence[Mapping[str, Any]], categories: Sequence[Mapping[str, Any]], annotations: Sequence[Mapping[str, Any]], info: Mapping[str, Any]) -> dict[str, Any]`, and `write_coco_document(path: Path, document: Mapping[str, Any]) -> dict[str, Any]`.
 - Consumes existing `data.masks.require_pycocotools`; does not read prediction files or know semantic/discover/region task semantics.
 
-- [ ] **Step 1: Write failing serializer tests**
+- [x] **Step 1: Write failing serializer tests**
 
 ```python
 def test_coco_document_round_trips_rle_without_polygons():
@@ -162,21 +172,21 @@ def test_coco_document_round_trips_rle_without_polygons():
 
 Also test deterministic ordering/bytes, atomic failure leaving no target, and rejection of duplicate IDs, unknown image/category references, invalid RLE dimensions, non-binary masks, negative/non-integer bbox, mismatched area, and non-finite score.
 
-- [ ] **Step 2: Run the focused test to confirm failure**
+- [x] **Step 2: Run the focused test to confirm failure**
 
 Run: `python -m pytest tests/data/test_coco_export.py -q`
 Expected: FAIL because `coco_export` does not exist.
 
-- [ ] **Step 3: Implement the serializer and validator**
+- [x] **Step 3: Implement the serializer and validator**
 
 Use compressed RLE from the existing optional `pycocotools` helper. Validate standard COCO fields, keep extension fields, compute bbox/area from masks in the adapter rather than trusting callers, and write via a temporary file plus `os.replace`. Do not import CLI or model modules.
 
-- [ ] **Step 4: Run the focused test to verify pass**
+- [x] **Step 4: Run the focused test to verify pass**
 
 Run: `python -m pytest tests/data/test_coco_export.py -q`
 Expected: PASS; if `pycocotools` is unavailable, report the optional-dependency skip/failure rather than claiming pass.
 
-- [ ] **Step 5: Commit this task once its verification passes**
+- [x] **Step 5: Commit this task once its verification passes**
 
 ```bash
 git add src/otuformer/data/coco_export.py tests/data/test_coco_export.py
@@ -276,7 +286,7 @@ git commit -m "feat: export COCO instances from segment predictions"
 
 - [ ] **Step 1: Write failing request tests**
 
-Cover: `--predictions` offline mode requires truth and forbids checkpoint/spatial/reference/prototype/source options; `--reference-data` and `--prototypes` are exclusive; `--n-reference` requires reference mode; prototype loads keep omitted method/K/region/selector/aggregation/fusion options unresolved for inheritance and reject explicit conflicts; learned fusion values fail with `unsupported`; `part-dino` rejects `full-image` and with `--spatial-input` requires explicit RGB images; `--spatial-input` rejects alpha; COCO foreground and foreground categories validate; original-resolution mode requires explicit ramp width, seed distance and minimum area; invalid output/source paths fail before mutation; reference sampling is deterministic, without replacement, and caps at available rows; `prepare_source(purpose="regions")` accepts current per-layer caches and rejects legacy/fused/L2/missing-view caches without changing existing purposes; source feature identity plus exact fixed `SpatialFusionRecipe`/output width are recorded and differing mean vs concat recipes fail before activation.
+Cover: `--predictions` offline mode requires truth and forbids checkpoint/spatial/reference/prototype/source options; `--reference-data` and `--prototypes` are exclusive; `--n-reference` requires reference mode; prototype loads keep omitted method/K/region/selector/aggregation/fusion options unresolved for inheritance and reject explicit conflicts; learned fusion values fail with `unsupported`; `part-dino` rejects `full-image` and with `--spatial-input` requires explicit RGB images; `--spatial-input` rejects alpha; COCO foreground and foreground categories validate; original-resolution mode uses default or explicit ramp width, seed distance and minimum area; invalid output/source paths fail before mutation; reference sampling is deterministic, without replacement, and caps at available rows; `prepare_source(purpose="regions")` accepts current per-layer caches and rejects legacy/fused/L2/missing-view caches without changing existing purposes; source feature identity plus exact fixed `SpatialFusionRecipe`/output width are recorded and differing mean vs concat recipes fail before activation.
 
 ```python
 def test_reference_sampling_is_seeded_and_capped():
@@ -656,3 +666,87 @@ git commit -m "docs: document region discovery and COCO exports"
 ```
 
 After Task 10, stop and report. Any subsequent revision must not be committed until the operator explicitly approves that post-completion commit.
+
+---
+
+### Task 11: Optional polygon COCO compatibility exports
+
+**Authorization and status:** Operator approved adding this option on 2026-12-18 after Task 10. Steps 1–6 are implemented and focused-verified; Step 7 reviewer audit completed with LGTM and the operator explicitly approved local commit and GitHub push on 2026-12-18. Final acceptance remains separate.
+
+**Files:**
+- Modify: `src/otuformer/data/coco_export.py`
+- Modify: `src/otuformer/downstream/segment/coco_exports.py`
+- Modify: `src/otuformer/downstream/segment/artifacts.py`, `src/otuformer/downstream/segment/recovery.py`, `src/otuformer/downstream/segment/runtime.py`, `src/otuformer/downstream/segment/region_discovery/inputs.py`, `src/otuformer/downstream/segment/region_discovery/runtime.py`
+- Modify: `src/otuformer/cli/downstream_segment.py`
+- Test: `tests/data/test_coco_export.py`, `tests/downstream/segment/test_coco_exports.py`, `tests/downstream/segment/test_segment_cli.py`, `tests/downstream/segment/test_segment_runtime.py` (or existing prediction runtime test file), `tests/downstream/segment/test_segment_artifacts.py`, `tests/downstream/segment/test_segment_batch_resume.py`, `tests/downstream/segment/region_discovery/test_region_inputs.py`, `tests/downstream/segment/region_discovery/test_region_runtime.py`, `tests/downstream/segment/region_discovery/test_region_cli.py`
+- Modify docs: `docs/commands/downstream-segment.md`, `docs/commands/downstream-segment.cn.md`, `skills/otuformer-workflow/references/workflow.md`, `tests/docs/test_docs.py`, `tests/downstream/segment/test_segment_help.py` (option count/fixtures as required)
+
+**Interfaces:**
+- Produces `encode_polygon_mask(mask: np.ndarray) -> tuple[list[list[int]], int]` in `data/coco_export.py` (polygons plus filled interior-hole pixel count); extends `build_coco_document`/`write_coco_document` validation to accept compressed RLE objects or valid polygon lists without changing existing RLE behavior.
+- Extends `publish_coco_exports(root, *, task, manifest, representation="both", mask_format="rle")`; manifest `coco_exports.mask_format` records `rle|polygon|both`; RLE keys stay `merged`/`components`, polygon keys are `merged.polygon`/`components.polygon`; polygon selections record `polygon_fidelity="exact_or_holes_filled"` and per-entry `hole_annotation_count`/`filled_hole_pixels`; historical manifests without `mask_format` remain readable as RLE.
+- Adds `--coco-mask-format rle|polygon|both` (default `rle`) to `discover` prediction, `semantic predict` and `regions`; offline evaluation leaves reject explicit values. `PredictionWriter.finalize(..., coco_mask_format="rle")` and `recovery.finalize(..., coco_mask_format="rle")` carry the option to publication.
+
+- [x] **Step 1: Write failing shared polygon tests**
+
+In `tests/data/test_coco_export.py`, test a rectangular mask and a concave/disconnected mask round-trip through `encode_polygon_mask` and `build_coco_document`; assert deterministic pixel-edge polygons, exact rasterization bbox/area, finite/in-bounds coordinate validation, deterministic hole filling with returned filled-pixel count and round-trip verification of the filled mask, empty mask rejection, and rejection of malformed polygon lists. Keep existing RLE tests passing; update the old polygon-rejection assertion to the new valid-polygon contract.
+
+- [x] **Step 2: Implement shared polygon encoder and validator**
+
+Implement project-owned pixel-boundary loop tracing in `data/coco_export.py` using NumPy/Python only (no OpenCV/scikit-image dependency): deterministic right-turn stitching at diagonal vertices, collinear simplification, integer pixel-edge coordinates, 4-connected interior-hole filling with filled-pixel count, and pycocotools rasterization round-trip check against the filled mask. Extend `_validate_document` to validate polygon lists and compute bbox/area from the decoded mask while preserving compressed-RLE validation and deterministic atomic writes.
+
+- [x] **Step 3: Write failing adapter/CLI/runtime tests**
+
+In `tests/downstream/segment/test_coco_exports.py`, test default `rle` output unchanged, polygon output filenames/keys, `both` cross-product with `--coco-representation`, preserved annotation extensions/scores and exact masks, deterministic hole filling with per-annotation/manifest/info fidelity metadata and RLE preservation, context-rich conversion failure before manifest, and tampered/missing polygon export rejection by `open_predictions`, recovery publication and resume checks. Add CLI/runtime tests proving `--coco-mask-format` reaches publication for `semantic predict`, `discover` prediction and `regions`, and that offline leaves reject an explicit value and emit no output.
+
+- [x] **Step 4: Implement adapters, manifest lifecycle and CLI wiring**
+
+Convert only already-published RLE masks/objects to polygons per selected representation; fill interior holes deterministically, update `bbox`/`area` and add per-annotation fidelity extensions when filled, preserve task category/extension/score semantics and deterministic IDs, and keep RLE files exact. Write polygon files separately with `coco_instances.<representation>.polygon.json`; update `coco_exports` fidelity/count metadata and validators/recovery for all keys. Wire the CLI option through request validation, feature/runtime request fields and `finalize`; keep default RLE manifests/files byte-equivalent except for the additive `mask_format` key, and ensure failures prevent manifest finalization.
+
+- [x] **Step 5: Update bilingual manuals, workflow Skill and doc/help tests**
+
+Document `--coco-mask-format` scope/defaults/filenames, exact pixel-edge polygon semantics, deterministic hole filling with fidelity metadata, extension fields, manifest records and the warning that polygon JSON is still not LabelMe native. Update both EN/CN option blocks and examples, workflow Skill guidance, `TASK_MANUALS["downstream-segment"]` option counts/fixtures as required.
+
+- [x] **Step 6: Run focused verification**
+
+Run:
+`python -m pytest tests/data/test_coco_export.py tests/downstream/segment/test_coco_exports.py tests/downstream/segment/test_segment_cli.py tests/downstream/segment/test_segment_artifacts.py tests/downstream/segment/test_segment_batch_resume.py tests/downstream/segment/region_discovery/test_region_inputs.py tests/downstream/segment/region_discovery/test_region_runtime.py tests/downstream/segment/region_discovery/test_region_cli.py tests/docs/test_docs.py tests/docs/test_workflow_skill.py tests/downstream/segment/test_segment_help.py tests/cli/test_cli_schema.py -q`
+
+Expected: PASS for executed tests; report any optional-dependency skips or scope limits. Also run the existing focused region/COCO gate if practical.
+
+- [x] **Step 7: Obtain explicit operator commit approval (operator approved local commit and GitHub push on 2026-12-18 after reviewer LGTM)**
+
+Request reviewer review of the working tree. Report verification and open items to the operator. Do not commit until the operator explicitly approves the post-Task-10 commit.
+
+---
+
+### Task 12: Shared inspection exports for region predictions
+
+**Authorization and status:** Operator approved adding the shared inspection exports to `regions` on 2026-12-18, including `color` masked maps, `color-fill` overlays, component-scoped crops and output bbox formatting. Implementation and focused verification are complete, reviewer-audited with LGTM, and the operator explicitly approved local commit and GitHub push on 2026-12-18; final acceptance remains separate.
+
+**Files:**
+- Modify: `src/otuformer/downstream/segment/visualization.py`
+- Modify: `src/otuformer/downstream/segment/artifacts.py`, `src/otuformer/downstream/segment/runtime.py`, `src/otuformer/downstream/segment/region_discovery/inputs.py`, `src/otuformer/downstream/segment/region_discovery/runtime.py`
+- Modify: `src/otuformer/cli/downstream_segment.py`
+- Modify: docs/commands/downstream-segment.md, docs/commands/downstream-segment.cn.md, skills/otuformer-workflow/references/workflow.md
+- Test: `tests/downstream/segment/test_segment_display.py`, `tests/downstream/segment/region_discovery/test_region_cli.py`, existing help/docs/schema checks
+
+**Interfaces:**
+- Extends `render_masked_image` mode `color` (deterministic class palette on black, no RGB needed) and `render_overlay` mode `color-fill` (alpha 0.45 class-colored fill plus existing contours/IDs).
+- Adds the five shared export fields to `RegionRequest`, validation/offline-inactive checks, region provenance and `PredictionWriter.add` calls; offline `regions --predictions` rejects explicit values.
+
+- [x] Add color masked and translucent fill overlay modes without changing existing `black`/`binary`/`color`/`monochrome` behavior.
+- [x] Add the five export options to `regions` CLI/request/runtime, preflight RGB requirement for spatial caches, and component-scoped crops through existing `PredictionWriter`.
+- [x] Add regression tests for distinct class colors, alpha fill, regions inspection exports, cache-only color mask, RGB preflight and offline rejection.
+- [x] Update bilingual manuals, workflow Skill and help/schema/docs tests.
+- [x] Operator follow-up: add terminal progress, allow original-resolution defaults 5/2/10, add shared in-place `--resume`, label Part-DINO-only options, and clarify foreground vs truth COCO diagnostics.
+- [x] Commit after explicit post-Task-10 operator approval (approved 2026-12-18; local commit and GitHub push).
+
+Verification: `python -m pytest tests/downstream/segment/test_segment_display.py tests/downstream/segment/region_discovery/test_region_cli.py tests/docs/test_docs.py tests/docs/test_workflow_skill.py tests/downstream/segment/test_segment_help.py tests/cli/test_cli_schema.py -q` -> 146 docs/help/schema and 36 display/region-CLI tests passed in focused runs (see final report).
+
+### Final working-tree review and delivery state (2026-12-18)
+
+- **Scope reviewed:** 26 modified paths in the reviewed change set: design/plan, bilingual segment manuals, workflow Skill, shared COCO/polygon serializer and adapters, visualization, segment/region CLI/inputs/runtime/recovery, and focused tests. No tracked files were committed, pushed, tagged, released, or version-changed.
+- **Final diff review:** Reviewer completed a full audit of the complete 26-path uncommitted diff (runtime/serializer/CLI/display/recovery/tests/docs, not only a delta summary) after the final offline-`--resume` inactivity fix and docs/plan updates: **LGTM — no new blocking issue**. Bookkeeping finding (Task 11 Steps 1–5 checkboxes) reconciled in this plan update. Reviewer confirmed `git diff --check` clean and no untracked files. Software review LGTM is not operator acceptance and grants no commit authorization.
+- **Verification evidence:** local focused region/COCO/recovery/help/schema/docs gate **459 passed in 119.71s** after the latest code changes; reviewer independent final combined gate **703 passed in 231.96s** (all region_discovery tests, COCO serializer/adapters, prediction/artifacts/batch recovery/CLI/discover/display/help/input/logging/review regressions, CLI schema/smoke, docs and workflow Skill). Earlier exhaustive 70,156-mask and rendering/recovery probes remain separately scoped reviewer evidence and were not rerun in the final count. A 2-row real Epidorcus evaluation smoke command completed and wrote Gate A evaluation files. These are focused checks, not full-suite or real-data scientific/performance acceptance.
+- **Remaining limits:** full repository suite; CUDA/MPS or accelerator-dependent resume reproducibility; empirical large-image polygon/display peak memory/time (polygon tracing remains Python O(HW) per annotation); external COCO/LabelMe-tool compatibility; real-data scientific/quality acceptance; release packaging. Software review LGTM does not imply universal official Part-DINO/OpenCV numerical equivalence.
+- **Approval state:** operator approved local commit and GitHub push on 2026-12-18 after reviewer LGTM; this change set is committed and pushed under that authorization. Final scientific/implementation acceptance remains separate; no tag, release, or version change was authorized.

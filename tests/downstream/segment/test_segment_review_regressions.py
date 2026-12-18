@@ -76,6 +76,7 @@ def test_unexpected_segment_failure_keeps_traceback_in_run_log(tmp_path, monkeyp
 
     def fail(request, **_kwargs):
         runtime._prepare_out_dir(request, ())
+        (out / "unfinalized.json").write_text("{}")
         raise RuntimeError("injected segment failure")
 
     try:
@@ -90,6 +91,9 @@ def test_unexpected_segment_failure_keeps_traceback_in_run_log(tmp_path, monkeyp
     assert "RuntimeError: injected segment failure" in log
     assert "[Error] RuntimeError: injected segment failure" in log
     assert "[Error] Segment discover: failed in " in log
+    assert "No finalized discover product was published" in log
+    assert "intermediate files are left unverified" in log
+    assert "[Saved]" not in log
     assert log.splitlines()[-1].endswith("s.")
 
 
@@ -459,3 +463,40 @@ def test_marker_requires_matching_run_id(tmp_path):
     }))
     with pytest.raises(ValueError, match="run.*id|run_id"):
         snapshots.load_training_snapshot(path, expected={}, out_dir=tmp_path)
+
+def test_failed_after_finalization_reports_finalized_product(tmp_path, capsys):
+    import numpy as np
+
+    from otuformer.downstream.segment.artifacts import PredictionWriter
+    from otuformer.downstream.segment.records import ClassSchema, ImagePrediction, RunOutcome
+
+    out = tmp_path / "segment"
+    writer = PredictionWriter(
+        out,
+        task="discovery",
+        schema=ClassSchema.build(("foreground",), (1,)),
+        provenance={"connectivity": 8},
+        requested_keys=("a.png",),
+        images={"a.png": {"width": 5, "height": 4, "image_sha256": "a" * 64}},
+    )
+    writer.add(
+        ImagePrediction(
+            "a.png",
+            np.zeros((4, 5), dtype=np.int32),
+            np.ones((4, 5), dtype=bool),
+            objects=(),
+        )
+    )
+    writer.finalize(status="complete")
+    assert (out / "prediction_manifest.json").is_file()
+    outcome = RunOutcome(
+        status="failed",
+        exit_code=runtime.EXIT_PARTIAL,
+        record={"error": "post-finalization failure"},
+    )
+    artifacts = runtime._report_outputs(out, "discover", outcome, 1.0)
+    printed = capsys.readouterr().out
+    assert "No finalized discover product was published" not in printed
+    assert "prediction_manifest.json" in artifacts
+    assert f"[Saved] {out / 'prediction_manifest.json'}" in printed
+    assert "[Error] Segment discover: failed in 1.00 s." in printed

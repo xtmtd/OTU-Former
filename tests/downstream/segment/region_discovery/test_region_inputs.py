@@ -104,6 +104,19 @@ def test_offline_mode_requires_truth_and_rejects_producer_options(tmp_path):
 
     with pytest.raises(RegionInputError) as exc:
         resolve_region_request(
+            {
+                "out_dir": out,
+                "predictions": predictions,
+                "truth_data": fixtures["truth"],
+                "coco_instances": fixtures["coco"],
+                "resume": True,
+            },
+            frozenset({"predictions", "resume"}),
+        )
+    assert exc.value.code == "inactive_option"
+
+    with pytest.raises(RegionInputError) as exc:
+        resolve_region_request(
             {"out_dir": out, "predictions": predictions},
             frozenset({"predictions"}),
         )
@@ -419,22 +432,22 @@ def test_foreground_rules_and_spatial_input_constraints(tmp_path):
     assert exc.value.code == "spatial_input_alpha"
 
 
-def test_original_resolution_requires_explicit_region_parameters(tmp_path):
+def test_original_resolution_uses_defaults_or_explicit_region_parameters(tmp_path):
     fixtures = _fixture(tmp_path)
     defaults = {"region_resolution": "original", "ramp_width": 5, "seed_distance": 2, "min_region_area": 10}
-    with pytest.raises(RegionInputError) as exc:
-        resolve_region_request(
-            _base(fixtures, **defaults),
-            frozenset({"region_resolution"}),
-        )
-    assert exc.value.code == "original_parameters_required"
-
     request = resolve_region_request(
+        _base(fixtures, **defaults),
+        frozenset({"region_resolution"}),
+    )
+    assert request.region_resolution == "original"
+    assert (request.ramp_width, request.seed_distance, request.min_region_area) == (5, 2, 10)
+
+    explicit = resolve_region_request(
         _base(fixtures, **defaults),
         frozenset({"region_resolution", "ramp_width", "watershed_min_distance", "min_region_area"}),
     )
-    assert request.region_resolution == "original"
-    assert (request.ramp_width, request.seed_distance, request.min_region_area) == (5,2,10)
+    assert explicit.region_resolution == "original"
+    assert (explicit.ramp_width, explicit.seed_distance, explicit.min_region_area) == (5, 2, 10)
 
     with pytest.raises(RegionInputError) as exc:
         _resolve(fixtures, ramp_width=0)

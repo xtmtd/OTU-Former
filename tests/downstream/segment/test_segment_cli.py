@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -54,10 +55,12 @@ def test_navigation_and_help_are_available_without_running_anything():
     assert "--assume-annotations-complete" in discover_help
     assert "--tile-size" not in discover_help
     assert "--coco-representation" in discover_help
+    assert "--coco-mask-format" in discover_help
     semantic_predict_help = _invoke([
         "downstream", "segment", "semantic", "predict", "--help"
     ]).output
     assert "--coco-representation" in semantic_predict_help
+    assert "--coco-mask-format" in semantic_predict_help
 
 
 def test_invalid_preflight_combinations_exit_two(tmp_path):
@@ -114,6 +117,19 @@ def test_invalid_preflight_combinations_exit_two(tmp_path):
 
     result = _invoke(
         [
+            "downstream", "segment", "discover",
+            "--predictions", str(tmp_path / "product"),
+            "--truth-data", str(tmp_path / "truth.csv"),
+            "--coco-instances", str(tmp_path / "coco.json"),
+            "--coco-mask-format", "polygon",
+            "--out-dir", out,
+        ]
+    )
+    assert result.exit_code == 2
+    assert "inactive" in result.output
+
+    result = _invoke(
+        [
             "downstream", "segment", "semantic", "evaluate",
             "--predictions", str(tmp_path / "product"),
             "--truth-data", str(tmp_path / "truth.csv"),
@@ -156,12 +172,19 @@ def test_cache_train_predict_evaluate_chain(tmp_path):
             "--head", str(head),
             "--spatial-input", str(cache),
             "--refine-boundaries", "none",
+            "--coco-mask-format", "polygon",
             "--out-dir", str(tmp_path / "predictions"),
         ]
     )
     assert predicted.exit_code == 0, predicted.output
     assert (tmp_path / "predictions" / "prediction_manifest.json").is_file()
     assert (tmp_path / "predictions" / "per_image.csv").is_file()
+    assert (
+        tmp_path / "predictions" / "coco_instances.merged.polygon.json"
+    ).is_file()
+    assert (
+        tmp_path / "predictions" / "coco_instances.components.polygon.json"
+    ).is_file()
 
     evaluated = _invoke(
         [
@@ -176,3 +199,29 @@ def test_cache_train_predict_evaluate_chain(tmp_path):
     assert evaluated.exit_code == 0, evaluated.output
     assert (tmp_path / "evaluation" / "metrics.csv").is_file()
     assert (tmp_path / "evaluation" / "summary.json").is_file()
+
+
+def test_discover_coco_polygon_export_is_additive(tmp_path):
+    cache, _coco, _train, _val = _cache_and_truth(tmp_path)
+    out = tmp_path / "discover-polygon"
+    result = _invoke(
+        [
+            "downstream",
+            "segment",
+            "discover",
+            "--spatial-input",
+            str(cache),
+            "--coco-representation",
+            "merged",
+            "--coco-mask-format",
+            "polygon",
+            "--out-dir",
+            str(out),
+        ]
+    )
+    assert result.exit_code == 0, result.output
+    manifest = json.loads((out / "prediction_manifest.json").read_text())
+    assert manifest["coco_exports"]["mask_format"] == "polygon"
+    assert set(manifest["coco_exports"]["exports"]) == {"merged.polygon"}
+    assert (out / "coco_instances.merged.polygon.json").is_file()
+    assert not (out / "coco_instances.merged.json").exists()

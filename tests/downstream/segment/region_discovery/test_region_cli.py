@@ -21,6 +21,7 @@ REGION_OPTION_NAMES = {
     "seed",
     "out_dir",
     "overwrite",
+    "resume",
     "checkpoint",
     "spatial_input",
     "feature_branch",
@@ -49,6 +50,12 @@ REGION_OPTION_NAMES = {
     "input_bbox_format",
     "predictions",
     "coco_representation",
+    "coco_mask_format",
+    "save_object_crops",
+    "megaregion_distance_px",
+    "save_masked_image",
+    "save_overlay",
+    "output_bbox_format",
     "device",
     "batch_size",
     "num_workers",
@@ -89,6 +96,10 @@ def test_regions_help_lists_commands_options_panels_example_and_schema():
         "Output and safety",
     ):
         assert panel in help_text
+    boxes = re.findall(r"╭─ (.+?) ─", re.sub(r"\x1b\[[0-9;]*m", "", help_text))
+    assert boxes[0] == "Options"
+    assert boxes[1] == "Input data"
+    assert boxes[-2:] == ["Runtime and reproducibility", "Output and safety"]
     assert "otuformer downstream segment regions" in help_text
     assert "exploratory" in help_text and "anatomical part" in help_text
 
@@ -112,6 +123,10 @@ def test_regions_help_lists_commands_options_panels_example_and_schema():
     assert options["feature_aggregation"]["default"] == {"kind": "null"}
     assert options["watershed_min_distance"]["opts"] == ["--watershed-min-distance"]
     assert options["coco_representation"]["opts"] == ["--coco-representation"]
+    assert options["coco_mask_format"]["opts"] == ["--coco-mask-format"]
+    assert options["save_masked_image"]["opts"] == ["--save-masked-image"]
+    assert options["save_overlay"]["opts"] == ["--save-overlay"]
+    assert options["save_object_crops"]["opts"] == ["--save-object-crops"]
 
 
 def test_regions_help_and_preflight_do_not_mutate_output(tmp_path):
@@ -406,3 +421,181 @@ def test_regions_coco_representation_merged_only_and_explicit_overwrite(tmp_path
     )
     assert overwritten.exit_code == 0, overwritten.output
     assert (out / "coco_instances.components.json").is_file()
+
+
+def test_regions_coco_mask_format_polygon_writes_compatibility_json(tmp_path):
+    cache, _coco, _train, _val = _cache_and_truth(tmp_path)
+    out = tmp_path / "polygon"
+    result = _invoke(
+        [
+            "downstream",
+            "segment",
+            "regions",
+            "--spatial-input",
+            str(cache),
+            "--method",
+            "patch",
+            "--k",
+            "1",
+            "--foreground-source",
+            "full-image",
+            "--coco-representation",
+            "merged",
+            "--coco-mask-format",
+            "polygon",
+            "--cpus",
+            "1",
+            "--out-dir",
+            str(out),
+        ]
+    )
+    assert result.exit_code == 0, result.output
+    manifest = json.loads((out / "prediction_manifest.json").read_text())
+    assert manifest["coco_exports"]["mask_format"] == "polygon"
+    assert set(manifest["coco_exports"]["exports"]) == {"merged.polygon"}
+    polygon_file = out / "coco_instances.merged.polygon.json"
+    assert polygon_file.is_file()
+    assert not (out / "coco_instances.merged.json").exists()
+    payload = json.loads(polygon_file.read_text())
+    assert payload["info"]["otuformer"]["mask_format"] == "polygon"
+    assert all(
+        isinstance(annotation["segmentation"], list)
+        for annotation in payload["annotations"]
+    )
+
+    offline = _invoke(
+        [
+            "downstream",
+            "segment",
+            "regions",
+            "--predictions",
+            str(out),
+            "--truth-data",
+            str(tmp_path / "truth.csv"),
+            "--coco-instances",
+            str(tmp_path / "truth.json"),
+            "--coco-mask-format",
+            "polygon",
+            "--out-dir",
+            str(tmp_path / "offline"),
+        ]
+    )
+    assert offline.exit_code == 2
+    assert "inactive" in offline.output
+    assert not (tmp_path / "offline").exists()
+
+    offline_display = _invoke(
+        [
+            "downstream",
+            "segment",
+            "regions",
+            "--predictions",
+            str(out),
+            "--truth-data",
+            str(tmp_path / "truth.csv"),
+            "--coco-instances",
+            str(tmp_path / "truth.json"),
+            "--save-masked-image",
+            "color",
+            "--out-dir",
+            str(tmp_path / "offline-display"),
+        ]
+    )
+    assert offline_display.exit_code == 2
+    assert "inactive" in offline_display.output
+    assert not (tmp_path / "offline-display").exists()
+
+def test_regions_inspection_exports_and_cache_color_mask(tmp_path):
+    cache, _coco, _train, _val = _cache_and_truth(tmp_path)
+    out = tmp_path / "display"
+    result = _invoke(
+        [
+            "downstream",
+            "segment",
+            "regions",
+            "--spatial-input",
+            str(cache),
+            "--input-images-dir",
+            str(tmp_path / "images"),
+            "--method",
+            "patch",
+            "--k",
+            "1",
+            "--foreground-source",
+            "full-image",
+            "--save-object-crops",
+            "separate",
+            "--megaregion-distance-px",
+            "5",
+            "--save-masked-image",
+            "color",
+            "--save-overlay",
+            "color-fill",
+            "--output-bbox-format",
+            "xyxy",
+            "--cpus",
+            "1",
+            "--out-dir",
+            str(out),
+        ]
+    )
+    assert result.exit_code == 0, result.output
+    assert (out / "masked" / "a.png").is_file()
+    assert (out / "overlay" / "a.png").is_file()
+    crops = sorted((out / "crops").glob("*.png"))
+    assert crops
+    with (out / "objects.csv").open(newline="") as handle:
+        header = next(handle)
+    assert "bbox_x0" in header and "crop_path" in header
+    manifest = json.loads((out / "prediction_manifest.json").read_text())
+    assert manifest["provenance"]["save_overlay"] == "color-fill"
+    assert "overlay" in manifest["images"][0]["exports"]
+
+    color_only = tmp_path / "color-only"
+    result = _invoke(
+        [
+            "downstream",
+            "segment",
+            "regions",
+            "--spatial-input",
+            str(cache),
+            "--method",
+            "patch",
+            "--k",
+            "1",
+            "--foreground-source",
+            "full-image",
+            "--save-masked-image",
+            "color",
+            "--cpus",
+            "1",
+            "--out-dir",
+            str(color_only),
+        ]
+    )
+    assert result.exit_code == 0, result.output
+    assert (color_only / "masked" / "a.png").is_file()
+
+    rejected = tmp_path / "needs-rgb"
+    result = _invoke(
+        [
+            "downstream",
+            "segment",
+            "regions",
+            "--spatial-input",
+            str(cache),
+            "--method",
+            "patch",
+            "--k",
+            "1",
+            "--foreground-source",
+            "full-image",
+            "--save-overlay",
+            "color-fill",
+            "--out-dir",
+            str(rejected),
+        ]
+    )
+    assert result.exit_code == 2
+    assert "input-images-dir" in result.output
+    assert not rejected.exists()

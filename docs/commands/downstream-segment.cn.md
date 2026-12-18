@@ -27,6 +27,7 @@ otuformer downstream segment regions --spatial-input cache --method patch --k 4 
 otuformer downstream segment regions --spatial-input cache --prototypes regions-fit/prototypes.npz --foreground-source full_image --out-dir regions-reuse
 otuformer downstream segment regions --predictions regions-fit --truth-data test.csv --coco-instances parts.json --categories Head --assume-annotations-complete --out-dir regions-eval
 otuformer downstream segment regions --spatial-input cache --method patch --k 1 --foreground-source full-image --coco-representation merged --out-dir regions-merged
+otuformer downstream segment regions --spatial-input cache --method patch --k 1 --foreground-source full-image --coco-mask-format both --out-dir regions-polygon
 ```
 
 独立 discovery 直接把产品发布到 `discovery/`。加入 `--truth-data` 后，联合运行分别写入 `<out-dir>/predictions` 与 `<out-dir>/evaluation`；后续离线评价应指向 predictions 子目录。
@@ -220,7 +221,7 @@ worker 只准备视图，模型编码仍在调用者，与数值线程预算独�
 
 - **用途:** 带原图尺寸、实例 segmentation 和类别名的 COCO JSON。bbox 不能替代像素真值；COCO file_name 与选择路径必须精确关联。预测本身不需要 COCO。
 
-所选 overlap/crowd 影响像素 eligibility，正式实例 AP 保留原始实例协议。
+所选 overlap/crowd 影响像素 eligibility，正式实例 AP 保留原始实例协议。对 `regions`，此文件是评价真值而非模型输入前景；oracle 前景应使用 `--coco-foreground` 配合 `--foreground-source coco_truth`。
 
 - **适用:** `discover`, `train`, `evaluate`、`regions`.
 - **类型/默认值/取值:** `discover` 为 `Path`（默认 `none`）；`evaluate`、`train` 为 `Path`（必填）。
@@ -307,7 +308,7 @@ xywh 为 x,y,width,height；xyxy 为 x0,y0,x1,y1，仍使用原图坐标。
 - **适用:** `predict`, `evaluate`
 - **类型/默认值/取值:** `predict` 为 `int`（默认 `8`）；`evaluate` 为 `int`（默认 `none`）。
 
-### 共享选择（discover、predict、regions）与 RGB 导出参数（discover、predict）
+### 共享选择、COCO 导出（discover、predict、regions）与 RGB 导出参数（discover、predict）
 
 ### `--input-data`
 
@@ -320,11 +321,11 @@ xywh 为 x,y,width,height；xyxy 为 x0,y0,x1,y1，仍使用原图坐标。
 
 ### `--save-object-crops`
 
-- **用途:** 必须显式传值：`--save-object-crops separate` 为每个 discovery candidate 或 semantic region 独立保存 tight RGBA PNG；`--save-object-crops sheet` 按原图相对位置合并全部 region 并取联合紧边界；`--save-object-crops megacrops --megaregion-distance-px 5` 对每个距离分组分别这样导出。省略或 none 不导出，旧的裸参数写法会报错。所有启用模式均需要原始 RGB；缓存模式必须配 --input-images-dir 并通过图像 hash 校验。
+- **用途:** 必须显式传值：`--save-object-crops separate` 为每个 discovery candidate、semantic region 或 region cluster 连通组件独立保存 tight RGBA PNG；`--save-object-crops sheet` 按原图相对位置合并全部 region 并取联合紧边界；`--save-object-crops megacrops --megaregion-distance-px 5` 对每个距离分组分别这样导出。省略或 none 不导出，旧的裸参数写法会报错。所有启用模式均需要原始 RGB；缓存模式必须配 --input-images-dir 并通过图像 hash 校验。
 
 sheet 与 megacrops 保留原图相对位置、RGB 原始像素和 mask 并集透明度，不重新排列、不缩放、不填缝、不加文字。一个 region 保持原裁剪，没有 region 时不生成图片。`group/a.jpg` 的 sheet 为 `crops/group/a.png`，megacrops 为 `crops/group/a-megaregion-0001.png` 等，separate 仍为 `crops/group/a-<object_id>.png`。合并导出条目保留原图偏移，`sheet_bbox_xywh` 表示对象在合并裁剪中的位置；megacrops 还记录 `megaregion_id`。objects.csv 保留原图偏移和共享裁剪路径。
 
-- **适用:** `discover`, `predict`
+- **适用:** `discover`, `predict`, `regions`
 - **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | separate | sheet | megacrops`。
 
 ### `--megaregion-distance-px`
@@ -335,26 +336,26 @@ sheet 与 megacrops 保留原图相对位置、RGB 原始像素和 mask 并集�
 
 保留候选重叠；semantic 部位按 region 裁剪，不以总数解释 specimen 数。模式记录在 provenance 中，不改变数值 mask、RLE、分数或计数。拼图仅用于查看，不能当作原图坐标掩膜或测量输入。
 
-- **适用:** `discover`, `predict`
+- **适用:** `discover`, `predict`, `regions`
 - **类型/默认值/取值:** `float`; 默认 `5.0`。取值： 有限非负浮点数，单位为原图像素。帮助与示例中紧跟 `--save-object-crops`；即使 crop 为 none，也控制分组计数。
 
 ### `--save-masked-image`
 
-- **用途:** `none` 不保存该导出；`black` 保留原 RGB 背景，将有 support 的预测前景涂成纯黑；`binary` 显示白前景、黑背景，无需原 RGB。无 support 区域以灰色棋盘标记。
+- **用途:** `none` 不保存该导出；`black` 保留原 RGB 背景，将有 support 的预测前景涂成纯黑；`binary` 显示白前景、黑背景，无需原 RGB；`color` 在黑色画布上用确定性类别颜色绘制每个 class 或 region cluster，背景标签 0 保持黑色，且无需原 RGB。无 support 区域以灰色棋盘标记。
 
-直接指定取值，如 `--save-masked-image black`。检查图不能替代评价必需的 class PNG 与 support；只有 black 需要原 RGB，并在缓存模式下核验图像身份。
+直接指定取值，如 `--save-masked-image color`。检查图不能替代评价必需的 class PNG 与 support；只有 `black` 需要原 RGB 并在缓存模式下核验图像身份，`binary` 与 `color` 仅凭缓存 mask 即可生成。
 
-- **适用:** `discover`, `predict`
-- **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | black | binary`。
+- **适用:** `discover`, `predict`, `regions`
+- **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | black | binary | color`。
 
 ### `--save-overlay`
 
-- **用途:** `none` 不保存 overlay；`color` 在原 RGB 上绘制类别彩色边界与对象 ID；`monochrome` 保留原 RGB 背景，绘制黑色边界、白色外线和黑白对象标记。
+- **用途:** `none` 不保存 overlay；`color` 在原 RGB 上绘制类别彩色边界与对象 ID；`color-fill` 额外叠加 alpha 0.45 的半透明类别颜色填充，并绘制轮廓与 ID；`monochrome` 保留原 RGB 背景，绘制黑色边界、白色外线和黑白对象标记。
 
-直接指定取值，如 `--save-overlay color`。两种绘制方式都需要原 RGB；缓存来源必须提供 `--input-images-dir` 且图像字节身份一致。数值计算用 class PNG/support，overlay 不是校准概率。
+直接指定取值，如 `--save-overlay color-fill`。所有非 `none` 模式都需要原 RGB；缓存来源必须提供 `--input-images-dir` 且图像字节身份一致。数值计算用 class PNG/support，overlay 不是校准概率。
 
-- **适用:** `discover`, `predict`
-- **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | color | monochrome`。
+- **适用:** `discover`, `predict`, `regions`
+- **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | color | color-fill | monochrome`。
 
 ### `--output-bbox-format`
 
@@ -362,8 +363,26 @@ sheet 与 megacrops 保留原图相对位置、RGB 原始像素和 mask 并集�
 
 xywh 写起点与宽高；xyxy 写半开源坐标边界。
 
-- **适用:** `discover`, `predict`
+- **适用:** `discover`, `predict`, `regions`
 - **类型/默认值/取值:** `str`; 默认 `xywh`。 取值： `xywh | xyxy`。
+
+### `--coco-representation`
+
+- **用途:** 为 semantic predict、discover 预测运行与 regions 提供附加 COCO instances 导出：`merged` | `components` | `both`（默认）。`both` 写出独立 `coco_instances.merged.json` 与 `coco_instances.components.json`；默认文件使用压缩 RLE 掩码并保留任务扩展身份。`--coco-mask-format` 正交控制可选 polygon 兼容文件。
+
+manifest 增加带摘要的 `coco_exports` 路径、哈希与计数；没有该键的历史产物仍可读。离线评价叶显式传值会被拒绝。
+
+- **适用:** `discover`（预测运行）、`semantic predict`、`regions`
+- **类型/默认值/取值:** `str`; 默认 `both`。取值: `merged | components | both`。
+
+### `--coco-mask-format`
+
+- **用途:** 所选导出的 COCO 掩码编码：`rle`（默认，无损压缩 RLE）、`polygon`（仅兼容 polygon 列表）或 `both`（分开的 RLE 与 polygon 文件）。默认 `rle` 保持现有 `coco_instances.<representation>.json` 不变；polygon 文件为 `coco_instances.<representation>.polygon.json`，manifest 导出键为 `<representation>.polygon`。
+
+polygon 转换在 `[0, width] x [0, height]` 内追踪确定性的整数像素边界闭环，保留任务扩展身份与分数，并验证栅格化对填充后掩码的往返一致性。由于 COCO polygon 列表无法表达孔洞，内部孔洞会被确定性填平：发生填充的 annotation 带 `polygon_fidelity="holes_filled"` 与 `filled_hole_pixels` 扩展，bbox/area 按填充后 polygon 重算；polygon 文件 info 与 manifest 记录 `polygon_fidelity="exact_or_holes_filled"`、`hole_annotation_count` 与 `filled_hole_pixels`。同一 polygon 文件中所有 annotation 始终为 polygon 列表，绝不与 RLE 混合；分开的 RLE 文件保持精确且权威。polygon COCO JSON 不是 LabelMe 原生格式，仍需 COCO→LabelMe 转换。离线评价叶拒绝显式传值。
+
+- **适用:** `discover`（预测运行）、`semantic predict`、`regions`
+- **类型/默认值/取值:** `str`; 默认 `rle`。取值: `rle | polygon | both`。
 
 ### discover
 
@@ -573,12 +592,12 @@ native 的裁剪边长超过图像短轴时截断到画布，不引入 padding�
 
 ### `--resume`
 
-- **用途:** 经验证的完整训练 snapshot，不是推理 head.pth。匹配 marker 的 head_latest.pth 可在原目录继续，不能同时 overwrite；旧 numbered snapshot 只能写新目录。来源、数据、声明和数值设置必须匹配。
+- **用途:** 经验证的完整训练 snapshot（不是推理 head.pth），或预测运行的布尔原地续跑。匹配 marker 的 head_latest.pth 可在原目录继续训练，不能同时 overwrite；旧 numbered snapshot 只能写新目录。在 `discover`、`predict` 与 `regions` 中，`--resume` 在原 `--out-dir` 续跑同一请求，复用已验证完成的行并拒绝输入绑定变化；不可与 `--overwrite` 同时使用。
 
-marker run_id、latest epoch 与 hash 绑定原地恢复；身份缺失、数据变更或旧快照改名均拒绝。
+marker run_id、latest epoch 与 hash 绑定原地恢复；身份缺失、数据变更或旧快照改名均拒绝。预测续跑要求 `--out-dir` 已有 `.batch-resume` journal；离线评价中不生效。
 
-- **适用:** `discover`、`predict`、`train`
-- **类型/默认值/取值:** `train` 为 `Path`（默认 `none`）；`discover`、`predict` 为 `bool`（默认 `false`）。
+- **适用:** `discover`、`predict`、`train`、`regions`
+- **类型/默认值/取值:** `train` 为 `Path`（默认 `none`）；`discover`、`predict`、`regions` 为 `bool`（默认 `false`）。
 - **约束/影响:** 当快照身份、必需输入或不可变的拟合设置不一致时会拒绝恢复；允许提高 epoch 目标、修改保存间隔，或分支到新的输出目录。
 
 ### predict
@@ -730,7 +749,7 @@ regions 叶按以下模式规则使用上方共享选项：在线运行恰好一
 
 - **用途:** 为 `--foreground-source coco_truth` 提供原坐标前景掩码的 COCO instances JSON。所选类别名过滤非 crowd 实例并集；crowd 与 ignore 区域永不成为前景。
 
-前景来源及其摘要/类别证据记录为 oracle provenance；其他前景来源中非激活。
+前景来源及其摘要/类别证据记录为 oracle provenance；其他前景来源中非激活，并与评价真值 `--coco-instances` 分离：foreground COCO 仅提供模型输入掩码，truth COCO 提供评价监督以及完整性/void 规则。
 
 - **适用:** `regions`
 - **类型/默认值/取值:** `Path`; 默认 `none`
@@ -746,7 +765,7 @@ regions 叶按以下模式规则使用上方共享选项：在线运行恰好一
 
 ### `--region-resolution`
 
-- **用途:** Part-DINO 风格区域的工作分辨率：`model-view` 使用记录的模型视图 trace view；`original` 使用原始画布，拟合时要求显式 `--ramp-width`、`--watershed-min-distance` 与 `--min-region-area`。
+- **用途:** 仅用于 Part-DINO（patch 聚类会记录该参数，但始终按 model-view 坐标投影 patch）。Part-DINO 风格区域的工作分辨率：`model-view` 使用记录的模型视图 trace view；`original` 使用原始画布。original 分辨率默认使用 `--ramp-width 5`、`--watershed-min-distance 2` 与 `--min-region-area 10`，除非显式提供像素参数。
 
 使用 `--prototypes` 时，省略分辨率继承产物，显式冲突在输出前失败。类别区域标签按最近邻投影，不做插值。
 
@@ -755,16 +774,16 @@ regions 叶按以下模式规则使用上方共享选项：在线运行恰好一
 
 ### `--ramp-width`
 
-- **用途:** 工作像素中的 RAMP 一维最大/最小值滤波宽度（参考默认 5）。像素参数为工作分辨率字面像素，绝不静默缩放。
+- **用途:** 仅用于 Part-DINO（patch 聚类中不生效）。工作像素中的 RAMP 一维最大/最小值滤波宽度（参考默认 5）。像素参数为工作分辨率字面像素，绝不静默缩放；original 分辨率拟合省略时使用默认值。
 
-使用 `--prototypes` 时，省略值继承保存产物；原始分辨率拟合要求显式值。
+使用 `--prototypes` 时，省略值继承保存产物。
 
 - **适用:** `regions`
 - **类型/默认值/取值:** `int`; 默认 `5`：正整数。
 
 ### `--watershed-min-distance`
 
-- **用途:** 工作像素中确定性前景 watershed 种子的最小 Chebyshev 间距（参考默认 2），并采用参考的边界排除与平坦盆地处理。
+- **用途:** 仅用于 Part-DINO（patch 聚类中不生效）。工作像素中确定性前景 watershed 种子的最小 Chebyshev 间距（参考默认 2），并采用参考的边界排除与平坦盆地处理。
 
 本项目自有的仅前景 priority-flood watershed 使用 entry-time FIFO plateau tie 与单调水位。使用 `--prototypes` 时省略值继承保存产物。
 
@@ -773,22 +792,12 @@ regions 叶按以下模式规则使用上方共享选项：在线运行恰好一
 
 ### `--min-region-area`
 
-- **用途:** 小于该工作像素数的区域被迭代吸收到相邻区域（按归一化像素未归一化面积加权均值的最近欧氏距离），无相邻区域则移除；0 禁用吸收。
+- **用途:** 仅用于 Part-DINO（patch 聚类中不生效）。小于该工作像素数的区域被迭代吸收到相邻区域（按归一化像素未归一化面积加权均值的最近欧氏距离），无相邻区域则移除；0 禁用吸收。
 
 999 区域上限仅在拟合 prototype 阶段生效；查询分配直接使用未设上限的吸收后区域。使用 `--prototypes` 时省略值继承保存产物。
 
 - **适用:** `regions`
 - **类型/默认值/取值:** `int`; 默认 `10`：非负整数。
-
-### `--coco-representation`
-
-- **用途:** 为 semantic predict、discover 预测运行与 regions 提供附加 COCO instances 导出：`merged` | `components` | `both`（默认）。`both` 写出独立 `coco_instances.merged.json` 与 `coco_instances.components.json`；文件使用压缩 RLE 掩码并保留任务扩展身份。
-
-manifest 增加带摘要的 `coco_exports` 路径、哈希与计数；没有该键的历史产物仍可读。离线评价叶显式传值会被拒绝。
-
-- **适用:** `discover`（预测运行）、`semantic predict`、`regions`
-- **类型/默认值/取值:** `str`; 默认 `both`。取值: `merged | components | both`。
-
 
 ## 输入
 
@@ -832,7 +841,7 @@ nested/empty.png,complete,true,,specimen-b
 **评价：** 完整报告包括 metrics.csv、per_class.csv、per_image.csv、per_object_coverage.csv、per_image_boundaries.csv、原始/归一化 confusion_matrix*.csv、有界 confusion.pdf、coco_metrics.csv、适用时的 coco_id_map.json、summary.json、provenance 与 log。`metrics.csv` 含 `foreground_boundary_iou`（汇总）、其逐图中位数、`foreground_hd95_median_px`，以及前景 FN/FP 分解与 `foreground_fn_share`；`per_class.csv` 增加每类 Boundary IoU、HD95 与 FN/FP；`per_image.csv` 同时给出逐图值，便于排序最差图像。对象覆盖率仅计算与该真值对象同类别且有支持的预测，其他前景类别不算正确覆盖。缺失 truth 预测或真值像素无支持时输出 incomplete 摘要，不对缩小子集发布正式聚合。incomplete 的 per_image.csv 列出全部 missing/coverage_incomplete/available 图片及像素缺口；summary.json 记录缺失输出、coverage_incomplete_images 和 covered_images。每张请求图片均有 eligible/supported/missing 像素值：无预测图将全部有效真值面积计为缺失，完整图缺失为 0；返回值与 summary 总数均覆盖整份请求。联合 discovery 的报告位于 evaluation/，不改写预测状态。
 
 
-**无监督 regions：** `otuformer downstream segment regions` 在输出根目录写出现有 prediction 产物（`prediction_manifest.json`、`class_map.json`、`labels/*.png` 与 `.support.json`、`regions/*.json`、`objects.csv`、`per_image.csv`），`task="regions"`，并附加 `coco_instances.*.json` 及带摘要认证的 `coco_exports`；跨图参考拟合额外写出 `prototypes.npz`（float32 centers 与精确 JSON 元数据及参考身份），复用加载该文件，单图模式不写。单图类别名为 `cluster-1`…，跨图为 `cluster-0001`…；COCO 单图使用一个 `discovered-region` 类别与 `image_local_cluster_id`，跨图使用 prototype 类别与 `prototype_id`；背景 0 不导出。区域分数是平均分配余弦经 `(mean_cosine + 1) / 2` 平移，不是校准概率。可选真值评价写出 Gate A 的 `metrics.csv`、`per_image.csv`、`per_class.csv` 与 `evaluation_provenance.json`；联合真值运行放在 `evaluation/`。日志为 `logs/downstream-segment-regions.log`；`reference_overlap` 与 `zero_unit_keys` 记录 in-reference key 与成功全背景查询。semantic/discover 预测运行也附加分开的 COCO 文件与带哈希 `coco_exports`；无该键的历史产物仍可读。
+**无监督 regions：** `otuformer downstream segment regions` 在输出根目录写出现有 prediction 产物（`prediction_manifest.json`、`class_map.json`、`labels/*.png` 与 `.support.json`、`regions/*.json`、`objects.csv`、`per_image.csv`），`task="regions"`，并附加 `coco_instances.*.json` 及带摘要认证的 `coco_exports`；跨图参考拟合额外写出 `prototypes.npz`（float32 centers 与精确 JSON 元数据及参考身份），复用加载该文件，单图模式不写。单图类别名为 `cluster-1`…，跨图为 `cluster-0001`…；COCO 单图使用一个 `discovered-region` 类别与 `image_local_cluster_id`，跨图使用 prototype 类别与 `prototype_id`；背景 0 不导出。区域分数是平均分配余弦经 `(mean_cosine + 1) / 2` 平移，不是校准概率。可选真值评价写出 Gate A 的 `metrics.csv`、`per_image.csv`、`per_class.csv` 与 `evaluation_provenance.json`；联合真值运行放在 `evaluation/`。日志为 `logs/downstream-segment-regions.log`；`reference_overlap` 与 `zero_unit_keys` 记录 in-reference key 与成功全背景查询。semantic/discover 预测运行也附加分开的 COCO 文件与带哈希 `coco_exports`；无该键的历史产物仍可读。使用 `--coco-mask-format polygon|both` 时，polygon 兼容文件为 `coco_instances.<representation>.polygon.json`，`exports` 键为 `<representation>.polygon`；内部孔洞会被确定性填平并记录 polygon fidelity 元数据，分开的 RLE 文件仍保持权威精确。可选 region 检查导出写出 `masked/`（`color` 为黑底类别彩色 cluster 图，`binary`/`color` 不需 RGB）、`overlay/`（`color-fill` 在原 RGB 上叠加半透明类别颜色与轮廓）和 `crops/`（`separate` 每个 cluster 连通组件一个 RGBA crop，或空间 sheet/megacrops）。crops 及依赖 RGB 的 overlay 或 `black` masked 图在 spatial cache 模式下必须显式提供 `--input-images-dir`。
 
 ## 说明
 

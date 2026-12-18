@@ -507,7 +507,7 @@ def load_prediction_inventory(
             protected_paths=(Path(spatial_reader.path).resolve(),),
         )
 
-    root = Path(image_root)
+    root = Path(image_root).expanduser().resolve()
     if selection is not None:
         rows_in, _columns, _data = _read_csv(Path(selection))
         references = [str(row.get("image") or "") for row in rows_in]

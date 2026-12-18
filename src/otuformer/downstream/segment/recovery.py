@@ -22,7 +22,7 @@ def request_binding(request, keys):
         return value
     options = {key: encode(value) for key, value in request.items() if key not in _EXECUTION}
     inputs = {}
-    for key in ("checkpoint", "head", "input_data", "truth_data", "coco_instances", "counts_reference", "spatial_input"):
+    for key in ("checkpoint", "head", "input_data", "truth_data", "coco_instances", "counts_reference", "spatial_input", "reference_data", "prototypes", "coco_foreground"):
         value = request.get(key)
         if value and isinstance(value, (str, Path)):
             path = Path(value)
@@ -111,9 +111,13 @@ def preflight_resume(request, operation):
             journal._safe_path(prefix + name)
     if request.get("input_images_dir") and not request.get("spatial_input"):
         observed = {}
+        if operation == "regions":
+            selection = Path(request["input_data"]) if request.get("input_data") else None
+        else:
+            selection = Path(request.get("input_data") or request["truth_data"]) if request.get("input_data") or request.get("truth_data") else None
         inventory = load_prediction_inventory(
             image_root=Path(request["input_images_dir"]),
-            selection=Path(request.get("input_data") or request["truth_data"]) if request.get("input_data") or request.get("truth_data") else None,
+            selection=selection,
             on_source_bytes=lambda key, digest: observed.__setitem__(key, digest))
         if list(inventory.requested_keys) != keys:
             raise ValueError("batch resume input inventory changed")
@@ -142,12 +146,32 @@ def invalidate_evaluation(journal):
         journal._safe_path(f"evaluation/{name}").unlink(missing_ok=True)
 
 
+def invalidate_region_evaluation(journal):
+    """Revoke region Gate A evaluation reports on a resumed output."""
+    provenance = journal._safe_path("evaluation/evaluation_provenance.json")
+    atomic_bytes(
+        provenance,
+        json_bytes(
+            {
+                "format": "segment-region-evaluation",
+                "status": "failed",
+                "reason": "batch recovery in progress",
+            }
+        ),
+    )
+    for name in ("metrics.csv", "per_image.csv", "per_class.csv"):
+        journal._safe_path(f"evaluation/{name}").unlink(missing_ok=True)
+
+
 def activate(request, binding, journal, observed, operation):
+    resumed = journal is not None
     if journal is None:
         journal = BatchJournal.open(Path(request["out_dir"]), operation=operation, binding=binding, resume=False)
     journal.invalidate_publication()
     if operation == "discover" and request.get("truth_data"):
         invalidate_evaluation(journal)
+    if operation == "regions" and request.get("truth_data") and resumed:
+        invalidate_region_evaluation(journal)
     for key, digest in observed.items():
         journal.bind_source(key, digest)
     return journal
@@ -178,7 +202,7 @@ def reuse(writer, journal, key, *, rgb, export_options):
     return True
 
 
-def finalize(writer, journal, *, status, failures, coco_representation="both"):
+def finalize(writer, journal, *, status, failures, coco_representation="both", coco_mask_format="rle"):
     requested = set(writer.requested_keys)
     aliases = {key: journal.alias_source(key) for key in writer.rows if key not in requested}
     return writer.finalize(
@@ -186,6 +210,7 @@ def finalize(writer, journal, *, status, failures, coco_representation="both"):
         failures=failures,
         alias_sources=aliases,
         coco_representation=coco_representation,
+        coco_mask_format=coco_mask_format,
     )
 
 
@@ -229,6 +254,44 @@ def publish(journal, product_dir, *, complete):
             path = journal._safe_path(relative)
             files.append(path)
             expected[path] = digest
+    if product_dir.resolve() == journal.root and journal.manifest.get("operation") == "regions":
+        provenance = product.manifest.get("provenance") or {}
+        if provenance.get("prototype_mode") == "reference-fit":
+            if provenance.get("prototypes_path") != "prototypes.npz":
+                raise ValueError("cannot publish unverified prototypes artifact")
+            prototypes_file = journal._safe_path("prototypes.npz")
+            prototypes_digest = provenance.get("prototypes_sha256")
+            if (
+                not isinstance(prototypes_digest, str)
+                or len(prototypes_digest) != 64
+                or not prototypes_file.is_file()
+                or digest_file(prototypes_file) != prototypes_digest
+            ):
+                raise ValueError("cannot publish unverified prototypes artifact")
+            files.append(prototypes_file)
+            expected[prototypes_file] = prototypes_digest
+        binding_options = (journal.manifest.get("binding") or {}).get("options") or {}
+        if binding_options.get("truth_data"):
+            evaluation_names = (
+                "metrics.csv",
+                "per_image.csv",
+                "per_class.csv",
+                "evaluation_provenance.json",
+            )
+            for name in evaluation_names:
+                path = journal._safe_path(f"evaluation/{name}")
+                if not path.is_file():
+                    raise ValueError("cannot publish incomplete attached region evaluation")
+                files.append(path)
+            evaluation_provenance = journal._load(
+                journal._safe_path("evaluation/evaluation_provenance.json")
+            )
+            if (
+                evaluation_provenance.get("format") != "segment-region-evaluation"
+                or evaluation_provenance.get("status") != "complete"
+                or evaluation_provenance.get("prediction_manifest_sha256") != record_digest
+            ):
+                raise ValueError("cannot publish incomplete attached region evaluation")
     if product_dir.resolve() != journal.root:
         summary = journal._load(journal._safe_path("evaluation/summary.json"))
         if summary.get("status") != "complete":

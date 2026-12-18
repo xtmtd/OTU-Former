@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -383,3 +385,18 @@ def test_cached_inventory_uses_sealed_sample_identity(tmp_path):
             )
     finally:
         reader.close()
+
+def test_inventory_accepts_relative_image_root_without_selection(tmp_path, monkeypatch):
+    images = tmp_path / "images"
+    write_image(images / "a.png")
+    write_image(images / "nested" / "b.png")
+    monkeypatch.chdir(tmp_path)
+    inventory = load_prediction_inventory(
+        image_root=Path("images"), selection=None
+    )
+    assert inventory.requested_keys == ("a.png", "nested/b.png")
+    assert tuple(row.image_key for row in inventory.rows) == (
+        "a.png",
+        "nested/b.png",
+    )
+    assert not inventory.failures

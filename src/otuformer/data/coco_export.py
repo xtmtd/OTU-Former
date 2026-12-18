@@ -1,8 +1,11 @@
 """Lossless COCO instances serialization for project prediction products.
 
-Only compressed COCO RLE masks are accepted: authoritative masks are never
-polygonized. Task adapters compute masks and extension fields; this module owns
-structural validation, deterministic JSON bytes and atomic publication.
+Compressed COCO RLE masks remain the authoritative representation. An explicit
+compatibility export may encode a binary mask as deterministic pixel-edge COCO
+polygons; interior holes are filled deterministically and reported to the
+caller because COCO polygon lists cannot represent holes. Task adapters compute
+masks and extension fields; this module owns structural validation, deterministic
+JSON bytes and atomic publication.
 """
 
 from __future__ import annotations
@@ -73,6 +76,181 @@ def encode_rle_mask(mask: np.ndarray) -> dict[str, Any]:
     if not isinstance(counts, str) or not counts:
         raise CocoExportError("invalid_rle", "pycocotools returned invalid RLE counts")
     return {"size": [height, width], "counts": counts}
+
+
+
+
+def _fill_interior_holes(mask: np.ndarray) -> tuple[np.ndarray, int]:
+    """Fill false pixels not 4-connected to the border and return their count."""
+    height, width = int(mask.shape[0]), int(mask.shape[1])
+    seen = np.zeros((height, width), dtype=bool)
+    stack: list[tuple[int, int]] = []
+    for y in range(height):
+        for x in (0, width - 1):
+            if not mask[y, x] and not seen[y, x]:
+                seen[y, x] = True
+                stack.append((y, x))
+    for x in range(width):
+        for y in (0, height - 1):
+            if not mask[y, x] and not seen[y, x]:
+                seen[y, x] = True
+                stack.append((y, x))
+    while stack:
+        y, x = stack.pop()
+        for ny, nx in ((y - 1, x), (y + 1, x), (y, x - 1), (y, x + 1)):
+            if (
+                0 <= ny < height
+                and 0 <= nx < width
+                and not mask[ny, nx]
+                and not seen[ny, nx]
+            ):
+                seen[ny, nx] = True
+                stack.append((ny, nx))
+    interior = (~mask) & (~seen)
+    filled = mask | interior
+    return filled, int(np.count_nonzero(interior))
+
+
+def _simplify_ring(ring: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    while len(ring) > 3:
+        simplified: list[tuple[int, int]] = []
+        count = len(ring)
+        changed = False
+        for index, point in enumerate(ring):
+            previous = ring[index - 1]
+            following = ring[(index + 1) % count]
+            cross = (
+                (point[0] - previous[0]) * (following[1] - point[1])
+                - (point[1] - previous[1]) * (following[0] - point[0])
+            )
+            if cross == 0:
+                changed = True
+            else:
+                simplified.append(point)
+        ring = simplified
+        if not changed:
+            break
+    return ring
+
+
+def _trace_polygons(mask: np.ndarray) -> list[list[list[int]]]:
+    height, width = int(mask.shape[0]), int(mask.shape[1])
+    outgoing: dict[tuple[int, int], list[tuple[int, int]]] = {}
+
+    def add(start: tuple[int, int], end: tuple[int, int]) -> None:
+        outgoing.setdefault(start, []).append(end)
+
+    for y in range(height):
+        for x in range(width):
+            if not mask[y, x]:
+                continue
+            if y == 0 or not mask[y - 1, x]:
+                add((x, y), (x + 1, y))
+            if x == width - 1 or not mask[y, x + 1]:
+                add((x + 1, y), (x + 1, y + 1))
+            if y == height - 1 or not mask[y + 1, x]:
+                add((x + 1, y + 1), (x, y + 1))
+            if x == 0 or not mask[y, x - 1]:
+                add((x, y + 1), (x, y))
+
+    right_turn = {
+        (1, 0): (0, 1),
+        (0, 1): (-1, 0),
+        (-1, 0): (0, -1),
+        (0, -1): (1, 0),
+    }
+    used: set[tuple[tuple[int, int], tuple[int, int]]] = set()
+    rings: list[list[tuple[int, int]]] = []
+    for start in list(outgoing):
+        for first_next in list(outgoing[start]):
+            if (start, first_next) in used:
+                continue
+            ring = [start]
+            previous, current = start, first_next
+            while True:
+                used.add((previous, current))
+                ring.append(current)
+                if current == start:
+                    break
+                candidates = [
+                    endpoint
+                    for endpoint in outgoing.get(current, [])
+                    if (current, endpoint) not in used
+                ]
+                if not candidates:
+                    raise CocoExportError(
+                        "polygon_trace_failed",
+                        "binary mask boundary could not be traced into closed rings",
+                    )
+                if len(candidates) == 1:
+                    next_point = candidates[0]
+                else:
+                    direction = (
+                        current[0] - previous[0],
+                        current[1] - previous[1],
+                    )
+
+                    def turn_rank(endpoint: tuple[int, int]) -> tuple[int, int, int]:
+                        candidate_direction = (
+                            endpoint[0] - current[0],
+                            endpoint[1] - current[1],
+                        )
+                        if candidate_direction == right_turn[direction]:
+                            rank = 0
+                        elif candidate_direction == direction:
+                            rank = 1
+                        elif candidate_direction == (-direction[0], -direction[1]):
+                            rank = 3
+                        else:
+                            rank = 2
+                        return (rank, endpoint[0], endpoint[1])
+
+                    next_point = min(candidates, key=turn_rank)
+                previous, current = current, next_point
+            closed = _simplify_ring(ring[:-1])
+            if len(closed) < 3:
+                raise CocoExportError(
+                    "degenerate_polygon",
+                    "binary mask boundary produced a degenerate polygon",
+                )
+            rings.append(closed)
+    polygons = [
+        [coordinate for point in ring for coordinate in (int(point[0]), int(point[1]))]
+        for ring in rings
+    ]
+    return polygons
+
+
+def encode_polygon_mask(mask: np.ndarray) -> tuple[list[list[int]], int]:
+    """Encode a binary mask as deterministic pixel-edge COCO polygons.
+
+    Coordinates lie on grid lines in ``[0, width] x [0, height]``. Interior holes
+    are filled deterministically because a COCO polygon list is a union of filled
+    polygons; returns ``(polygons, filled_hole_pixels)``. Rasterizing the returned
+    polygons reproduces the filled mask exactly, and the filled pixel count is
+    zero when the source mask had no interior holes.
+    """
+    if isinstance(mask, np.ndarray) and mask.ndim != 2:
+        raise CocoExportError("mask_ndim", "mask must be a 2-D array")
+    if not _is_binary_mask(mask):
+        raise CocoExportError("non_binary_mask", "mask must be a binary 2-D array")
+    height, width = int(mask.shape[0]), int(mask.shape[1])
+    if height <= 0 or width <= 0:
+        raise CocoExportError("empty_mask_shape", "mask dimensions must be positive")
+    binary = mask.astype(bool)
+    if not binary.any():
+        raise CocoExportError("empty_mask", "cannot encode an empty mask as polygons")
+    filled, filled_hole_pixels = _fill_interior_holes(binary)
+    polygons = _trace_polygons(filled)
+    if not polygons:
+        raise CocoExportError("empty_mask", "cannot encode an empty mask as polygons")
+    decoded = decode_instance_mask({"segmentation": polygons}, width, height).astype(bool)
+    if not np.array_equal(decoded, filled):
+        raise CocoExportError(
+            "polygon_roundtrip_mismatch",
+            "encoded polygons do not reproduce the filled source mask exactly",
+        )
+    return polygons, filled_hole_pixels
 
 
 def mask_bbox_area(mask: np.ndarray) -> tuple[list[int], int]:
@@ -156,6 +334,59 @@ def _validate_rle(
             "invalid_rle",
             f"annotation {annotation_id} RLE runs cover {sum(runs)} pixels, "
             f"expected {width * height}",
+        )
+
+
+def _validate_polygon_parts(
+    segmentation: Any, *, width: int, height: int, annotation_id: int
+) -> None:
+    if not isinstance(segmentation, list) or not segmentation:
+        raise CocoExportError(
+            "invalid_polygon",
+            f"annotation {annotation_id} polygon segmentation must be a nonempty list",
+        )
+    for part_index, part in enumerate(segmentation):
+        if not isinstance(part, list) or len(part) < 6 or len(part) % 2:
+            raise CocoExportError(
+                "invalid_polygon",
+                f"annotation {annotation_id} polygon part {part_index} must have an even "
+                "coordinate count of at least six",
+            )
+        for value in part:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise CocoExportError(
+                    "invalid_polygon",
+                    f"annotation {annotation_id} polygon coordinates must be numeric",
+                )
+            if not math.isfinite(float(value)):
+                raise CocoExportError(
+                    "invalid_polygon",
+                    f"annotation {annotation_id} polygon coordinates must be finite",
+                )
+        for offset in range(0, len(part), 2):
+            x, y = float(part[offset]), float(part[offset + 1])
+            if not (0.0 <= x <= float(width) and 0.0 <= y <= float(height)):
+                raise CocoExportError(
+                    "invalid_polygon",
+                    f"annotation {annotation_id} polygon coordinates must stay within "
+                    f"[0, {width}] x [0, {height}]",
+                )
+
+
+def _validate_segmentation(
+    segmentation: Any, *, width: int, height: int, annotation_id: int
+) -> None:
+    if isinstance(segmentation, Mapping):
+        _validate_rle(segmentation, width=width, height=height, annotation_id=annotation_id)
+    elif isinstance(segmentation, list):
+        _validate_polygon_parts(
+            segmentation, width=width, height=height, annotation_id=annotation_id
+        )
+    else:
+        raise CocoExportError(
+            "rle_required",
+            f"annotation {annotation_id} segmentation must be a compressed RLE object "
+            "or polygon list",
         )
 
 
@@ -243,15 +474,18 @@ def _validate_document(document: Mapping[str, Any]) -> None:
         image = image_by_id[image_id]
         width, height = int(image["width"]), int(image["height"])
         segmentation = item.get("segmentation")
-        _validate_rle(segmentation, width=width, height=height, annotation_id=annotation_id)
+        _validate_segmentation(
+            segmentation, width=width, height=height, annotation_id=annotation_id
+        )
         try:
             decoded = decode_instance_mask(
                 {"segmentation": segmentation}, width, height
             ).astype(bool)
-        except MaskDecodeError as exc:
+        except (MaskDecodeError, ValueError, TypeError) as exc:
+            code = "invalid_rle" if isinstance(segmentation, Mapping) else "invalid_polygon"
             raise CocoExportError(
-                "invalid_rle",
-                f"annotation {annotation_id} RLE cannot be decoded: {exc}",
+                code,
+                f"annotation {annotation_id} segmentation cannot be decoded: {exc}",
             ) from exc
         expected_bbox, expected_area = mask_bbox_area(decoded)
 
@@ -307,7 +541,8 @@ def build_coco_document(
     """Validate and build a deterministic COCO instances document.
 
     Input sequence order and extension fields are preserved. Validation decodes
-    every RLE mask and verifies pixel-derived bbox/area and references.
+    every compressed-RLE or polygon mask and verifies pixel-derived bbox/area and
+    references.
     """
     image_items = list(_require_sequence(images, "images"))
     category_items = list(_require_sequence(categories, "categories"))

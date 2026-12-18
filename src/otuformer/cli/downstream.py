@@ -8,8 +8,17 @@ mixing training with task workflows (design §2).
 from __future__ import annotations
 
 import typer
+from typer.core import TyperGroup
 
 from otuformer.cli import docs_url
+
+
+class _DownstreamGroup(TyperGroup):
+    def list_commands(self, ctx):
+        commands = super().list_commands(ctx)
+        order = {"classify": 0, "measure": 1, "segment": 2}
+        return sorted(commands, key=lambda name: order.get(name, len(order)))
+
 
 app = typer.Typer(
     help=(
@@ -27,5 +36,6 @@ app = typer.Typer(
         f"  {docs_url('downstream-segment')}"
     ),
     no_args_is_help=True,
+    cls=_DownstreamGroup,
     context_settings={"help_option_names": ["-h", "--help"]},
 )

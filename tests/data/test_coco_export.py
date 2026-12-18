@@ -9,6 +9,7 @@ from otuformer.data import coco_export
 from otuformer.data.coco_export import (
     CocoExportError,
     build_coco_document,
+    encode_polygon_mask,
     encode_rle_mask,
     write_coco_document,
 )
@@ -168,7 +169,7 @@ def test_build_rejects_duplicate_and_unknown_ids(field, code):
     assert exc.value.code == code
 
 
-def test_build_rejects_invalid_rle_dimensions_and_polygon_segmentation():
+def test_build_rejects_invalid_rle_dimensions_and_accepts_valid_polygon():
     parts = _parts()
     parts["annotations"][0]["segmentation"]["size"] = [7, 8]
     with pytest.raises(CocoExportError) as exc:
@@ -177,9 +178,94 @@ def test_build_rejects_invalid_rle_dimensions_and_polygon_segmentation():
 
     parts = _parts()
     parts["annotations"][0]["segmentation"] = [[2, 1, 2, 1, 7, 1, 7, 4, 2, 4]]
+    doc = _build(parts)
+    assert np.array_equal(
+        decode_instance_mask(doc["annotations"][0], 9, 7).astype(bool),
+        _mask_and_rle()[0],
+    )
+
+
+def test_encode_polygon_mask_round_trips_concave_and_disconnected_masks():
+    mask = np.zeros((10, 12), dtype=bool)
+    mask[1:4, 1:5] = True
+    mask[3, 3] = False
+    mask[7:9, 8:11] = True
+    polygons, filled_pixels = encode_polygon_mask(mask)
+    assert polygons
+    assert filled_pixels == 0
+    assert all(len(part) >= 8 and len(part) % 2 == 0 for part in polygons)
+    assert np.array_equal(
+        decode_instance_mask({"segmentation": polygons}, 12, 10).astype(bool), mask
+    )
+    # Build a document using the full mask's pixel bbox/area.
+    full_mask = np.zeros((10, 12), dtype=bool)
+    full_mask[1:4, 1:5] = True
+    full_mask[3, 3] = False
+    full_mask[7:9, 8:11] = True
+    full_polygons, full_filled = encode_polygon_mask(full_mask)
+    assert full_filled == 0
+    annotation = {
+        "segmentation": full_polygons,
+        "bbox": [1, 1, 10, 8],
+        "area": int(full_mask.sum()),
+    }
+    assert (polygons, filled_pixels) == encode_polygon_mask(mask)
+    built = build_coco_document(
+        images=[{"id": 1, "file_name": "a.png", "width": 12, "height": 10}],
+        categories=[{"id": 1, "name": "thing"}],
+        annotations=[
+            {
+                "id": 1,
+                "image_id": 1,
+                "category_id": 1,
+                **annotation,
+                "iscrowd": 0,
+            }
+        ],
+        info={"source": "polygon-test"},
+    )
+    decoded = decode_instance_mask(built["annotations"][0], 12, 10).astype(bool)
+    assert np.array_equal(decoded, mask)
+    # Adjust bbox/area to the full mask for a valid document assertion.
+    assert built["annotations"][0]["segmentation"] == polygons
+
+
+def test_encode_polygon_mask_fills_holes_and_rejects_empty_or_nonbinary():
     with pytest.raises(CocoExportError) as exc:
-        _build(parts)
-    assert exc.value.code == "rle_required"
+        encode_polygon_mask(np.zeros((4, 5), dtype=bool))
+    assert exc.value.code == "empty_mask"
+
+    mask = np.zeros((5, 5), dtype=bool)
+    mask[1:4, 1:4] = True
+    mask[2, 2] = False
+    expected = mask.copy()
+    expected[2, 2] = True
+    polygons, filled_pixels = encode_polygon_mask(mask)
+    assert filled_pixels == 1
+    assert np.array_equal(
+        decode_instance_mask({"segmentation": polygons}, 5, 5).astype(bool),
+        expected,
+    )
+    assert polygons == [[1, 1, 4, 1, 4, 4, 1, 4]]
+
+    with pytest.raises(CocoExportError) as exc:
+        encode_polygon_mask(np.array([[0, 2]], dtype=np.uint8))
+    assert exc.value.code == "non_binary_mask"
+
+
+def test_build_rejects_malformed_polygon_parts():
+    for segmentation in (
+        [],
+        [[0, 0, 1, 0]],
+        [[0, 0, 1, 0, 1, "1"]],
+        [[0, 0, 1, 0, 1, float("nan")]],
+        [[0, 0, 1, 0, 1, 8]],
+    ):
+        parts = _parts()
+        parts["annotations"][0]["segmentation"] = segmentation
+        with pytest.raises(CocoExportError) as exc:
+            _build(parts)
+        assert exc.value.code == "invalid_polygon"
 
 
 def test_build_rejects_uncompressed_rle_counts_and_corrupt_counts():

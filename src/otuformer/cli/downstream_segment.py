@@ -9,19 +9,29 @@ from __future__ import annotations
 from pathlib import Path
 
 import typer
+from typer.core import TyperGroup
 
 from otuformer.cli import docs_url
+
+
+class _SegmentGroup(TyperGroup):
+    def list_commands(self, ctx):
+        commands = super().list_commands(ctx)
+        order = {"discover": 0, "semantic": 1, "regions": 2}
+        return sorted(commands, key=lambda name: order.get(name, len(order)))
+
 
 app = typer.Typer(
     help=(
         "Foreground discovery and frozen-backbone semantic masks.\n\n"
         "  discover  find foreground candidates without fitting a model\n"
-        "  regions   cluster frozen patch or Part-DINO-style regions\n"
-        "  semantic  train, predict or evaluate one linear pixel head\n\n"
+        "  semantic  train, predict or evaluate one linear pixel head\n"
+        "  regions   cluster frozen patch or Part-DINO-style regions\n\n"
         "Docs:\n"
         f"  {docs_url('downstream-segment')}"
     ),
     no_args_is_help=True,
+    cls=_SegmentGroup,
     context_settings={"help_option_names": ["-h", "--help"]},
 )
 semantic_app = typer.Typer(
@@ -161,10 +171,11 @@ def discover_command(
     overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
     save_object_crops: str = typer.Option("none", "--save-object-crops", help="Crop export: none | separate (per object) | sheet (source-position union) | megacrops (source-position union per distance group). Native RGBA; RGB needed; explicit value required.", rich_help_panel="Output and safety"),
     megaregion_distance_px: float = typer.Option(5.0, "--megaregion-distance-px", help="Inclusive original-pixel foreground distance for transitive spatial groups; finite and >=0 (default 5). Does not change masks or region counts.", rich_help_panel="Output and safety"),
-    save_masked_image: str = typer.Option("none", "--save-masked-image", help="Masked image: none (default, no export) | black (foreground black, RGB background) | binary (white foreground, black background; no RGB needed).", rich_help_panel="Output and safety"),
-    save_overlay: str = typer.Option("none", "--save-overlay", help="Overlay on original RGB: none (default, no export) | color (class colors) | monochrome (black/white double contours and IDs).", rich_help_panel="Output and safety"),
+    save_masked_image: str = typer.Option("none", "--save-masked-image", help="Masked image: none (default, no export) | black (foreground black, RGB background) | binary (white foreground, black background) | color (solid class-colored foreground on black; no RGB needed).", rich_help_panel="Output and safety"),
+    save_overlay: str = typer.Option("none", "--save-overlay", help="Overlay on original RGB: none (default, no export) | color (class contour colors) | color-fill (semi-transparent class fill plus contours) | monochrome (black/white double contours and IDs).", rich_help_panel="Output and safety"),
     output_bbox_format: str = typer.Option("xywh", "--output-bbox-format", help="Object CSV box format: xywh (default) or xyxy.", rich_help_panel="Output and safety"),
-    coco_representation: str = typer.Option("both", "--coco-representation", help="Additive COCO instances export: merged | components | both (default). Offline evaluation rejects an explicit value.", rich_help_panel="Output and safety")
+    coco_representation: str = typer.Option("both", "--coco-representation", help="Additive COCO instances export: merged | components | both (default). Offline evaluation rejects an explicit value.", rich_help_panel="Output and safety"),
+    coco_mask_format: str = typer.Option("rle", "--coco-mask-format", help="COCO mask representation: rle (default, lossless) | polygon | both. Polygon fills interior holes deterministically with fidelity metadata; offline evaluation rejects an explicit value.", rich_help_panel="Output and safety")
 ) -> None:
     """Find class-agnostic foreground candidates without fitting a model.
 
@@ -212,6 +223,7 @@ def discover_command(
             "save_overlay": save_overlay,
             "output_bbox_format": output_bbox_format,
             "coco_representation": coco_representation,
+            "coco_mask_format": coco_mask_format,
         },
         ctx,
     )
@@ -219,11 +231,11 @@ def discover_command(
 
 def regions_command(
     ctx: typer.Context,
-    method: str = typer.Option("patch", "--method", help="Discovery method: patch (default) | part-dino. Omitted with --prototypes inherits the artifact.", rich_help_panel="Region discovery"),
-    k: int = typer.Option(8, "--k", help="Number of clusters (default 8; positive). Omitted with --prototypes inherits the artifact.", rich_help_panel="Region discovery"),
-    seed: int = typer.Option(42, "--seed", help="Random seed (default 42; non-negative).", rich_help_panel="Runtime and reproducibility"),
-    out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Output directory.", rich_help_panel="Output and safety"),
-    overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight.", rich_help_panel="Output and safety"),
+    input_data: Path | None = typer.Option(None, "--input-data", path_type=Path, help="Selection CSV with an image column. Omitted: all source images.", rich_help_panel="Input data"),
+    reference_data: Path | None = typer.Option(None, "--reference-data", path_type=Path, help="Reference CSV selecting cross-image prototype fitting rows; mutually exclusive with --prototypes.", rich_help_panel="Input data"),
+    n_reference: int = typer.Option(6000, "--n-reference", help="Absolute number of reference images to sample (default 6000; capped at availability). Requires reference mode.", rich_help_panel="Input data"),
+    prototypes: Path | None = typer.Option(None, "--prototypes", path_type=Path, help="Saved prototypes.npz to load; never auto-reused from an output directory.", rich_help_panel="Input data"),
+    predictions: Path | None = typer.Option(None, "--predictions", path_type=Path, help="Saved region prediction product for offline evaluation; no checkpoint, source, reference or prototypes.", rich_help_panel="Input data"),
     checkpoint: Path | None = _SOURCE_OPTIONS["checkpoint"],
     spatial_input: Path | None = _SOURCE_OPTIONS["spatial_input"],
     feature_branch: str = _SOURCE_OPTIONS["feature_branch"],
@@ -234,28 +246,35 @@ def regions_command(
     feature_fusion: str = typer.Option("single-stage", "--feature-fusion", help="Fusion mode: single-stage (default only). same-grid/multi-scale are unsupported.", rich_help_panel="Feature source"),
     extract_size: str = typer.Option("auto", "--extract-size", help="Network side: auto (default) or a positive patch-compatible integer. Omitted with --prototypes inherits the artifact.", rich_help_panel="Feature source"),
     input_images_dir: Path | None = typer.Option(None, "--input-images-dir", path_type=Path, help="Root of original images. Required with --checkpoint, for alpha foreground, and for Part-DINO RAMP pixels.", rich_help_panel="Feature source"),
-    input_data: Path | None = typer.Option(None, "--input-data", path_type=Path, help="Selection CSV with an image column. Omitted: all source images.", rich_help_panel="Input data"),
-    reference_data: Path | None = typer.Option(None, "--reference-data", path_type=Path, help="Reference CSV selecting cross-image prototype fitting rows; mutually exclusive with --prototypes.", rich_help_panel="Input data"),
-    n_reference: int = typer.Option(6000, "--n-reference", help="Absolute number of reference images to sample (default 6000; capped at availability). Requires reference mode.", rich_help_panel="Input data"),
-    prototypes: Path | None = typer.Option(None, "--prototypes", path_type=Path, help="Saved prototypes.npz to load; never auto-reused from an output directory.", rich_help_panel="Input data"),
-    foreground_source: str = typer.Option("alpha", "--foreground-source", help="Foreground source: alpha (default, online RGBA) | coco_truth | full_image (patch only).", rich_help_panel="Foreground"),
-    coco_foreground: Path | None = typer.Option(None, "--coco-foreground", path_type=Path, help="COCO instances JSON supplying oracle non-crowd foreground masks for coco_truth.", rich_help_panel="Foreground"),
-    foreground_categories: list[str] | None = typer.Option(None, "--foreground-categories", help="Repeatable exact COCO foreground category name; omitted uses all named categories.", rich_help_panel="Foreground"),
-    region_resolution: str = typer.Option("model-view", "--region-resolution", help="Region working resolution: model-view (default) | original. Original requires explicit ramp/seed/min-area parameters.", rich_help_panel="Region generation"),
-    ramp_width: int = typer.Option(5, "--ramp-width", help="RAMP 1-D filter width in working pixels (default 5).", rich_help_panel="Region generation"),
-    watershed_min_distance: int = typer.Option(2, "--watershed-min-distance", help="Minimum seed distance in working pixels (default 2).", rich_help_panel="Region generation"),
-    min_region_area: int = typer.Option(10, "--min-region-area", help="Absorb regions smaller than this many working pixels (default 10; 0 disables).", rich_help_panel="Region generation"),
+    method: str = typer.Option("patch", "--method", help="Discovery method: patch (default) | part-dino. Omitted with --prototypes inherits the artifact.", rich_help_panel="Region discovery"),
+    k: int = typer.Option(8, "--k", help="Number of clusters (default 8; positive). Omitted with --prototypes inherits the artifact.", rich_help_panel="Region discovery"),
+    foreground_source: str = typer.Option("alpha", "--foreground-source", help="Foreground source: alpha (default, online RGBA) | coco_truth | full_image (patch only; rejected by part-dino).", rich_help_panel="Foreground"),
+    coco_foreground: Path | None = typer.Option(None, "--coco-foreground", path_type=Path, help="COCO instances JSON supplying oracle non-crowd foreground masks for coco_truth (requires --foreground-source coco_truth; evaluation truth uses --coco-instances).", rich_help_panel="Foreground"),
+    foreground_categories: list[str] | None = typer.Option(None, "--foreground-categories", help="Repeatable exact COCO foreground category name for coco_truth; omitted uses all named categories.", rich_help_panel="Foreground"),
+    region_resolution: str = typer.Option("model-view", "--region-resolution", help="Part-DINO only. Region working resolution: model-view (default) | original. Original uses defaults (5/2/10) or explicit pixel parameters.", rich_help_panel="Region generation"),
+    ramp_width: int = typer.Option(5, "--ramp-width", help="Part-DINO only. RAMP 1-D filter width in working pixels (default 5).", rich_help_panel="Region generation"),
+    watershed_min_distance: int = typer.Option(2, "--watershed-min-distance", help="Part-DINO only. Minimum seed distance in working pixels (default 2).", rich_help_panel="Region generation"),
+    min_region_area: int = typer.Option(10, "--min-region-area", help="Part-DINO only. Absorb regions smaller than this many working pixels (default 10; 0 disables).", rich_help_panel="Region generation"),
     truth_data: Path | None = typer.Option(None, "--truth-data", path_type=Path, help="Truth CSV selecting evaluation images. Online prediction with truth also evaluates.", rich_help_panel="Evaluation and reporting"),
     coco_instances: Path | None = typer.Option(None, "--coco-instances", path_type=Path, help="COCO instances JSON supplying truth masks; required with --truth-data.", rich_help_panel="Evaluation and reporting"),
     categories: list[str] | None = typer.Option(None, "--categories", help="Repeatable exact truth COCO category name, in truth-class order; required when truth COCO has multiple categories.", rich_help_panel="Evaluation and reporting"),
     assume_annotations_complete: bool = typer.Option(False, "--assume-annotations-complete", help="Confirm rows without explicit annotation_status are complete; an explicit partial/unknown row wins.", rich_help_panel="Evaluation and reporting"),
     input_bbox_format: str = typer.Option("xywh", "--input-bbox-format", help="COCO truth/foreground box format: xywh (default), xyxy or auto.", rich_help_panel="Evaluation and reporting"),
-    predictions: Path | None = typer.Option(None, "--predictions", path_type=Path, help="Saved region prediction product for offline evaluation; no checkpoint, source, reference or prototypes.", rich_help_panel="Input data"),
-    coco_representation: str = typer.Option("both", "--coco-representation", help="Additive COCO instances export: merged | components | both (default). Online prediction only.", rich_help_panel="Output and safety"),
+    seed: int = typer.Option(42, "--seed", help="Random seed (default 42; non-negative).", rich_help_panel="Runtime and reproducibility"),
     device: str = typer.Option("auto", "--device", help="Device: auto | cpu | cuda | mps.", rich_help_panel="Runtime and reproducibility"),
     batch_size: int = typer.Option(32, "--batch-size", help="Batch size for checkpoint feature encoding.", rich_help_panel="Runtime and reproducibility"),
     num_workers: int = typer.Option(4, "--num-workers", help="Workers for image loading/preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
     cpus: int = typer.Option(8, "--cpus", help="CPU threads for PyTorch and numerical operations.", rich_help_panel="Runtime and reproducibility"),
+    out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Output directory.", rich_help_panel="Output and safety"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight.", rich_help_panel="Output and safety"),
+    resume: bool = typer.Option(False, "--resume", help="Continue this same request in --out-dir. Incompatible with --overwrite; single writer only.", rich_help_panel="Output and safety"),
+    save_object_crops: str = typer.Option("none", "--save-object-crops", help="Crop export: none | separate (per component) | sheet (source-position union) | megacrops (source-position union per distance group). Native RGBA; RGB needed; explicit value required.", rich_help_panel="Output and safety"),
+    megaregion_distance_px: float = typer.Option(5.0, "--megaregion-distance-px", help="Inclusive original-pixel foreground distance for transitive spatial groups; finite and >=0 (default 5). Does not change masks or spurious region counts.", rich_help_panel="Output and safety"),
+    save_masked_image: str = typer.Option("none", "--save-masked-image", help="Masked image: none (default, no export) | black (foreground black, RGB background) | binary (white foreground, black background) | color (solid class-colored foreground on black; no RGB needed).", rich_help_panel="Output and safety"),
+    save_overlay: str = typer.Option("none", "--save-overlay", help="Overlay on original RGB: none (default, no export) | color (class contour colors) | color-fill (semi-transparent class fill plus contours) | monochrome (black/white double contours and IDs).", rich_help_panel="Output and safety"),
+    output_bbox_format: str = typer.Option("xywh", "--output-bbox-format", help="Region object CSV box format: xywh (default) or xyxy; stored RLE and COCO boxes keep xywh.", rich_help_panel="Output and safety"),
+    coco_representation: str = typer.Option("both", "--coco-representation", help="Additive COCO instances export: merged | components | both (default). Online prediction only.", rich_help_panel="Output and safety"),
+    coco_mask_format: str = typer.Option("rle", "--coco-mask-format", help="COCO mask representation: rle (default, lossless) | polygon | both. Polygon fills interior holes deterministically with fidelity metadata; online prediction only.", rich_help_panel="Output and safety"),
 ) -> None:
     """Cluster frozen patch descriptors or discover Part-DINO-style regions.
 
@@ -276,6 +295,12 @@ def regions_command(
             "seed": seed,
             "out_dir": out_dir,
             "overwrite": overwrite,
+            "resume": resume,
+            "save_object_crops": save_object_crops,
+            "megaregion_distance_px": megaregion_distance_px,
+            "save_masked_image": save_masked_image,
+            "save_overlay": save_overlay,
+            "output_bbox_format": output_bbox_format,
             "checkpoint": checkpoint,
             "spatial_input": spatial_input,
             "feature_branch": feature_branch,
@@ -307,6 +332,7 @@ def regions_command(
             "input_bbox_format": input_bbox_format,
             "predictions": predictions,
             "coco_representation": coco_representation,
+            "coco_mask_format": coco_mask_format,
             "device": device,
             "batch_size": batch_size,
             "num_workers": num_workers,
@@ -458,10 +484,11 @@ def semantic_predict_command(
     overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
     save_object_crops: str = typer.Option("none", "--save-object-crops", help="Crop export: none | separate (per object) | sheet (source-position union) | megacrops (source-position union per distance group). Native RGBA; RGB needed; explicit value required.", rich_help_panel="Output and safety"),
     megaregion_distance_px: float = typer.Option(5.0, "--megaregion-distance-px", help="Inclusive original-pixel foreground distance for transitive spatial groups; finite and >=0 (default 5). Does not change masks or region counts.", rich_help_panel="Output and safety"),
-    save_masked_image: str = typer.Option("none", "--save-masked-image", help="Masked image: none (default, no export) | black (foreground black, RGB background) | binary (white foreground, black background; no RGB needed).", rich_help_panel="Output and safety"),
-    save_overlay: str = typer.Option("none", "--save-overlay", help="Overlay on original RGB: none (default, no export) | color (class colors) | monochrome (black/white double contours and IDs).", rich_help_panel="Output and safety"),
+    save_masked_image: str = typer.Option("none", "--save-masked-image", help="Masked image: none (default, no export) | black (foreground black, RGB background) | binary (white foreground, black background) | color (solid class-colored foreground on black; no RGB needed).", rich_help_panel="Output and safety"),
+    save_overlay: str = typer.Option("none", "--save-overlay", help="Overlay on original RGB: none (default, no export) | color (class contour colors) | color-fill (semi-transparent class fill plus contours) | monochrome (black/white double contours and IDs).", rich_help_panel="Output and safety"),
     output_bbox_format: str = typer.Option("xywh", "--output-bbox-format", help="Object CSV box format: xywh (default) or xyxy.", rich_help_panel="Output and safety"),
-    coco_representation: str = typer.Option("both", "--coco-representation", help="Additive COCO instances export: merged | components | both (default).", rich_help_panel="Output and safety")
+    coco_representation: str = typer.Option("both", "--coco-representation", help="Additive COCO instances export: merged | components | both (default).", rich_help_panel="Output and safety"),
+    coco_mask_format: str = typer.Option("rle", "--coco-mask-format", help="COCO mask representation: rle (default, lossless) | polygon | both. Polygon rejects masks with holes.", rich_help_panel="Output and safety")
 ) -> None:
     """Predict class masks from a fitted head at its trained network size.
 
@@ -505,6 +532,7 @@ def semantic_predict_command(
             "save_overlay": save_overlay,
             "output_bbox_format": output_bbox_format,
             "coco_representation": coco_representation,
+            "coco_mask_format": coco_mask_format,
             "device": device,
             "batch_size": batch_size,
             "num_workers": num_workers,

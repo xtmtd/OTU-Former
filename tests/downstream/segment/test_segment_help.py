@@ -5,9 +5,11 @@ import re
 
 import pytest
 from typer.main import get_command
+from typer.testing import CliRunner
 
 from otuformer.cli import docs_url
 from otuformer.cli.downstream_segment import app
+from otuformer.cli.main import app as root_app
 
 
 def _leaf(operation):
@@ -95,7 +97,7 @@ def test_command_reference_explains_modes_and_contracts_beyond_help(suffix):
                  "--inference-mode sliding", "--resume parts-fit/head_latest.pth"):
         assert term in text
     blocks = text.split("### `--")[1:]
-    assert len(blocks) == 76
+    assert len(blocks) == 77
     for block in blocks:
         parameter = block.split("`", 1)[0]
         paragraphs = [part for part in block.split("\n\n") if part.strip()]
@@ -108,7 +110,7 @@ def test_command_reference_explains_modes_and_contracts_beyond_help(suffix):
     for operation in ("discover", "train", "predict", "evaluate"):
         assert f"### {operation}\n" in params
     names = re.findall(r"^### `--([^`]+)`", params, flags=re.MULTILINE)
-    assert len(set(names)) == len(names) == 76
+    assert len(set(names)) == len(names) == 77
     assert names.index("megaregion-distance-px") == names.index("save-object-crops") + 1
 
 
@@ -140,3 +142,18 @@ def test_documentation_landing_plan_was_moved_without_losing_steps():
     for suffix, heading in ((".md", "## Version Notes"), (".cn.md", "## 版本注记")):
         command_doc = (Path(__file__).resolve().parents[3] / f"docs/commands/downstream-segment{suffix}").read_text()
         assert heading not in command_doc
+
+def test_group_help_command_box_uses_workflow_order():
+    runner = CliRunner()
+    segment = runner.invoke(root_app, ["downstream", "segment", "--help"])
+    assert segment.exit_code == 0
+    text = segment.output
+    assert text.index("discover") < text.index("semantic") < text.index("regions")
+    downstream = runner.invoke(root_app, ["downstream", "--help"])
+    assert downstream.exit_code == 0
+    downstream_text = downstream.output
+    assert (
+        downstream_text.index("classify")
+        < downstream_text.index("measure")
+        < downstream_text.index("segment")
+    )

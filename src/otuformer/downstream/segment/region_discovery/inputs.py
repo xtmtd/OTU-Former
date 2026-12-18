@@ -7,6 +7,7 @@ options unresolved, and separates offline inspection from feature extraction.
 
 from __future__ import annotations
 
+import math
 import random
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,11 @@ AGGREGATIONS = ("per-layer", "mean", "concat", "weighted-sum")
 DEVICES = ("auto", "cpu", "cuda", "mps")
 BBOX_FORMATS = ("xywh", "xyxy", "auto")
 COCO_REPRESENTATIONS = ("merged", "components", "both")
+COCO_MASK_FORMATS = ("rle", "polygon", "both")
+SAVE_CROP_MODES = ("none", "separate", "sheet", "megacrops")
+SAVE_MASKED_MODES = ("none", "black", "binary", "color")
+SAVE_OVERLAY_MODES = ("none", "color", "color-fill", "monochrome")
+OUTPUT_BBOX_FORMATS = ("xywh", "xyxy")
 LAYER_PRESETS = ("last", "last4", "distributed4")
 
 _FIELDS = frozenset(
@@ -73,7 +79,14 @@ _FIELDS = frozenset(
         "assume_annotations_complete",
         "input_bbox_format",
         "predictions",
+        "resume",
         "coco_representation",
+        "coco_mask_format",
+        "save_object_crops",
+        "megaregion_distance_px",
+        "save_masked_image",
+        "save_overlay",
+        "output_bbox_format",
     }
 )
 
@@ -107,7 +120,14 @@ _OFFLINE_INACTIVE = (
     "n_reference",
     "reference_data",
     "prototypes",
+    "resume",
     "coco_representation",
+    "coco_mask_format",
+    "save_object_crops",
+    "megaregion_distance_px",
+    "save_masked_image",
+    "save_overlay",
+    "output_bbox_format",
 )
 
 
@@ -157,7 +177,14 @@ class RegionRequest:
     assume_annotations_complete: bool
     input_bbox_format: str
     predictions: Path | None
+    resume: bool
     coco_representation: str
+    coco_mask_format: str
+    save_object_crops: str = "none"
+    megaregion_distance_px: float = 5.0
+    save_masked_image: str = "none"
+    save_overlay: str = "none"
+    output_bbox_format: str = "xywh"
 
 
 def _names(value: Any, field: str) -> tuple[str, ...]:
@@ -295,6 +322,7 @@ def resolve_region_request(
             "invalid_path", f"out_dir exists and is not a directory: {out_dir}"
         )
     overwrite = bool(values.get("overwrite", False))
+    resume = bool(values.get("resume", False))
 
     seed = _int(values.get("seed", 42) if values.get("seed") is not None else 42, "seed", minimum=0)
     batch_size = _int(
@@ -327,6 +355,48 @@ def resolve_region_request(
             "invalid_parameter",
             f"coco_representation must be one of {COCO_REPRESENTATIONS}",
         )
+    coco_mask_format = str(values.get("coco_mask_format") or "rle")
+    if coco_mask_format not in COCO_MASK_FORMATS:
+        raise RegionInputError(
+            "invalid_parameter",
+            f"coco_mask_format must be one of {COCO_MASK_FORMATS}",
+        )
+    save_object_crops = str(values.get("save_object_crops") or "none")
+    if save_object_crops not in SAVE_CROP_MODES:
+        raise RegionInputError(
+            "invalid_parameter",
+            f"save_object_crops must be one of {SAVE_CROP_MODES}",
+        )
+    megaregion_raw = values.get("megaregion_distance_px", 5.0)
+    if megaregion_raw is None:
+        megaregion_raw = 5.0
+    if isinstance(megaregion_raw, bool) or not isinstance(megaregion_raw, (int, float)):
+        raise RegionInputError(
+            "invalid_parameter", "megaregion_distance_px must be a finite nonnegative number"
+        )
+    megaregion_distance_px = float(megaregion_raw)
+    if not math.isfinite(megaregion_distance_px) or megaregion_distance_px < 0.0:
+        raise RegionInputError(
+            "invalid_parameter", "megaregion_distance_px must be a finite nonnegative number"
+        )
+    save_masked_image = str(values.get("save_masked_image") or "none")
+    if save_masked_image not in SAVE_MASKED_MODES:
+        raise RegionInputError(
+            "invalid_parameter",
+            f"save_masked_image must be one of {SAVE_MASKED_MODES}",
+        )
+    save_overlay = str(values.get("save_overlay") or "none")
+    if save_overlay not in SAVE_OVERLAY_MODES:
+        raise RegionInputError(
+            "invalid_parameter",
+            f"save_overlay must be one of {SAVE_OVERLAY_MODES}",
+        )
+    output_bbox_format = str(values.get("output_bbox_format") or "xywh")
+    if output_bbox_format not in OUTPUT_BBOX_FORMATS:
+        raise RegionInputError(
+            "invalid_parameter",
+            f"output_bbox_format must be one of {OUTPUT_BBOX_FORMATS}",
+        )
     foreground_source = str(values.get("foreground_source") or "alpha")
     if foreground_source not in FOREGROUND_SOURCES:
         raise RegionInputError(
@@ -357,6 +427,11 @@ def resolve_region_request(
         minimum=1,
     )
 
+    if resume and overwrite:
+        raise RegionInputError(
+            "invalid_resume", "--resume is incompatible with --overwrite"
+        )
+
     # Offline evaluation is a distinct leaf: no model, feature, foreground or
     # reference options may influence it, and a saved product + truth are required.
     if predictions is not None:
@@ -378,6 +453,13 @@ def resolve_region_request(
             "watershed_min_distance": 2,
             "min_region_area": 10,
             "coco_representation": "both",
+            "coco_mask_format": "rle",
+            "resume": False,
+            "save_object_crops": "none",
+            "megaregion_distance_px": 5.0,
+            "save_masked_image": "none",
+            "save_overlay": "none",
+            "output_bbox_format": "xywh",
             "n_reference": 6000,
         }
         for name in _OFFLINE_INACTIVE:
@@ -444,7 +526,14 @@ def resolve_region_request(
             assume_annotations_complete=assume_annotations_complete,
             input_bbox_format=input_bbox_format,
             predictions=predictions,
+            resume=False,
             coco_representation=coco_representation,
+            coco_mask_format=coco_mask_format,
+            save_object_crops="none",
+            megaregion_distance_px=5.0,
+            save_masked_image="none",
+            save_overlay="none",
+            output_bbox_format="xywh",
         )
 
     if prototypes is not None and reference_data is not None:
@@ -475,6 +564,21 @@ def resolve_region_request(
     if checkpoint is not None and input_images_dir is None:
         raise RegionInputError(
             "missing_images", "checkpoint runs need --input-images-dir"
+        )
+    if (
+        spatial_input is not None
+        and input_images_dir is None
+        and (
+            save_object_crops != "none"
+            or save_overlay != "none"
+            or save_masked_image == "black"
+        )
+    ):
+        raise RegionInputError(
+            "export_needs_images",
+            "RGB exports need --input-images-dir with --spatial-input; "
+            "a cache stores no pixels (use --save-masked-image binary or color "
+            "for cache-only display)",
         )
 
     prototypes_mode = prototypes is not None
@@ -671,23 +775,6 @@ def resolve_region_request(
     ramp_width = _region_param("ramp_width", 5)
     seed_distance = _region_param("seed_distance", 2)
     min_region_area = _region_param("min_region_area", 10)
-    if (
-        not prototypes_mode
-        and region_resolution == "original"
-        and not all(
-            _explicit(name, values, explicit, default)
-            for name, default in (
-                ("ramp_width", 5),
-                ("seed_distance", 2),
-                ("min_region_area", 10),
-            )
-        )
-    ):
-        raise RegionInputError(
-            "original_parameters_required",
-            "original-resolution region discovery requires explicit --ramp-width, "
-            "--watershed-min-distance and --min-region-area",
-        )
 
     if spatial_input is not None and foreground_source == "alpha":
         raise RegionInputError(
@@ -743,7 +830,8 @@ def resolve_region_request(
         if coco_foreground is not None or foreground_categories:
             raise RegionInputError(
                 "inactive_option",
-                "coco_foreground and foreground_categories apply only to coco_truth foreground",
+                "coco_foreground and foreground_categories apply only to coco_truth foreground; "
+                "use --coco-instances for evaluation truth",
             )
 
     if truth_data is not None or coco_instances is not None:
@@ -798,7 +886,14 @@ def resolve_region_request(
         assume_annotations_complete=assume_annotations_complete,
         input_bbox_format=input_bbox_format,
         predictions=None,
+        resume=resume,
         coco_representation=coco_representation,
+        coco_mask_format=coco_mask_format,
+        save_object_crops=save_object_crops,
+        megaregion_distance_px=megaregion_distance_px,
+        save_masked_image=save_masked_image,
+        save_overlay=save_overlay,
+        output_bbox_format=output_bbox_format,
     )
 
 

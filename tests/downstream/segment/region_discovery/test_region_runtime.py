@@ -642,3 +642,274 @@ def test_foreground_identity_provenance_and_reference_metadata(tmp_path):
     assert provenance["prototypes_path"] == "prototypes.npz"
     assert provenance["prototype_metadata"]["format"] == "segment-region-prototypes"
     assert provenance["feature"] == provenance["prototype_metadata"]["feature_identity"]
+
+def test_region_resume_reuses_completed_rows_and_rejects_overwrite(tmp_path, monkeypatch):
+    from tests.downstream.segment.support.segment_cli import _cache_and_truth
+
+    cache, _coco, _train, _val = _cache_and_truth(tmp_path)
+    values = {
+        "spatial_input": cache,
+        "method": "patch",
+        "k": 1,
+        "foreground_source": "full_image",
+        "cpus": 1,
+        "num_workers": 0,
+    }
+    original = region_runtime._patch_prediction
+    calls = []
+    state = {"fail": True}
+
+    def flaky(row, *args, **kwargs):
+        calls.append(row.image_key)
+        if state["fail"] and row.image_key == "b.png":
+            raise ValueError("injected interruption")
+        return original(row, *args, **kwargs)
+
+    monkeypatch.setattr(region_runtime, "_patch_prediction", flaky)
+    first, _ = _run_values(tmp_path, "resume-run", **values)
+    assert first.status == "partial"
+    root = tmp_path / "resume-run"
+    assert (root / "prediction_manifest.json").is_file()
+    assert (root / ".batch-resume" / "manifest.json").is_file()
+    assert calls == ["a.png", "b.png"]
+
+    with pytest.raises(RegionInputError) as exc:
+        _run_values(
+            tmp_path,
+            "resume-run",
+            **values,
+            resume=True,
+            overwrite=True,
+        )
+    assert exc.value.code == "invalid_resume"
+
+    state["fail"] = False
+    calls.clear()
+    resumed, _ = _run_values(tmp_path, "resume-run", **values, resume=True)
+    assert resumed.status == "complete" and resumed.exit_code == 0, resumed.record
+    assert calls == ["b.png"]
+    assert (root / ".batch-resume" / "final.json").is_file()
+    assert open_predictions(root, expected_task="regions").status == "complete"
+
+def test_region_resume_rejects_changed_reference_image(tmp_path):
+    checkpoint, images, reference, prediction = _online_setup(tmp_path)
+    values = {
+        "checkpoint": checkpoint,
+        "input_images_dir": images,
+        "method": "patch",
+        "k": 1,
+        "foreground_source": "alpha",
+        "reference_data": reference,
+        "input_data": prediction,
+        "n_reference": 10,
+        "device": "cpu",
+        "num_workers": 0,
+        "cpus": 1,
+    }
+    first, _ = _run_values(tmp_path, "reference-resume", **values)
+    assert first.status == "complete", first.record
+    root = tmp_path / "reference-resume"
+    manifest_before = (root / "prediction_manifest.json").read_bytes()
+    prototypes_before = (root / "prototypes.npz").read_bytes()
+    _rgba_image(images / "a.png", np.ones((40, 48), dtype=bool))
+    # Pixel values differ while dimensions stay valid; reference bytes changed.
+    arr = np.full((40, 48, 4), 77, dtype=np.uint8)
+    Image.fromarray(arr, mode="RGBA").save(images / "a.png")
+    with pytest.raises(ValueError, match="binding|resume|prototype"):
+        _run_values(tmp_path, "reference-resume", **values, resume=True)
+    assert (root / "prediction_manifest.json").read_bytes() == manifest_before
+    assert (root / "prototypes.npz").read_bytes() == prototypes_before
+
+
+def test_region_resume_restores_zero_unit_keys(tmp_path):
+    checkpoint, images, reference, prediction = _online_setup(tmp_path)
+    values = {
+        "checkpoint": checkpoint,
+        "input_images_dir": images,
+        "method": "patch",
+        "k": 1,
+        "foreground_source": "alpha",
+        "reference_data": reference,
+        "input_data": prediction,
+        "n_reference": 10,
+        "device": "cpu",
+        "num_workers": 0,
+        "cpus": 1,
+    }
+    first, _ = _run_values(tmp_path, "zero-resume", **values)
+    assert first.status == "complete", first.record
+    root = tmp_path / "zero-resume"
+    manifest = json.loads((root / "prediction_manifest.json").read_text())
+    assert manifest["provenance"]["zero_unit_keys"] == ["b.png"]
+    resumed, _ = _run_values(tmp_path, "zero-resume", **values, resume=True)
+    assert resumed.status == "complete", resumed.record
+    manifest_after = json.loads((root / "prediction_manifest.json").read_text())
+    assert manifest_after["provenance"]["zero_unit_keys"] == ["b.png"]
+
+
+def test_resumed_regions_invalidates_stale_attached_evaluation(tmp_path, monkeypatch):
+    from tests.downstream.segment.support.segment_cli import _cache_and_truth
+
+    cache, coco, train, val = _cache_and_truth(tmp_path)
+    values = {
+        "spatial_input": cache,
+        "method": "patch",
+        "k": 1,
+        "foreground_source": "full_image",
+        "input_data": val,
+        "truth_data": val,
+        "coco_instances": coco,
+        "categories": ["Head"],
+        "cpus": 1,
+        "num_workers": 0,
+    }
+    first, _ = _run_values(tmp_path, "eval-resume", **values)
+    assert first.status == "complete", first.record
+    root = tmp_path / "eval-resume"
+    evaluation = root / "evaluation"
+    assert (evaluation / "metrics.csv").is_file()
+    assert json.loads((evaluation / "evaluation_provenance.json").read_text())["status"] == "complete"
+    unrelated = evaluation / "operator-notes.txt"
+    unrelated.write_text("keep")
+
+    def fail_evaluation(*args, **kwargs):
+        raise RuntimeError("injected resumed evaluation failure")
+
+    monkeypatch.setattr(
+        "otuformer.downstream.segment.region_discovery.evaluation.evaluate_regions",
+        fail_evaluation,
+    )
+    resumed, _ = _run_values(tmp_path, "eval-resume", **values, resume=True)
+    assert resumed.status == "failed"
+    assert not (evaluation / "metrics.csv").exists()
+    assert not (evaluation / "per_image.csv").exists()
+    assert not (evaluation / "per_class.csv").exists()
+    stale = json.loads((evaluation / "evaluation_provenance.json").read_text())
+    assert stale["status"] == "failed"
+    assert stale["reason"] == "batch recovery in progress"
+    assert unrelated.read_text() == "keep"
+    assert not (root / ".batch-resume" / "final.json").exists()
+
+
+def test_regions_publication_authenticates_prototypes_and_attached_evaluation(tmp_path):
+    from otuformer.downstream.batch_resume import BatchJournal
+    from tests.downstream.segment.support.segment_cli import _cache_and_truth
+
+    cache, coco, train, val = _cache_and_truth(tmp_path)
+    outcome, _ = _run_values(
+        tmp_path,
+        "receipt",
+        spatial_input=cache,
+        method="patch",
+        k=1,
+        foreground_source="full_image",
+        reference_data=train,
+        input_data=val,
+        truth_data=val,
+        coco_instances=coco,
+        categories=["Head"],
+        n_reference=10,
+        cpus=1,
+        num_workers=0,
+    )
+    assert outcome.status == "complete", outcome.record
+    root = tmp_path / "receipt"
+    receipt = json.loads((root / ".batch-resume" / "final.json").read_text())
+    expected = {
+        "prototypes.npz",
+        "evaluation/metrics.csv",
+        "evaluation/per_image.csv",
+        "evaluation/per_class.csv",
+        "evaluation/evaluation_provenance.json",
+    }
+    assert expected <= set(receipt["files"])
+    journal_manifest = json.loads(
+        (root / ".batch-resume" / "manifest.json").read_text()
+    )
+    journal = BatchJournal.open(
+        root,
+        operation="regions",
+        binding=journal_manifest["binding"],
+        resume=True,
+    )
+    journal.require_publication()
+    (root / "evaluation" / "metrics.csv").write_text("tampered")
+    with pytest.raises(ValueError, match="incomplete"):
+        journal.require_publication()
+
+def test_relative_loaded_prototypes_reuse_publishes_without_local_prototype(tmp_path, monkeypatch):
+    checkpoint, images, reference, prediction = _online_setup(tmp_path)
+    fit, _ = _run_values(
+        tmp_path,
+        "fit-relative",
+        checkpoint=checkpoint,
+        input_images_dir=images,
+        method="patch",
+        k=1,
+        foreground_source="alpha",
+        reference_data=reference,
+        input_data=prediction,
+        n_reference=10,
+        device="cpu",
+        num_workers=0,
+        cpus=1,
+    )
+    assert fit.status == "complete", fit.record
+    monkeypatch.chdir(tmp_path)
+    reused, _ = _run_values(
+        tmp_path,
+        "reuse-relative",
+        checkpoint=checkpoint,
+        input_images_dir=images,
+        prototypes=Path("fit-relative/prototypes.npz"),
+        input_data=prediction,
+        device="cpu",
+        num_workers=0,
+        cpus=1,
+    )
+    assert reused.status == "complete", reused.record
+    root = tmp_path / "reuse-relative"
+    manifest = json.loads((root / "prediction_manifest.json").read_text())
+    assert manifest["provenance"]["prototype_mode"] == "loaded"
+    assert not (root / "prototypes.npz").exists()
+    receipt = json.loads((root / ".batch-resume" / "final.json").read_text())
+    assert "prototypes.npz" not in receipt["files"]
+    assert not any("fit-relative/prototypes.npz" in key for key in receipt["files"])
+
+
+def test_region_invalidation_writes_status_before_removing_reports(tmp_path, monkeypatch):
+    from otuformer.downstream.batch_resume import BatchJournal
+    from otuformer.downstream.segment import recovery
+
+    root = tmp_path / "invalidate"
+    journal = BatchJournal.open(
+        root, operation="regions", binding={"requested_keys": []}, resume=False
+    )
+    evaluation = root / "evaluation"
+    evaluation.mkdir(parents=True)
+    (evaluation / "metrics.csv").write_text("old-metrics")
+    (evaluation / "per_image.csv").write_text("old-per-image")
+    (evaluation / "per_class.csv").write_text("old-per-class")
+    (evaluation / "evaluation_provenance.json").write_text(
+        json.dumps(
+            {
+                "format": "segment-region-evaluation",
+                "status": "complete",
+                "reason": "",
+            }
+        )
+    )
+    original_unlink = Path.unlink
+
+    def interrupt_on_metrics(path, *args, **kwargs):
+        if path.name == "metrics.csv":
+            raise OSError("injected interruption after provenance revocation")
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", interrupt_on_metrics)
+    with pytest.raises(OSError, match="injected interruption"):
+        recovery.invalidate_region_evaluation(journal)
+    stale = json.loads((evaluation / "evaluation_provenance.json").read_text())
+    assert stale["status"] == "failed"
+    assert stale["reason"] == "batch recovery in progress"
+    assert (evaluation / "metrics.csv").read_text() == "old-metrics"

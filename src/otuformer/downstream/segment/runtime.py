@@ -216,6 +216,7 @@ DISCOVER_FIELDS = {
     "boundary_tolerance_px",
     "counts_reference",
     "coco_representation",
+    "coco_mask_format",
 }
 TRAIN_FIELDS = {
     *_COMMON_FIELDS,
@@ -272,6 +273,7 @@ PREDICT_FIELDS = {
     "feature_aggregation",
     "feature_fusion",
     "coco_representation",
+    "coco_mask_format",
 }
 EVALUATE_FIELDS = {
     *_COMMON_FIELDS,
@@ -321,8 +323,8 @@ def validate_request(
             "unknown_option", f"unknown option(s) for segment {operation}: {sorted(unknown)}"
         )
     for option, choices in (("save_object_crops", ("none", "separate", "sheet", "megacrops")),
-                            ("save_masked_image", ("none", "black", "binary")),
-                            ("save_overlay", ("none", "color", "monochrome"))):
+                            ("save_masked_image", ("none", "black", "binary", "color")),
+                            ("save_overlay", ("none", "color", "color-fill", "monochrome"))):
         if option in values and values[option] not in choices:
             raise SegmentInputError("invalid_display_mode", f"{option} must be one of {choices}")
     if "megaregion_distance_px" in values:
@@ -351,7 +353,8 @@ def validate_request(
             raise SegmentInputError("inactive_truth", "evaluation options require --truth-data")
     for name, choices in {"inference_mode": ("whole", "sliding"), "connectivity": (4, 8),
                           "feature_source": ("block-grid", "attention-k"), "output_bbox_format": ("xywh", "xyxy"),
-                          "coco_representation": ("merged", "components", "both")}.items():
+                          "coco_representation": ("merged", "components", "both"),
+                          "coco_mask_format": ("rle", "polygon", "both")}.items():
         if values.get(name) is not None and values[name] not in choices:
             raise SegmentInputError("invalid_parameter", f"{name} must be one of {choices}")
     if operation in ("train", "predict"):
@@ -401,6 +404,11 @@ def validate_request(
                 "inactive_option",
                 "coco_representation is inactive for offline discovery evaluation",
             )
+        if "coco_mask_format" in explicit_options:
+            raise SegmentInputError(
+                "inactive_option",
+                "coco_mask_format is inactive for offline discovery evaluation",
+            )
         if not _given(values, "truth_data") or not _given(values, "coco_instances"):
             raise SegmentInputError(
                 "missing_truth",
@@ -412,7 +420,10 @@ def validate_request(
         from ...data.masks import MaskDependencyError
 
         try:
-            preflight_coco_export(str(values.get("coco_representation") or "both"))
+            preflight_coco_export(
+                str(values.get("coco_representation") or "both"),
+                str(values.get("coco_mask_format") or "rle"),
+            )
         except MaskDependencyError as exc:
             raise SegmentInputError("missing_dependency", str(exc)) from exc
     if operation != "evaluate" and source != 1:
@@ -832,12 +843,41 @@ def _log_run(out_dir: Path, operation: str, payload: Mapping[str, Any]) -> None:
                 logger.close()
 
 
+def _published_prediction_roots(out_dir: Path) -> list[Path]:
+    roots: list[Path] = []
+    for candidate in (out_dir, out_dir / "predictions"):
+        if candidate in roots:
+            continue
+        manifest = candidate / "prediction_manifest.json"
+        if not manifest.is_file() or manifest.is_symlink():
+            continue
+        try:
+            open_predictions(candidate)
+        except Exception:
+            continue
+        roots.append(candidate)
+    return roots
+
+
 def _report_outputs(out_dir: Path, operation: str, outcome: RunOutcome, elapsed: float) -> list[str]:
     """Report closed outputs without listing every image/crop on the console."""
     import json
 
     artifacts: list[str] = []
-    roots = [out_dir, *(out_dir / name for name in ("predictions", "evaluation") if (out_dir / name).is_dir())]
+    failed = outcome.status in ("failed", "interrupted")
+    prediction_operation = operation in ("discover", "predict", "regions")
+    if failed and prediction_operation and not _published_prediction_roots(out_dir):
+        print(
+            f"[Error] No finalized {operation} product was published under {out_dir}; "
+            "intermediate files are left unverified."
+        )
+        print(f"[Error] Segment {operation}: {outcome.status} in {elapsed:.2f} s.")
+        return artifacts
+    roots = [out_dir]
+    if (out_dir / "predictions").is_dir():
+        roots.append(out_dir / "predictions")
+    if (out_dir / "evaluation").is_dir() and not (failed and prediction_operation):
+        roots.append(out_dir / "evaluation")
     for root in roots:
         for path in sorted(root.iterdir()):
             if path.is_symlink() or path.name.startswith("."):
@@ -858,7 +898,11 @@ def _report_outputs(out_dir: Path, operation: str, outcome: RunOutcome, elapsed:
                        f"{sum(int(row.get('region_count', 0)) for row in successful)} {count_name}.")
             print(message)
         summary_path = root / "summary.json"
-        if summary_path.is_file() and not summary_path.is_symlink():
+        if (
+            summary_path.is_file()
+            and not summary_path.is_symlink()
+            and not (failed and prediction_operation)
+        ):
             summary = json.loads(summary_path.read_text())
             metrics = summary.get("metrics") or {}
             message = f"[Info] Evaluation: {summary.get('status')}; " + ", ".join(
@@ -1200,6 +1244,7 @@ def run_discover(
             status=status,
             failures=failures,
             coco_representation=str(request.get("coco_representation") or "both"),
+            coco_mask_format=str(request.get("coco_mask_format") or "rle"),
         )
     record: dict[str, Any] = {"product": str(product_dir), "failures": failures}
     if truth is not None:
@@ -1886,6 +1931,7 @@ def run_predict(
             status=status,
             failures=failures,
             coco_representation=str(request.get("coco_representation") or "both"),
+            coco_mask_format=str(request.get("coco_mask_format") or "rle"),
         )
         recovery.publish(journal, out, complete=status == "complete")
     for other in extra:

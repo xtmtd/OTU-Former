@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from otuformer.data.coco_export import encode_rle_mask
+from otuformer.data.coco_export import CocoExportError, encode_rle_mask
 from otuformer.data.coco_export import mask_bbox_area
 from otuformer.data.masks import decode_instance_mask, require_pycocotools
 from otuformer.downstream.batch_resume import BatchJournal
@@ -74,6 +74,7 @@ def _semantic_product(
     requested_keys=("a.png",),
     with_journal: bool = False,
     representation: str = "both",
+    mask_format: str = "rle",
     partial: bool = False,
 ):
     journal = None
@@ -102,6 +103,7 @@ def _semantic_product(
         status="partial" if partial else "complete",
         failures=failures,
         coco_representation=representation,
+        coco_mask_format=mask_format,
     )
     return writer, journal, manifest
 
@@ -132,7 +134,9 @@ def _discover_inputs():
     return ImagePrediction("a.png", labels, support, objects=objects)
 
 
-def _discover_product(root: Path, *, representation: str = "both"):
+def _discover_product(
+    root: Path, *, representation: str = "both", mask_format: str = "rle"
+):
     writer = PredictionWriter(
         root,
         task="discovery",
@@ -142,7 +146,11 @@ def _discover_product(root: Path, *, representation: str = "both"):
         images={"a.png": {"width": 5, "height": 5, "image_sha256": "a" * 64}},
     )
     writer.add(_discover_inputs())
-    return writer, writer.finalize(status="complete", coco_representation=representation)
+    return writer, writer.finalize(
+        status="complete",
+        coco_representation=representation,
+        coco_mask_format=mask_format,
+    )
 
 
 def test_semantic_merged_and_components_are_lossless_and_additive(tmp_path):
@@ -199,6 +207,7 @@ def test_semantic_merged_and_components_are_lossless_and_additive(tmp_path):
             "format": "otuformer-coco-instances",
             "task": "semantic",
             "representation": "merged" if "merged" in name else "components",
+            "mask_format": "rle",
             "support_manifest": "prediction_manifest.json",
         }
         return payload
@@ -552,4 +561,167 @@ def test_invalid_coco_representation_fails_before_manifest(tmp_path):
     writer.add(_semantic_inputs())
     with pytest.raises(ValueError, match="coco_representation"):
         writer.finalize(status="complete", coco_representation="merged-only")
+    assert not (root / "prediction_manifest.json").exists()
+
+def test_polygon_export_is_additive_and_preserves_rle_and_extensions(tmp_path):
+    root = tmp_path / "product"
+    _, _, manifest = _semantic_product(
+        root, representation="both", mask_format="both"
+    )
+    assert manifest["coco_exports"]["mask_format"] == "both"
+    assert manifest["coco_exports"]["polygon_fidelity"] == "exact_or_holes_filled"
+    exports = manifest["coco_exports"]["exports"]
+    assert set(exports) == {"merged", "components", "merged.polygon", "components.polygon"}
+    for key in ("merged.polygon", "components.polygon"):
+        assert exports[key]["hole_annotation_count"] == 0
+        assert exports[key]["filled_hole_pixels"] == 0
+    assert exports["merged.polygon"]["path"] == "coco_instances.merged.polygon.json"
+    assert exports["components.polygon"]["path"] == "coco_instances.components.polygon.json"
+    # RLE filenames and document payload remain available beside polygons.
+    for name in ("merged", "components", "merged.polygon", "components.polygon"):
+        assert exports[name]["sha256"] == hashlib.sha256(
+            (root / exports[name]["path"]).read_bytes()
+        ).hexdigest()
+    polygon_merged = json.loads(
+        (root / "coco_instances.merged.polygon.json").read_text(encoding="utf-8")
+    )
+    rle_merged = json.loads(
+        (root / "coco_instances.merged.json").read_text(encoding="utf-8")
+    )
+    assert polygon_merged["info"]["otuformer"]["mask_format"] == "polygon"
+    assert polygon_merged["info"]["otuformer"]["polygon_fidelity"] == "exact_or_holes_filled"
+    assert polygon_merged["info"]["otuformer"]["hole_annotation_count"] == 0
+    assert polygon_merged["info"]["otuformer"]["filled_hole_pixels"] == 0
+    assert rle_merged["info"]["otuformer"]["mask_format"] == "rle"
+    assert "polygon_fidelity" not in rle_merged["info"]["otuformer"]
+    assert polygon_merged["images"] == rle_merged["images"]
+    assert polygon_merged["categories"] == rle_merged["categories"]
+    assert len(polygon_merged["annotations"]) == len(rle_merged["annotations"])
+    for polygon_ann, rle_ann in zip(
+        polygon_merged["annotations"], rle_merged["annotations"]
+    ):
+        assert polygon_ann["id"] == rle_ann["id"]
+        assert polygon_ann["image_id"] == rle_ann["image_id"]
+        assert polygon_ann["category_id"] == rle_ann["category_id"]
+        assert polygon_ann["bbox"] == rle_ann["bbox"]
+        assert polygon_ann["area"] == rle_ann["area"]
+        assert polygon_ann["score"] == rle_ann["score"]
+        assert isinstance(polygon_ann["segmentation"], list)
+        assert np.array_equal(
+            decode_instance_mask(polygon_ann, 6, 5).astype(bool),
+            decode_instance_mask(rle_ann, 6, 5).astype(bool),
+        )
+    # Existing loader verifies all four listed exports and rejects tampering.
+    reopened = open_predictions(root, expected_task="semantic")
+    assert reopened.manifest["coco_exports"]["mask_format"] == "both"
+    (root / "coco_instances.components.polygon.json").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="digest"):
+        open_predictions(root, expected_task="semantic")
+
+
+def test_polygon_only_and_discovery_component_extensions(tmp_path):
+    root = tmp_path / "discovery"
+    _, manifest = _discover_product(
+        root, representation="merged", mask_format="polygon"
+    )
+    assert manifest["coco_exports"]["mask_format"] == "polygon"
+    assert manifest["coco_exports"]["polygon_fidelity"] == "exact_or_holes_filled"
+    assert set(manifest["coco_exports"]["exports"]) == {"merged.polygon"}
+    assert manifest["coco_exports"]["exports"]["merged.polygon"]["hole_annotation_count"] == 0
+    assert manifest["coco_exports"]["exports"]["merged.polygon"]["filled_hole_pixels"] == 0
+    assert not (root / "coco_instances.merged.json").exists()
+    polygon_doc = json.loads(
+        (root / "coco_instances.merged.polygon.json").read_text(encoding="utf-8")
+    )
+    assert {a["candidate_id"] for a in polygon_doc["annotations"]} == {
+        "candidate-0001",
+        "candidate-0002",
+    }
+    assert all(isinstance(a["segmentation"], list) for a in polygon_doc["annotations"])
+    open_predictions(root, expected_task="discovery")
+
+
+def test_polygon_export_fills_holes_and_records_fidelity_metadata(tmp_path):
+    root = tmp_path / "holed"
+    writer = PredictionWriter(
+        root,
+        task="semantic",
+        schema=SEMANTIC_SCHEMA,
+        provenance={"connectivity": 4},
+        requested_keys=("a.png",),
+        images={"a.png": {"width": 6, "height": 5, "image_sha256": "a" * 64}},
+    )
+    labels = np.zeros((5, 6), dtype=np.int32)
+    support = np.ones((5, 6), dtype=bool)
+    mask = np.zeros((5, 6), dtype=bool)
+    mask[1:4, 1:4] = True
+    mask[2, 2] = False
+    labels[mask] = 1
+    writer.add(
+        ImagePrediction(
+            "a.png",
+            labels,
+            support,
+            objects=(_mask_object(mask, class_id=1, object_id="Head-1"),),
+        )
+    )
+    manifest = writer.finalize(status="complete", coco_mask_format="both")
+    assert manifest["coco_exports"]["mask_format"] == "both"
+    assert manifest["coco_exports"]["polygon_fidelity"] == "exact_or_holes_filled"
+    for key in ("merged.polygon", "components.polygon"):
+        entry = manifest["coco_exports"]["exports"][key]
+        assert entry["hole_annotation_count"] == 1
+        assert entry["filled_hole_pixels"] == 1
+
+    rle_doc = json.loads(
+        (root / "coco_instances.merged.json").read_text(encoding="utf-8")
+    )
+    polygon_doc = json.loads(
+        (root / "coco_instances.merged.polygon.json").read_text(encoding="utf-8")
+    )
+    rle_annotation = rle_doc["annotations"][0]
+    polygon_annotation = polygon_doc["annotations"][0]
+    assert rle_annotation["area"] == 8
+    assert polygon_annotation["area"] == 9
+    assert polygon_annotation["bbox"] == [1, 1, 3, 3]
+    assert polygon_annotation["polygon_fidelity"] == "holes_filled"
+    assert polygon_annotation["filled_hole_pixels"] == 1
+    assert isinstance(polygon_annotation["segmentation"], list)
+    filled = mask.copy()
+    filled[2, 2] = True
+    assert np.array_equal(
+        decode_instance_mask(polygon_annotation, 6, 5).astype(bool), filled
+    )
+    assert np.array_equal(
+        decode_instance_mask(rle_annotation, 6, 5).astype(bool), mask
+    )
+    assert polygon_doc["info"]["otuformer"]["polygon_fidelity"] == "exact_or_holes_filled"
+    assert polygon_doc["info"]["otuformer"]["hole_annotation_count"] == 1
+    assert polygon_doc["info"]["otuformer"]["filled_hole_pixels"] == 1
+    assert "polygon_fidelity" not in rle_doc["info"]["otuformer"]
+    open_predictions(root, expected_task="semantic")
+
+
+def test_polygon_export_failure_names_image_and_extension_identity(tmp_path, monkeypatch):
+    root = tmp_path / "failure"
+    writer = PredictionWriter(
+        root,
+        task="discovery",
+        schema=DISCOVERY_SCHEMA,
+        provenance={"connectivity": 8},
+        requested_keys=("a.png",),
+        images={"a.png": {"width": 5, "height": 5, "image_sha256": "a" * 64}},
+    )
+    writer.add(_discover_inputs())
+
+    def fail(mask):
+        raise CocoExportError("polygon_roundtrip_mismatch", "injected polygon failure")
+
+    monkeypatch.setattr(coco_exports, "encode_polygon_mask", fail)
+    with pytest.raises(CocoExportError) as exc:
+        writer.finalize(status="complete", coco_representation="merged", coco_mask_format="polygon")
+    assert exc.value.code == "polygon_roundtrip_mismatch"
+    assert "polygon export failed for image 'a.png'" in str(exc.value)
+    assert "candidate_id=candidate-0001" in str(exc.value)
+    assert "--coco-mask-format rle" in str(exc.value)
     assert not (root / "prediction_manifest.json").exists()

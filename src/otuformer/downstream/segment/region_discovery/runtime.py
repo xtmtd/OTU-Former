@@ -15,6 +15,7 @@ import numpy as np
 import torch
 
 from ....utils.io import check_output_dir
+from ....utils.progress import progress
 from ....vision.spatial_fusion import (
     SpatialFusion,
     SpatialFusionRecipe,
@@ -382,7 +383,7 @@ def _precheck_output(request: RegionRequest) -> None:
         check_output_dir(
             Path(request.out_dir),
             overwrite=bool(request.overwrite),
-            allow_existing=False,
+            allow_existing=bool(request.resume),
             protected_paths=_protected_paths(request),
         )
     except ValueError as exc:
@@ -542,6 +543,30 @@ def _part_dino_pool(
     )
 
 
+def _needs_export_rgb(request: RegionRequest) -> bool:
+    return bool(
+        request.save_object_crops != "none"
+        or request.save_overlay != "none"
+        or request.save_masked_image == "black"
+    )
+
+
+def _export_rgb(request: RegionRequest, row: SegmentRow) -> np.ndarray | None:
+    """Original RGB/RGBA pixels for inspection exports, or None when unused."""
+    if not _needs_export_rgb(request):
+        return None
+    import io
+
+    from PIL import Image
+
+    from .masks import _image_bytes
+
+    data = _image_bytes(row, request.input_images_dir)
+    with Image.open(io.BytesIO(data)) as image:
+        has_alpha = "A" in image.getbands() or "transparency" in image.info
+        return np.asarray(image.convert("RGBA" if has_alpha else "RGB"))
+
+
 def _preflight_disk_space(path: Path, required_bytes: int = 0) -> None:
     if isinstance(required_bytes, bool) or not isinstance(required_bytes, int) or required_bytes < 0:
         raise ValueError("required_bytes must be a non-negative integer")
@@ -602,7 +627,7 @@ def _fit_reference_prototypes(
     pool: DescriptorPool | None = None
     width: int | None = None
     try:
-        for row in reference_rows:
+        for row in progress(reference_rows, desc="Reference fit", unit="image"):
             foreground = _load_foreground(
                 provider, row, resolved.foreground_source
             )
@@ -942,8 +967,8 @@ def _execute_regions(
     from ..runtime import EXIT_COMPLETE, EXIT_PARTIAL
 
     cpus = _apply_cpu_budget(request.cpus)
-    _precheck_output(request)
     mapping = _region_mapping(request)
+    _precheck_output(request)
     protected = _protected_paths(request)
 
     if request.predictions is not None:
@@ -1064,8 +1089,31 @@ def _execute_regions(
             "prediction_keys": prediction_keys,
             "in_reference": in_reference,
         }
+        from types import SimpleNamespace
 
+        from .. import recovery
+
+        observed = {
+            str(row.image_key): str(row.image_sha256)
+            for row in prediction_rows
+        }
+        resume_mapping = {
+            **mapping,
+            "resume_reference_images": {
+                str(row.image_key): str(row.image_sha256) for row in reference_rows
+            },
+            "resume_implementation": _identity_info(),
+        }
+        if request.resume:
+            recovery.preflight_resume(resume_mapping, "regions")
+        binding, journal = recovery.prepare(
+            resume_mapping,
+            SimpleNamespace(requested_keys=tuple(prediction_keys)),
+            observed,
+            "regions",
+        )
         out = _prepare_out_dir(mapping, protected)
+        journal = recovery.activate(resume_mapping, binding, journal, observed, "regions")
         zero_unit_keys: list[str] = []
         prototype_metadata: dict[str, Any] | None = None
         prototypes_path: str | None = None
@@ -1150,6 +1198,11 @@ def _execute_regions(
             "prototypes_path": prototypes_path,
             "prototypes_sha256": prototypes_sha256,
             "prototype_metadata": prototype_metadata,
+            "save_object_crops": request.save_object_crops,
+            "megaregion_distance_px": float(request.megaregion_distance_px),
+            "save_masked_image": request.save_masked_image,
+            "save_overlay": request.save_overlay,
+            "output_bbox_format": request.output_bbox_format,
             "implementation": _identity_info(),
         }
         writer = PredictionWriter(
@@ -1157,6 +1210,7 @@ def _execute_regions(
             task="regions",
             schema=schema,
             provenance=provenance,
+            output_bbox_format=request.output_bbox_format,
             requested_keys=tuple(prediction_keys),
             images={
                 row.image_key: {
@@ -1168,8 +1222,37 @@ def _execute_regions(
             },
         )
         failures: dict[str, tuple[str, ...]] = {}
-        for index, row in enumerate(prediction_rows):
+        export_options = {
+            "save_object_crops": request.save_object_crops,
+            "megaregion_distance_px": float(request.megaregion_distance_px),
+            "save_masked_image": request.save_masked_image,
+            "save_overlay": request.save_overlay,
+        }
+        for index, row in enumerate(
+            progress(prediction_rows, desc="Segment regions", unit="image")
+        ):
             try:
+                rgb = _export_rgb(request, row)
+                if recovery.reuse(
+                    writer,
+                    journal,
+                    row.image_key,
+                    rgb=rgb,
+                    export_options=export_options,
+                ):
+                    if journal.aliases_for(row.image_key):
+                        failures[str(row.image_key)] = ("source_key_changed",)
+                    saved = writer.rows.get(str(row.image_key)) or {}
+                    regions_path = saved.get("regions_path")
+                    if regions_path:
+                        import json
+
+                        regions_payload = json.loads(
+                            (Path(writer.root) / regions_path).read_text(encoding="utf-8")
+                        )
+                        if (regions_payload.get("diagnostics") or {}).get("zero_units"):
+                            zero_unit_keys.append(str(row.image_key))
+                    continue
                 foreground = _load_foreground(
                     provider, row, resolved.foreground_source
                 )
@@ -1206,14 +1289,26 @@ def _execute_regions(
                     )
                 if zero_units:
                     zero_unit_keys.append(str(row.image_key))
-                writer.add(prediction)
+                writer.add(
+                    prediction,
+                    rgb=rgb,
+                    output_bbox_format=request.output_bbox_format,
+                    save_object_crops=request.save_object_crops,
+                    megaregion_distance_px=float(request.megaregion_distance_px),
+                    save_masked_image=request.save_masked_image,
+                    save_overlay=request.save_overlay,
+                    journal=journal,
+                )
             except Exception as exc:  # noqa: BLE001 - keep successful rows
                 failures[str(row.image_key)] = (type(exc).__name__, str(exc))
         status = "complete" if not failures else "partial"
-        writer.finalize(
+        recovery.finalize(
+            writer,
+            journal,
             status=status,
             failures=failures,
             coco_representation=request.coco_representation,
+            coco_mask_format=request.coco_mask_format,
         )
         record: dict[str, Any] = {
             "product": str(out),
@@ -1238,6 +1333,7 @@ def _execute_regions(
                     status = "partial"
             else:
                 record["evaluation"] = "skipped_partial"
+        recovery.publish(journal, Path(out), complete=status == "complete")
         _log_run(
             Path(out),
             "regions",

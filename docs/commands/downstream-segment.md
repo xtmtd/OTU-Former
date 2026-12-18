@@ -27,6 +27,7 @@ otuformer downstream segment regions --spatial-input cache --method patch --k 4 
 otuformer downstream segment regions --spatial-input cache --prototypes regions-fit/prototypes.npz --foreground-source full_image --out-dir regions-reuse
 otuformer downstream segment regions --predictions regions-fit --truth-data test.csv --coco-instances parts.json --categories Head --assume-annotations-complete --out-dir regions-eval
 otuformer downstream segment regions --spatial-input cache --method patch --k 1 --foreground-source full-image --coco-representation merged --out-dir regions-merged
+otuformer downstream segment regions --spatial-input cache --method patch --k 1 --foreground-source full-image --coco-mask-format both --out-dir regions-polygon
 ```
 
 The standalone discovery product is `discovery/`. Adding `--truth-data` switches to joint publication under `<out-dir>/predictions` and `<out-dir>/evaluation`; subsequent offline evaluation must point at that predictions child.
@@ -222,7 +223,7 @@ A numerical stage budget does not cap the entire process tree or convert model w
 
 - **Purpose:** COCO JSON with original-image instance masks and category names. Required for training and truth evaluation; boxes alone are not pixel supervision.
 
-Selected-category overlap/crowd affects pixel eligibility; formal instance AP retains the original instance protocol.
+Selected-category overlap/crowd affects pixel eligibility; formal instance AP retains the original instance protocol. For `regions`, this file is evaluation truth, not model-input foreground; oracle foreground uses `--coco-foreground` with `--foreground-source coco_truth`.
 
 - **Applies to:** `discover`, `train`, `evaluate`, `regions`.
 - **Type / default / values:** `Path` in `discover` (default `none`); `Path` in `evaluate`, `train` (required).
@@ -309,7 +310,7 @@ Offline count recomputation cannot invent probability scores. Pixel metrics and 
 - **Applies to:** `predict`, `evaluate`
 - **Type / default / values:** `int` in `predict` (default `8`); `int` in `evaluate` (default `none`).
 
-### Shared selection (discover, predict, regions) and RGB exports (discover, predict)
+### Shared selection, COCO export (discover, predict, regions) and RGB exports (discover, predict)
 
 ### `--input-data`
 
@@ -322,11 +323,11 @@ An explicit prediction selection may be larger than the truth list. Evaluation s
 
 ### `--save-object-crops`
 
-- **Purpose:** Pass an explicit value: `--save-object-crops separate` saves one tight RGBA PNG per discovery candidate or semantic region; `--save-object-crops sheet` restores all regions to their original relative positions and crops the collective tight bounding box; `--save-object-crops megacrops --megaregion-distance-px 5` does this separately for each spatial distance group. Omission or `none` disables exports. The former bare flag is rejected. All enabled modes require original RGB; cached sources need --input-images-dir and matching image hashes.
+- **Purpose:** Pass an explicit value: `--save-object-crops separate` saves one tight RGBA PNG per discovery candidate, semantic region, or region cluster component; `--save-object-crops sheet` restores all regions to their original relative positions and crops the collective tight bounding box; `--save-object-crops megacrops --megaregion-distance-px 5` does this separately for each spatial distance group. Omission or `none` disables exports. The former bare flag is rejected. All enabled modes require original RGB; cached sources need --input-images-dir and matching image hashes.
 
 Sheet and megacrops preserve source positions, native RGB and union alpha; they do not rearrange parts, rescale, fill gaps or add labels. A single crop is unchanged; zero regions write no crop. For `group/a.jpg`, sheet writes `crops/group/a.png`, megacrops writes `crops/group/a-megaregion-0001.png` etc., and separate retains `crops/group/a-<object_id>.png`. Each merged export entry retains source offsets and adds `sheet_bbox_xywh` relative to its merged crop; megacrops also records `megaregion_id`. objects.csv retains source offsets and the shared crop path.
 
-- **Applies to:** `discover`, `predict`
+- **Applies to:** `discover`, `predict`, `regions`
 - **Type / default / values:** `str`; default `none`. Values: `none | separate | sheet | megacrops`.
 
 ### `--megaregion-distance-px`
@@ -337,26 +338,26 @@ Prediction/evaluation `per_image.csv` adds `megaregion_count` and `megaregion_di
 
 Candidate overlaps are preserved. Semantic parts are cropped as regions, without treating their sum as a specimen count. Crop mode is recorded in provenance and does not change numerical masks, RLEs, scores or counts. Sheets are inspection exports, not source-coordinate masks or measurement inputs.
 
-- **Applies to:** `discover`, `predict`
+- **Applies to:** `discover`, `predict`, `regions`
 - **Type / default / values:** `float`; default `5.0` Values: finite nonnegative float in original-image pixels. This option follows `--save-object-crops` in help/examples but also controls counting when crop export is none. Values: values:** finite nonnegative float in original-image pixels. This option follows `--save-object-crops` in help/examples but also controls counting when crop export is none.
 
 ### `--save-masked-image`
 
-- **Purpose:** `none` saves no masked-image export. `black` preserves the original RGB background and paints supported predicted foreground solid black. `binary` shows foreground white and background black without requiring original RGB. Unsupported pixels use a gray checkerboard.
+- **Purpose:** `none` saves no masked-image export. `black` preserves the original RGB background and paints supported predicted foreground solid black. `binary` shows foreground white and background black without requiring original RGB. `color` paints each class or region cluster with its deterministic class color on a black canvas; background label 0 stays black and `color` needs no original RGB. Unsupported pixels use a gray checkerboard.
 
-Pass the value directly, for example `--save-masked-image black`. This display does not replace the lossless class PNG plus support required for evaluation. Only black requires original RGB and cache image identity checks.
+Pass the value directly, for example `--save-masked-image color`. This display does not replace the lossless class PNG plus support required for evaluation. Only `black` requires original RGB and cache image identity checks; `binary` and `color` work from cached masks alone.
 
-- **Applies to:** `discover`, `predict`
-- **Type / default / values:** `str`; default `none`. Values: `none | black | binary`.
+- **Applies to:** `discover`, `predict`, `regions`
+- **Type / default / values:** `str`; default `none`. Values: `none | black | binary | color`.
 
 ### `--save-overlay`
 
-- **Purpose:** `none` saves no overlay. `color` draws class-colored boundaries and object IDs on original RGB. `monochrome` draws black boundaries with a white outer line and black/white ID labels on the same RGB background.
+- **Purpose:** `none` saves no overlay. `color` draws class-colored boundaries and object IDs on original RGB. `color-fill` additionally blends each class or cluster with a translucent class-colored fill (alpha 0.45) plus contours and IDs on the original RGB. `monochrome` draws black boundaries with a white outer line and black/white ID labels on the same RGB background.
 
-Pass the value directly, for example `--save-overlay color`. Both rendered choices require original RGB; cached sources need `--input-images-dir` and matching image bytes. Use class PNG/support for arithmetic; overlays are not calibrated probabilities.
+Pass the value directly, for example `--save-overlay color-fill`. All non-`none` modes require original RGB; cached sources need `--input-images-dir` and matching image bytes. Use class PNG/support for arithmetic; overlays are not calibrated probabilities.
 
-- **Applies to:** `discover`, `predict`
-- **Type / default / values:** `str`; default `none`. Values: `none | color | monochrome`.
+- **Applies to:** `discover`, `predict`, `regions`
+- **Type / default / values:** `str`; default `none`. Values: `none | color | color-fill | monochrome`.
 
 ### `--output-bbox-format`
 
@@ -364,8 +365,26 @@ Pass the value directly, for example `--save-overlay color`. Both rendered choic
 
 xywh writes origin and extent; xyxy writes half-open source-coordinate corners.
 
-- **Applies to:** `discover`, `predict`
+- **Applies to:** `discover`, `predict`, `regions`
 - **Type / default / values:** `str`; default `xywh` Values: `xywh | xyxy`.
+
+### `--coco-representation`
+
+- **Purpose:** Additive COCO instances export for semantic prediction, discover prediction runs and regions: `merged` | `components` | `both` (default). `both` writes separate `coco_instances.merged.json` and `coco_instances.components.json`; default files use compressed RLE masks and preserve task extension identities. `--coco-mask-format` controls optional polygon compatibility files orthogonally.
+
+The manifest gains authenticated `coco_exports` paths, hashes and counts; historical products without the key remain readable. Offline evaluation leaves reject an explicit value.
+
+- **Applies to:** `discover` (prediction runs), `semantic predict`, `regions`
+- **Type / default / values:** `str`; default `both`. Values: `merged | components | both`.
+
+### `--coco-mask-format`
+
+- **Purpose:** COCO mask encoding for selected exports: `rle` (default, lossless compressed RLE), `polygon` (compatibility polygon lists only), or `both` (separate RLE and polygon files). Default `rle` writes the existing `coco_instances.<representation>.json` files unchanged; polygon files use `coco_instances.<representation>.polygon.json` and manifest export keys `<representation>.polygon`.
+
+Polygon conversion traces deterministic pixel-edge closed rings at integer coordinates in `[0, width] x [0, height]`, preserves task extension identities and scores, and verifies rasterization round-trip against the filled mask. Interior holes are filled deterministically because COCO polygon lists cannot represent holes: filled annotations carry `polygon_fidelity="holes_filled"` and `filled_hole_pixels` extensions with bbox/area recomputed for the filled polygon; polygon file info and manifest records carry `polygon_fidelity="exact_or_holes_filled"`, `hole_annotation_count` and `filled_hole_pixels`. All annotations in one polygon file remain polygon lists (never mixed with RLE), while separate RLE files stay exact and authoritative. Polygon COCO JSON is not LabelMe native format and still needs COCO-to-LabelMe conversion. Offline evaluation leaves reject an explicit value.
+
+- **Applies to:** `discover` (prediction runs), `semantic predict`, `regions`
+- **Type / default / values:** `str`; default `rle`. Values: `rle | polygon | both`.
 
 ### discover
 
@@ -575,12 +594,12 @@ Every `semantic train` route holds the same sibling OS lock `.<out-dir-name>.seg
 
 ### `--resume`
 
-- **Purpose:** Verified training snapshot, not inference head.pth. Matching head_latest.pth may resume in place without --overwrite; an older numbered snapshot requires a new output directory.
+- **Purpose:** Verified training snapshot, not inference head.pth, or a boolean in-place resume for prediction runs. Matching head_latest.pth may resume training in place without --overwrite; an older numbered snapshot requires a new output directory. In `discover`, `predict` and `regions`, `--resume` continues an interrupted same request in `--out-dir`, reusing verified completed rows and rejecting changed input bindings; it is incompatible with `--overwrite`.
 
-Run marker run_id, latest epoch and snapshot hash bind in-place recovery. Missing identity fields, changed data and a renamed old snapshot are rejected.
+Run marker run_id, latest epoch and snapshot hash bind in-place recovery. Missing identity fields, changed data and a renamed old snapshot are rejected. Prediction resume requires an existing `.batch-resume` journal in `--out-dir`; offline evaluation is inactive.
 
-- **Applies to:** `discover`, `predict`, `train`
-- **Type / default / values:** `Path` in `train` (default `none`); `bool` in `discover`, `predict` (default `false`).
+- **Applies to:** `discover`, `predict`, `train`, `regions`
+- **Type / default / values:** `Path` in `train` (default `none`); `bool` in `discover`, `predict`, `regions` (default `false`).
 - **Constraints / effects:** Recovery is rejected when the snapshot identity, the required inputs or the immutable fit settings do not match; a larger epoch target, a changed save interval, or branching into a new output directory remain allowed.
 
 ### predict
@@ -732,7 +751,7 @@ Spatial products reject alpha foreground because they store no RGBA pixels. Part
 
 - **Purpose:** COCO instances JSON supplying original-space foreground masks for `--foreground-source coco_truth`. Selected category names filter the non-crowd instance union; crowd and ignored regions are never foreground.
 
-The foreground source and its digest/category evidence are recorded as oracle provenance. This option is inactive for other foreground sources.
+The foreground source and its digest/category evidence are recorded as oracle provenance. This option is inactive for other foreground sources and is separate from evaluation truth `--coco-instances`: foreground COCO supplies model-input masks only, while truth COCO supplies evaluation supervision and completeness/void rules.
 
 - **Applies to:** `regions`
 - **Type / default / values:** `Path`; default `none`
@@ -748,7 +767,7 @@ Categories are matched by exact name and recorded in the foreground identity; no
 
 ### `--region-resolution`
 
-- **Purpose:** Working resolution for Part-DINO-style regions: `model-view` uses the recorded model-view trace view; `original` uses the original source canvas and requires explicit `--ramp-width`, `--watershed-min-distance` and `--min-region-area` when fitting.
+- **Purpose:** Part-DINO only (patch clustering records the option but always projects patches in model-view coordinates). Working resolution for Part-DINO-style regions: `model-view` uses the recorded model-view trace view; `original` uses the original source canvas. Original resolution uses the default `--ramp-width 5`, `--watershed-min-distance 2` and `--min-region-area 10` unless explicit pixel values are supplied.
 
 With `--prototypes`, omitted resolution inherits the artifact and explicit conflicts fail before output. Categorical region labels are projected with nearest-neighbor rules, never interpolated.
 
@@ -757,16 +776,16 @@ With `--prototypes`, omitted resolution inherits the artifact and explicit confl
 
 ### `--ramp-width`
 
-- **Purpose:** RAMP one-dimensional max/min filter width in working pixels (reference default 5). Pixel parameters are literal working-resolution pixels and never silently rescaled.
+- **Purpose:** Part-DINO only (inactive for patch clustering). RAMP one-dimensional max/min filter width in working pixels (reference default 5). Pixel parameters are literal working-resolution pixels and never silently rescaled; original-resolution fitting uses the default when omitted.
 
-With `--prototypes`, omitted values inherit the stored artifact; original-resolution fitting requires explicit values.
+With `--prototypes`, omitted values inherit the stored artifact.
 
 - **Applies to:** `regions`
 - **Type / default / values:** `int`; default `5`: positive.
 
 ### `--watershed-min-distance`
 
-- **Purpose:** Minimum Chebyshev separation between deterministic foreground watershed seeds in working pixels (reference default 2), with the reference border-exclusion and flat-basin handling.
+- **Purpose:** Part-DINO only (inactive for patch clustering). Minimum Chebyshev separation between deterministic foreground watershed seeds in working pixels (reference default 2), with the reference border-exclusion and flat-basin handling.
 
 This project-owned foreground-only priority-flood watershed uses entry-time FIFO plateau ties and monotone flood levels. With `--prototypes`, omitted values inherit the stored artifact.
 
@@ -775,22 +794,12 @@ This project-owned foreground-only priority-flood watershed uses entry-time FIFO
 
 ### `--min-region-area`
 
-- **Purpose:** Regions smaller than this many working pixels are iteratively absorbed into the adjacent region with nearest unnormalized area-weighted normalized-pixel mean, or removed when no adjacent region exists; 0 disables absorption.
+- **Purpose:** Part-DINO only (inactive for patch clustering). Regions smaller than this many working pixels are iteratively absorbed into the adjacent region with nearest unnormalized area-weighted normalized-pixel mean, or removed when no adjacent region exists; 0 disables absorption.
 
 The prototype-fit 999-region safeguard applies only while fitting prototypes; query assignment uses uncapped absorbed regions. With `--prototypes`, omitted values inherit the stored artifact.
 
 - **Applies to:** `regions`
 - **Type / default / values:** `int`; default `10`: nonnegative.
-
-### `--coco-representation`
-
-- **Purpose:** Additive COCO instances export for semantic prediction, discover prediction runs and regions: `merged` | `components` | `both` (default). `both` writes separate `coco_instances.merged.json` and `coco_instances.components.json`; files use compressed RLE masks and preserve task extension identities.
-
-The manifest gains authenticated `coco_exports` paths, hashes and counts; historical products without the key remain readable. Offline evaluation leaves reject an explicit value.
-
-- **Applies to:** `discover` (prediction runs), `semantic predict`, `regions`
-- **Type / default / values:** `str`; default `both`. Values: `merged | components | both`.
-
 
 ## Inputs
 
@@ -834,7 +843,7 @@ Prediction diagnostics include actual window rectangles, nominal stride and each
 **Evaluation:** complete reports include `metrics.csv`, `per_class.csv`, `per_image.csv`, `per_object_coverage.csv`, `per_image_boundaries.csv`, raw/normalized `confusion_matrix*.csv`, bounded `confusion.pdf`, `coco_metrics.csv`, `coco_id_map.json` when applicable, `summary.json`, provenance and log. `metrics.csv` carries `foreground_boundary_iou` (pooled), its per-image median, `foreground_hd95_median_px`, and the foreground false-negative/false-positive decomposition with `foreground_fn_share`; `per_class.csv` adds per-class boundary IoU, HD95 and FN/FP; `per_image.csv` adds those per image so the worst images can be ranked. Object coverage counts only supported predictions matching each truth object's class; another foreground class is not correct coverage. Missing truth predictions or unsupported truth pixels produce an incomplete summary rather than formal aggregates over a reduced subset. Incomplete per_image.csv enumerates every missing/coverage_incomplete/available image and pixel gaps; summary.json records missing outputs, coverage_incomplete_images and covered_images. Eligible/supported/missing pixel fields cover every requested image: missing predictions contribute their full eligible truth area; complete images report zero missing. Returned and summary totals use the whole request. Joint discovery keeps this report under `evaluation/` without rewriting prediction status.
 
 
-**Unsupervised regions:** `otuformer downstream segment regions` writes the current prediction product at the output root (`prediction_manifest.json`, `class_map.json`, `labels/*.png` plus `.support.json`, `regions/*.json`, `objects.csv`, `per_image.csv`) with `task="regions"`, additive `coco_instances.*.json` and authenticated `coco_exports`; cross-image reference fitting also writes `prototypes.npz` (centers float32 plus exact JSON metadata and reference identities), while reuse loads that file and image-local mode writes none. Local class names are `cluster-1`… and cross-image names `cluster-0001`…; COCO uses one `discovered-region` category with `image_local_cluster_id` locally and prototype categories with `prototype_id` cross-image; background 0 is not exported. Region scores are mean assignment cosine shifted by `(mean_cosine + 1) / 2` (not calibrated probabilities). Optional truth evaluation writes Gate A `metrics.csv`, `per_image.csv`, `per_class.csv` and `evaluation_provenance.json`; joint truth runs put them under `evaluation/`. Logs are `logs/downstream-segment-regions.log`; `reference_overlap` and `zero_unit_keys` record in-reference keys and successful all-background queries. Semantic and discover prediction runs also add separate COCO files and hashed `coco_exports` entries; historical products without that manifest key stay readable.
+**Unsupervised regions:** `otuformer downstream segment regions` writes the current prediction product at the output root (`prediction_manifest.json`, `class_map.json`, `labels/*.png` plus `.support.json`, `regions/*.json`, `objects.csv`, `per_image.csv`) with `task="regions"`, additive `coco_instances.*.json` and authenticated `coco_exports`; cross-image reference fitting also writes `prototypes.npz` (centers float32 plus exact JSON metadata and reference identities), while reuse loads that file and image-local mode writes none. Local class names are `cluster-1`… and cross-image names `cluster-0001`…; COCO uses one `discovered-region` category with `image_local_cluster_id` locally and prototype categories with `prototype_id` cross-image; background 0 is not exported. Region scores are mean assignment cosine shifted by `(mean_cosine + 1) / 2` (not calibrated probabilities). Optional truth evaluation writes Gate A `metrics.csv`, `per_image.csv`, `per_class.csv` and `evaluation_provenance.json`; joint truth runs put them under `evaluation/`. Logs are `logs/downstream-segment-regions.log`; `reference_overlap` and `zero_unit_keys` record in-reference keys and successful all-background queries. Semantic and discover prediction runs also add separate COCO files and hashed `coco_exports` entries; historical products without that manifest key stay readable. With `--coco-mask-format polygon|both`, polygon compatibility files use `coco_instances.<representation>.polygon.json` and `exports` keys `<representation>.polygon`; interior holes are filled deterministically and recorded as polygon fidelity metadata while separate RLE files remain authoritative. Optional region inspection exports write `masked/` (`color` gives a class-colored cluster map on black; `binary`/`color` need no RGB), `overlay/` (`color-fill` gives semi-transparent class fills and contours over original RGB), and `crops/` (one RGBA crop per cluster component in `separate`, or spatial sheets/megacrops). Crops and RGB-dependent overlays or `black` masked images require explicit `--input-images-dir` with a spatial cache.
 
 ## Notes
 

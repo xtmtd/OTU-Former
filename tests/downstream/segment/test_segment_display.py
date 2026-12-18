@@ -26,6 +26,11 @@ def test_masked_modes_preserve_background_or_show_binary(tmp_path):
     render_masked_image(tmp_path / "binary.png", pred, None, mode="binary")
     shown = np.asarray(Image.open(tmp_path / "binary.png"))
     assert np.all(shown[0, 0] == 0) and np.all(shown[3, 3] == 255)
+    render_masked_image(tmp_path / "color.png", pred, None, mode="color")
+    shown = np.asarray(Image.open(tmp_path / "color.png"))
+    assert shown.shape == (8, 9, 3)
+    assert not np.array_equal(shown[3, 3], [0, 0, 0])
+    assert np.all(shown[0, 0] == 0)
 
 
 def test_transparent_source_displays_use_white_without_changing_crop_rgb(tmp_path):
@@ -271,7 +276,11 @@ def test_cli_exports_are_direct_value_options_with_none_default():
     from otuformer.cli.downstream_segment import app
     from typer.main import get_command
     command = get_command(app)
-    for leaf in (command.commands["discover"], command.commands["semantic"].commands["predict"]):
+    for leaf in (
+        command.commands["discover"],
+        command.commands["semantic"].commands["predict"],
+        command.commands["regions"],
+    ):
         params = {p.name: p for p in leaf.params}
         assert params["save_masked_image"].default == "none"
         assert params["save_overlay"].default == "none"
@@ -320,4 +329,41 @@ def test_direct_cli_values_reach_runtime_and_schema(tmp_path, monkeypatch):
         "save_masked_image": "binary", "save_overlay": "monochrome"}, executable=["otuformer"])
     assert built[built.index("--save-masked-image") + 1] == "binary"
     assert built[built.index("--save-overlay") + 1] == "monochrome"
+
+def test_color_masked_and_color_fill_overlay_distinguish_classes(tmp_path):
+    labels = np.zeros((24, 24), np.int32)
+    labels[2:10, 2:10] = 1
+    labels[14:22, 14:22] = 2
+    support = np.ones((24, 24), bool)
+    pred = ImagePrediction(
+        "a.png", labels, support,
+        tuple(_object(labels == cid, cid, f"o{cid}") for cid in (1, 2)),
+    )
+    render_masked_image(tmp_path / "color.png", pred, None, mode="color")
+    shown = np.asarray(Image.open(tmp_path / "color.png"))
+    first = tuple(shown[5, 5])
+    second = tuple(shown[18, 18])
+    assert first != (0, 0, 0) and second != (0, 0, 0) and first != second
+
+    rgb = np.full((24, 24, 3), 100, np.uint8)
+    render_overlay(tmp_path / "fill.png", pred, rgb, mode="color-fill")
+    filled = np.asarray(Image.open(tmp_path / "fill.png"))
+    assert filled.shape == (24, 24, 3)
+    assert not np.array_equal(filled[5, 5], rgb[5, 5])
+    assert not np.array_equal(filled[18, 18], rgb[18, 18])
+    assert not np.array_equal(filled[5, 5], filled[18, 18])
+    assert np.array_equal(filled[0, 0], rgb[0, 0])
+
+def test_color_inspection_modes_validate_for_shared_leaves():
+    from otuformer.downstream.segment.runtime import validate_request
+    validate_request(
+        "discover",
+        {
+            "checkpoint": "ssl.pth",
+            "input_images_dir": "images",
+            "out_dir": "out",
+            "save_masked_image": "color",
+            "save_overlay": "color-fill",
+        },
+    )
 
