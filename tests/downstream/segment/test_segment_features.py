@@ -532,3 +532,100 @@ def test_semantic_source_mode_allows_layers_and_requires_complete_expected(tmp_p
             purpose="semantic",
             expected={**complete, "checkpoint_sha256": "f" * 64},
         )
+
+
+def test_regions_purpose_consumes_current_cache_and_rejects_missing_base_view(tmp_path):
+    out_dir, _checkpoint_path, rows = _product(tmp_path)
+    with prepare_source(
+        spatial_input=out_dir, purpose="regions", feature_norm="backbone"
+    ) as regions_source, prepare_source(
+        spatial_input=out_dir, purpose="semantic", feature_norm="backbone"
+    ) as semantic_source:
+        assert regions_source.purpose == "regions"
+        assert regions_source.layers == semantic_source.layers
+        assert regions_source.identity == semantic_source.identity
+        semantic_grids = list(
+            semantic_source.iter_grids(
+                rows, feature_source="block-grid", batch_size=2, num_workers=0
+            )
+        )
+        regions_grids = list(
+            regions_source.iter_grids(
+                rows, feature_source="block-grid", batch_size=2, num_workers=0
+            )
+        )
+        assert [grid.image_key for grid in regions_grids] == [
+            grid.image_key for grid in semantic_grids
+        ]
+        for regions_grid, semantic_grid in zip(regions_grids, semantic_grids):
+            assert regions_grid.layer_descriptors is not None
+            assert semantic_grid.layer_descriptors is not None
+            assert torch.equal(regions_grid.descriptors, semantic_grid.descriptors)
+            for left, right in zip(
+                regions_grid.layer_descriptors, semantic_grid.layer_descriptors
+            ):
+                assert torch.equal(left, right)
+
+        def missing_base(image_key, view_id):
+            raise ValueError(f"no stored view {view_id!r} for {image_key!r}")
+
+        regions_source._reader.get_view = missing_base
+        with pytest.raises(SegmentFeatureError, match="cannot read the base view"):
+            list(
+                regions_source.iter_grids(
+                    rows, feature_source="block-grid", batch_size=1, num_workers=0
+                )
+            )
+
+
+def test_regions_purpose_rejects_fused_l2_and_legacy_caches(tmp_path):
+    from otuformer.spatial.extractor import extract_spatial, prepare_spatial_request
+    from tests.spatial.support.helpers import base_values, write_checkpoint, write_images
+
+    images = write_images(tmp_path / "images")
+    checkpoint = write_checkpoint(tmp_path / "model.pt", image_size=32)
+
+    def extract(name, **overrides):
+        values = base_values(
+            tmp_path,
+            checkpoint=str(checkpoint),
+            input_images_dir=str(images),
+            out_dir=str(tmp_path / name),
+            **overrides,
+        )
+        request = prepare_spatial_request(
+            values, explicit_options=frozenset(overrides)
+        )
+        try:
+            result = extract_spatial(request)
+        finally:
+            request.close()
+        assert result["status"] == "completed"
+        return Path(result["out_dir"])
+
+    fused = extract(
+        "fused",
+        feature_layers="blocks.0,blocks.1",
+        feature_aggregation="mean",
+    )
+    with pytest.raises(SegmentFeatureError, match="per-layer block grids only"):
+        with prepare_source(
+            spatial_input=fused, purpose="regions", feature_norm="backbone"
+        ):
+            pass
+
+    l2 = extract("l2", feature_l2_normalize=True)
+    with pytest.raises(SegmentFeatureError):
+        with prepare_source(spatial_input=l2, purpose="regions", feature_norm="backbone"):
+            pass
+
+    legacy = extract("legacy")
+    provenance_path = legacy / "run_provenance.json"
+    provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
+    provenance.pop("effective", None)
+    provenance_path.write_text(json.dumps(provenance), encoding="utf-8")
+    with pytest.raises(SegmentFeatureError, match="eval_transform"):
+        with prepare_source(
+            spatial_input=legacy, purpose="regions", feature_norm="backbone"
+        ):
+            pass

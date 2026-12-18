@@ -479,7 +479,7 @@ class SegmentFeatureSource:
             )
             layer_descriptors = (
                 layer_tensors
-                if len(layer_tensors) > 1 or self.purpose == "semantic"
+                if len(layer_tensors) > 1 or self.purpose in ("semantic", "regions")
                 else None
             )
             grids.append(
@@ -587,7 +587,7 @@ class SegmentFeatureSource:
                 },
                 layer_descriptors=(
                     tensors
-                    if len(tensors) > 1 or self.purpose == "semantic"
+                    if len(tensors) > 1 or self.purpose in ("semantic", "regions")
                     else None
                 ),
             )
@@ -783,9 +783,9 @@ def prepare_source(
     layer_preset: str | None = None,
 ) -> SegmentFeatureSource:
     """Verify and open exactly one frozen feature source."""
-    if purpose not in ("discover", "semantic"):
+    if purpose not in ("discover", "semantic", "regions"):
         raise SegmentFeatureError(
-            f"unknown feature source purpose {purpose!r}; expected discover or semantic"
+            f"unknown feature source purpose {purpose!r}; expected discover, semantic or regions"
         )
     if (checkpoint is None) == (spatial_input is None):
         raise SegmentFeatureError(
@@ -998,7 +998,7 @@ def prepare_source(
         layers=resolved_layers,
         source_preset=preset,
         source_widths=tuple(int(width_by_path[path]) for path in resolved_layers),
-        purpose="semantic",
+        purpose=purpose,
     )
 
 
@@ -1012,7 +1012,7 @@ def _prepare_cached(
     purpose: str = "discover",
     layer_preset: str | None = None,
 ) -> SegmentFeatureSource:
-    if purpose == "semantic":
+    if purpose in ("semantic", "regions"):
         return _prepare_cached_semantic(
             path,
             branch=branch,
@@ -1020,6 +1020,7 @@ def _prepare_cached(
             feature_norm=feature_norm,
             expected=expected,
             layer_preset=layer_preset,
+            purpose=purpose,
         )
     if layer_preset is not None:
         raise SegmentFeatureError(
@@ -1108,10 +1109,13 @@ def _prepare_cached_semantic(
     feature_norm: str,
     expected: Mapping[str, object] | None,
     layer_preset: str | None,
+    purpose: str = "semantic",
 ) -> SegmentFeatureSource:
     import json
     from ...spatial.storage import open_spatial_product
 
+    fusion_label = "region discovery" if purpose == "regions" else "segmentation"
+    eval_label = "region discovery" if purpose == "regions" else "semantic fusion"
     expected_norm = _validate_semantic_expected(expected)
     reader = None
     try:
@@ -1126,7 +1130,7 @@ def _prepare_cached_semantic(
             contract.representation_paths
         ) != list(contract.layer_paths):
             raise SegmentFeatureError(
-                "segmentation consumes per-layer block grids only; "
+                f"{fusion_label} consumes per-layer block grids only; "
                 "fused spatial products are unsupported"
             )
         # Semantic eligibility checks base-view metadata before any source work.
@@ -1144,13 +1148,13 @@ def _prepare_cached_semantic(
             transform = None
         if not isinstance(transform, str) or not transform:
             raise SegmentFeatureError(
-                "semantic fusion requires recorded "
+                f"{eval_label} requires recorded "
                 "eval_transform=whole-specimen-pad; product metadata is missing; "
                 "re-extract features"
             )
         if transform != "whole-specimen-pad":
             raise SegmentFeatureError(
-                "semantic fusion requires eval_transform=whole-specimen-pad; "
+                f"{eval_label} requires eval_transform=whole-specimen-pad; "
                 f"product records {transform}; re-extract features"
             )
         if int(contract.norm == "backbone") != int(feature_norm == "backbone"):
@@ -1318,7 +1322,7 @@ def _prepare_cached_semantic(
             source_widths=tuple(
                 int(width_by_path[path_name]) for path_name in resolved_layers
             ),
-            purpose="semantic",
+            purpose=purpose,
         )
     except BaseException:
         if reader is not None:
