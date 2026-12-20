@@ -89,16 +89,29 @@ COMMAND_MODULES = {
 # The help-only parents are navigation, so they never reach the single-callback
 # helpers: those leaves are resolved from the runtime Click tree instead.
 TASK_MANUALS = {
-    "downstream-segment": (
-        "downstream segment",
-        (
-            "downstream segment discover",
-            "downstream segment regions",
-            "downstream segment exemplar",
-            "downstream segment semantic train",
-            "downstream segment semantic predict",
-            "downstream segment semantic evaluate",
-        ),
+    "downstream-segment-discover": (
+        "downstream segment discover",
+        ("downstream segment discover",),
+    ),
+    "downstream-segment-semantic-train": (
+        "downstream segment semantic train",
+        ("downstream segment semantic train",),
+    ),
+    "downstream-segment-semantic-predict": (
+        "downstream segment semantic predict",
+        ("downstream segment semantic predict",),
+    ),
+    "downstream-segment-semantic-evaluate": (
+        "downstream segment semantic evaluate",
+        ("downstream segment semantic evaluate",),
+    ),
+    "downstream-segment-regions": (
+        "downstream segment regions",
+        ("downstream segment regions",),
+    ),
+    "downstream-segment-exemplar": (
+        "downstream segment exemplar",
+        ("downstream segment exemplar",),
     ),
     "downstream-measure": ("downstream measure", ("downstream measure",)),
     "downstream-classify": (
@@ -159,13 +172,11 @@ def executable_leaf_paths() -> list[tuple[str, ...]]:
 
 
 def document_for_command(command: str) -> str:
-    """The manual stem that owns one command path.
-
-    The README lists one row for a whole task, so the task's root navigation name
-    (``downstream``) resolves to the same manual as its leaves.
-    """
+    """The manual stem that owns one command path."""
+    if command in ("downstream", "downstream segment"):
+        return "downstream-segment-discover"
     for stem, (task, leaves) in TASK_MANUALS.items():
-        if command in (task, task.split(" ")[0]) or command in leaves:
+        if command in (task, *leaves):
             return stem
     return command
 
@@ -907,7 +918,7 @@ def test_global_cls_readout_documentation_contracts() -> None:
 
 def test_spatial_fusion_documentation_contracts() -> None:
     for lang, suffix in (("en", ".md"), ("cn", ".cn.md")):
-        text = (COMMAND_DOCS / f"downstream-segment{suffix}").read_text(encoding="utf-8")
+        text = (COMMAND_DOCS / f"downstream-segment-semantic-train{suffix}").read_text(encoding="utf-8")
         for option in (
             "--feature-layer-preset",
             "--feature-aggregation",
@@ -930,8 +941,8 @@ def test_spatial_fusion_documentation_contracts() -> None:
             "segment-training-snapshot-v1",
         ):
             assert stale not in text, (lang, stale)
-    en = (COMMAND_DOCS / "downstream-segment.md").read_text(encoding="utf-8")
-    cn = (COMMAND_DOCS / "downstream-segment.cn.md").read_text(encoding="utf-8")
+    en = (COMMAND_DOCS / "downstream-segment-semantic-train.md").read_text(encoding="utf-8")
+    cn = (COMMAND_DOCS / "downstream-segment-semantic-train.cn.md").read_text(encoding="utf-8")
     assert "nonlinear" in en and "非线性" in cn
     assert "retrain with the current version" in en
     assert "re-extract" in en

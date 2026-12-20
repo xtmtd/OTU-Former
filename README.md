@@ -3,7 +3,6 @@
 [中文文档](README.cn.md) | **English**
 
 An image-based morphological OTU (Operational Taxonomic Unit) delineation toolkit. Provides a unified `otuformer` CLI for self-supervised pretraining, supervised metric-learning finetuning, embedding extraction, UPGMA hierarchical clustering, expert-corrected annotation, community diversity analysis, CAM visualization, and ONNX model export.
-
 ## Why OTU-Former
 
 Turning specimen photographs into reproducible OTUs usually means stitching an embedding script, a clustering notebook, and a diversity calculation together by hand. OTU-Former packages that path into one command-line workflow:
@@ -12,7 +11,6 @@ Turning specimen photographs into reproducible OTUs usually means stitching an e
 - **Traceable steps.** Each command writes its outputs, logs, and resolved parameters into a predictable directory, so a run can be inspected, resumed, or reproduced.
 - **Expert corrections are first-class.** `annotate` folds manual OTU corrections back into the partition and reports the intra-class distances they imply.
 - **Diversity from morphology.** `diversity` computes alpha diversity, including Faith's PD from an OTU-centroid tree built from the embeddings.
-
 ## Workflow Overview
 
 1. **`doctor`** — check the environment and dependencies.
@@ -24,7 +22,6 @@ Turning specimen photographs into reproducible OTUs usually means stitching an e
 7. **`diversity`** — compute community alpha diversity indices.
 
 `cam` and `export` are side branches: interpretability heatmaps and ONNX export.
-
 ## Requirements
 
 - Python 3.11+
@@ -171,8 +168,13 @@ architectural responsibilities.
 | `otuformer export` | Export model to ONNX format. | [docs/commands/export.md](docs/commands/export.md) |
 | `otuformer downstream classify` | Train or resume an AdamW linear head over frozen features or the last N online blocks, predict, retrieve, run kNN, calibrate rejection, or evaluate saved evidence. | [docs/commands/downstream-classify.md](docs/commands/downstream-classify.md) |
 | `otuformer downstream measure` | Measure masks and parts: original geometry, optional dual-axis support diagnostics (default `none`), low KDE / rare-high histogram screening, separate joint/tail comparisons, region plots, skeleton paths and calibration. | [docs/commands/downstream-measure.md](docs/commands/downstream-measure.md) |
-| `otuformer downstream segment` | Find class-agnostic foreground candidates, train one frozen-backbone linear pixel head, or run frozen-feature exemplar matching; then predict, export and evaluate saved masks offline. | [docs/commands/downstream-segment.md](docs/commands/downstream-segment.md) |
 
+| `otuformer downstream segment discover` | Find class-agnostic foreground candidates and evaluate saved discovery products offline. | [docs/commands/downstream-segment-discover.md](docs/commands/downstream-segment-discover.md) |
+| `otuformer downstream segment semantic train` | Train one frozen-backbone semantic pixel head and write resumable head/recovery snapshots. | [docs/commands/downstream-segment-semantic-train.md](docs/commands/downstream-segment-semantic-train.md) |
+| `otuformer downstream segment semantic predict` | Predict lossless class masks and scored regions with a fitted semantic head. | [docs/commands/downstream-segment-semantic-predict.md](docs/commands/downstream-segment-semantic-predict.md) |
+| `otuformer downstream segment semantic evaluate` | Score a saved semantic prediction product offline against explicit truth rows. | [docs/commands/downstream-segment-semantic-evaluate.md](docs/commands/downstream-segment-semantic-evaluate.md) |
+| `otuformer downstream segment regions` | Cluster patch/Part-DINO regions, fit prototypes and evaluate saved region products. | [docs/commands/downstream-segment-regions.md](docs/commands/downstream-segment-regions.md) |
+| `otuformer downstream segment exemplar` | Match a reference concept across target images with human CSV or advanced frozen manifest inputs. | [docs/commands/downstream-segment-exemplar.md](docs/commands/downstream-segment-exemplar.md) |
 ## License
 
 From v0.11.0 this project is distributed under the [OTU-Former Research and Commercial Use License Notice](LICENSE): academic, educational, and non-commercial research use is permitted with the notice retained, while commercial use (including enterprise internal use, paid analysis or consulting, and commercial redistribution) requires prior written permission from the copyright holder. This is source-available software, **not OSI-approved open source**; versions published before v0.11.0 remain available under the MIT License.

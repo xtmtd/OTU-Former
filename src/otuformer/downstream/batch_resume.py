@@ -190,7 +190,7 @@ class BatchJournal:
             raise ValueError("malformed recovery file inventory")
         for relative, digest in record["files"].items():
             self._safe_path(relative)
-            allowed = {".batch-resume"} if "roles" in self.manifest["binding"] else {".batch-resume", "labels", "regions", "crops", "masked", "overlay", "predictions"}
+            allowed = {".batch-resume"} if "roles" in self.manifest["binding"] else {".batch-resume", "labels", "regions", "crops", "masked", "overlay", "reference_results", "predictions"}
             if Path(relative).parts[0] not in allowed:
                 raise ValueError("unexpected recovery payload path")
             if not isinstance(digest, str) or len(digest) != 64:
@@ -259,7 +259,7 @@ class BatchJournal:
             inventory[relative] = digest_file(payload)
         record = {"stage": stage, "key": key, "value": dict(value), "files": inventory}
         for relative in inventory:
-            allowed = {".batch-resume"} if "roles" in self.manifest["binding"] else {".batch-resume", "labels", "regions", "crops", "masked", "overlay", "predictions"}
+            allowed = {".batch-resume"} if "roles" in self.manifest["binding"] else {".batch-resume", "labels", "regions", "crops", "masked", "overlay", "reference_results", "predictions"}
             if Path(relative).parts[0] not in allowed:
                 raise ValueError("unexpected recovery payload path")
         record["content_sha256"] = hashlib.sha256(json_bytes(record)).hexdigest()

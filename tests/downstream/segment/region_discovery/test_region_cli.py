@@ -106,7 +106,7 @@ def test_regions_help_lists_commands_options_panels_example_and_schema():
     command = get_command(app)
     for part in ("downstream", "segment", "regions"):
         command = command.commands[part]
-    assert docs_url("downstream-segment") in (command.help or "")
+    assert docs_url("downstream-segment-regions") in (command.help or "")
     live_names = [
         parameter.name
         for parameter in command.params

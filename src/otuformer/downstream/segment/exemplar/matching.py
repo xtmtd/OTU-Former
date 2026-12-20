@@ -23,6 +23,7 @@ from .positional import normalize_spatial_features
 
 __all__ = [
     "SUPPORT_TYPES",
+    "REFERENCE_SUPPORT_KINDS",
     "TAU",
     "DISTANCE_THRESHOLD",
     "MERGE_THRESHOLD",
@@ -37,6 +38,7 @@ __all__ = [
 ]
 
 SUPPORT_TYPES = ("mask", "box", "point")
+REFERENCE_SUPPORT_KINDS = ("mask", "box", "point", "alpha", "full-image")
 TAU = 0.6
 DISTANCE_THRESHOLD = 1.0 - TAU
 MERGE_THRESHOLD = 0.2
@@ -82,8 +84,8 @@ class ReferenceSupport:
     support_sha256: str | None = None
 
     def __post_init__(self) -> None:
-        if self.support_type not in SUPPORT_TYPES:
-            raise ValueError(f"support_type must be one of {SUPPORT_TYPES}")
+        if self.support_type not in REFERENCE_SUPPORT_KINDS:
+            raise ValueError(f"support_type must be one of {REFERENCE_SUPPORT_KINDS}")
         if self.status not in ("valid", "invalid_reference"):
             raise ValueError("reference support status must be valid or invalid_reference")
         if not isinstance(self.transform, Mapping):
@@ -404,6 +406,7 @@ def rasterize_reference_support(
     support_type: str,
     geometry: GeometryTrace,
     grid_shape: tuple[int, int],
+    foreground_source: str | None = None,
 ) -> ReferenceSupport:
     """Map one original-coordinate reference support onto the feature grid.
 
@@ -414,13 +417,71 @@ def rasterize_reference_support(
     supports rescale the geometry-mapped coordinate and use round-half-up
     ``floor(value + 0.5)`` with grid-bound clamping.
     """
-    if support_type not in SUPPORT_TYPES:
-        raise ValueError(f"support_type must be one of {SUPPORT_TYPES}")
+    if foreground_source is None:
+        source = support_type if support_type in ("alpha", "full-image") else "annotation"
+    else:
+        source = foreground_source
+    if source not in ("annotation", "alpha", "full-image"):
+        raise ValueError("foreground_source must be annotation, alpha or full-image")
+    if source == "annotation":
+        if support_type not in SUPPORT_TYPES:
+            raise ValueError(f"support_type must be one of {SUPPORT_TYPES}")
+    elif source == "alpha":
+        if support_type not in ("alpha", "mask"):
+            raise ValueError("alpha foreground uses support kind alpha")
+    else:
+        if support_type not in ("full-image",):
+            raise ValueError("full-image foreground uses support kind full-image")
     width, height = _image_wh(image)
     grid_shape = _grid_shape(grid_shape)
     geometry = _validate_geometry(geometry, width, height)
     source_wh = (width, height)
     view_wh = (int(geometry.view_wh[0]), int(geometry.view_wh[1]))
+    if source == "alpha":
+        mask = _mask_array(support)
+        if mask.ndim != 2 or not bool((mask > 0).any()):
+            raise ValueError("alpha foreground mask is empty")
+        try:
+            grid_mask, params, view_mask, normalized_mask = _rasterize_mask_path(
+                (mask > 0).astype(np.uint8), geometry, grid_shape
+            )
+        except ValueError as exc:
+            raise ValueError(f"invalid alpha reference support: {exc}") from exc
+        transform = _support_transform(
+            support_type="alpha",
+            source_wh=source_wh,
+            view_wh=view_wh,
+            grid_shape=grid_shape,
+            geometry=geometry,
+            extra={
+                "foreground_source": "alpha",
+                "source_mask_wh": [int(mask.shape[1]), int(mask.shape[0])],
+                "view_mask_pixels": int(np.asarray(view_mask).sum()),
+                "rasterization": params,
+            },
+        )
+        return _valid_support("alpha", grid_mask, transform)
+    if source == "full-image":
+        full_mask = np.ones((height, width), dtype=np.uint8)
+        try:
+            grid_mask, params, view_mask, normalized_mask = _rasterize_mask_path(
+                full_mask, geometry, grid_shape
+            )
+        except ValueError as exc:
+            raise ValueError(f"invalid full-image reference support: {exc}") from exc
+        transform = _support_transform(
+            support_type="full-image",
+            source_wh=source_wh,
+            view_wh=view_wh,
+            grid_shape=grid_shape,
+            geometry=geometry,
+            extra={
+                "foreground_source": "full-image",
+                "view_mask_pixels": int(np.asarray(view_mask).sum()),
+                "rasterization": params,
+            },
+        )
+        return _valid_support("full-image", grid_mask, transform)
     if support_type == "mask":
         mask = _mask_array(support)
         source_hw = (int(mask.shape[1]), int(mask.shape[0]))  # (width, height)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -640,3 +641,81 @@ def test_spatial_cache_raw_runtime_and_incompatible_basis_rejected(tmp_path):
         run_exemplar(incompatible_request, recovery=port_incompatible)
     assert exc.value.code == "invalid_basis_artifact"
     assert [call[0] for call in port_incompatible.calls] == ["preflight", "invalidate"]
+
+
+def test_nested_target_path_collision_fails_before_encoder_or_writes(tmp_path, monkeypatch):
+    for order, keys in enumerate(
+        (("foo.jpg", "foo.png/bar.jpg"), ("foo.png/bar.jpg", "foo.jpg"))
+    ):
+        case = tmp_path / f"case-{order}"
+        images = case / "images"
+        targets, _ = write_target_images(images, keys=keys, selection_name="targets.csv")
+        manifest_path, _ = build_reference_manifest(case / "manifest", keys=("ref-a",))
+        checkpoint = _checkpoint(
+            case / "ssl.pth", {"teacher": _state(3, size=32)}, size=32
+        )
+        request = resolve_exemplar_request(
+            {
+                "out_dir": case / "out",
+                "checkpoint": checkpoint,
+                "input_images_dir": images,
+                "input_data": targets,
+                "reference_manifest": manifest_path,
+                "support_type": "mask",
+                "save_support": "png",
+            }
+        )
+        encoder_calls = []
+
+        def forbidden_prepare(*args, **kwargs):
+            encoder_calls.append(1)
+            raise AssertionError("encoder must not activate for colliding target names")
+
+        monkeypatch.setattr(runtime_module, "prepare_source", forbidden_prepare)
+        port = FakePort()
+        with pytest.raises(ExemplarInputError, match="collision"):
+            run_exemplar(request, recovery=port)
+        assert encoder_calls == []
+        assert port.events == []
+        assert not (case / "out").exists() or not (case / "out" / "labels").exists()
+
+
+def test_runtime_rechecks_reference_asset_protection_before_side_effects(tmp_path, monkeypatch):
+    request, info = _fixture(
+        tmp_path, feature_view="debiased", save_basis=tmp_path / "safe-basis.npz"
+    )
+    manifest_path = info["manifest"]
+    payload = info["payload"]
+    mask_path = (manifest_path.parent / payload["references"][0]["mask"]).resolve()
+    image_path = (manifest_path.parent / payload["references"][0]["image"]).resolve()
+    mask_bytes = mask_path.read_bytes()
+    image_bytes = image_path.read_bytes()
+    encoder_calls = []
+
+    def forbidden_prepare(*args, **kwargs):
+        encoder_calls.append(1)
+        raise AssertionError("encoder must not activate for unsafe input aliasing")
+
+    monkeypatch.setattr(runtime_module, "prepare_source", forbidden_prepare)
+    out = Path(request.out_dir)
+
+    port = FakePort()
+    with pytest.raises(ExemplarInputError, match="collides|save-basis|input"):
+        run_exemplar(replace(request, save_basis=mask_path), recovery=port)
+    assert encoder_calls == [] and port.events == []
+    assert mask_path.read_bytes() == mask_bytes
+    assert not out.exists()
+
+    # Bypassing the resolver also cannot clear a directory holding reference assets.
+    manifest_root = manifest_path.parent
+    port2 = FakePort()
+    with pytest.raises(ExemplarInputError, match="overwrite|clear|holds the input"):
+        run_exemplar(
+            replace(request, out_dir=manifest_root, overwrite=True),
+            recovery=port2,
+        )
+    assert encoder_calls == [] and port2.events == []
+    assert mask_path.read_bytes() == mask_bytes and image_path.read_bytes() == image_bytes
+    assert manifest_path.is_file()
+    assert not (manifest_root / ".batch-resume").exists()
+    assert not (manifest_root / "logs").exists()

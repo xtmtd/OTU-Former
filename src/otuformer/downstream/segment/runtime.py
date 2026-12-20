@@ -135,7 +135,7 @@ def training_lock(out_dir: Path):
         os.close(fd)
 
 
-def _run_lifecycle(operation: str):
+def _run_lifecycle(operation: str, *, reraise_errors: bool = False):
     """Separate preflight rejection from failures after output preparation."""
     def decorate(runner):
         @wraps(runner)
@@ -171,6 +171,11 @@ def _run_lifecycle(operation: str):
                     outcome = RunOutcome(status="interrupted" if interrupted else "failed",
                                          exit_code=130 if interrupted else EXIT_PARTIAL,
                                          record={"error": error})
+                    if reraise_errors:
+                        elapsed = time.monotonic() - state["started"]
+                        print(f"[Error] {error}")
+                        _report_outputs(state["output"], operation, outcome, elapsed)
+                        raise
                 if state["output"] is not None:
                     elapsed = time.monotonic() - state["started"]
                     if outcome.record.get("error"):
@@ -735,32 +740,47 @@ def _prepare_out_dir(
         allow_existing=allow_existing or request.get("resume") is True,
         protected_paths=protected,
     )
-    state = _ACTIVE_RUN.get()
-    if state is not None:
-        from importlib.metadata import version
-        from ...utils.logging import TeeLogger, log_block
-        from .snapshots import require_managed_path
-        import sys
-        import torch
-
-        path = require_managed_path(_log_path(out_dir, str(state["operation"])), out_dir)
-        logger = TeeLogger(path, append=allow_existing or request.get("resume") is True)
-        state["logger"] = logger
-        sys.stdout = logger
-        state["output"] = out_dir
-        import json
-
-        if state["command_line"]:
-            print(f"Command: {state['command_line']}")
-        requested = {key: value for key, value in state["request"].items() if key in state["explicit"]}
-        log_block("Requested settings", _log_value(requested))
-        log_block("Effective settings", _log_value(state["request"]))
-        if request.get("resume"):
-            print(f"[Resume] from {request['resume']}")
-        # No environment/dependency dump here: the logging contract forbids it,
-        # and this line is the segment's run marker, not a provenance record.
-        _log_run(out_dir, state["operation"], {"status": "started"})
+    _start_run_logging(
+        request,
+        out_dir,
+        append=allow_existing or request.get("resume") is True,
+    )
     return out_dir
+
+
+def _start_run_logging(
+    request: Mapping[str, Any],
+    out_dir: Path,
+    *,
+    append: bool = False,
+) -> None:
+    """Initialize the shared console/file logger for an already-prepared output."""
+    state = _ACTIVE_RUN.get()
+    if state is None:
+        return
+    from ...utils.logging import TeeLogger, log_block
+    from .snapshots import require_managed_path
+    import sys
+
+    path = require_managed_path(_log_path(out_dir, str(state["operation"])), out_dir)
+    logger = TeeLogger(path, append=append)
+    state["logger"] = logger
+    state["output"] = out_dir
+    sys.stdout = logger
+    if state["command_line"]:
+        print(f"Command: {state['command_line']}")
+    requested = {
+        key: value
+        for key, value in state["request"].items()
+        if key in state["explicit"]
+    }
+    log_block("Requested settings", _log_value(requested))
+    log_block("Effective settings", _log_value(state["request"]))
+    if request.get("resume"):
+        print(f"[Resume] from {request['resume']}")
+    # No environment/dependency dump here: the logging contract forbids it,
+    # and this line is the segment's run marker, not a provenance record.
+    _log_run(out_dir, state["operation"], {"status": "started"})
 
 
 def _apply_cpu_budget(cpus: Any) -> int | None:
@@ -865,8 +885,11 @@ def _report_outputs(out_dir: Path, operation: str, outcome: RunOutcome, elapsed:
 
     artifacts: list[str] = []
     failed = outcome.status in ("failed", "interrupted")
-    prediction_operation = operation in ("discover", "predict", "regions")
-    if failed and prediction_operation and not _published_prediction_roots(out_dir):
+    prediction_operation = operation in ("discover", "predict", "regions", "exemplar")
+    published = bool(_published_prediction_roots(out_dir))
+    if operation == "exemplar":
+        published = (out_dir / "manifest.json").is_file() and not (out_dir / "manifest.json").is_symlink()
+    if failed and prediction_operation and not published:
         print(
             f"[Error] No finalized {operation} product was published under {out_dir}; "
             "intermediate files are left unverified."
@@ -884,7 +907,7 @@ def _report_outputs(out_dir: Path, operation: str, outcome: RunOutcome, elapsed:
                 continue
             if path.is_file() and path.suffix in (".csv", ".json", ".pth", ".pdf"):
                 artifacts.append(path.relative_to(out_dir).as_posix())
-        for relative in ("logs", "labels", "regions", "crops", "masked", "overlay"):
+        for relative in ("logs", "labels", "support", "regions", "components", "coco", "crops", "masked", "overlay", "reference_results"):
             path = root / relative
             if path.is_dir() and not path.is_symlink():
                 artifacts.append(path.relative_to(out_dir).as_posix())
@@ -897,6 +920,14 @@ def _report_outputs(out_dir: Path, operation: str, outcome: RunOutcome, elapsed:
             message = (f"[Info] Predictions: {len(successful)}/{len(rows)} images successful, "
                        f"{sum(int(row.get('region_count', 0)) for row in successful)} {count_name}.")
             print(message)
+        if operation == "exemplar" and root == out_dir and not failed:
+            requested = list(outcome.record.get("requested_keys") or ())
+            predictions = list(outcome.record.get("predictions") or ())
+            found = sum(1 for item in predictions if item.get("status") == "found")
+            print(
+                f"[Info] Predictions: {len(predictions)}/{len(requested)} images successful, "
+                f"{found} found."
+            )
         summary_path = root / "summary.json"
         if (
             summary_path.is_file()

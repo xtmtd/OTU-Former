@@ -153,8 +153,8 @@ def test_concrete_adapter_publishes_complete_product_and_journal(tmp_path):
     assert product.manifest["provenance"]["binding"]["binding_sha256"]
     for key in ("t1.png", "t2.png"):
         record = product.records[key]
-        assert record.mask_path.startswith("predictions/labels/")
-        assert record.support_path.startswith("predictions/support/")
+        assert record.mask_path.startswith("labels/")
+        assert record.support_path is None
         assert bool(record.prediction.support.all())
     journal = BatchJournal.open(
         root, operation="exemplar", binding=binding, resume=True
@@ -163,14 +163,14 @@ def test_concrete_adapter_publishes_complete_product_and_journal(tmp_path):
     assert journal.manifest["binding"] == binding
     receipt = journal.require_publication()
     assert "manifest.json" in receipt["files"]
-    assert "predictions/predictions.jsonl" in receipt["files"]
-    assert "predictions/labels/t1.png" in receipt["files"]
+    assert "predictions.jsonl" in receipt["files"]
+    assert "labels/t1.png" in receipt["files"]
     for key in ("ref-a", "t1.png", "t2.png"):
         assert journal.source_digest(key) == observed[key]
     assert journal.unit_record("exemplar", "t1.png") is not None
     assert set(journal.unit_record("exemplar", "t1.png")["files"]) == {
-        "predictions/labels/t1.png",
-        "predictions/support/t1.png",
+        "labels/t1.png",
+        "regions/t1.json",
     }
     assert journal.unit_record("exemplar", "t2.png") is not None
 
@@ -274,25 +274,25 @@ def test_enabled_crop_masked_overlay_exports_are_published(tmp_path):
     assert outcome.status == "complete"
     root = Path(request.out_dir)
     product = open_exemplar_product(root)
-    assert any((root / "predictions/masked").glob("*.png"))
+    assert any((root / "masked").glob("*.png"))
     for record in product.records.values():
-        assert (root / "predictions/masked" / f"{Path(record.mask_path).stem}.png").is_file()
-        assert (root / "predictions/overlay" / f"{Path(record.mask_path).stem}.png").is_file()
+        assert (root / "masked" / f"{Path(record.mask_path).stem}.png").is_file()
+        assert (root / "overlay" / f"{Path(record.mask_path).stem}.png").is_file()
         if record.components:
             for component in record.components:
                 assert (
                     root
-                    / "predictions/crops"
+                    / "crops"
                     / f"{Path(record.mask_path).stem}-{component.component_id}.png"
                 ).is_file()
     journal = BatchJournal.open(
         root, operation="exemplar", binding=binding, resume=True
     )
     receipt = journal.require_publication()
-    assert any(name.startswith("predictions/masked/") for name in receipt["files"])
-    assert any(name.startswith("predictions/overlay/") for name in receipt["files"])
-    if any((root / "predictions/crops").glob("*.png")):
-        assert any(name.startswith("predictions/crops/") for name in receipt["files"])
+    assert any(name.startswith("masked/") for name in receipt["files"])
+    assert any(name.startswith("overlay/") for name in receipt["files"])
+    if any((root / "crops").glob("*.png")):
+        assert any(name.startswith("crops/") for name in receipt["files"])
 
 
 def test_independent_crop_overlay_exports_without_component_json(tmp_path):
@@ -365,14 +365,14 @@ def test_independent_crop_overlay_exports_without_component_json(tmp_path):
     assert product.manifest["component_export"] == {"enabled": False, "connectivity": 8}
     assert product.records["t1.png"].components == ()
     assert product.records["t2.png"].components == ()
-    assert (root / "predictions/overlay/t1.png").is_file()
-    assert (root / "predictions/overlay/t2.png").is_file()
-    assert (root / "predictions/crops/t1-component-0001.png").is_file()
-    assert (root / "predictions/crops/t1-component-0002.png").is_file()
+    assert (root / "overlay/t1.png").is_file()
+    assert (root / "overlay/t2.png").is_file()
+    assert (root / "crops/t1-component-0001.png").is_file()
+    assert (root / "crops/t1-component-0002.png").is_file()
     journal = BatchJournal.open(root, operation="exemplar", binding=binding, resume=True)
     receipt = journal.require_publication()
-    assert "predictions/overlay/t1.png" in receipt["files"]
-    assert "predictions/crops/t1-component-0001.png" in receipt["files"]
+    assert "overlay/t1.png" in receipt["files"]
+    assert "crops/t1-component-0001.png" in receipt["files"]
 
 
 def test_deleted_declared_export_fails_product_read_and_resume_reuse(tmp_path):
@@ -443,7 +443,7 @@ def test_deleted_declared_export_fails_product_read_and_resume_reuse(tmp_path):
     port.close()
     root = Path(request.out_dir)
     open_exemplar_product(root)
-    crop = root / "predictions/crops/t1-component-0001.png"
+    crop = root / "crops/t1-component-0001.png"
     assert crop.is_file()
     crop.unlink()
     with pytest.raises(ValueError, match="missing|declared|export"):
@@ -471,7 +471,7 @@ def test_deleted_declared_export_fails_product_read_and_resume_reuse(tmp_path):
     port2.publish(True)
     port2.close()
     root2 = Path(request2.out_dir)
-    (root2 / "predictions/overlay/t1.png").unlink()
+    (root2 / "overlay/t1.png").unlink()
     with pytest.raises(ValueError, match="missing|declared|export"):
         open_exemplar_product(root2)
 
@@ -483,8 +483,8 @@ def test_shared_batchjournal_unit_and_publication_path_allowlists(tmp_path):
     journal = BatchJournal.open(root, operation="exemplar", binding=binding, resume=False)
     for key, digest in observed.items():
         journal.bind_source(key, digest)
-    label = root / "predictions" / "labels" / "t1.png"
-    support = root / "predictions" / "support" / "t1.png"
+    label = root / "labels" / "t1.png"
+    support = root / "labels" / "t1.support.png"
     atomic_bytes(label, b"label")
     atomic_bytes(support, b"support")
     value = {"schema_version": "otuformer.exemplar.recovery-unit.v1", "stage": "exemplar"}
@@ -597,7 +597,7 @@ def test_completed_reuse_requires_authenticated_metadata_and_payload_reread(tmp_
     resume_request = replace(request, resume=True)
     state = prepare_resume(resume_request, binding, observed)
     assert reuse_completed(state, "t1.png") is True
-    label_path = root / "predictions" / "labels" / "t1.png"
+    label_path = root / "labels" / "t1.png"
     original_label = label_path.read_bytes()
     label_path.write_bytes(b"corrupt")
     assert reuse_completed(state, "t1.png") is False
@@ -637,7 +637,7 @@ def test_invalid_reference_is_input_failure_without_target_product_row(tmp_path)
     assert exc.value.code == "invalid_reference"
     root = Path(request.out_dir)
     assert not (root / "manifest.json").exists()
-    assert not (root / "predictions" / "predictions.jsonl").exists()
+    assert not (root / "predictions.jsonl").exists()
     assert not (root / ".batch-resume" / "final.json").exists()
     # The partial journal remains resumable without any target rows recorded.
     journal = BatchJournal.open(root, operation="exemplar", binding=binding, resume=True)

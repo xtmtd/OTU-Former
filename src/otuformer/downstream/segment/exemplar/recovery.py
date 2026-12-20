@@ -21,10 +21,9 @@ from .artifacts import (
     product_manifest_sha256,
     read_record_row,
     record_row_json,
-    write_exemplar_coco_exports,
     write_record_files,
 )
-from .inputs import ExemplarInputError, ExemplarRequest
+from .inputs import ExemplarInputError, ExemplarRequest, exemplar_protected_paths
 from .evaluation import evaluate_online_exemplar
 from .runtime import ExemplarPredictionRecord, IMPLEMENTATION_IDENTITY
 
@@ -78,24 +77,7 @@ class ResumeState:
 
 
 def _protected_paths(request: ExemplarRequest) -> tuple[Path, ...]:
-    paths: list[Path] = []
-    for name in (
-        "input_data",
-        "predictions",
-        "checkpoint",
-        "spatial_input",
-        "input_images_dir",
-        "basis_artifact",
-        "reference_manifest",
-        "calibration_data",
-        "calibration_coco_instances",
-        "truth_data",
-        "coco_instances",
-    ):
-        value = getattr(request, name)
-        if value is not None:
-            paths.append(Path(value))
-    return tuple(dict.fromkeys(paths))
+    return exemplar_protected_paths(request)
 
 
 def _safe_under(root: Path, relative: str) -> Path:
@@ -313,7 +295,7 @@ def preflight_resume(request: ExemplarRequest, binding: Mapping[str, Any]) -> No
         _product_manifest_matches(root, journal.binding_digest)
         _check_resolved_state(root, journal, binding)
         return
-    if (root / ".batch-resume").exists():
+    if (root / ".batch-resume").exists() and not request.overwrite:
         raise ValueError("recovery state already exists; use --resume or a new output directory")
     try:
         check_output_dir(
@@ -513,23 +495,51 @@ def _load_rgb_for_export(
 
 
 def _prediction_payload_files(root: Path) -> list[Path]:
-    base = Path(root) / "predictions"
+    root = Path(root)
     files: list[Path] = []
-    if not base.exists():
-        return files
-    for directory, subdirs, names in os.walk(base, followlinks=False):
-        current = Path(directory)
-        if current.is_symlink():
+    for name in ("predictions.jsonl", "per_image.csv", "objects.csv"):
+        path = root / name
+        if path.is_symlink():
+            raise ValueError("prediction payload file must not be a symlink")
+        if path.is_file():
+            files.append(path)
+    for path in sorted(root.glob("coco_instances.*.json")):
+        if path.is_symlink():
+            raise ValueError("prediction payload file must not be a symlink")
+        if path.is_file():
+            files.append(path)
+    bases = [
+        root / name
+        for name in (
+            "labels",
+            "regions",
+            "coco",
+            "crops",
+            "masked",
+            "overlay",
+            "reference_results",
+            "components",
+            "support",
+            "predictions",
+        )
+        if (root / name).exists()
+    ]
+    for base in bases:
+        if base.is_symlink() or not base.is_dir():
             raise ValueError("prediction payload directory must not be a symlink")
-        for name in sorted(names):
-            path = current / name
-            if path.is_symlink():
-                raise ValueError("prediction payload file must not be a symlink")
-            if path.is_file():
-                files.append(path)
-        for name in subdirs:
-            if (current / name).is_symlink():
+        for directory, subdirs, names in os.walk(base, followlinks=False):
+            current = Path(directory)
+            if current.is_symlink():
                 raise ValueError("prediction payload directory must not be a symlink")
+            for name in sorted(names):
+                path = current / name
+                if path.is_symlink():
+                    raise ValueError("prediction payload file must not be a symlink")
+                if path.is_file():
+                    files.append(path)
+            for name in subdirs:
+                if (current / name).is_symlink():
+                    raise ValueError("prediction payload directory must not be a symlink")
     return sorted(files)
 
 
@@ -598,7 +608,6 @@ def publish_exemplar(
         )
         ordered_rows = [state.rows[key] for key in requested]
         product = finalize_exemplar_product(root, manifest, ordered_rows)
-        write_exemplar_coco_exports(root, product.manifest, product)
         if state.request.truth_data is not None:
             evaluate_online_exemplar(state.request, root, root / "evaluation")
         manifest_path = root / "manifest.json"
@@ -687,6 +696,8 @@ class ExemplarRecovery:
             megaregion_distance_px=float(self.request.megaregion_distance_px),
             save_masked_image=self.request.save_masked_image,
             save_overlay=self.request.save_overlay,
+            save_support=self.request.save_support,
+            concept=str((self.request.manifest.concept if self.request.manifest is not None else "exemplar")),
         )
         value = {
             "schema_version": UNIT_SCHEMA_VERSION,

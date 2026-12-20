@@ -612,13 +612,6 @@ def test_build_validation_and_condition_errors():
             reference_manifest={"references": [{"image_key": "A", "annotation_id": 1}, {"image_key": "A", "annotation_id": 2}]},
             conditions=(_condition(),),
         )
-    with pytest.raises(ValueError, match="annotation_id"):
-        build_calibration_folds(
-            scope=scope,
-            independent_validation=validation,
-            reference_manifest={"references": [{"image_key": "A"}]},
-            conditions=(_condition(),),
-        )
     with pytest.raises(ValueError, match="lengths"):
         ValidationSelection(("v1",), ("t1", "t2"), (True,))
     with pytest.raises(ValueError, match="Boolean"):

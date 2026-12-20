@@ -16,10 +16,12 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
+from ....utils.progress import progress
 from ..metrics import pixel_confusion, summarize_confusion
 
 __all__ = [
     "SUPPORT_TYPES",
+    "FOREGROUND_SOURCES",
     "REFERENCE_MODES",
     "FUSION_MODES",
     "CALIBRATION_MODES",
@@ -34,6 +36,7 @@ __all__ = [
 ]
 
 SUPPORT_TYPES = ("mask", "box", "point")
+FOREGROUND_SOURCES = ("annotation", "alpha", "full-image")
 REFERENCE_MODES = ("one-shot", "multi-shot")
 FUSION_MODES = ("prototype", "score")
 CALIBRATION_MODES = ("validation", "leave-one-reference-out", "single-reference-fallback")
@@ -71,24 +74,46 @@ def _exact_int(value: Any, what: str, *, minimum: int | None = None) -> int:
 class CalibrationCondition:
     """One declared calibration condition identity."""
 
-    support_type: str
+    support_type: str | None
     reference_mode: str
     fusion_mode: str
+    foreground_source: str = "annotation"
 
     def __post_init__(self) -> None:
-        for name in ("support_type", "reference_mode", "fusion_mode"):
+        if not isinstance(self.foreground_source, str):
+            raise ValueError("foreground_source must be text")
+        if self.foreground_source not in FOREGROUND_SOURCES:
+            raise ValueError(f"foreground_source must be one of {FOREGROUND_SOURCES}")
+        for name in ("reference_mode", "fusion_mode"):
             if not isinstance(getattr(self, name), str):
                 raise ValueError(f"{name} must be text")
-        if self.support_type not in SUPPORT_TYPES:
-            raise ValueError(f"support_type must be one of {SUPPORT_TYPES}")
+        if self.foreground_source == "annotation":
+            if self.support_type not in SUPPORT_TYPES:
+                raise ValueError(f"support_type must be one of {SUPPORT_TYPES}")
+        else:
+            if self.support_type not in (None, ""):
+                raise ValueError("support_type is only valid for foreground_source 'annotation'")
+            object.__setattr__(self, "support_type", None)
         if self.reference_mode not in REFERENCE_MODES:
             raise ValueError(f"reference_mode must be one of {REFERENCE_MODES}")
         if self.fusion_mode not in FUSION_MODES:
             raise ValueError(f"fusion_mode must be one of {FUSION_MODES}")
 
+    @property
+    def condition_kind(self) -> str:
+        if self.foreground_source == "annotation":
+            return str(self.support_type)
+        return self.foreground_source
+
     def to_json(self) -> dict[str, str]:
+        if self.foreground_source == "annotation":
+            return {
+                "support_type": str(self.support_type),
+                "reference_mode": self.reference_mode,
+                "fusion_mode": self.fusion_mode,
+            }
         return {
-            "support_type": self.support_type,
+            "foreground_source": self.foreground_source,
             "reference_mode": self.reference_mode,
             "fusion_mode": self.fusion_mode,
         }
@@ -338,6 +363,7 @@ def _validate_conditions(
         if not isinstance(condition, CalibrationCondition):
             raise ValueError("calibration conditions must be CalibrationCondition values")
         identity = (
+            condition.foreground_source,
             condition.support_type,
             condition.reference_mode,
             condition.fusion_mode,
@@ -364,22 +390,28 @@ def _manifest_references(
         if not isinstance(entry, Mapping):
             raise ValueError("reference_manifest references must be mappings")
         image_key = _stable_id(entry.get("image_key"), "reference image_key")
-        annotation_id = _stable_id(entry.get("annotation_id"), "reference annotation_id")
         if image_key in seen:
             raise ValueError("reference_manifest repeats an image_key")
-        if annotation_id in seen_annotations:
-            raise ValueError("reference_manifest repeats an annotation_id")
         seen.add(image_key)
-        seen_annotations.add(annotation_id)
         item = dict(entry)
         item["image_key"] = image_key
-        item["annotation_id"] = annotation_id
+        raw_annotation = entry.get("annotation_id")
+        if raw_annotation is not None:
+            annotation_id = _stable_id(raw_annotation, "reference annotation_id")
+            if annotation_id in seen_annotations:
+                raise ValueError("reference_manifest repeats an annotation_id")
+            seen_annotations.add(annotation_id)
+            item["annotation_id"] = annotation_id
+        else:
+            item.pop("annotation_id", None)
         references.append(item)
     return tuple(references)
 
 
 def _support_present(entry: Mapping[str, Any], support_type: str) -> bool:
-    key = {"mask": "mask", "box": "box_xyxy", "point": "point_xy"}[support_type]
+    key = {"mask": "mask", "box": "box_xyxy", "point": "point_xy"}.get(support_type)
+    if key is None:
+        return False
     if key not in entry or entry.get(key) is None:
         return False
     value = entry[key]
@@ -426,7 +458,7 @@ def _condition_prompts(
     for entry in references:
         if held_out_image_id is not None and entry["image_key"] == held_out_image_id:
             continue
-        if _support_present(entry, condition.support_type):
+        if condition.foreground_source != "annotation" or _support_present(entry, condition.support_type):
             available.append(entry)
         else:
             missing.append(entry["image_key"])
@@ -440,8 +472,8 @@ def _condition_prompts(
                     held_out_image_id=held_out_image_id,
                     reference_image_ids=missing,
                     reason=(
-                        f"no prompt reference provides required {condition.support_type} "
-                        "annotation"
+                        f"no prompt reference provides required {condition.condition_kind} "
+                        "support"
                     ),
                 )
             )
@@ -455,7 +487,7 @@ def _condition_prompts(
                     reference_image_ids=missing,
                     reason=(
                         f"multi-shot condition needs every prompt reference to provide the "
-                        f"required {condition.support_type} annotation"
+                        f"required {condition.condition_kind} support"
                     ),
                 )
             )
@@ -470,7 +502,7 @@ def _condition_prompts(
                 held_out_image_id=held_out_image_id,
                 reference_image_ids=missing,
                 reason=(
-                    f"no reference provides required {condition.support_type} annotation"
+                    f"no reference provides required {condition.condition_kind} support"
                 ),
             )
         )
@@ -482,7 +514,7 @@ def _condition_prompts(
                 held_out_image_id=held_out_image_id,
                 reference_image_ids=missing,
                 reason=(
-                    f"reference lacks required {condition.support_type} annotation; "
+                    f"reference lacks required {condition.condition_kind} support; "
                     "that one-shot prompt was omitted"
                 ),
             )
@@ -576,7 +608,7 @@ def build_calibration_folds(
         for condition in declared:
             for held_out in references:
                 held_out_id = str(held_out["image_key"])
-                if not _support_present(held_out, condition.support_type):
+                if condition.foreground_source == "annotation" and not _support_present(held_out, condition.support_type):
                     omissions.append(
                         _omission(
                             condition,
@@ -584,7 +616,7 @@ def build_calibration_folds(
                             held_out_image_id=held_out_id,
                             reason=(
                                 f"held-out reference lacks required "
-                                f"{condition.support_type} annotation"
+                                f"{condition.condition_kind} support"
                             ),
                         )
                     )
@@ -603,7 +635,11 @@ def build_calibration_folds(
                         CalibrationFold(
                             prompt_ids=prompt_ids,
                             held_out_image_id=held_out_id,
-                            held_out_truth_id=str(held_out["annotation_id"]),
+                            held_out_truth_id=(
+                                str(held_out.get("annotation_id"))
+                                if held_out.get("annotation_id") is not None
+                                else held_out_id
+                            ),
                             condition=condition,
                             calibration_mode=mode,
                         )
@@ -767,6 +803,11 @@ def select_rank(
             "excluded_calibration_image_ids": list(excluded_ids),
             "fold_count": 0,
             "fallback_floor_quarter": floor_quarter,
+            "full_image_loro_all_foreground_image_ids": [],
+            "held_out_truth_semantics": {
+                "leave-one-reference-out": "annotation/alpha/point support-derived truth; full-image uses all held-out pixels as truth and eligible",
+                "validation": "declared calibration target truth",
+            },
         }
         return RankSelection(
             rank=selected,
@@ -784,7 +825,7 @@ def select_rank(
         if fold.calibration_mode != mode:
             raise ValueError("calibration fold mode disagrees with the selection mode")
     scores: dict[int, float] = {}
-    for rank in checked_candidates:
+    for rank in progress(checked_candidates, desc="Exemplar rank", unit="candidate"):
         total = np.zeros((2, 2), dtype=np.int64)
         for fold in fold_values:
             arrays = _validated_arrays(predict(rank, fold))
@@ -814,6 +855,14 @@ def select_rank(
             derived.append(fold.held_out_image_id)
         excluded_ids = tuple(dict.fromkeys(derived))
     fold_summaries = [fold.to_json() for fold in fold_values]
+    full_image_loro_ids = list(
+        dict.fromkeys(
+            fold.held_out_image_id
+            for fold in fold_values
+            if fold.calibration_mode == "leave-one-reference-out"
+            and fold.condition.foreground_source == "full-image"
+        )
+    )
     provenance = {
         "mode": mode,
         "calibrated": True,
@@ -828,6 +877,11 @@ def select_rank(
         "declared_conditions": [item.to_json() for item in declared_conditions],
         "omitted_conditions": omissions,
         "candidate_ranks": list(checked_candidates),
+        "full_image_loro_all_foreground_image_ids": full_image_loro_ids,
+        "held_out_truth_semantics": {
+            "leave-one-reference-out": "annotation/alpha/point support-derived truth; full-image uses all held-out pixels as truth and eligible",
+            "validation": "declared calibration target truth",
+        },
         "candidate_scores": {
             str(rank): float(scores[rank]) for rank in sorted(scores)
         },

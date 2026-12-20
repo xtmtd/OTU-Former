@@ -19,6 +19,7 @@ from ....vision.spatial_fusion import (
 from ..features import prepare_source
 from ..records import ImagePrediction, RunOutcome, SegmentGrid, SegmentRow, segment_grid_inputs
 from ..region_discovery.geometry import project_region_labels
+from ..runtime import _apply_cpu_budget, _run_lifecycle, _start_run_logging
 from ..targets import build_truth
 from .calibration import (
     CalibrationCondition,
@@ -33,6 +34,7 @@ from .inputs import (
     ExemplarInputError,
     ExemplarRequest,
     ManifestReference,
+    validate_exemplar_input_safety,
 )
 from .inputs import iter_reference_prompts
 from .matching import (
@@ -45,6 +47,7 @@ from .matching import (
     match_target,
     rasterize_reference_support,
 )
+from ....utils.progress import progress
 from .positional import (
     PositionalBasis,
     SpatialFeatureModule,
@@ -214,12 +217,44 @@ def _load_mask_array(path: Path | None) -> np.ndarray:
 
 def _support_input(reference: ManifestReference, support_type: str) -> Any:
     if support_type == "mask":
+        if reference.inline_mask is not None:
+            return np.asarray(reference.inline_mask)
         return _load_mask_array(reference.mask_path)
     if support_type == "box":
         return list(reference.box_xyxy) if reference.box_xyxy is not None else None
     if support_type == "point":
         return list(reference.point_xy) if reference.point_xy is not None else None
     raise ValueError(f"unknown support type {support_type!r}")
+
+
+def _alpha_mask_from_reference(reference: ManifestReference) -> np.ndarray:
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        with Image.open(reference.image_path) as image:
+            if "A" not in image.getbands():
+                raise ValueError(
+                    f"reference image {reference.image_key!r} has no alpha band; "
+                    "alpha foreground requires RGBA pixels"
+                )
+            alpha = np.asarray(image.convert("RGBA"), dtype=np.uint8)[:, :, 3]
+    except ValueError:
+        raise
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ValueError(f"cannot decode alpha reference {reference.image_key!r}: {exc}") from exc
+    if tuple(alpha.shape) != (int(reference.height), int(reference.width)):
+        raise ValueError("alpha foreground dimensions disagree with reference image")
+    mask = alpha > 0
+    if not bool(mask.any()):
+        raise ValueError(f"alpha foreground is empty for reference {reference.image_key!r}")
+    return mask
+
+
+def _condition_support_key(condition: Any) -> str:
+    source = getattr(condition, "foreground_source", "annotation")
+    if source == "annotation":
+        return str(getattr(condition, "support_type"))
+    return str(source)
 
 
 def _rasterize_support(
@@ -234,20 +269,41 @@ def _rasterize_support(
         int(context.grid.descriptors.shape[2]),
     )
     try:
-        if not reference.support_present(support_type):
-            raise ExemplarInputError(
-                "missing_support",
-                f"reference {reference.image_key!r} lacks the requested {support_type!r} support",
+        if support_type == "alpha":
+            support = _alpha_mask_from_reference(reference)
+            rasterized = rasterize_reference_support(
+                (int(reference.width), int(reference.height)),
+                support,
+                support_type="alpha",
+                geometry=context.grid.trace,
+                grid_shape=grid_hw,
+                foreground_source="alpha",
             )
-        support = _support_input(reference, support_type)
-        rasterized = rasterize_reference_support(
-            (int(reference.width), int(reference.height)),
-            support,
-            support_type=support_type,
-            geometry=context.grid.trace,
-            grid_shape=grid_hw,
-        )
-    except (ValueError, TypeError, ExemplarInputError) as exc:
+        elif support_type == "full-image":
+            rasterized = rasterize_reference_support(
+                (int(reference.width), int(reference.height)),
+                None,
+                support_type="full-image",
+                geometry=context.grid.trace,
+                grid_shape=grid_hw,
+                foreground_source="full-image",
+            )
+        else:
+            if not reference.support_present(support_type):
+                raise ExemplarInputError(
+                    "missing_support",
+                    f"reference {reference.image_key!r} lacks the requested {support_type!r} support",
+                )
+            support = _support_input(reference, support_type)
+            rasterized = rasterize_reference_support(
+                (int(reference.width), int(reference.height)),
+                support,
+                support_type=support_type,
+                geometry=context.grid.trace,
+                grid_shape=grid_hw,
+                foreground_source="annotation",
+            )
+    except (ValueError, TypeError, ExemplarInputError, KeyError) as exc:
         rasterized = ReferenceSupport(
             support_type=support_type,
             status="invalid_reference",
@@ -368,11 +424,17 @@ def _cluster_contributions(
 
 
 def _held_out_truth_mask(
-    reference: ManifestReference, support_type: str
+    reference: ManifestReference, condition: Any
 ) -> np.ndarray:
     width, height = int(reference.width), int(reference.height)
+    source = getattr(condition, "foreground_source", "annotation")
+    support_type = getattr(condition, "support_type", condition)
+    if source == "full-image":
+        return np.ones((height, width), dtype=bool)
+    if source == "alpha":
+        return np.asarray(_alpha_mask_from_reference(reference), dtype=bool)
     if support_type == "mask":
-        array = _load_mask_array(reference.mask_path)
+        array = _support_input(reference, "mask")
         mask = torch.as_tensor(array.astype(np.float32) > 0.5)
         if tuple(mask.shape) != (height, width):
             mask = (
@@ -587,28 +649,87 @@ def _assert_disjoint_roles(
             )
 
 
+_LOG_FIELDS = (
+    "out_dir", "overwrite", "resume", "checkpoint", "spatial_input",
+    "feature_branch", "feature_layers", "feature_layer_preset", "feature_norm",
+    "feature_aggregation", "feature_fusion", "extract_size", "input_images_dir",
+    "basis_artifact", "reference_manifest", "reference_data", "foreground_source",
+    "support_type", "reference_mode", "fusion_mode", "feature_view",
+    "calibration_data", "calibration_coco_instances", "truth_data", "coco_instances",
+    "categories", "assume_annotations_complete", "input_bbox_format",
+    "boundary_tolerance_px", "connectivity", "counts_reference",
+    "counts_reference_semantics", "device", "batch_size", "num_workers", "cpus",
+    "save_object_crops", "megaregion_distance_px", "save_masked_image",
+    "save_overlay", "save_support", "output_bbox_format", "coco_representation", "coco_mask_format",
+    "export_components", "save_basis",
+)
+
+
+def _exemplar_logging_request(request: ExemplarRequest) -> dict[str, Any]:
+    """CLI-facing request dictionary used by shared run logging."""
+    return {name: getattr(request, name) for name in _LOG_FIELDS}
+
+
 def run_exemplar(
     request: ExemplarRequest,
     *,
     recovery: ResumePort | None = None,
+    command_line: str | None = None,
+    explicit_options: frozenset[str] = frozenset(),
 ) -> RunOutcome:
     """Run one resolved exemplar inference request."""
-    from ..runtime import EXIT_COMPLETE, EXIT_PARTIAL
-
     if not isinstance(request, ExemplarRequest):
         raise ExemplarInputError("invalid_request", "run_exemplar expects an ExemplarRequest")
     if request.offline or request.predictions is not None:
         raise ExemplarInputError(
             "offline_request", "run_exemplar handles inference requests; use evaluation for --predictions"
         )
+    if request.manifest is None or request.condition is None:
+        raise ExemplarInputError("invalid_request", "inference request is missing its manifest or condition")
+    validate_exemplar_input_safety(request)
+    return _run_exemplar_lifecycle(
+        _exemplar_logging_request(request),
+        exemplar_request=request,
+        recovery=recovery,
+        command_line=command_line,
+        explicit_options=explicit_options,
+    )
+
+
+@_run_lifecycle("exemplar", reraise_errors=True)
+def _run_exemplar_lifecycle(
+    request_map: Mapping[str, Any],
+    *,
+    exemplar_request: ExemplarRequest,
+    recovery: ResumePort | None = None,
+    command_line: str | None = None,
+    explicit_options: frozenset[str] = frozenset(),
+) -> RunOutcome:
+    from ..runtime import EXIT_COMPLETE, EXIT_PARTIAL
+
+    request = exemplar_request
     manifest = request.manifest
     if manifest is None or request.condition is None:
         raise ExemplarInputError("invalid_request", "inference request is missing its manifest or condition")
+    cpus = _apply_cpu_budget(request.cpus)
     port: ResumePort = recovery if recovery is not None else _NullPort()
     target_rows = _open_inventory(request)
     if not target_rows:
         raise ExemplarInputError("missing_input", "no target rows were selected")
     _assert_disjoint_roles(request, target_rows)
+    from .artifacts import validate_exemplar_artifact_names
+
+    try:
+        validate_exemplar_artifact_names(
+            [row.image_key for row in target_rows],
+            save_support=request.save_support,
+            save_object_crops=request.save_object_crops,
+            save_masked_image=request.save_masked_image,
+            save_overlay=request.save_overlay,
+            reference_mode=request.reference_mode,
+        )
+    except ValueError as exc:
+        raise ExemplarInputError("artifact_name_collision", str(exc)) from exc
 
     requested_keys = [row.image_key for row in target_rows]
     # Imported here so binding is a pure request builder independent of I/O.
@@ -623,6 +744,12 @@ def run_exemplar(
     bind_sources_hook = getattr(port, "bind_sources", None)
     if callable(bind_sources_hook):
         bind_sources_hook(_source_digests(request, target_rows))
+    if Path(request.out_dir).is_dir():
+        _start_run_logging(
+            request_map,
+            Path(request.out_dir),
+            append=bool(request.resume),
+        )
     port.invalidate_evaluation()
 
     with prepare_source(
@@ -655,21 +782,25 @@ def run_exemplar(
             )
         fusion = SpatialFusion(recipe)
 
-        def encode_rows(rows: Sequence[SegmentRow]) -> dict[str, SegmentGrid]:
+        def encode_rows(rows: Sequence[SegmentRow], *, desc: str) -> dict[str, SegmentGrid]:
             if not rows:
                 return {}
             result: dict[str, SegmentGrid] = {}
-            for grid in source.iter_grids(
-                rows,
-                feature_source="block-grid",
-                batch_size=int(request.batch_size),
-                num_workers=int(request.num_workers),
+            for grid in progress(
+                source.iter_grids(
+                    rows,
+                    feature_source="block-grid",
+                    batch_size=int(request.batch_size),
+                    num_workers=int(request.num_workers),
+                ),
+                desc=desc,
+                unit="image",
             ):
                 result[grid.image_key] = _fused_grid(grid, fusion, recipe)
             return result
 
         reference_rows = [_reference_row(reference) for reference in manifest.references]
-        reference_grids = encode_rows(reference_rows)
+        reference_grids = encode_rows(reference_rows, desc="Exemplar references")
         if len(reference_grids) != len(manifest.references):
             raise ExemplarInputError("reference_features", "not all reference images produced feature grids")
         reference_contexts: dict[str, _ReferenceContext] = {}
@@ -685,7 +816,7 @@ def run_exemplar(
         # Resolve and filter adapted product references before basis/calibration
         # work; invalid adapted references are removed only when another valid
         # reference remains, and removals are recorded in run provenance.
-        support_type = str(request.support_type)
+        support_type = _condition_support_key(request.condition)
         rasterized_by_key: dict[str, ReferenceSupport] = {}
         removed_invalid: list[dict[str, Any]] = []
         for reference in manifest.references:
@@ -714,6 +845,11 @@ def run_exemplar(
                 "no valid reference remains" + (f" ({details})" if details else "")
             )
         removed_tuple = tuple(dict(item) for item in removed_invalid)
+        print(
+            f"[Info] Exemplar references: {len(valid_reference_keys)}/{len(manifest.references)} valid."
+        )
+        if removed_tuple:
+            print(f"[Warning] Exemplar removed invalid references: {len(removed_tuple)} item(s).")
 
         basis: PositionalBasis | None = None
         basis_source = "none"
@@ -745,7 +881,7 @@ def run_exemplar(
         calibration_rows_by_key: dict[str, SegmentRow] = {}
         if request.calibration_selection is not None:
             calibration_rows_list = list(request.calibration_selection.rows)
-            calibration_grids = encode_rows(calibration_rows_list)
+            calibration_grids = encode_rows(calibration_rows_list, desc="Exemplar calibration")
             calibration_rows_by_key = {
                 row.image_key: row for row in calibration_rows_list
             }
@@ -790,7 +926,7 @@ def run_exemplar(
                     support = (
                         None
                         if context is None
-                        else _rasterize_support(context, condition.support_type)
+                        else _rasterize_support(context, _condition_support_key(condition))
                     )
                     if support is not None and support.valid:
                         valid_prompts.append(prompt_id)
@@ -803,7 +939,7 @@ def run_exemplar(
                                 "reference_image_ids": [prompt_id],
                                 "reason": (
                                     "calibration prompt reference lacks a valid "
-                                    f"{condition.support_type} support: "
+                                    f"{condition.condition_kind} support: "
                                     + (
                                         "unknown reference"
                                         if support is None
@@ -819,7 +955,7 @@ def run_exemplar(
                     held_support = (
                         None
                         if held_context is None
-                        else _rasterize_support(held_context, condition.support_type)
+                        else _rasterize_support(held_context, _condition_support_key(condition))
                     )
                     if held_support is None or not held_support.valid:
                         support_omissions.append(
@@ -830,7 +966,7 @@ def run_exemplar(
                                 "reference_image_ids": [],
                                 "reason": (
                                     "held-out reference lacks a valid "
-                                    f"{condition.support_type} support: "
+                                    f"{condition.condition_kind} support: "
                                     + (
                                         "unknown reference"
                                         if held_support is None
@@ -870,7 +1006,7 @@ def run_exemplar(
                     prompt_samples.append(
                         _reference_sample(
                             context,
-                            fold.condition.support_type,
+                            _condition_support_key(fold.condition),
                             feature_view=request.feature_view,
                             basis=basis,
                             rank=rank,
@@ -903,7 +1039,7 @@ def run_exemplar(
                             f"held-out reference {fold.held_out_image_id!r} is not in the manifest",
                         )
                     truth_mask = _held_out_truth_mask(
-                        context.reference, fold.condition.support_type
+                        context.reference, fold.condition
                     )
                     eligible = np.ones_like(truth_mask, dtype=bool)
                     target_sample = _target_sample(
@@ -970,14 +1106,14 @@ def run_exemplar(
         if callable(bind_resolved_hook):
             bind_resolved_hook(resolved_resolution)
 
-        target_grids = encode_rows(list(target_rows))
+        target_grids = encode_rows(list(target_rows), desc="Exemplar targets")
 
         rank_value = None if rank_selection is None else int(rank_selection.rank)
         records: list[ExemplarPredictionRecord] = []
         reused_keys: list[str] = []
         processed_keys: list[str] = []
         try:
-            for row in target_rows:
+            for row in progress(target_rows, desc="Exemplar predict", unit="image"):
                 key = row.image_key
                 reused = port.reuse_completed(key)
                 if reused is not None:
@@ -1115,7 +1251,9 @@ def run_exemplar(
             "removed_invalid_references": [dict(item) for item in removed_tuple],
             "feature_view": request.feature_view,
             "fusion_mode": request.fusion_mode,
+            "cpus": cpus,
             "support_type": support_type,
+            "foreground_source": getattr(request.condition, "foreground_source", "annotation"),
             "reference_mode": request.reference_mode,
             "feature_identity": dict(source.identity),
             "feature_recipe": recipe.to_json(),

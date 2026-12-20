@@ -198,7 +198,7 @@ def test_evaluation_failure_leaves_partial_resumable_run_and_resume_reevaluates(
     root = Path(request.out_dir)
     assert calls == ["fail"]
     assert (root / "manifest.json").is_file()
-    assert (root / "predictions" / "predictions.jsonl").is_file()
+    assert (root / "predictions.jsonl").is_file()
     assert not (root / ".batch-resume" / "final.json").exists()
     assert not (root / "evaluation" / "summary.json").exists() or json.loads(
         (root / "evaluation" / "summary.json").read_text()
@@ -250,8 +250,6 @@ def test_offline_cli_evaluation_accepts_counts_and_rejects_inference_options(tmp
             "Head",
             "--counts-reference",
             "candidate_count",
-            "--counts-reference-semantics",
-            "candidate-components",
             "--out-dir",
             str(out),
         ],
@@ -333,6 +331,6 @@ def test_one_shot_runtime_persists_reference_masks_and_reports_reference_level(t
     assert len(reference_level["per_reference"]) == 2
     receipt = json.loads((root / ".batch-resume" / "final.json").read_text())
     assert any(
-        name.startswith("predictions/reference_results/")
+        name.startswith("reference_results/")
         for name in receipt["files"]
     )

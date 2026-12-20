@@ -29,7 +29,13 @@ def test_shared_panel_meanings_and_reference_pointer(operation):
     for name in ("checkpoint", "spatial_input", "feature_branch", "feature_layers", "feature_norm", "extract_size", "input_images_dir"):
         if name in options:
             assert options[name].rich_help_panel == "Feature source"
-    assert docs_url("downstream-segment") in command.help
+    expected = {
+        "discover": "downstream-segment-discover",
+        "train": "downstream-segment-semantic-train",
+        "predict": "downstream-segment-semantic-predict",
+        "evaluate": "downstream-segment-semantic-evaluate",
+    }[operation]
+    assert docs_url(expected) in command.help
 
 
 def test_train_checkpoint_controls_share_one_panel():
@@ -90,28 +96,36 @@ def test_output_and_safety_panel_is_rendered_last(operation):
 @pytest.mark.parametrize("suffix", [".md", ".cn.md"])
 def test_command_reference_explains_modes_and_contracts_beyond_help(suffix):
     root = Path(__file__).resolve().parents[3]
-    text = (root / f"docs/commands/downstream-segment{suffix}").read_text()
+    leaves = ("discover", "semantic-train", "semantic-predict", "semantic-evaluate", "regions", "exemplar")
+    texts = {
+        leaf: (root / f"docs/commands/downstream-segment-{leaf}{suffix}").read_text()
+        for leaf in leaves
+    }
+    text = "\n".join(texts.values())
     for term in ("annotation_status=complete", "confirmed_empty=true", "void_mask",
                  "head_latest.pth", "prediction_manifest.json", "retry.csv",
                  "0.0025", "maxDets=1,10,100", "single-stage", "same-grid", "multi-scale",
                  "--inference-mode sliding", "--resume parts-fit/head_latest.pth"):
-        assert term in text
-    blocks = text.split("### `--")[1:]
-    assert len(blocks) == 88
-    for block in blocks:
-        parameter = block.split("`", 1)[0]
-        paragraphs = [part for part in block.split("\n\n") if part.strip()]
-        assert len(paragraphs) >= 4, parameter
-        # Section 4.2: the default now lives in the typed record bullet.
-        assert ("**Type / default / values:**" if suffix == ".md" else "**类型/默认值/取值:**") in block, parameter
-    params = text.split("## Parameters" if suffix == ".md" else "## 参数", 1)[1].split("## Inputs" if suffix == ".md" else "## 输入", 1)[0]
-    assert params.count("### `--checkpoint`") == 1
-    assert params.count("### `--input-data`") == 1
-    for operation in ("discover", "train", "predict", "evaluate"):
-        assert f"### {operation}\n" in params
-    names = re.findall(r"^### `--([^`]+)`", params, flags=re.MULTILINE)
-    assert len(set(names)) == len(names) == 88
-    assert names.index("megaregion-distance-px") == names.index("save-object-crops") + 1
+        assert term in text, term
+    for leaf, doc in texts.items():
+        params = doc.split("## Parameters" if suffix == ".md" else "## 参数", 1)[1].split(
+            "## Inputs" if suffix == ".md" else "## 输入", 1
+        )[0]
+        blocks = params.split("### `--")[1:]
+        assert blocks, leaf
+        for block in blocks:
+            parameter = block.split("`", 1)[0]
+            paragraphs = [part for part in block.split("\n\n") if part.strip()]
+            assert len(paragraphs) >= 4, (leaf, parameter)
+            assert ("**Type / default / values:**" if suffix == ".md" else "**类型/默认值/取值:**") in block, (leaf, parameter)
+        names = re.findall(r"^### `--([^`]+)`", params, flags=re.MULTILINE)
+        assert len(set(names)) == len(names), leaf
+        if "save-object-crops" in names:
+            assert names.index("megaregion-distance-px") == names.index("save-object-crops") + 1, leaf
+    exemplar = texts["exemplar"]
+    assert "--reference-data" in exemplar and "--foreground-source" in exemplar
+    assert "Quick Start" in exemplar or "快速开始" in exemplar
+    assert "--categories" in exemplar
 
 
 @pytest.mark.parametrize("operation", ["discover", "predict"])
@@ -140,8 +154,10 @@ def test_documentation_landing_plan_was_moved_without_losing_steps():
     assert "design.md#8-deliberately-not-done" in text
     assert "Section 10.8" not in text
     for suffix, heading in ((".md", "## Version Notes"), (".cn.md", "## 版本注记")):
-        command_doc = (Path(__file__).resolve().parents[3] / f"docs/commands/downstream-segment{suffix}").read_text()
-        assert heading not in command_doc
+        root_docs = Path(__file__).resolve().parents[3] / "docs/commands"
+        for leaf in ("discover", "semantic-train", "semantic-predict", "semantic-evaluate", "regions", "exemplar"):
+            command_doc = (root_docs / f"downstream-segment-{leaf}{suffix}").read_text()
+            assert heading not in command_doc
 
 def test_group_help_command_box_uses_workflow_order():
     runner = CliRunner()
@@ -157,3 +173,49 @@ def test_group_help_command_box_uses_workflow_order():
         < downstream_text.index("measure")
         < downstream_text.index("segment")
     )
+
+
+def test_exemplar_shared_option_help_and_panels_align_with_sibling_leaves():
+    from typer.main import get_command as _get
+
+    root = _get(root_app)
+    segment = root.commands["downstream"].commands["segment"]
+    leaves = {
+        "discover": segment.commands["discover"],
+        "regions": segment.commands["regions"],
+        "exemplar": segment.commands["exemplar"],
+        "train": segment.commands["semantic"].commands["train"],
+        "predict": segment.commands["semantic"].commands["predict"],
+        "evaluate": segment.commands["semantic"].commands["evaluate"],
+    }
+    tables = {
+        leaf: {
+            p.opts[0]: (p.help or "", getattr(p, "rich_help_panel", None))
+            for p in command.params
+            if p.opts and p.opts[0].startswith("--") and p.name not in ("ctx", "context", "help")
+        }
+        for leaf, command in leaves.items()
+    }
+    exemplar = tables["exemplar"]
+    role_specific = {
+        "--categories",
+        "--coco-instances",
+        "--counts-reference",
+        "--foreground-source",
+        "--reference-data",
+    }
+    for option, (help_text, panel) in exemplar.items():
+        siblings = {
+            leaf: table[option]
+            for leaf, table in tables.items()
+            if leaf != "exemplar" and option in table
+        }
+        if not siblings:
+            continue
+        if option not in role_specific:
+            assert any(other_help == help_text for other_help, _ in siblings.values()), option
+            assert any(other_panel == panel for _, other_panel in siblings.values()), option
+        else:
+            assert help_text
+    for option in ("--truth-data", "--categories", "--assume-annotations-complete", "--input-bbox-format", "--coco-instances"):
+        assert exemplar[option][1] == "Input data", option

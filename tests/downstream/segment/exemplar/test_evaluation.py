@@ -536,11 +536,13 @@ def test_missing_or_partial_prediction_support_reports_incomplete(tmp_path):
     labels[1, 1] = 0
     from tests.downstream.segment.exemplar.test_artifacts import _record
 
+    support_manifest = _manifest(counts_declaration=None)
+    support_manifest["output_settings"]["save_support"] = "png"
     partial = write_exemplar_product(
         root,
-        _manifest(counts_declaration=None),
+        support_manifest,
         [
-            _record("t1.png", labels=labels),
+            _record("t1.png", labels=labels, support=support),
             _record(
                 "t2.png",
                 labels=np.zeros((16, 16), dtype=np.uint8),
@@ -563,12 +565,6 @@ def test_missing_or_partial_prediction_support_reports_incomplete(tmp_path):
                 score_basis=None,
             ),
         ],
-    )
-    # Manually patch support PNG for t1 (valid product with partial support).
-    from PIL import Image
-
-    Image.fromarray((support.astype(np.uint8) * 255), mode="L").save(
-        root / "predictions/support/t1.png"
     )
     partial = open_exemplar_product(root)
     out = tmp_path / "incomplete-eval"
@@ -621,3 +617,44 @@ def test_missing_or_partial_prediction_support_reports_incomplete(tmp_path):
     assert missing_rows["t2.png"]["status"] == "missing"
     assert missing_rows["t2.png"]["eligible_pixels"] > 0
     assert missing_rows["t2.png"]["supported_pixels"] == 0
+
+
+def test_crop_and_megaregion_counts_from_product_exports() -> None:
+    from types import SimpleNamespace
+
+    from otuformer.downstream.segment.exemplar.evaluation import _crop_export_metrics
+
+    record = SimpleNamespace(
+        exports={
+            "crops": [
+                {
+                    "component_id": "component-0001",
+                    "megaregion_id": "megaregion-0001",
+                    "path": "crops/a-megaregion-0001.png",
+                    "offset_x": 0,
+                    "offset_y": 0,
+                    "sheet_bbox_xywh": [0, 0, 2, 2],
+                },
+                {
+                    "component_id": "component-0002",
+                    "megaregion_id": "megaregion-0001",
+                    "path": "crops/a-megaregion-0001.png",
+                    "offset_x": 0,
+                    "offset_y": 0,
+                    "sheet_bbox_xywh": [1, 1, 2, 2],
+                },
+                {
+                    "component_id": "component-0003",
+                    "megaregion_id": "megaregion-0002",
+                    "path": "crops/a-megaregion-0002.png",
+                    "offset_x": 20,
+                    "offset_y": 20,
+                    "sheet_bbox_xywh": [0, 0, 2, 2],
+                },
+            ]
+        },
+        components=(),
+    )
+    assert _crop_export_metrics(
+        record, {"output_settings": {"megaregion_distance_px": 5.0}}
+    ) == (2, 2, 5.0)

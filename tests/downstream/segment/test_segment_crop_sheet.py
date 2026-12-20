@@ -18,16 +18,17 @@ from tests.downstream.segment.support.segment_crop_sheet import _fixture
 
 def test_crop_modes_are_documented_in_user_guides_and_workflow_skill():
     root = Path(__file__).resolve().parents[3]
-    # The command reference owns option documentation; README stays navigation.
-    for relative in ("docs/commands/downstream-segment.md",
-                     "docs/commands/downstream-segment.cn.md", "skills/otuformer-workflow/SKILL.md",
-                     "skills/otuformer-workflow/references/workflow.md"):
-        text = (root / relative).read_text()
+    # Leaf command manuals that expose crop options own their documentation; README stays navigation.
+    docs = [root / "docs/commands" / f"downstream-segment-{leaf}{suffix}"
+            for leaf in ("discover", "semantic-predict", "regions", "exemplar")
+            for suffix in (".md", ".cn.md")]
+    for relative in [*docs, root / "skills/otuformer-workflow/SKILL.md",
+                     root / "skills/otuformer-workflow/references/workflow.md"]:
+        text = Path(relative).read_text()
         assert "--save-object-crops" in text, relative
         assert "separate" in text and "sheet" in text, relative
-    for name in ("downstream-segment.md", "downstream-segment.cn.md"):
-        text = (root / "docs/commands" / name).read_text()
-        assert "--save-object-crops --out-dir" not in text
+    for path in docs:
+        assert "--save-object-crops --out-dir" not in path.read_text()
 
 
 

@@ -33,7 +33,12 @@ app = typer.Typer(
         "Docs:\n"
         f"  {docs_url('downstream-classify')}\n"
         f"  {docs_url('downstream-measure')}\n"
-        f"  {docs_url('downstream-segment')}"
+        f"  {docs_url('downstream-segment-discover')}\n"
+        f"  {docs_url('downstream-segment-semantic-train')}\n"
+        f"  {docs_url('downstream-segment-semantic-predict')}\n"
+        f"  {docs_url('downstream-segment-semantic-evaluate')}\n"
+        f"  {docs_url('downstream-segment-regions')}\n"
+        f"  {docs_url('downstream-segment-exemplar')}"
     ),
     no_args_is_help=True,
     cls=_DownstreamGroup,

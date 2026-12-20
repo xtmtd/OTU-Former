@@ -43,6 +43,9 @@ from .calibration import (
 __all__ = [
     "MANIFEST_SCHEMA_VERSION",
     "SUPPORT_TYPES",
+    "FOREGROUND_SOURCES",
+    "FOREGROUND_SOURCE_CHOICES",
+    "load_reference_data",
     "REFERENCE_MODES",
     "FUSION_MODES",
     "FEATURE_VIEWS",
@@ -57,6 +60,8 @@ __all__ = [
 
 MANIFEST_SCHEMA_VERSION = "otuformer.exemplar.references.v1"
 SUPPORT_TYPES = ("mask", "box", "point")
+FOREGROUND_SOURCES = ("annotation", "alpha", "full-image")
+FOREGROUND_SOURCE_CHOICES = ("auto", "annotation", "alpha", "full-image")
 REFERENCE_MODES = ("one-shot", "multi-shot")
 FUSION_MODES = ("prototype", "score")
 FEATURE_VIEWS = ("raw", "debiased")
@@ -71,6 +76,7 @@ COCO_MASK_FORMATS = ("rle", "polygon", "both")
 SAVE_CROP_MODES = ("none", "separate", "sheet", "megacrops")
 SAVE_MASKED_MODES = ("none", "black", "binary", "color")
 SAVE_OVERLAY_MODES = ("none", "color", "color-fill", "monochrome")
+SAVE_SUPPORT_MODES = ("none", "png")
 OUTPUT_BBOX_FORMATS = ("xywh", "xyxy")
 LAYER_PRESETS = ("last", "last4", "distributed4")
 COUNT_SEMANTICS = ("candidate-components",)
@@ -91,6 +97,8 @@ _FIELDS = frozenset(
         "input_images_dir",
         "basis_artifact",
         "reference_manifest",
+        "reference_data",
+        "foreground_source",
         "support_type",
         "reference_mode",
         "fusion_mode",
@@ -117,6 +125,7 @@ _FIELDS = frozenset(
         "megaregion_distance_px",
         "save_masked_image",
         "save_overlay",
+        "save_support",
         "output_bbox_format",
         "coco_representation",
         "coco_mask_format",
@@ -137,6 +146,8 @@ _OFFLINE_INACTIVE = (
     "input_images_dir",
     "basis_artifact",
     "reference_manifest",
+    "reference_data",
+    "foreground_source",
     "support_type",
     "reference_mode",
     "fusion_mode",
@@ -152,6 +163,7 @@ _OFFLINE_INACTIVE = (
     "megaregion_distance_px",
     "save_masked_image",
     "save_overlay",
+    "save_support",
     "output_bbox_format",
     "coco_representation",
     "coco_mask_format",
@@ -159,9 +171,11 @@ _OFFLINE_INACTIVE = (
     "save_basis",
 )
 _REFERENCE_REQUIRED_KEYS = frozenset(
-    {"image_key", "image", "annotation_id", "width", "height"}
+    {"image_key", "image", "width", "height"}
 )
-_REFERENCE_OPTIONAL_KEYS = frozenset({"species", "mask", "box_xyxy", "point_xy"})
+_REFERENCE_OPTIONAL_KEYS = frozenset(
+    {"annotation_id", "species", "mask", "box_xyxy", "point_xy"}
+)
 _MANIFEST_KEYS = frozenset(
     {
         "schema_version",
@@ -436,13 +450,16 @@ class ManifestReference:
     mask_sha256: str | None
     box_xyxy: tuple[float, float, float, float] | None
     point_xy: tuple[float, float] | None
+    inline_mask: np.ndarray | None = None
 
-    def annotation_key(self) -> str:
+    def annotation_key(self) -> str | None:
+        if self.annotation_id is None:
+            return None
         return _stable_id(self.annotation_id, "annotation_id")
 
     def support_present(self, support_type: str) -> bool:
         if support_type == "mask":
-            return self.mask_path is not None
+            return self.mask_path is not None or self.inline_mask is not None
         if support_type == "box":
             return self.box_xyxy is not None
         if support_type == "point":
@@ -450,12 +467,14 @@ class ManifestReference:
         return False
 
     def fold_entry(self) -> dict[str, Any]:
-        entry: dict[str, Any] = {
-            "image_key": self.image_key,
-            "annotation_id": self.annotation_key(),
-        }
+        entry: dict[str, Any] = {"image_key": self.image_key}
+        annotation_key = self.annotation_key()
+        if annotation_key is not None:
+            entry["annotation_id"] = annotation_key
         if self.mask is not None:
             entry["mask"] = self.mask
+        elif self.inline_mask is not None:
+            entry["mask"] = "inline-mask"
         if self.box_xyxy is not None:
             entry["box_xyxy"] = list(self.box_xyxy)
         if self.point_xy is not None:
@@ -476,6 +495,8 @@ class ReferenceManifest:
     exclusions: tuple[Any, ...]
     calibration_conditions: tuple[CalibrationCondition, ...]
     identity_digest: str
+    source_kind: str = "manifest"
+    canonical_sha256: str = ""
 
     def fold_mapping(self) -> dict[str, Any]:
         return {
@@ -502,7 +523,11 @@ class ReferenceManifest:
             "references": [
                 {
                     "image_key": reference.image_key,
-                    "annotation_id": reference.annotation_key(),
+                    **(
+                        {"annotation_id": reference.annotation_key()}
+                        if reference.annotation_key() is not None
+                        else {}
+                    ),
                     "image_sha256": reference.image_sha256,
                     "mask_sha256": reference.mask_sha256,
                     "box_xyxy": list(reference.box_xyxy) if reference.box_xyxy is not None else None,
@@ -515,6 +540,61 @@ class ReferenceManifest:
                 condition.to_json() for condition in self.calibration_conditions
             ],
         }
+
+
+def _parse_manifest_condition(item: Any) -> CalibrationCondition:
+    if not isinstance(item, Mapping):
+        raise ExemplarInputError("invalid_manifest", "calibration_conditions entries must be objects")
+    keys = set(item)
+    if "foreground_source" not in keys:
+        if keys != {"support_type", "reference_mode", "fusion_mode"}:
+            raise ExemplarInputError(
+                "invalid_manifest",
+                "calibration_conditions entries need exactly support_type, reference_mode and fusion_mode",
+            )
+        try:
+            return CalibrationCondition(
+                support_type=item["support_type"],
+                reference_mode=item["reference_mode"],
+                fusion_mode=item["fusion_mode"],
+            )
+        except (ValueError, TypeError) as exc:
+            raise ExemplarInputError("invalid_manifest", f"invalid calibration condition: {exc}") from exc
+    source = item.get("foreground_source")
+    if source not in FOREGROUND_SOURCES:
+        raise ExemplarInputError(
+            "invalid_manifest",
+            f"calibration condition foreground_source must be one of {FOREGROUND_SOURCES}",
+        )
+    if source == "annotation":
+        if keys != {"foreground_source", "support_type", "reference_mode", "fusion_mode"}:
+            raise ExemplarInputError(
+                "invalid_manifest",
+                "annotation calibration condition needs foreground_source, support_type, reference_mode and fusion_mode",
+            )
+        try:
+            return CalibrationCondition(
+                support_type=item["support_type"],
+                reference_mode=item["reference_mode"],
+                fusion_mode=item["fusion_mode"],
+                foreground_source="annotation",
+            )
+        except (ValueError, TypeError) as exc:
+            raise ExemplarInputError("invalid_manifest", f"invalid calibration condition: {exc}") from exc
+    if keys != {"foreground_source", "reference_mode", "fusion_mode"}:
+        raise ExemplarInputError(
+            "invalid_manifest",
+            "alpha/full-image calibration condition needs exactly foreground_source, reference_mode and fusion_mode",
+        )
+    try:
+        return CalibrationCondition(
+            support_type=None,
+            reference_mode=item["reference_mode"],
+            fusion_mode=item["fusion_mode"],
+            foreground_source=str(source),
+        )
+    except (ValueError, TypeError) as exc:
+        raise ExemplarInputError("invalid_manifest", f"invalid calibration condition: {exc}") from exc
 
 
 def load_reference_manifest(path: Path) -> ReferenceManifest:
@@ -589,12 +669,13 @@ def load_reference_manifest(path: Path) -> ReferenceManifest:
             raise ExemplarInputError("invalid_manifest", "references repeat an image_key")
         seen_keys.add(image_key)
         annotation_value = entry.get("annotation_id")
-        if isinstance(annotation_value, bool) or not isinstance(annotation_value, (str, int)):
-            raise ExemplarInputError("invalid_manifest", "reference annotation_id must be a string or integer")
-        annotation_key = _stable_id(annotation_value, "reference annotation_id")
-        if annotation_key in seen_annotations:
-            raise ExemplarInputError("invalid_manifest", "references repeat an annotation_id")
-        seen_annotations.add(annotation_key)
+        if annotation_value is not None:
+            if isinstance(annotation_value, bool) or not isinstance(annotation_value, (str, int)):
+                raise ExemplarInputError("invalid_manifest", "reference annotation_id must be a string or integer")
+            annotation_key = _stable_id(annotation_value, "reference annotation_id")
+            if annotation_key in seen_annotations:
+                raise ExemplarInputError("invalid_manifest", "references repeat an annotation_id")
+            seen_annotations.add(annotation_key)
         width = _exact_int(entry.get("width"), "reference width", minimum=1)
         height = _exact_int(entry.get("height"), "reference height", minimum=1)
         image_relative = entry.get("image")
@@ -630,10 +711,6 @@ def load_reference_manifest(path: Path) -> ReferenceManifest:
         point_xy = None
         if "point_xy" in entry and entry.get("point_xy") is not None:
             point_xy = _finite_pair_or_quad(entry.get("point_xy"), "point_xy", 2)
-        if mask_path is None and box_xyxy is None and point_xy is None:
-            raise ExemplarInputError(
-                "invalid_manifest", f"reference {image_key!r} declares no support input"
-            )
         references.append(
             ManifestReference(
                 image_key=image_key,
@@ -661,24 +738,19 @@ def load_reference_manifest(path: Path) -> ReferenceManifest:
     conditions: list[CalibrationCondition] = []
     seen_conditions = set()
     for item in raw_conditions:
-        if not isinstance(item, Mapping) or set(item) != {"support_type", "reference_mode", "fusion_mode"}:
-            raise ExemplarInputError(
-                "invalid_manifest",
-                "calibration_conditions entries need exactly support_type, reference_mode and fusion_mode",
-            )
-        try:
-            condition = CalibrationCondition(
-                support_type=item["support_type"],
-                reference_mode=item["reference_mode"],
-                fusion_mode=item["fusion_mode"],
-            )
-        except (ValueError, TypeError) as exc:
-            raise ExemplarInputError("invalid_manifest", f"invalid calibration condition: {exc}") from exc
-        key = (condition.support_type, condition.reference_mode, condition.fusion_mode)
+        condition = _parse_manifest_condition(item)
+        key = (condition.foreground_source, condition.support_type, condition.reference_mode, condition.fusion_mode)
         if key in seen_conditions:
             raise ExemplarInputError("invalid_manifest", "calibration_conditions repeats a condition")
         seen_conditions.add(key)
         conditions.append(condition)
+    if not all(condition.foreground_source != "annotation" for condition in conditions):
+        for reference in references:
+            if reference.mask_path is None and reference.inline_mask is None and reference.box_xyxy is None and reference.point_xy is None:
+                raise ExemplarInputError(
+                    "invalid_manifest",
+                    f"reference {reference.image_key!r} declares no support input",
+                )
     manifest = ReferenceManifest(
         path=manifest_path.resolve(),
         sha256=sha,
@@ -691,6 +763,8 @@ def load_reference_manifest(path: Path) -> ReferenceManifest:
         exclusions=tuple(_canonical(item) for item in exclusions),
         calibration_conditions=tuple(conditions),
         identity_digest="",
+        source_kind="manifest",
+        canonical_sha256=sha,
     )
     identity_bytes = json.dumps(
         {
@@ -752,6 +826,7 @@ class ExemplarRequest:
     megaregion_distance_px: float
     save_masked_image: str
     save_overlay: str
+    save_support: str
     output_bbox_format: str
     coco_representation: str
     coco_mask_format: str
@@ -767,6 +842,9 @@ class ExemplarRequest:
     coco_instances_sha256: str | None = None
     validation_selection: ValidationSelection | None = None
     rank_selection: RankSelection | None = None
+    reference_data: Path | None = None
+    foreground_source: str = "annotation"
+    reference_coco_used: bool = False
 
 
 def _selection_preview(selection: Path, *, species: bool = False) -> tuple[list[str], dict[str, str]]:
@@ -905,6 +983,721 @@ def _calibration_rows(
     return loaded, validation, keys, species_map
 
 
+_REFERENCE_CSV_COLUMNS = frozenset(
+    {
+        "image", "id", "annotation_id", "species", "mask",
+        "box_x", "box_y", "box_w", "box_h", "point_x", "point_y",
+    }
+)
+
+
+def _alpha_support_available(path: Path) -> bool:
+    from PIL import Image
+
+    try:
+        with Image.open(path) as image:
+            if "A" not in image.getbands():
+                return False
+            alpha = np.asarray(image.convert("RGBA"), dtype=np.uint8)[:, :, 3]
+    except Exception:  # noqa: BLE001 - unreadable was rejected during dimension check
+        return False
+    return bool((alpha > 0).any())
+
+
+def _coco_reference_index(path: Path) -> Any:
+    try:
+        payload, snapshot = load_coco_source(Path(path))
+        return index_coco("instances", payload, snapshot, input_bbox_format="xywh")
+    except CocoSourceError as exc:
+        message = exc.issues[0].message if getattr(exc, "issues", None) else str(exc)
+        raise ExemplarInputError("invalid_reference_coco", message) from exc
+
+
+def _normalized_annotation_id_value(value: Any) -> tuple[str, Any]:
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ExemplarInputError("invalid_reference_data", "annotation_id must be text or an integer")
+    text = str(value).strip()
+    if not text:
+        raise ExemplarInputError("invalid_reference_data", "annotation_id must not be empty")
+    if text.isdigit() and str(int(text)) == text:
+        return "int", int(text)
+    return "str", text
+
+
+def _coco_image_key_map(index: Any, image_root: Path) -> dict[str, int]:
+    mapping: dict[str, int] = {}
+    for image_id, image in index.images_by_id.items():
+        file_name = image.get("file_name")
+        if not isinstance(file_name, str) or not file_name.strip():
+            raise ExemplarInputError("invalid_reference_coco", "COCO image needs file_name")
+        raw = Path(file_name)
+        if raw.is_absolute() or ".." in raw.parts:
+            raise ExemplarInputError(
+                "invalid_reference_coco",
+                f"COCO image file_name must stay relative: {file_name!r}",
+            )
+        key = normalize_key(file_name)
+        if key in mapping:
+            raise ExemplarInputError(
+                "duplicate_coco_image",
+                f"duplicate COCO images resolve to the same normalized key {key!r}",
+            )
+        mapping[key] = int(image_id)
+    return mapping
+
+
+def _validate_coco_reference_dimensions(
+    index: Any,
+    key_map: Mapping[str, int],
+    *,
+    image_key: str,
+    width: int,
+    height: int,
+) -> None:
+    normalized = normalize_key(image_key)
+    image_id = key_map.get(normalized)
+    if image_id is None:
+        raise ExemplarInputError(
+            "reference_coco_image_missing",
+            f"reference image {image_key!r} is not present in the COCO source",
+        )
+    image = index.images_by_id.get(int(image_id))
+    if not isinstance(image, Mapping):
+        raise ExemplarInputError(
+            "invalid_reference_coco",
+            f"COCO image record for {image_key!r} is missing",
+        )
+    try:
+        coco_width = int(image.get("width"))
+        coco_height = int(image.get("height"))
+    except (TypeError, ValueError):
+        raise ExemplarInputError(
+            "invalid_reference_coco",
+            f"COCO image record for {image_key!r} has invalid dimensions",
+        ) from None
+    if (coco_width, coco_height) != (int(width), int(height)):
+        raise ExemplarInputError(
+            "conflicting_dimensions",
+            f"conflicting dimensions: reference image {image_key!r} is {int(width)}x{int(height)} "
+            f"but its COCO image record declares {coco_width}x{coco_height}",
+        )
+
+
+def _resolve_coco_annotation(
+    index: Any,
+    key_map: Mapping[str, int],
+    *,
+    concept: str,
+    image_key: str,
+    annotation_selector: str | None,
+) -> dict[str, Any]:
+    concept_categories = [
+        int(category_id)
+        for category_id, category in index.categories_by_id.items()
+        if str(category.get("name", "")).strip() == concept
+    ]
+    if len(concept_categories) != 1:
+        raise ExemplarInputError(
+            "invalid_reference_coco",
+            f"COCO categories must contain exactly one concept named {concept!r}",
+        )
+    concept_id = concept_categories[0]
+    normalized_key = normalize_key(image_key)
+    if normalized_key not in key_map:
+        raise ExemplarInputError(
+            "reference_coco_image_missing",
+            f"reference image {image_key!r} is not present in the COCO source",
+        )
+    image_id = key_map[normalized_key]
+    annotations = tuple(index.annotations_by_image.get(image_id, ()))
+    if annotation_selector:
+        wanted_kind, wanted = _normalized_annotation_id_value(annotation_selector)
+        matches = []
+        for annotation in annotations:
+            annotation_id = annotation.get("id")
+            try:
+                kind, value = _normalized_annotation_id_value(annotation_id)
+            except ExemplarInputError:
+                continue
+            if kind == wanted_kind and value == wanted:
+                matches.append(annotation)
+        if len(matches) == 1:
+            selected = matches[0]
+            if int(selected.get("category_id", -1)) != concept_id:
+                raise ExemplarInputError(
+                    "reference_coco_category_mismatch",
+                    f"annotation {annotation_selector!r} on {image_key!r} does not have concept {concept!r}",
+                )
+            return selected
+        if len(matches) > 1:
+            raise ExemplarInputError(
+                "reference_coco_annotation_ambiguous",
+                f"annotation_id {annotation_selector!r} matches multiple annotations on {image_key!r}",
+            )
+        # Distinguish wrong image / wrong category / unknown ID for diagnostics.
+        for other_image_id, other_annotations in index.annotations_by_image.items():
+            for annotation in other_annotations:
+                try:
+                    kind, value = _normalized_annotation_id_value(annotation.get("id"))
+                except ExemplarInputError:
+                    continue
+                if kind == wanted_kind and value == wanted:
+                    raise ExemplarInputError(
+                        "reference_coco_annotation_mismatch",
+                        f"annotation {annotation_selector!r} is not on matched image {image_key!r} or concept {concept!r}",
+                    )
+        raise ExemplarInputError(
+            "reference_coco_annotation_missing",
+            f"annotation_id {annotation_selector!r} was not found on {image_key!r}",
+        )
+    concept_annotations = [
+        annotation
+        for annotation in annotations
+        if int(annotation.get("category_id", -1)) == concept_id
+    ]
+    if not concept_annotations:
+        raise ExemplarInputError(
+            "reference_coco_annotation_missing",
+            f"image {image_key!r} has no {concept!r} annotation in the COCO source",
+        )
+    if len(concept_annotations) > 1:
+        raise ExemplarInputError(
+            "reference_coco_annotation_ambiguous",
+            f"image {image_key!r} has multiple {concept!r} annotations; provide annotation_id",
+        )
+    return concept_annotations[0]
+
+
+def load_reference_data(
+    path: Path,
+    *,
+    input_images_dir: Path | None,
+    categories: tuple[str, ...],
+    foreground_source: str,
+    support_type: str | None,
+    reference_mode: str,
+    fusion_mode: str,
+    coco_instances: Path | None,
+) -> tuple[ReferenceManifest, bool]:
+    """Parse a human reference CSV into the canonical frozen manifest identity."""
+    csv_path = Path(path)
+    _reject_symlinks(csv_path.absolute())
+    if not csv_path.is_file():
+        raise ExemplarInputError("invalid_path", f"reference_data does not exist or is not a file: {csv_path}")
+    if input_images_dir is None:
+        raise ExemplarInputError(
+            "missing_images", "--reference-data needs --input-images-dir for reference images"
+        )
+    image_root = _require_dir(input_images_dir, "input_images_dir")
+    assert image_root is not None
+    if foreground_source not in FOREGROUND_SOURCE_CHOICES:
+        raise ExemplarInputError(
+            "invalid_parameter", f"foreground_source must be one of {FOREGROUND_SOURCE_CHOICES}"
+        )
+    if support_type not in (None, "") and support_type not in SUPPORT_TYPES:
+        raise ExemplarInputError("invalid_parameter", f"support_type must be one of {SUPPORT_TYPES}")
+    explicit_support_type = str(support_type) if support_type not in (None, "") else None
+    if reference_mode not in REFERENCE_MODES:
+        raise ExemplarInputError("invalid_parameter", f"reference_mode must be one of {REFERENCE_MODES}")
+    if fusion_mode not in FUSION_MODES:
+        raise ExemplarInputError("invalid_parameter", f"fusion_mode must be one of {FUSION_MODES}")
+    try:
+        raw_bytes = csv_path.read_bytes()
+        raw_sha = hashlib.sha256(raw_bytes).hexdigest()
+        text = raw_bytes.decode("utf-8-sig")
+    except OSError as exc:
+        raise ExemplarInputError("invalid_path", f"cannot read reference_data: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise ExemplarInputError("invalid_reference_data", f"reference CSV is not UTF-8: {exc}") from exc
+    reader = csv.DictReader(io.StringIO(text))
+    headers = list(reader.fieldnames or [])
+    if len(set(headers)) != len(headers):
+        raise ExemplarInputError("invalid_reference_data", "reference CSV has duplicate column names")
+    if "image" not in headers:
+        raise ExemplarInputError("invalid_reference_data", "reference CSV needs an 'image' column")
+    rows: list[dict[str, str]] = []
+    for raw_row in reader:
+        row: dict[str, str] = {}
+        for column in headers:
+            value = raw_row.get(column)
+            row[column] = str(value).strip() if value is not None else ""
+        if not row.get("image"):
+            raise ExemplarInputError("invalid_reference_data", "reference CSV has an empty image reference")
+        rows.append(row)
+    if not rows:
+        raise ExemplarInputError("invalid_reference_data", "reference CSV selects no references")
+
+    def _family_values(row: Mapping[str, str], family: str) -> dict[str, str]:
+        if family == "mask":
+            return {"mask": row.get("mask", "")}
+        if family == "box":
+            return {name: row.get(name, "") for name in ("box_x", "box_y", "box_w", "box_h")}
+        return {name: row.get(name, "") for name in ("point_x", "point_y")}
+
+    family_present: dict[str, bool] = {}
+    for family in ("mask", "box", "point"):
+        present = False
+        for row in rows:
+            values = _family_values(row, family)
+            nonempty = [bool(v) for v in values.values()]
+            if any(nonempty):
+                present = True
+                if not all(nonempty):
+                    raise ExemplarInputError(
+                        "invalid_reference_data",
+                        f"reference CSV row {row['image']!r} has partial {family} support columns",
+                    )
+        family_present[family] = present
+    has_support_data = any(family_present.values())
+    has_annotation_selector = any(bool(row.get("annotation_id")) for row in rows)
+
+    coco_index = None
+    coco_key_map: dict[str, int] | None = None
+    reference_coco_used = False
+
+    def _ensure_coco() -> tuple[Any, dict[str, int]]:
+        nonlocal coco_index, coco_key_map
+        if coco_instances is None:
+            raise ExemplarInputError(
+                "missing_reference_coco",
+                "--coco-instances is required to resolve annotation supports with no inline support",
+            )
+        if coco_index is None:
+            coco_index = _coco_reference_index(Path(coco_instances))
+            coco_key_map = _coco_image_key_map(coco_index, image_root)
+        assert coco_key_map is not None
+        return coco_index, coco_key_map
+
+    if categories:
+        if len(categories) != 1:
+            raise ExemplarInputError(
+                "invalid_parameter",
+                "--reference-data accepts exactly one --categories concept name",
+            )
+        concept = categories[0]
+    else:
+        if coco_instances is None:
+            raise ExemplarInputError(
+                "missing_categories",
+                "--categories with exactly one concept name is required for --reference-data "
+                "unless --coco-instances supplies a single category that can be inferred",
+            )
+        index, _ = _ensure_coco()
+        category_names = sorted(
+            {
+                str(category.get("name", "")).strip()
+                for category in index.categories_by_id.values()
+                if str(category.get("name", "")).strip()
+            }
+        )
+        if len(category_names) == 1:
+            concept = category_names[0]
+        elif len(category_names) > 1:
+            raise ExemplarInputError(
+                "ambiguous_categories",
+                f"--categories is required when COCO has multiple categories: {', '.join(category_names)}",
+            )
+        else:
+            raise ExemplarInputError(
+                "missing_categories",
+                "--categories with exactly one concept name is required; COCO source has no categories",
+            )
+
+    resolved_source = foreground_source
+    if resolved_source == "auto":
+        if explicit_support_type is not None or has_support_data or has_annotation_selector:
+            resolved_source = "annotation"
+        else:
+            # Auto alpha requires every reference image to be a valid RGBA cutout.
+            image_paths = [
+                _manifest_relative_file(image_root, row["image"], "reference image")
+                for row in rows
+            ]
+            if all(_alpha_support_available(path) for path in image_paths):
+                resolved_source = "alpha"
+            elif coco_instances is not None:
+                # Plain RGB references can still be resolved from COCO annotations;
+                # require every reference row to match a concept annotation before
+                # selecting annotation mode (mask default, or box when no mask).
+                index, key_map = _ensure_coco()
+                for row in rows:
+                    _resolve_coco_annotation(
+                        index,
+                        key_map,
+                        concept=concept,
+                        image_key=normalize_key(row["image"]),
+                        annotation_selector=row.get("annotation_id") or None,
+                    )
+                resolved_source = "annotation"
+            else:
+                raise ExemplarInputError(
+                    "invalid_reference_source",
+                    "cannot auto-select foreground source without annotation data or RGBA alpha; "
+                    "pass --foreground-source full-image for plain RGB images",
+                )
+
+    if resolved_source in ("alpha", "full-image"):
+        if explicit_support_type is not None:
+            raise ExemplarInputError(
+                "invalid_parameter",
+                "--support-type is only valid with --foreground-source annotation",
+            )
+        if has_support_data:
+            raise ExemplarInputError(
+                "invalid_reference_data",
+                f"support columns must be empty for --foreground-source {resolved_source}",
+            )
+    if resolved_source == "annotation":
+        if explicit_support_type is None:
+            present_families = [family for family in ("mask", "box", "point") if family_present[family]]
+            if not present_families:
+                if coco_instances is not None:
+                    index, key_map = _ensure_coco()
+                    selected_annotations = [
+                        _resolve_coco_annotation(
+                            index,
+                            key_map,
+                            concept=concept,
+                            image_key=normalize_key(row["image"]),
+                            annotation_selector=row.get("annotation_id") or None,
+                        )
+                        for row in rows
+                    ]
+                    if all(bool(annotation.get("segmentation")) for annotation in selected_annotations):
+                        explicit_support_type = "mask"
+                    elif all(
+                        isinstance(annotation.get("bbox"), (list, tuple))
+                        and len(annotation.get("bbox")) == 4
+                        for annotation in selected_annotations
+                    ):
+                        explicit_support_type = "box"
+                    else:
+                        raise ExemplarInputError(
+                            "missing_support",
+                            "COCO reference annotations provide neither segmentation nor bbox support",
+                        )
+                else:
+                    raise ExemplarInputError(
+                        "ambiguous_support",
+                        "cannot infer --support-type from empty support columns; provide mask, box or point",
+                    )
+            elif len(present_families) > 1:
+                raise ExemplarInputError(
+                    "ambiguous_support",
+                    "multiple support families are present; specify --support-type mask, box or point",
+                )
+            else:
+                explicit_support_type = present_families[0]
+        support_type = explicit_support_type
+
+    references: list[ManifestReference] = []
+    seen_image_keys: set[str] = set()
+    seen_annotation_keys: set[str] = set()
+    condition = CalibrationCondition(
+        support_type=support_type if resolved_source == "annotation" else None,
+        reference_mode=reference_mode,
+        fusion_mode=fusion_mode,
+        foreground_source=resolved_source,
+    )
+    for row in rows:
+        raw_image = row["image"]
+        image_path = _manifest_relative_file(image_root, raw_image, "reference image")
+        image_data, image_snapshot = snapshot_bytes(image_path)
+        width, height = _image_dimensions(image_data, f"reference image {raw_image!r}")
+        normalized_image = normalize_key(raw_image)
+        row_id = row.get("id", "")
+        image_key = row_id if row_id else normalized_image
+        if not image_key:
+            raise ExemplarInputError("invalid_reference_data", "reference image key must not be empty")
+        if image_key in seen_image_keys:
+            raise ExemplarInputError(
+                "invalid_reference_data", f"reference CSV repeats reference identity {image_key!r}"
+            )
+        seen_image_keys.add(image_key)
+        species = row.get("species") or None
+        raw_annotation_selector = row.get("annotation_id") or None
+        annotation_value: Any = raw_annotation_selector
+        mask_rel: str | None = None
+        mask_path: Path | None = None
+        mask_sha: str | None = None
+        inline_mask: np.ndarray | None = None
+        box_xyxy: tuple[float, float, float, float] | None = None
+        point_xy: tuple[float, float] | None = None
+        if resolved_source == "annotation":
+            assert support_type in SUPPORT_TYPES
+            inline_available = False
+            if support_type == "mask":
+                if row.get("mask"):
+                    inline_available = True
+                    mask_rel = row["mask"]
+                    mask_path = _manifest_relative_file(csv_path.resolve().parent, mask_rel, "reference mask")
+                    mask_data, _mask_snapshot = snapshot_bytes(mask_path)
+                    mask_sha = hashlib.sha256(mask_data).hexdigest()
+            elif support_type == "box":
+                values = _family_values(row, "box")
+                if any(values.values()):
+                    inline_available = True
+                    try:
+                        numbers = [float(values[name]) for name in ("box_x", "box_y", "box_w", "box_h")]
+                    except ValueError as exc:
+                        raise ExemplarInputError(
+                            "invalid_reference_data", f"invalid box value for {image_key!r}"
+                        ) from exc
+                    if not all(math.isfinite(value) for value in numbers):
+                        raise ExemplarInputError(
+                            "invalid_reference_data", f"box values must be finite for {image_key!r}"
+                        )
+                    x, y, box_w, box_h = numbers
+                    box_xyxy = (x, y, x + box_w, y + box_h)
+            else:
+                values = _family_values(row, "point")
+                if any(values.values()):
+                    inline_available = True
+                    try:
+                        numbers = [float(values["point_x"]), float(values["point_y"])]
+                    except ValueError as exc:
+                        raise ExemplarInputError(
+                            "invalid_reference_data", f"invalid point value for {image_key!r}"
+                        ) from exc
+                    if not all(math.isfinite(value) for value in numbers):
+                        raise ExemplarInputError(
+                            "invalid_reference_data", f"point values must be finite for {image_key!r}"
+                        )
+                    point_xy = (numbers[0], numbers[1])
+            if not inline_available:
+                if support_type == "point":
+                    raise ExemplarInputError(
+                        "missing_support",
+                        f"reference {image_key!r} lacks inline point support (COCO keypoints are unsupported)",
+                    )
+                index, key_map = _ensure_coco()
+                reference_coco_used = True
+                try:
+                    selected = _resolve_coco_annotation(
+                        index,
+                        key_map,
+                        concept=concept,
+                        image_key=normalized_image,
+                        annotation_selector=raw_annotation_selector,
+                    )
+                except ExemplarInputError as exc:
+                    raise ExemplarInputError(exc.code, str(exc)) from exc
+                _validate_coco_reference_dimensions(
+                    index,
+                    key_map,
+                    image_key=normalized_image,
+                    width=width,
+                    height=height,
+                )
+                annotation_value = selected.get("id")
+                if support_type == "mask":
+                    from ....data.masks import decode_instance_mask
+
+                    try:
+                        decoded = decode_instance_mask(selected, width, height)
+                    except Exception as exc:  # noqa: BLE001
+                        raise ExemplarInputError(
+                            "invalid_reference_coco", f"cannot decode reference mask: {exc}"
+                        ) from exc
+                    inline_mask = np.asarray(decoded, dtype=np.uint8)
+                    mask_sha = hashlib.sha256(
+                        np.ascontiguousarray(inline_mask).tobytes()
+                    ).hexdigest()
+                else:
+                    bbox = selected.get("bbox")
+                    try:
+                        values = [float(v) for v in bbox]
+                    except Exception as exc:  # noqa: BLE001
+                        raise ExemplarInputError(
+                            "invalid_reference_coco", "COCO annotation bbox must have four numbers"
+                        ) from exc
+                    if len(values) != 4 or not all(math.isfinite(v) for v in values):
+                        raise ExemplarInputError(
+                            "invalid_reference_coco", "COCO annotation bbox must have four finite numbers"
+                        )
+                    x, y, box_w, box_h = values
+                    box_xyxy = (x, y, x + box_w, y + box_h)
+        if annotation_value is not None:
+            annotation_key = _stable_id(annotation_value, "annotation_id")
+            if annotation_key in seen_annotation_keys:
+                raise ExemplarInputError(
+                    "invalid_reference_data", f"reference CSV repeats annotation_id {annotation_key!r}"
+                )
+            seen_annotation_keys.add(annotation_key)
+        references.append(
+            ManifestReference(
+                image_key=image_key,
+                image=raw_image,
+                image_path=image_path,
+                image_sha256=image_snapshot.sha256,
+                image_snapshot=image_snapshot,
+                annotation_id=annotation_value,
+                width=width,
+                height=height,
+                species=species,
+                mask=mask_rel,
+                mask_path=mask_path,
+                mask_sha256=mask_sha,
+                box_xyxy=box_xyxy,
+                point_xy=point_xy,
+                inline_mask=inline_mask,
+            )
+        )
+    dataset_id = image_root.resolve().name or "exemplar"
+    payload = {
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "dataset_id": dataset_id,
+        "concept": concept,
+        "species_condition": "same-species",
+        "selection": {"rule": "reference-data-order"},
+        "references": [
+            {
+                "image_key": reference.image_key,
+                "image": reference.image,
+                **(
+                    {"annotation_id": reference.annotation_key()}
+                    if reference.annotation_key() is not None
+                    else {}
+                ),
+                "width": reference.width,
+                "height": reference.height,
+                **({"species": reference.species} if reference.species is not None else {}),
+                **({"mask": reference.mask} if reference.mask is not None else {}),
+                **(
+                    {"box_xyxy": list(reference.box_xyxy)}
+                    if reference.box_xyxy is not None
+                    else {}
+                ),
+                **(
+                    {"point_xy": list(reference.point_xy)}
+                    if reference.point_xy is not None
+                    else {}
+                ),
+            }
+            for reference in references
+        ],
+        "exclusions": [],
+        "calibration_conditions": [condition.to_json()],
+    }
+    canonical_bytes = json.dumps(
+        _canonical(payload), sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    canonical_sha = hashlib.sha256(canonical_bytes).hexdigest()
+    manifest = ReferenceManifest(
+        path=csv_path.resolve(),
+        sha256=raw_sha,
+        schema_version=MANIFEST_SCHEMA_VERSION,
+        dataset_id=dataset_id,
+        concept=concept,
+        species_condition="same-species",
+        selection={"rule": "reference-data-order"},
+        references=tuple(references),
+        exclusions=(),
+        calibration_conditions=(condition,),
+        identity_digest="",
+        source_kind="csv",
+        canonical_sha256=canonical_sha,
+    )
+    identity_bytes = json.dumps(
+        {
+            "sha256": canonical_sha,
+            "references": manifest.identity()["references"],
+            "conditions": [condition.to_json()],
+            "dataset_id": manifest.dataset_id,
+            "concept": manifest.concept,
+            "species_condition": manifest.species_condition,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    object.__setattr__(
+        manifest, "identity_digest", hashlib.sha256(identity_bytes.encode()).hexdigest()
+    )
+    return manifest, reference_coco_used
+
+
+def _reference_asset_paths(manifest: ReferenceManifest | None) -> list[Path]:
+    paths: list[Path] = []
+    if manifest is None:
+        return paths
+    paths.append(Path(manifest.path))
+    for reference in manifest.references:
+        if reference.image_path is not None:
+            paths.append(Path(reference.image_path))
+        if reference.mask_path is not None:
+            paths.append(Path(reference.mask_path))
+    return paths
+
+
+def exemplar_protected_paths(request: ExemplarRequest) -> tuple[Path, ...]:
+    """All CLI inputs plus resolved reference image/mask assets."""
+    paths: list[Path] = []
+    for name in (
+        "input_data",
+        "predictions",
+        "checkpoint",
+        "spatial_input",
+        "input_images_dir",
+        "basis_artifact",
+        "reference_manifest",
+        "reference_data",
+        "calibration_data",
+        "calibration_coco_instances",
+        "truth_data",
+        "coco_instances",
+    ):
+        value = getattr(request, name, None)
+        if value is not None:
+            paths.append(Path(value))
+    paths.extend(_reference_asset_paths(request.manifest))
+    return tuple(dict.fromkeys(paths))
+
+
+def _validate_save_basis_destination(
+    save_basis: Path | None,
+    protected_paths: Sequence[Path],
+    out_dir: Path,
+) -> None:
+    if save_basis is None:
+        return
+    save_resolved = Path(save_basis).resolve()
+    for input_path in protected_paths:
+        input_resolved = Path(input_path).resolve()
+        if save_resolved == input_resolved:
+            raise ExemplarInputError(
+                "output_clears_input",
+                f"--save-basis collides with input {input_path}",
+            )
+        if Path(input_path).is_dir() and input_resolved in save_resolved.parents:
+            raise ExemplarInputError(
+                "output_clears_input",
+                f"--save-basis lies inside input directory {input_path}",
+            )
+    output_resolved = Path(out_dir).resolve()
+    if save_resolved == output_resolved or output_resolved in save_resolved.parents:
+        raise ExemplarInputError(
+            "invalid_basis_output",
+            "--save-basis must be outside the output product directory",
+        )
+
+
+def validate_exemplar_input_safety(request: ExemplarRequest) -> None:
+    """Re-check destructive output protection against resolved reference assets."""
+    if not isinstance(request, ExemplarRequest):
+        raise ExemplarInputError("invalid_request", "input safety needs an ExemplarRequest")
+    protected = exemplar_protected_paths(request)
+    _validate_save_basis_destination(request.save_basis, protected, request.out_dir)
+    try:
+        check_output_dir(
+            Path(request.out_dir),
+            overwrite=bool(request.overwrite),
+            allow_existing=bool(request.resume),
+            protected_paths=protected,
+        )
+    except (ValueError, FileExistsError) as exc:
+        raise ExemplarInputError("invalid_output", str(exc)) from exc
+
+
 def resolve_exemplar_request(
     values: Mapping[str, Any], explicit_options: frozenset[str] = frozenset()
 ) -> ExemplarRequest:
@@ -955,6 +1748,9 @@ def resolve_exemplar_request(
     save_overlay = str(values.get("save_overlay") or "none")
     if save_overlay not in SAVE_OVERLAY_MODES:
         raise ExemplarInputError("invalid_parameter", f"save_overlay must be one of {SAVE_OVERLAY_MODES}")
+    save_support = str(values.get("save_support") or "none")
+    if save_support not in SAVE_SUPPORT_MODES:
+        raise ExemplarInputError("invalid_parameter", f"save_support must be one of {SAVE_SUPPORT_MODES}")
     output_bbox_format = str(values.get("output_bbox_format") or "xywh")
     if output_bbox_format not in OUTPUT_BBOX_FORMATS:
         raise ExemplarInputError("invalid_parameter", f"output_bbox_format must be one of {OUTPUT_BBOX_FORMATS}")
@@ -980,27 +1776,25 @@ def resolve_exemplar_request(
         counts_reference = counts_reference.strip()
     else:
         counts_reference = None
-    counts_semantics = values.get("counts_reference_semantics")
-    if counts_semantics in (None, ""):
-        counts_semantics = None
-    else:
-        counts_semantics = str(counts_semantics)
+    counts_semantics_input = values.get("counts_reference_semantics")
+    if counts_semantics_input not in (None, "", "candidate-components"):
+        raise ExemplarInputError(
+            "invalid_counts_semantics", "counts-reference semantics are fixed to candidate-components"
+        )
     export_components = bool(values.get("export_components", False))
     if counts_reference is not None:
-        if predictions is None and not export_components:
+        counts_semantics = "candidate-components"
+        if predictions is None:
+            # Online inference auto-enables persisted component export. Offline
+            # evaluation cannot mutate the loaded product; product validation
+            # later requires existing declared components.
+            export_components = True
+    else:
+        counts_semantics = None
+        if counts_semantics_input not in (None, ""):
             raise ExemplarInputError(
-                "counts_reference_needs_components",
-                "--counts-reference requires --export-components",
+                "orphan_counts_semantics", "counts-reference semantics requires --counts-reference"
             )
-        if counts_semantics != "candidate-components":
-            raise ExemplarInputError(
-                "invalid_counts_semantics",
-                "--counts-reference requires --counts-reference-semantics candidate-components",
-            )
-    elif counts_semantics is not None:
-        raise ExemplarInputError(
-            "orphan_counts_semantics", "--counts-reference-semantics requires --counts-reference"
-        )
 
     # Shared regions option resolution.
     checkpoint = _plain_path(values.get("checkpoint"), "checkpoint")
@@ -1009,6 +1803,13 @@ def resolve_exemplar_request(
     input_data = _plain_path(values.get("input_data"), "input_data")
     truth_data = _plain_path(values.get("truth_data"), "truth_data")
     coco_instances = _plain_path(values.get("coco_instances"), "coco_instances")
+    reference_manifest_path = _plain_path(values.get("reference_manifest"), "reference_manifest")
+    reference_data_path = _plain_path(values.get("reference_data"), "reference_data")
+    foreground_source = str(values.get("foreground_source") or "auto")
+    if foreground_source not in FOREGROUND_SOURCE_CHOICES:
+        raise ExemplarInputError(
+            "invalid_parameter", f"foreground_source must be one of {FOREGROUND_SOURCE_CHOICES}"
+        )
     calibration_data = _plain_path(values.get("calibration_data"), "calibration_data")
     calibration_coco = _plain_path(
         values.get("calibration_coco_instances"), "calibration_coco_instances"
@@ -1099,6 +1900,7 @@ def resolve_exemplar_request(
             "feature_view": "raw",
             "reference_mode": "multi-shot",
             "fusion_mode": "prototype",
+            "foreground_source": "auto",
             "device": "auto",
             "batch_size": 32,
             "num_workers": 4,
@@ -1110,6 +1912,7 @@ def resolve_exemplar_request(
             "megaregion_distance_px": 5.0,
             "save_masked_image": "none",
             "save_overlay": "none",
+            "save_support": "none",
             "output_bbox_format": "xywh",
             "resume": False,
             "export_components": False,
@@ -1143,6 +1946,7 @@ def resolve_exemplar_request(
             "megaregion_distance_px",
             "save_masked_image",
             "save_overlay",
+            "save_support",
             "output_bbox_format",
             "coco_representation",
             "coco_mask_format",
@@ -1216,6 +2020,7 @@ def resolve_exemplar_request(
             megaregion_distance_px=5.0,
             save_masked_image="none",
             save_overlay="none",
+            save_support="none",
             output_bbox_format="xywh",
             coco_representation="both",
             coco_mask_format="rle",
@@ -1236,14 +2041,12 @@ def resolve_exemplar_request(
     coco_instances = _require_file(coco_instances, "coco_instances")
     calibration_data = _require_file(calibration_data, "calibration_data")
     calibration_coco = _require_file(calibration_coco, "calibration_coco_instances")
-    if truth_data is None and coco_instances is not None:
-        raise ExemplarInputError("missing_truth", "paired evaluation needs --truth-data and --coco-instances")
     if coco_instances is None and truth_data is not None:
         raise ExemplarInputError(
             "missing_coco", "paired evaluation needs --truth-data and --coco-instances"
         )
     if truth_data is None:
-        if categories or assume_annotations_complete or boundary_tolerance_px is not None or counts_reference is not None:
+        if (categories and reference_data_path is None) or assume_annotations_complete or boundary_tolerance_px is not None:
             raise ExemplarInputError(
                 "inactive_truth", "evaluation options require paired --truth-data and --coco-instances"
             )
@@ -1268,7 +2071,9 @@ def resolve_exemplar_request(
             "export_needs_images",
             "RGB exports need --input-images-dir with --spatial-input; a cache stores no pixels",
         )
-    if support_type not in SUPPORT_TYPES:
+    if support_type in (None, ""):
+        support_type = None
+    elif not isinstance(support_type, str) or support_type not in SUPPORT_TYPES:
         raise ExemplarInputError("invalid_parameter", f"support_type must be one of {SUPPORT_TYPES}")
     if reference_mode not in REFERENCE_MODES:
         raise ExemplarInputError("invalid_parameter", f"reference_mode must be one of {REFERENCE_MODES}")
@@ -1312,6 +2117,8 @@ def resolve_exemplar_request(
         truth_data,
         coco_instances,
         basis_artifact,
+        reference_manifest_path,
+        reference_data_path,
         predictions,
     ):
         if item is not None:
@@ -1327,6 +2134,12 @@ def resolve_exemplar_request(
                 raise ExemplarInputError("output_clears_input", f"--save-basis collides with input {input_path}")
             if Path(input_path).is_dir() and input_resolved in save_resolved.parents:
                 raise ExemplarInputError("output_clears_input", f"--save-basis lies inside input directory {input_path}")
+        output_resolved = Path(out_dir).resolve()
+        if save_resolved == output_resolved or output_resolved in save_resolved.parents:
+            raise ExemplarInputError(
+                "invalid_basis_output",
+                "--save-basis must be outside the output product directory",
+            )
     try:
         check_output_dir(
             Path(out_dir),
@@ -1337,27 +2150,84 @@ def resolve_exemplar_request(
     except (ValueError, FileExistsError) as exc:
         raise ExemplarInputError("invalid_output", str(exc)) from exc
 
-    manifest_path = values.get("reference_manifest")
-    if manifest_path in (None, ""):
-        raise ExemplarInputError("missing_reference_manifest", "--reference-manifest is required")
-    manifest = load_reference_manifest(Path(manifest_path))
-    condition = CalibrationCondition(
-        support_type=support_type,
-        reference_mode=reference_mode,
-        fusion_mode=fusion_mode,
-    )
-    declared_conditions = set(manifest.calibration_conditions)
-    if condition not in declared_conditions:
+    if reference_manifest_path is not None and reference_data_path is not None:
         raise ExemplarInputError(
-            "undeclared_condition",
-            "requested support/reference/fusion condition is not declared in manifest calibration_conditions",
+            "ambiguous_reference_source", "pass only one of --reference-manifest or --reference-data"
         )
-    for reference in manifest.references:
-        if not reference.support_present(support_type):
+    if reference_manifest_path is None and reference_data_path is None:
+        raise ExemplarInputError(
+            "missing_reference_manifest", "one of --reference-manifest or --reference-data is required"
+        )
+    reference_coco_used = False
+    if reference_manifest_path is not None:
+        manifest = load_reference_manifest(Path(reference_manifest_path))
+        if foreground_source == "annotation" and support_type is None:
+            raise ExemplarInputError("invalid_parameter", "support_type is required for annotation foreground source")
+        if foreground_source in ("alpha", "full-image") and support_type is not None:
             raise ExemplarInputError(
-                "missing_support",
-                f"reference {reference.image_key!r} lacks the requested {support_type!r} support",
+                "invalid_parameter",
+                "--support-type is only valid with --foreground-source annotation",
             )
+        candidates = []
+        for candidate in manifest.calibration_conditions:
+            if candidate.reference_mode != reference_mode or candidate.fusion_mode != fusion_mode:
+                continue
+            if foreground_source != "auto" and candidate.foreground_source != foreground_source:
+                continue
+            if support_type is not None and (
+                candidate.foreground_source != "annotation" or candidate.support_type != support_type
+            ):
+                continue
+            candidates.append(candidate)
+        if not candidates:
+            raise ExemplarInputError(
+                "undeclared_condition",
+                "requested foreground/support/reference/fusion condition is not declared in manifest calibration_conditions",
+            )
+        if len(candidates) > 1:
+            raise ExemplarInputError(
+                "ambiguous_condition",
+                "multiple manifest calibration conditions match; specify --foreground-source and/or --support-type",
+            )
+        condition = candidates[0]
+        support_type = condition.support_type
+        foreground_source_resolved = condition.foreground_source
+        if condition.foreground_source == "annotation":
+            for reference in manifest.references:
+                if not reference.support_present(str(condition.support_type)):
+                    raise ExemplarInputError(
+                        "missing_support",
+                        f"reference {reference.image_key!r} lacks the requested {condition.support_type!r} support",
+                    )
+    else:
+        manifest, reference_coco_used = load_reference_data(
+            Path(reference_data_path),
+            input_images_dir=input_images_dir,
+            categories=categories,
+            foreground_source=foreground_source,
+            support_type=support_type,
+            reference_mode=reference_mode,
+            fusion_mode=fusion_mode,
+            coco_instances=coco_instances,
+        )
+        condition = manifest.calibration_conditions[0]
+        support_type = condition.support_type
+        foreground_source_resolved = condition.foreground_source
+        if not categories:
+            categories = (manifest.concept,)
+    if truth_data is None and coco_instances is not None and not reference_coco_used:
+        raise ExemplarInputError("missing_truth", "paired evaluation needs --truth-data and --coco-instances")
+    protected_paths.extend(_reference_asset_paths(manifest))
+    _validate_save_basis_destination(save_basis, protected_paths, Path(out_dir))
+    try:
+        check_output_dir(
+            Path(out_dir),
+            overwrite=overwrite,
+            allow_existing=resume,
+            protected_paths=tuple(protected_paths),
+        )
+    except (ValueError, FileExistsError) as exc:
+        raise ExemplarInputError("invalid_output", str(exc)) from exc
 
     calibration_selection = None
     validation_selection = None
@@ -1378,6 +2248,9 @@ def resolve_exemplar_request(
 
     reference_keys = {reference.image_key for reference in manifest.references}
     reference_key_norm = {normalize_key(reference.image_key) for reference in manifest.references}
+    if manifest.source_kind == "csv":
+        reference_keys.update(reference.image for reference in manifest.references)
+        reference_key_norm.update(normalize_key(reference.image) for reference in manifest.references)
     target_keys_preview = _selection_keys_for_targets(
         {"input_data": input_data, "spatial_input": spatial_input, "input_images_dir": input_images_dir}
     )
@@ -1450,8 +2323,6 @@ def resolve_exemplar_request(
                         f"same-species targets have other species: {bad}",
                     )
 
-    if truth_data is not None and calibration_data is not None:
-        pass
     if counts_reference is not None and truth_data is None:
         raise ExemplarInputError("missing_truth", "--counts-reference requires paired truth data")
 
@@ -1499,6 +2370,7 @@ def resolve_exemplar_request(
         megaregion_distance_px=megaregion_distance_px,
         save_masked_image=save_masked_image,
         save_overlay=save_overlay,
+        save_support=save_support,
         output_bbox_format=output_bbox_format,
         coco_representation=coco_representation,
         coco_mask_format=coco_mask_format,
@@ -1513,6 +2385,9 @@ def resolve_exemplar_request(
         truth_data_sha256=_sha256_file(truth_data) if truth_data is not None else None,
         coco_instances_sha256=_sha256_file(coco_instances) if coco_instances is not None else None,
         validation_selection=validation_selection,
+        reference_data=reference_data_path,
+        foreground_source=foreground_source_resolved,
+        reference_coco_used=reference_coco_used,
     )
 
 
@@ -1545,6 +2420,26 @@ def _normalized_options(request: ExemplarRequest) -> dict[str, Any]:
             "save_basis",
         )
     }
+    if getattr(request, "reference_data", None) is not None:
+        paths["reference_data"] = str(request.reference_data)
+    identities = {
+        "checkpoint_sha256": request.checkpoint_sha256,
+        "basis_sha256": request.basis_sha256,
+        "manifest_sha256": None if request.manifest is None else request.manifest.sha256,
+        "manifest_identity": None if request.manifest is None else request.manifest.identity_digest,
+        "calibration_data_sha256": request.calibration_data_sha256,
+        "calibration_coco_sha256": request.calibration_coco_sha256,
+        "calibration_selection_digest": (
+            None
+            if request.calibration_selection is None
+            else request.calibration_selection.identity.get("digest")
+        ),
+        "truth_data_sha256": request.truth_data_sha256,
+        "coco_instances_sha256": request.coco_instances_sha256,
+    }
+    if request.manifest is not None and request.manifest.source_kind == "csv":
+        identities["reference_source_kind"] = "csv"
+        identities["reference_canonical_sha256"] = request.manifest.canonical_sha256
     return _canonical(
         {
             "offline": bool(request.offline),
@@ -1559,21 +2454,7 @@ def _normalized_options(request: ExemplarRequest) -> dict[str, Any]:
                 "extract_size": request.extract_size,
                 "view": request.feature_view,
             },
-            "identities": {
-                "checkpoint_sha256": request.checkpoint_sha256,
-                "basis_sha256": request.basis_sha256,
-                "manifest_sha256": None if request.manifest is None else request.manifest.sha256,
-                "manifest_identity": None if request.manifest is None else request.manifest.identity_digest,
-                "calibration_data_sha256": request.calibration_data_sha256,
-                "calibration_coco_sha256": request.calibration_coco_sha256,
-                "calibration_selection_digest": (
-                    None
-                    if request.calibration_selection is None
-                    else request.calibration_selection.identity.get("digest")
-                ),
-                "truth_data_sha256": request.truth_data_sha256,
-                "coco_instances_sha256": request.coco_instances_sha256,
-            },
+            "identities": identities,
             "reference_condition": (
                 None if request.condition is None else request.condition.to_json()
             ),
@@ -1591,6 +2472,7 @@ def _normalized_options(request: ExemplarRequest) -> dict[str, Any]:
                 "megaregion_distance_px": float(request.megaregion_distance_px),
                 "save_masked_image": request.save_masked_image,
                 "save_overlay": request.save_overlay,
+                "save_support": request.save_support,
                 "output_bbox_format": request.output_bbox_format,
             },
             "evaluation": {

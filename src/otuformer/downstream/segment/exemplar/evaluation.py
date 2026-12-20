@@ -21,10 +21,12 @@ from ..evaluation import (
     surface_statistics,
 )
 from ..metrics import band_width, pixel_confusion, summarize_confusion
+from ..runtime import _run_lifecycle
 from ..records import ClassSchema, RunOutcome
 from ..targets import build_truth
 from .artifacts import (
     ExemplarProduct,
+    _component_groups,
     open_exemplar_product,
 )
 from .inputs import ExemplarInputError, ExemplarRequest
@@ -368,6 +370,89 @@ class _View:
     component_count: int | None
     component_masks: tuple[tuple[str, np.ndarray], ...]
     reference_id: str | None = None
+    crop_count: int = 0
+    megaregion_count: int = 0
+    megaregion_distance_px: float | None = None
+
+
+def _group_boxes(boxes: Sequence[Sequence[float]], distance: float) -> int:
+    """Count transitive bbox groups at the configured megaregion distance."""
+    if not boxes:
+        return 0
+    parent = list(range(len(boxes)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    def union(left: int, right: int) -> None:
+        a, b = find(left), find(right)
+        if a != b:
+            parent[max(a, b)] = min(a, b)
+
+    for i in range(len(boxes)):
+        x1, y1, w1, h1 = (float(value) for value in boxes[i][:4])
+        for j in range(i + 1, len(boxes)):
+            x2, y2, w2, h2 = (float(value) for value in boxes[j][:4])
+            dx = max(0.0, x1 - (x2 + w2), x2 - (x1 + w1))
+            dy = max(0.0, y1 - (y2 + h2), y2 - (y1 + h1))
+            if (dx * dx + dy * dy) ** 0.5 <= float(distance):
+                union(i, j)
+    return len({find(index) for index in range(len(boxes))})
+
+
+def _crop_box(entry: Mapping[str, Any]) -> tuple[float, float, float, float] | None:
+    try:
+        ox, oy = float(entry.get("offset_x", 0.0)), float(entry.get("offset_y", 0.0))
+        if "width" in entry and "height" in entry:
+            return (ox, oy, float(entry["width"]), float(entry["height"]))
+        sheet = entry.get("sheet_bbox_xywh")
+        if isinstance(sheet, (list, tuple)) and len(sheet) == 4:
+            _rx, _ry, rw, rh = (float(value) for value in sheet)
+            # Shared crop entries store object-origin offsets and a
+            # sheet-relative bbox; the absolute object box is offset + extent.
+            return (ox, oy, rw, rh)
+    except (TypeError, ValueError):
+        return None
+    return None
+
+
+def _crop_export_metrics(
+    record: ExemplarPrediction, manifest: Mapping[str, Any]
+) -> tuple[int, int, float]:
+    settings = manifest.get("output_settings") or {}
+    distance = float(settings.get("megaregion_distance_px", 5.0))
+    exports = record.exports if isinstance(record.exports, Mapping) else {}
+    crops = exports.get("crops") if isinstance(exports.get("crops"), list) else []
+    entries = [entry for entry in crops if isinstance(entry, Mapping)]
+    crop_paths = {str(entry.get("path")) for entry in entries if entry.get("path")}
+    crop_count = len(crop_paths)
+    stored_crop_count = exports.get("crop_count")
+    stored_megaregion_count = exports.get("megaregion_count")
+    if (
+        isinstance(stored_crop_count, int)
+        and not isinstance(stored_crop_count, bool)
+        and isinstance(stored_megaregion_count, int)
+        and not isinstance(stored_megaregion_count, bool)
+    ):
+        return int(stored_crop_count), int(stored_megaregion_count), distance
+    megaregion_ids = {
+        str(entry["megaregion_id"])
+        for entry in entries
+        if entry.get("megaregion_id") is not None
+    }
+    if megaregion_ids:
+        megaregion_count = len(megaregion_ids)
+    elif record.components:
+        megaregion_count = len(_component_groups(record.components, distance))
+    elif entries:
+        boxes = [box for entry in entries if (box := _crop_box(entry)) is not None]
+        megaregion_count = _group_boxes(boxes, distance) if len(boxes) == len(entries) else crop_count
+    else:
+        megaregion_count = 0
+    return crop_count, megaregion_count, distance
 
 
 def _primary_views(product: ExemplarProduct) -> dict[str, _View]:
@@ -385,6 +470,7 @@ def _primary_views(product: ExemplarProduct) -> dict[str, _View]:
             )
             for component in record.components
         )
+        crop_count, megaregion_count, distance_px = _crop_export_metrics(record, product.manifest)
         views[key] = _View(
             labels=labels,
             support=support,
@@ -393,6 +479,9 @@ def _primary_views(product: ExemplarProduct) -> dict[str, _View]:
             score_basis=record.score_basis,
             component_count=len(record.components) if enabled else None,
             component_masks=component_masks if enabled else (),
+            crop_count=crop_count,
+            megaregion_count=megaregion_count,
+            megaregion_distance_px=distance_px,
         )
     return views
 
@@ -453,6 +542,7 @@ def _reference_views(
             )
             support = np.ones(mask.shape, dtype=bool)
             components = _connected_components(mask, connectivity) if enabled else ()
+            crop_count, megaregion_count, distance_px = _crop_export_metrics(record, product.manifest)
             view = _View(
                 labels=mask.astype(np.uint8),
                 support=support,
@@ -462,6 +552,9 @@ def _reference_views(
                 component_count=len(components) if enabled else None,
                 component_masks=components,
                 reference_id=ref_id,
+                crop_count=crop_count,
+                megaregion_count=megaregion_count,
+                megaregion_distance_px=distance_px,
             )
             by_reference.setdefault(ref_id, {})[key] = view
     return by_reference
@@ -653,6 +746,9 @@ def _evaluate_pass(
                 "hd95_px": image_hd95,
                 "truth_concept_instance_count": len(concept_annotations),
                 "component_count": view.component_count,
+                "crop_count": view.crop_count,
+                "megaregion_count": view.megaregion_count,
+                "megaregion_distance_px": view.megaregion_distance_px,
                 "component_truth_instance_touched_count": component_touched,
                 "component_truth_instance_mean_coverage": (
                     float(np.mean(component_coverages)) if component_coverages else None
@@ -765,6 +861,11 @@ def _pass_metrics(
             if component_enabled
             else None
         ),
+        "exported_crop_files": sum(int(row.get("crop_count") or 0) for row in per_image),
+        "exported_megaregions": sum(int(row.get("megaregion_count") or 0) for row in per_image),
+        "megaregion_distance_px": float(
+            (product.manifest.get("output_settings") or {}).get("megaregion_distance_px", 5.0)
+        ),
         "component_export_enabled": component_enabled,
         **counts_metrics,
     }
@@ -806,6 +907,9 @@ _METRIC_COLUMNS = [
     "count_mae",
     "count_mean_signed_error",
     "count_exact_rate",
+    "exported_crop_files",
+    "exported_megaregions",
+    "megaregion_distance_px",
 ]
 
 _PER_IMAGE_COLUMNS = [
@@ -838,6 +942,9 @@ _PER_IMAGE_COLUMNS = [
     "hd95_px",
     "truth_concept_instance_count",
     "component_count",
+    "crop_count",
+    "megaregion_count",
+    "megaregion_distance_px",
     "component_truth_instance_touched_count",
     "component_truth_instance_mean_coverage",
     "count_reference",
@@ -1211,7 +1318,7 @@ def evaluate_exemplar_product(
             aggregate = {
                 key: (
                     base_row.get(key)
-                    if key in ("image_key", "status", "width", "height", "annotation_status", "truth_scope", "eligible_pixels", "supported_pixels", "boundary_tolerance_px", "boundary_iou_band_px", "truth_concept_instance_count", "confirmed_empty", "truth_empty", "count_reference")
+                    if key in ("image_key", "status", "width", "height", "annotation_status", "truth_scope", "eligible_pixels", "supported_pixels", "boundary_tolerance_px", "boundary_iou_band_px", "truth_concept_instance_count", "confirmed_empty", "truth_empty", "count_reference", "crop_count", "megaregion_count", "megaregion_distance_px")
                     else None
                 )
                 for key in _PER_IMAGE_COLUMNS
@@ -1238,6 +1345,8 @@ def evaluate_exemplar_product(
                 if key == "prediction_status":
                     statuses = {row.get(key) for row in reference_rows}
                     aggregate[key] = statuses.pop() if len(statuses) == 1 else "mixed"
+                elif key == "prediction_empty":
+                    aggregate[key] = all(bool(row.get(key)) for row in reference_rows)
                 elif values and all(isinstance(value, (int, float)) for value in values):
                     aggregate[key] = float(np.mean(values))
                 else:
@@ -1570,12 +1679,41 @@ def evaluate_online_exemplar(
 
 
 def evaluate_exemplar_request(
-    request: ExemplarRequest, *, command_line: str | None = None
+    request: ExemplarRequest,
+    *,
+    command_line: str | None = None,
+    explicit_options: frozenset[str] = frozenset(),
 ) -> RunOutcome:
-    from ..runtime import EXIT_COMPLETE, EXIT_PARTIAL
-
     if not isinstance(request, ExemplarRequest) or not request.offline:
         raise ValueError("evaluate_exemplar_request needs an offline ExemplarRequest")
+    if request.predictions is None or request.truth_data is None or request.coco_instances is None:
+        raise ValueError("offline evaluation needs predictions, truth and COCO inputs")
+    from .runtime import _exemplar_logging_request
+
+    return _evaluate_exemplar_lifecycle(
+        _exemplar_logging_request(request),
+        exemplar_request=request,
+        command_line=command_line,
+        explicit_options=explicit_options,
+    )
+
+
+@_run_lifecycle("exemplar", reraise_errors=True)
+def _evaluate_exemplar_lifecycle(
+    request_map: Mapping[str, Any],
+    *,
+    exemplar_request: ExemplarRequest,
+    command_line: str | None = None,
+    explicit_options: frozenset[str] = frozenset(),
+) -> RunOutcome:
+    from ..runtime import (
+        EXIT_COMPLETE,
+        EXIT_PARTIAL,
+        _apply_cpu_budget,
+        _prepare_out_dir,
+    )
+
+    request = exemplar_request
     if request.predictions is None or request.truth_data is None or request.coco_instances is None:
         raise ValueError("offline evaluation needs predictions, truth and COCO inputs")
     product = open_exemplar_product(Path(request.predictions))
@@ -1604,19 +1742,9 @@ def evaluate_exemplar_request(
         )
         if value is not None
     )
+    cpus = _apply_cpu_budget(request.cpus)
     try:
-        check_output_dir(
-            Path(request.out_dir),
-            overwrite=bool(request.overwrite),
-            allow_existing=False,
-            protected_paths=protected,
-        )
-        prepare_output_dir(
-            Path(request.out_dir),
-            overwrite=bool(request.overwrite),
-            allow_existing=False,
-            protected_paths=protected,
-        )
+        out = _prepare_out_dir(request_map, protected)
     except (ValueError, FileExistsError) as exc:
         raise ValueError(str(exc)) from exc
     evaluation = evaluate_exemplar_product(
@@ -1624,7 +1752,7 @@ def evaluate_exemplar_request(
         truth,
         counts_reference=request.counts_reference,
         counts_reference_semantics=request.counts_reference_semantics,
-        out_dir=Path(request.out_dir),
+        out_dir=out,
         boundary_tolerance_px=request.boundary_tolerance_px,
         connectivity=request.connectivity,
     )
@@ -1639,5 +1767,6 @@ def evaluate_exemplar_request(
             "metrics": dict(evaluation.metrics),
             "summary": dict(evaluation.summary),
             "command_line": command_line,
+            "cpus": cpus,
         },
     )

@@ -331,6 +331,18 @@ def test_basis_option_combinations_and_path_safety(tmp_path):
                 save_basis=checkpoint,
             )
         )
+    out_dir = tmp_path / "basis-output"
+    out_dir.mkdir()
+    with pytest.raises(ExemplarInputError, match="outside the output product"):
+        _resolve(
+            _base(
+                tmp_path,
+                reference_manifest=manifest_path,
+                feature_view="debiased",
+                out_dir=out_dir,
+                save_basis=out_dir / "basis.npz",
+            )
+        )
     with pytest.raises(ExemplarInputError, match="parent"):
         _resolve(
             _base(
@@ -612,16 +624,13 @@ def test_counts_declaration_and_truth_pairs(tmp_path):
         "reference_manifest": manifest_path,
         "support_type": "mask",
     }
-    with pytest.raises(ExemplarInputError, match="export-components"):
+    with pytest.raises(ExemplarInputError, match="paired truth data"):
         _resolve({**base, "counts_reference": "count_col"})
-    with pytest.raises(ExemplarInputError, match="candidate-components"):
-        _resolve({**base, "counts_reference": "count_col", "export_components": True})
     with pytest.raises(ExemplarInputError, match="candidate-components"):
         _resolve(
             {
                 **base,
                 "counts_reference": "count_col",
-                "export_components": True,
                 "counts_reference_semantics": "instances",
             }
         )
@@ -638,9 +647,7 @@ def test_counts_declaration_and_truth_pairs(tmp_path):
             **base,
             "truth_data": selection,
             "coco_instances": coco,
-            "export_components": True,
             "counts_reference": "count_col",
-            "counts_reference_semantics": "candidate-components",
             "connectivity": 4,
         }
     )
