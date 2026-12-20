@@ -811,67 +811,89 @@ The prototype-fit 999-region safeguard applies only while fitting prototypes; qu
 ### `--reference-manifest`
 
 - **Purpose:** Frozen `otuformer.exemplar.references.v1` JSON declaring dataset, exact concept, species condition, ordered references, exclusions and the complete ordered calibration-condition set.
+
 - **Applies to:** `exemplar` inference; required.
+
 - **Type / default / values:** `Path`; default `none`.
 
 ### `--support-type`
 
 - **Purpose:** Reference support input: `mask` binary mask path, `box` continuous original-coordinate `box_xyxy`, or `point` original-coordinate `point_xy`.
+
 - **Applies to:** `exemplar` inference; required.
+
 - **Type / default / values:** `str`; default `none`. Values: `mask | box | point`.
 
 ### `--reference-mode`
 
 - **Purpose:** `multi-shot` uses the declared ordered reference set as one prompt; `one-shot` runs each manifest reference separately and reports reference-level distribution.
+
 - **Applies to:** `exemplar`.
+
 - **Type / default / values:** `str`; default `multi-shot`. Values: `one-shot | multi-shot`.
 
 ### `--fusion-mode`
 
 - **Purpose:** `prototype` is the official INSID3 prototype-averaging route; `score` is the operator-approved OTU-Former arithmetic-mean score-fusion extension, reported separately.
+
 - **Applies to:** `exemplar`.
+
 - **Type / default / values:** `str`; default `prototype`. Values: `prototype | score`.
 
 ### `--feature-view`
 
 - **Purpose:** `raw` uses raw channel-normalized spatial features; `debiased` projects off an estimated positional basis and calibrates one shared rank for the declared scope.
+
 - **Applies to:** `exemplar`.
+
 - **Type / default / values:** `str`; default `raw`. Values: `raw | debiased`.
 
 ### `--calibration-data`
 
 - **Purpose:** Calibration selection CSV paired with `--calibration-coco-instances`; every selected image needs eligible confirmed-positive exact-concept truth and must be disjoint from references, targets and held-out species.
+
 - **Applies to:** `exemplar` debiased inference; paired with `--calibration-coco-instances`; rejected for raw view.
+
 - **Type / default / values:** `Path`; default `none`.
 
 ### `--calibration-coco-instances`
 
 - **Purpose:** COCO instances truth for `--calibration-data`; both calibration options must be supplied together and resolve the manifest concept and dataset.
+
 - **Applies to:** `exemplar` debiased inference; paired with `--calibration-data`; rejected for raw view.
+
 - **Type / default / values:** `Path`; default `none`.
 
 ### `--basis-artifact`
 
 - **Purpose:** Compatible `otuformer.exemplar.positional-basis.v1` NPZ for spatial-input debiased inference only; checkpoint debiased inference constructs the basis itself and raw inference rejects basis options.
+
 - **Applies to:** `exemplar` spatial-input debiased inference.
+
 - **Type / default / values:** `Path`; default `none`.
 
 ### `--save-basis`
 
 - **Purpose:** Write the computed positional-basis NPZ for checkpoint debiased inference only; incompatible with spatial-input and raw inference and never overwrites an input.
+
 - **Applies to:** `exemplar` checkpoint debiased inference.
+
 - **Type / default / values:** `Path`; default `none`.
 
 ### `--export-components`
 
 - **Purpose:** Persist connected candidate components derived from the final merged mask under `predictions/components/`; needed for `--counts-reference`; does not alter matching or the primary mask.
+
 - **Applies to:** `exemplar`.
+
 - **Type / default / values:** `bool`; default `false`.
 
 ### `--counts-reference-semantics`
 
 - **Purpose:** Explicit truth-count declaration for `--counts-reference`; only `candidate-components` is accepted and compares retained candidate components, never target images or merged concepts.
+
 - **Applies to:** `exemplar` evaluation with `--counts-reference`.
+
 - **Type / default / values:** `str`; default `none`. Values: `candidate-components`.
 
 ## Inputs

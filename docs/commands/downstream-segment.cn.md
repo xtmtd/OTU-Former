@@ -809,67 +809,89 @@ regions 叶按以下模式规则使用上方共享选项：在线运行恰好一
 ### `--reference-manifest`
 
 - **目的：** 冻结的 `otuformer.exemplar.references.v1` JSON，声明数据集、精确类别概念、物种条件、有序参考、排除项和完整有序的校准条件集合。
+
 - **适用于：** `exemplar` 推理；必填。
+
 - **类型/默认值/取值:** `Path`；默认 `none`。
 
 ### `--support-type`
 
 - **目的：** 参考支持输入：`mask` 二值掩码路径、`box` 连续原图坐标 `box_xyxy` 或 `point` 原图坐标 `point_xy`。
+
 - **适用于：** `exemplar` 推理；必填。
+
 - **类型/默认值/取值:** `str`；默认 `none`。取值：`mask | box | point`。
 
 ### `--reference-mode`
 
 - **目的：** `multi-shot` 使用声明的有序参考集合作为单个提示；`one-shot` 分别运行每个清单参考并报告参考级分布。
+
 - **适用于：** `exemplar`。
+
 - **类型/默认值/取值:** `str`；默认 `multi-shot`。取值：`one-shot | multi-shot`。
 
 ### `--fusion-mode`
 
 - **目的：** `prototype` 是官方 INSID3 原型平均路线；`score` 是经操作者批准的 OTU-Former 算术平均分数融合扩展，单独标注。
+
 - **适用于：** `exemplar`。
+
 - **类型/默认值/取值:** `str`；默认 `prototype`。取值：`prototype | score`。
 
 ### `--feature-view`
 
 - **目的：** `raw` 使用原始通道归一化空间特征；`debiased` 投影到估计位置基的正交补并按声明范围校准单一共享秩。
+
 - **适用于：** `exemplar`。
+
 - **类型/默认值/取值:** `str`；默认 `raw`。取值：`raw | debiased`。
 
 ### `--calibration-data`
 
 - **目的：** 校准选择 CSV，必须与 `--calibration-coco-instances` 配对；每个选中图像都需要合格的确认正例精确类别真值，且必须与参考、目标和留出物种不重叠。
+
 - **适用于：** `exemplar` 去偏推理；与 `--calibration-coco-instances` 配对；原始视图拒绝。
+
 - **类型/默认值/取值:** `Path`；默认 `none`。
 
 ### `--calibration-coco-instances`
 
 - **目的：** `--calibration-data` 的 COCO 实例真值；两个校准选项必须同时提供，并解析清单的类别概念和数据集。
+
 - **适用于：** `exemplar` 去偏推理；与 `--calibration-data` 配对；原始视图拒绝。
+
 - **类型/默认值/取值:** `Path`；默认 `none`。
 
 ### `--basis-artifact`
 
 - **目的：** 仅用于空间输入去偏推理的兼容 `otuformer.exemplar.positional-basis.v1` NPZ；检查点去偏推理自行构建基，原始推理拒绝基相关选项。
+
 - **适用于：** `exemplar` 空间输入去偏推理。
+
 - **类型/默认值/取值:** `Path`；默认 `none`。
 
 ### `--save-basis`
 
 - **目的：** 仅用于检查点去偏推理写出计算得到的位置基 NPZ；与空间输入和原始推理不兼容，且不得覆盖输入。
+
 - **适用于：** `exemplar` 检查点去偏推理。
+
 - **类型/默认值/取值:** `Path`；默认 `none`。
 
 ### `--export-components`
 
 - **目的：** 从最终合并掩码导出连通的候选组件到 `predictions/components/`；`--counts-reference` 需要它；不改变匹配或主掩码。
+
 - **适用于：** `exemplar`。
+
 - **类型/默认值/取值:** `bool`；默认 `false`。
 
 ### `--counts-reference-semantics`
 
 - **目的：** `--counts-reference` 的显式真值计数声明；仅接受 `candidate-components`，比较保留的候选组件数，不比较目标图像数或合并概念数。
+
 - **适用于：** `exemplar` 带 `--counts-reference` 的评价。
+
 - **类型/默认值/取值:** `str`；默认 `none`。取值：`candidate-components`。
 
 ## 输入
