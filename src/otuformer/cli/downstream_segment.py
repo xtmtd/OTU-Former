@@ -17,7 +17,7 @@ from otuformer.cli import docs_url
 class _SegmentGroup(TyperGroup):
     def list_commands(self, ctx):
         commands = super().list_commands(ctx)
-        order = {"discover": 0, "semantic": 1, "regions": 2}
+        order = {"discover": 0, "semantic": 1, "regions": 2, "exemplar": 3}
         return sorted(commands, key=lambda name: order.get(name, len(order)))
 
 
@@ -26,7 +26,8 @@ app = typer.Typer(
         "Foreground discovery and frozen-backbone semantic masks.\n\n"
         "  discover  find foreground candidates without fitting a model\n"
         "  semantic  train, predict or evaluate one linear pixel head\n"
-        "  regions   cluster frozen patch or Part-DINO-style regions\n\n"
+        "  regions   cluster frozen patch or Part-DINO-style regions\n"
+        "  exemplar  match a reference concept across target images\n\n"
         "Docs:\n"
         f"  {docs_url('downstream-segment')}"
     ),
@@ -100,6 +101,41 @@ def _run(operation: str, values: dict, ctx: typer.Context) -> None:
             typer.echo(f"segment regions rejected: {exc}", err=True)
             raise typer.Exit(EXIT_INVALID) from None
         typer.echo(f"segment regions: {outcome.status}")
+        raise typer.Exit(outcome.exit_code)
+
+    if operation == "exemplar":
+        from otuformer.downstream.segment.exemplar.inputs import (
+            ExemplarInputError,
+            resolve_exemplar_request,
+        )
+        from otuformer.downstream.segment.exemplar.recovery import ExemplarRecovery
+        from otuformer.downstream.segment.exemplar.runtime import run_exemplar
+
+        try:
+            request = resolve_exemplar_request(values, explicit)
+        except (ExemplarInputError, ValueError) as exc:
+            typer.echo(f"segment exemplar rejected: {exc}", err=True)
+            raise typer.Exit(EXIT_INVALID) from None
+        try:
+            from otuformer.cli import format_user_command
+
+            command_line = format_user_command(ctx, values, f"{COMMAND} exemplar")
+            if request.offline:
+                from otuformer.downstream.segment.exemplar.evaluation import (
+                    evaluate_exemplar_request,
+                )
+
+                outcome = evaluate_exemplar_request(request, command_line=command_line)
+            else:
+                port = ExemplarRecovery()
+                try:
+                    outcome = run_exemplar(request, recovery=port)
+                finally:
+                    port.close()
+        except (ValueError, FileExistsError) as exc:
+            typer.echo(f"segment exemplar rejected: {exc}", err=True)
+            raise typer.Exit(EXIT_INVALID) from None
+        typer.echo(f"segment exemplar: {outcome.status}")
         raise typer.Exit(outcome.exit_code)
 
     runner = {
@@ -588,8 +624,115 @@ def semantic_evaluate_command(
     )
 
 
+def exemplar_command(
+    ctx: typer.Context,
+    input_data: Path | None = typer.Option(None, "--input-data", path_type=Path, help="Selection CSV with an image column. Omitted: all source images.", rich_help_panel="Input data"),
+    predictions: Path | None = typer.Option(None, "--predictions", path_type=Path, help="Saved exemplar prediction product for offline evaluation; no inference options.", rich_help_panel="Input data"),
+    checkpoint: Path | None = _SOURCE_OPTIONS["checkpoint"],
+    spatial_input: Path | None = _SOURCE_OPTIONS["spatial_input"],
+    feature_branch: str = _SOURCE_OPTIONS["feature_branch"],
+    feature_layers: str | None = typer.Option(None, "--feature-layers", help="Ordered complete transformer block paths; mutually exclusive with --feature-layer-preset.", rich_help_panel="Feature source"),
+    feature_layer_preset: str | None = typer.Option(None, "--feature-layer-preset", help="Spatial source preset: last, last4, or distributed4.", rich_help_panel="Feature source"),
+    feature_norm: str = _SOURCE_OPTIONS["feature_norm"],
+    feature_aggregation: str | None = typer.Option(None, "--feature-aggregation", help="Fixed fusion aggregation: per-layer | mean | concat. weighted-sum and learned fusion are unsupported.", rich_help_panel="Feature source"),
+    feature_fusion: str = typer.Option("single-stage", "--feature-fusion", help="Fusion mode: single-stage (only supported).", rich_help_panel="Feature source"),
+    extract_size: str = _SOURCE_OPTIONS["extract_size"],
+    input_images_dir: Path | None = typer.Option(None, "--input-images-dir", path_type=Path, help="Root of original RGB images.", rich_help_panel="Feature source"),
+    basis_artifact: Path | None = typer.Option(None, "--basis-artifact", path_type=Path, help="Compatible positional-basis NPZ for spatial-input debiased inference.", rich_help_panel="Feature source"),
+    reference_manifest: Path | None = typer.Option(None, "--reference-manifest", path_type=Path, help="Frozen otuformer.exemplar.references.v1 JSON manifest.", rich_help_panel="Exemplar"),
+    support_type: str | None = typer.Option(None, "--support-type", help="Reference support condition: mask | box | point.", rich_help_panel="Exemplar"),
+    reference_mode: str = typer.Option("multi-shot", "--reference-mode", help="Reference prompt mode: one-shot | multi-shot (default).", rich_help_panel="Exemplar"),
+    fusion_mode: str = typer.Option("prototype", "--fusion-mode", help="Official prototype averaging (default) or operator-approved score-fusion extension.", rich_help_panel="Exemplar"),
+    feature_view: str = typer.Option("raw", "--feature-view", help="Feature view: raw (default) | debiased.", rich_help_panel="Exemplar"),
+    calibration_data: Path | None = typer.Option(None, "--calibration-data", path_type=Path, help="Calibration selection CSV; must be paired with --calibration-coco-instances.", rich_help_panel="Exemplar"),
+    calibration_coco_instances: Path | None = typer.Option(None, "--calibration-coco-instances", path_type=Path, help="Calibration COCO instances JSON.", rich_help_panel="Exemplar"),
+    truth_data: Path | None = typer.Option(None, "--truth-data", path_type=Path, help="Truth CSV selecting evaluation images; online evaluation requires paired --coco-instances.", rich_help_panel="Evaluation and reporting"),
+    coco_instances: Path | None = typer.Option(None, "--coco-instances", path_type=Path, help="COCO instances JSON supplying truth masks; required with --truth-data.", rich_help_panel="Evaluation and reporting"),
+    categories: list[str] | None = typer.Option(None, "--categories", help="Repeatable exact truth COCO category name.", rich_help_panel="Evaluation and reporting"),
+    assume_annotations_complete: bool = typer.Option(False, "--assume-annotations-complete", help="Confirm rows without annotation_status are complete.", rich_help_panel="Evaluation and reporting"),
+    input_bbox_format: str = typer.Option("xywh", "--input-bbox-format", help="COCO box format: xywh (default), xyxy or auto.", rich_help_panel="Evaluation and reporting"),
+    boundary_tolerance_px: int | None = typer.Option(None, "--boundary-tolerance-px", help="Positive boundary tolerance in original pixels.", rich_help_panel="Evaluation and reporting"),
+    connectivity: int = typer.Option(8, "--connectivity", help="Connected-component connectivity: 4 | 8.", rich_help_panel="Evaluation and reporting"),
+    counts_reference: str | None = typer.Option(None, "--counts-reference", help="Truth CSV count column for candidate-component counts only.", rich_help_panel="Evaluation and reporting"),
+    counts_reference_semantics: str | None = typer.Option(None, "--counts-reference-semantics", help="Required declaration for --counts-reference: candidate-components.", rich_help_panel="Evaluation and reporting"),
+    device: str = typer.Option("auto", "--device", help="Device: auto | cpu | cuda | mps.", rich_help_panel="Runtime and reproducibility"),
+    batch_size: int = typer.Option(32, "--batch-size", help="Batch size for checkpoint feature encoding.", rich_help_panel="Runtime and reproducibility"),
+    num_workers: int = typer.Option(4, "--num-workers", help="Workers for image loading/preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
+    cpus: int = typer.Option(8, "--cpus", help="CPU threads for PyTorch and numerical operations.", rich_help_panel="Runtime and reproducibility"),
+    out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Output directory for the exemplar product.", rich_help_panel="Output and safety"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight.", rich_help_panel="Output and safety"),
+    resume: bool = typer.Option(False, "--resume", help="Continue this same request in --out-dir. Incompatible with --overwrite; single writer only.", rich_help_panel="Output and safety"),
+    save_object_crops: str = typer.Option("none", "--save-object-crops", help="Crop export mode: none | separate | sheet | megacrops.", rich_help_panel="Output and safety"),
+    megaregion_distance_px: float = typer.Option(5.0, "--megaregion-distance-px", help="Spatial grouping distance in original pixels; finite and nonnegative.", rich_help_panel="Output and safety"),
+    save_masked_image: str = typer.Option("none", "--save-masked-image", help="Masked image export: none | black | binary | color.", rich_help_panel="Output and safety"),
+    save_overlay: str = typer.Option("none", "--save-overlay", help="Overlay export: none | color | color-fill | monochrome.", rich_help_panel="Output and safety"),
+    output_bbox_format: str = typer.Option("xywh", "--output-bbox-format", help="Component box format: xywh (default) or xyxy.", rich_help_panel="Output and safety"),
+    coco_representation: str = typer.Option("both", "--coco-representation", help="Additive COCO instances export: merged | components | both (default).", rich_help_panel="Output and safety"),
+    coco_mask_format: str = typer.Option("rle", "--coco-mask-format", help="COCO mask representation: rle (default) | polygon | both.", rich_help_panel="Output and safety"),
+    export_components: bool = typer.Option(False, "--export-components", help="Export connected candidate component regions derived from the merged mask.", rich_help_panel="Output and safety"),
+    save_basis: Path | None = typer.Option(None, "--save-basis", path_type=Path, help="Write the computed positional-basis NPZ for checkpoint debiased inference.", rich_help_panel="Output and safety"),
+) -> None:
+    """Match a reference concept across target images with frozen spatial features.
+
+    Example:
+      otuformer downstream segment exemplar --checkpoint ssl.pth --input-images-dir images --reference-manifest refs.json --support-type mask --out-dir matching
+    """
+    _run(
+        "exemplar",
+        {
+            "input_data": input_data,
+            "predictions": predictions,
+            "checkpoint": checkpoint,
+            "spatial_input": spatial_input,
+            "feature_branch": feature_branch,
+            "feature_layers": feature_layers,
+            "feature_layer_preset": feature_layer_preset,
+            "feature_norm": feature_norm,
+            "feature_aggregation": feature_aggregation,
+            "feature_fusion": feature_fusion,
+            "extract_size": extract_size,
+            "input_images_dir": input_images_dir,
+            "basis_artifact": basis_artifact,
+            "reference_manifest": reference_manifest,
+            "support_type": support_type,
+            "reference_mode": reference_mode,
+            "fusion_mode": fusion_mode,
+            "feature_view": feature_view,
+            "calibration_data": calibration_data,
+            "calibration_coco_instances": calibration_coco_instances,
+            "truth_data": truth_data,
+            "coco_instances": coco_instances,
+            "categories": tuple(categories or ()),
+            "assume_annotations_complete": assume_annotations_complete,
+            "input_bbox_format": input_bbox_format,
+            "boundary_tolerance_px": boundary_tolerance_px,
+            "connectivity": connectivity,
+            "counts_reference": counts_reference,
+            "counts_reference_semantics": counts_reference_semantics,
+            "device": device,
+            "batch_size": batch_size,
+            "num_workers": num_workers,
+            "cpus": cpus,
+            "out_dir": out_dir,
+            "overwrite": overwrite,
+            "resume": resume,
+            "save_object_crops": save_object_crops,
+            "megaregion_distance_px": megaregion_distance_px,
+            "save_masked_image": save_masked_image,
+            "save_overlay": save_overlay,
+            "output_bbox_format": output_bbox_format,
+            "coco_representation": coco_representation,
+            "coco_mask_format": coco_mask_format,
+            "export_components": export_components,
+            "save_basis": save_basis,
+        },
+        ctx,
+    )
+
+
 app.command("discover", help=f"{discover_command.__doc__}\nDocs:\n  {docs_url('downstream-segment')}")(discover_command)
 app.command("regions", help=f"{regions_command.__doc__}\nDocs:\n  {docs_url('downstream-segment')}")(regions_command)
+app.command("exemplar", help=f"{exemplar_command.__doc__}\nDocs:\n  {docs_url('downstream-segment')}")(exemplar_command)
 semantic_app.command("train", help=f"{semantic_train_command.__doc__}\nDocs:\n  {docs_url('downstream-segment')}")(semantic_train_command)
 semantic_app.command("predict", help=f"{semantic_predict_command.__doc__}\nDocs:\n  {docs_url('downstream-segment')}")(semantic_predict_command)
 semantic_app.command("evaluate", help=f"{semantic_evaluate_command.__doc__}\nDocs:\n  {docs_url('downstream-segment')}")(semantic_evaluate_command)

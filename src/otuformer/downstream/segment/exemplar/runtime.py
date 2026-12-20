@@ -84,6 +84,7 @@ class ExemplarPredictionRecord:
     score_basis: str | None
     diagnostics: Mapping[str, Any] = field(default_factory=dict)
     reference_results: tuple[Mapping[str, Any], ...] = ()
+    component_clusters: tuple[Mapping[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         labels = np.asarray(self.labels)
@@ -109,6 +110,8 @@ class ExemplarPredictionRecord:
 class ResumePort(Protocol):
     def preflight(self, request: ExemplarRequest, binding: Mapping[str, Any]) -> None: ...
 
+    def bind_sources(self, source_digests: Mapping[str, str]) -> None: ...
+
     def bind_resolved(self, resolution: Mapping[str, Any]) -> None: ...
 
     def reuse_completed(self, key: str) -> ExemplarPredictionRecord | None: ...
@@ -122,6 +125,9 @@ class ResumePort(Protocol):
 
 class _NullPort:
     def preflight(self, request: ExemplarRequest, binding: Mapping[str, Any]) -> None:
+        return None
+
+    def bind_sources(self, source_digests: Mapping[str, str]) -> None:
         return None
 
     def bind_resolved(self, resolution: Mapping[str, Any]) -> None:
@@ -312,17 +318,13 @@ def _target_sample(
     )
 
 
-def _project_result_mask(
-    result: ExemplarMaskResult, grid: SegmentGrid
-) -> np.ndarray:
+def _project_feature_mask(mask: torch.Tensor, grid: SegmentGrid) -> np.ndarray:
     trace = grid.trace
     width, height = int(trace.source_wh[0]), int(trace.source_wh[1])
-    if not bool(result.final_mask.any()):
+    if not bool(mask.any()):
         return np.zeros((height, width), dtype=bool)
     view_h, view_w = int(trace.view_wh[1]), int(trace.view_wh[0])
-    view_mask = finalize_feature_mask(
-        result.final_mask, view_hw=(view_h, view_w)
-    )
+    view_mask = finalize_feature_mask(mask, view_hw=(view_h, view_w))
     if not bool(view_mask.any()):
         return np.zeros((height, width), dtype=bool)
     projected = project_region_labels(
@@ -331,6 +333,37 @@ def _project_result_mask(
         resolution="model-view",
     )
     return np.asarray(projected != 0, dtype=bool)
+
+
+def _project_result_mask(
+    result: ExemplarMaskResult, grid: SegmentGrid
+) -> np.ndarray:
+    return _project_feature_mask(result.final_mask, grid)
+
+
+def _cluster_contributions(
+    result: ExemplarMaskResult, grid: SegmentGrid
+) -> tuple[Mapping[str, Any], ...]:
+    if result.cluster_labels is None or not result.accepted_clusters:
+        return ()
+    contributions: list[Mapping[str, Any]] = []
+    for cluster_id in result.accepted_clusters:
+        cluster_mask = result.cluster_labels == int(cluster_id)
+        projected = _project_feature_mask(cluster_mask, grid)
+        if not bool(projected.any()):
+            continue
+        score_entry = result.cluster_scores.get(int(cluster_id), {})
+        score = score_entry.get("combined")
+        if score is None:
+            continue
+        contributions.append(
+            {
+                "cluster_id": int(cluster_id),
+                "score": float(score),
+                "mask": projected,
+            }
+        )
+    return tuple(contributions)
 
 
 def _held_out_truth_mask(
@@ -393,6 +426,7 @@ def _record_from_result(
     removed_invalid: tuple[Mapping[str, Any], ...],
     rank_selection: RankSelection | None,
     reference_results: tuple[Mapping[str, Any], ...] = (),
+    component_clusters: tuple[Mapping[str, Any], ...] = (),
 ) -> ExemplarPredictionRecord:
     foreground = np.asarray(labels, dtype=bool)
     if bool(foreground.any()):
@@ -439,7 +473,26 @@ def _record_from_result(
         score_basis=score_basis if status == "found" else None,
         diagnostics=diagnostics,
         reference_results=reference_results,
+        component_clusters=component_clusters,
     )
+
+
+def _source_digests(
+    request: ExemplarRequest, target_rows: Sequence[SegmentRow]
+) -> dict[str, str]:
+    digests: dict[str, str] = {}
+    for row in target_rows:
+        if row.image_sha256:
+            digests[row.image_key] = row.image_sha256
+    if request.manifest is not None:
+        for reference in request.manifest.references:
+            if reference.image_sha256:
+                digests[reference.image_key] = reference.image_sha256
+    if request.calibration_selection is not None:
+        for row in request.calibration_selection.rows:
+            if row.image_sha256:
+                digests[row.image_key] = row.image_sha256
+    return digests
 
 
 def _task_name(concept: str) -> str:
@@ -564,6 +617,9 @@ def run_exemplar(
         implementation_identity=IMPLEMENTATION_IDENTITY,
     )
     port.preflight(request, binding)
+    bind_sources_hook = getattr(port, "bind_sources", None)
+    if callable(bind_sources_hook):
+        bind_sources_hook(_source_digests(request, target_rows))
     port.invalidate_evaluation()
 
     with prepare_source(
@@ -878,6 +934,24 @@ def run_exemplar(
             product_prompts = [(key,) for key in valid_reference_keys]
 
         resolved_resolution = {
+            "feature_identity": dict(source.identity),
+            "feature_recipe": recipe.to_json(),
+            "method": (
+                {
+                    "name": "insid3-style-prototype-averaging",
+                    "official": True,
+                    "extension": False,
+                }
+                if request.fusion_mode == "prototype"
+                else {
+                    "name": "otuformer-arithmetic-mean-score-fusion",
+                    "official": False,
+                    "extension": True,
+                }
+            ),
+            "excluded_calibration_image_ids": []
+            if rank_selection is None
+            else list(rank_selection.excluded_image_ids),
             "rank_selection": None if rank_selection is None else rank_selection.to_json(),
             "basis": {
                 "source": basis_source,
@@ -946,6 +1020,7 @@ def run_exemplar(
                         reference_ids=reference_ids,
                         removed_invalid=removed_tuple,
                         rank_selection=rank_selection,
+                        component_clusters=_cluster_contributions(result, grid),
                     )
                 else:
                     # One-shot: each manifest reference is a separate prompt.
@@ -991,6 +1066,7 @@ def run_exemplar(
                         removed_invalid=removed_tuple,
                         rank_selection=rank_selection,
                         reference_results=tuple(per_reference_records),
+                        component_clusters=_cluster_contributions(first_result, grid),
                     )
                 port.record_completed(key, record)
                 records.append(record)
