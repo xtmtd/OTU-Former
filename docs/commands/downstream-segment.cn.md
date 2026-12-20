@@ -21,6 +21,9 @@ otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-
 otuformer downstream segment semantic predict --head fit/head.pth --spatial-input cache --refine-boundaries none --out-dir predictions
 otuformer downstream segment semantic evaluate --predictions predictions --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --out-dir evaluation
 otuformer downstream segment regions --spatial-input cache --method patch --k 1 --foreground-source full-image --out-dir regions-full
+otuformer downstream segment exemplar --checkpoint ssl.pth --input-images-dir images --reference-manifest references.json --support-type mask --out-dir exemplar-match
+otuformer downstream segment exemplar --spatial-input cache --input-images-dir images --reference-manifest references.json --support-type mask --feature-view debiased --basis-artifact basis.npz --out-dir exemplar-debiased
+otuformer downstream segment exemplar --predictions exemplar-match --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --out-dir exemplar-eval
 otuformer downstream segment regions --checkpoint ssl.pth --input-images-dir images --method part-dino --k 8 --foreground-source alpha --out-dir regions-parts
 otuformer downstream segment regions --checkpoint ssl.pth --input-images-dir images --foreground-source coco_truth --coco-foreground masks.json --foreground-categories Head --k 8 --out-dir parts-coco
 otuformer downstream segment regions --spatial-input cache --method patch --k 4 --foreground-source full_image --reference-data reference.csv --n-reference 6000 --out-dir regions-fit
@@ -48,6 +51,8 @@ otuformer downstream segment semantic predict --head parts-fit/head.pth --checkp
 # Offline connectivity changes counts only; AP uses the original scored regions
 otuformer downstream segment semantic evaluate --predictions tiled --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --connectivity 4 --out-dir tiled-eval
 ```
+
+Exemplar 匹配使用一个冻结检查点或完成的稀疏特征产品以及显式冻结参考清单。它属于冻结特征推理研究，不是训练检测器或实例分割器；声明条件与官方/扩展方法保持分离。掩码使用原图坐标；最终空掩码报告 `not_found` 并提供全图支持。
 
 ## 参数
 
@@ -799,6 +804,74 @@ regions 叶按以下模式规则使用上方共享选项：在线运行恰好一
 - **适用:** `regions`
 - **类型/默认值/取值:** `int`; 默认 `10`：非负整数。
 
+### exemplar
+
+### `--reference-manifest`
+
+- **目的：** 冻结的 `otuformer.exemplar.references.v1` JSON，声明数据集、精确类别概念、物种条件、有序参考、排除项和完整有序的校准条件集合。
+- **适用于：** `exemplar` 推理；必填。
+- **类型/默认值/取值:** `Path`；默认 `none`。
+
+### `--support-type`
+
+- **目的：** 参考支持输入：`mask` 二值掩码路径、`box` 连续原图坐标 `box_xyxy` 或 `point` 原图坐标 `point_xy`。
+- **适用于：** `exemplar` 推理；必填。
+- **类型/默认值/取值:** `str`；默认 `none`。取值：`mask | box | point`。
+
+### `--reference-mode`
+
+- **目的：** `multi-shot` 使用声明的有序参考集合作为单个提示；`one-shot` 分别运行每个清单参考并报告参考级分布。
+- **适用于：** `exemplar`。
+- **类型/默认值/取值:** `str`；默认 `multi-shot`。取值：`one-shot | multi-shot`。
+
+### `--fusion-mode`
+
+- **目的：** `prototype` 是官方 INSID3 原型平均路线；`score` 是经操作者批准的 OTU-Former 算术平均分数融合扩展，单独标注。
+- **适用于：** `exemplar`。
+- **类型/默认值/取值:** `str`；默认 `prototype`。取值：`prototype | score`。
+
+### `--feature-view`
+
+- **目的：** `raw` 使用原始通道归一化空间特征；`debiased` 投影到估计位置基的正交补并按声明范围校准单一共享秩。
+- **适用于：** `exemplar`。
+- **类型/默认值/取值:** `str`；默认 `raw`。取值：`raw | debiased`。
+
+### `--calibration-data`
+
+- **目的：** 校准选择 CSV，必须与 `--calibration-coco-instances` 配对；每个选中图像都需要合格的确认正例精确类别真值，且必须与参考、目标和留出物种不重叠。
+- **适用于：** `exemplar` 去偏推理；与 `--calibration-coco-instances` 配对；原始视图拒绝。
+- **类型/默认值/取值:** `Path`；默认 `none`。
+
+### `--calibration-coco-instances`
+
+- **目的：** `--calibration-data` 的 COCO 实例真值；两个校准选项必须同时提供，并解析清单的类别概念和数据集。
+- **适用于：** `exemplar` 去偏推理；与 `--calibration-data` 配对；原始视图拒绝。
+- **类型/默认值/取值:** `Path`；默认 `none`。
+
+### `--basis-artifact`
+
+- **目的：** 仅用于空间输入去偏推理的兼容 `otuformer.exemplar.positional-basis.v1` NPZ；检查点去偏推理自行构建基，原始推理拒绝基相关选项。
+- **适用于：** `exemplar` 空间输入去偏推理。
+- **类型/默认值/取值:** `Path`；默认 `none`。
+
+### `--save-basis`
+
+- **目的：** 仅用于检查点去偏推理写出计算得到的位置基 NPZ；与空间输入和原始推理不兼容，且不得覆盖输入。
+- **适用于：** `exemplar` 检查点去偏推理。
+- **类型/默认值/取值:** `Path`；默认 `none`。
+
+### `--export-components`
+
+- **目的：** 从最终合并掩码导出连通的候选组件到 `predictions/components/`；`--counts-reference` 需要它；不改变匹配或主掩码。
+- **适用于：** `exemplar`。
+- **类型/默认值/取值:** `bool`；默认 `false`。
+
+### `--counts-reference-semantics`
+
+- **目的：** `--counts-reference` 的显式真值计数声明；仅接受 `candidate-components`，比较保留的候选组件数，不比较目标图像数或合并概念数。
+- **适用于：** `exemplar` 带 `--counts-reference` 的评价。
+- **类型/默认值/取值:** `str`；默认 `none`。取值：`candidate-components`。
+
 ## 输入
 
 - **在线特征：** SSL checkpoint 加 `--input-images-dir`。按 image key、尺寸及内容身份核验，不做 basename 回退。预测中不可读或字节损坏的受支持后缀图像保留为逐图失败；不安全/越界路径、重复身份则拒绝整个请求。
@@ -816,6 +889,8 @@ image,annotation_status,confirmed_empty,void_mask,specimen
 nested/a.png,complete,false,void/a.png,specimen-a
 nested/empty.png,complete,true,,specimen-b
 ```
+
+- **Exemplar 参考：** 清单中每个参考必须在清单目录下解析，禁止绝对路径、`.`/`..` 逃逸以及符号链接组件或目标。掩码/框/点支持经由共享几何栅格化；无效框/点记为 `invalid_reference`，仅当仍有其他有效参考时才可移除，单个无效参考在输出激活前失败。省略 `--input-data` 时在重叠检查前使用全源默认选择；显式目标必须排除参考和校准图像。
 
 ## 输出
 
@@ -843,6 +918,8 @@ nested/empty.png,complete,true,,specimen-b
 
 **无监督 regions：** `otuformer downstream segment regions` 在输出根目录写出现有 prediction 产物（`prediction_manifest.json`、`class_map.json`、`labels/*.png` 与 `.support.json`、`regions/*.json`、`objects.csv`、`per_image.csv`），`task="regions"`，并附加 `coco_instances.*.json` 及带摘要认证的 `coco_exports`；跨图参考拟合额外写出 `prototypes.npz`（float32 centers 与精确 JSON 元数据及参考身份），复用加载该文件，单图模式不写。单图类别名为 `cluster-1`…，跨图为 `cluster-0001`…；COCO 单图使用一个 `discovered-region` 类别与 `image_local_cluster_id`，跨图使用 prototype 类别与 `prototype_id`；背景 0 不导出。区域分数是平均分配余弦经 `(mean_cosine + 1) / 2` 平移，不是校准概率。可选真值评价写出 Gate A 的 `metrics.csv`、`per_image.csv`、`per_class.csv` 与 `evaluation_provenance.json`；联合真值运行放在 `evaluation/`。日志为 `logs/downstream-segment-regions.log`；`reference_overlap` 与 `zero_unit_keys` 记录 in-reference key 与成功全背景查询。semantic/discover 预测运行也附加分开的 COCO 文件与带哈希 `coco_exports`；无该键的历史产物仍可读。使用 `--coco-mask-format polygon|both` 时，polygon 兼容文件为 `coco_instances.<representation>.polygon.json`，`exports` 键为 `<representation>.polygon`；内部孔洞会被确定性填平并记录 polygon fidelity 元数据，分开的 RLE 文件仍保持权威精确。可选 region 检查导出写出 `masked/`（`color` 为黑底类别彩色 cluster 图，`binary`/`color` 不需 RGB）、`overlay/`（`color-fill` 在原 RGB 上叠加半透明类别颜色与轮廓）和 `crops/`（`separate` 每个 cluster 连通组件一个 RGBA crop，或空间 sheet/megacrops）。crops 及依赖 RGB 的 overlay 或 `black` masked 图在 spatial cache 模式下必须显式提供 `--input-images-dir`。
 
+**Exemplar 匹配：** 写出任务自有的 `manifest.json`、`predictions/predictions.jsonl`、`predictions/labels/*.png` 与 `predictions/support/*.png`，以及可选 `predictions/components/`、`predictions/coco/`、`predictions/crops/`、`predictions/masked/`、`predictions/overlay/` 载荷。必需行字段包括 `image_key`、尺寸、掩码/支持路径、`status`（`found` 或 `not_found`）、可空的 `score`/`score_basis`（`max-accepted-cluster-combined` 或 `candidate-support-fallback`）、组件、可选导出和诊断。组件分数/排名可空，按分数降序再按稳定组件 ID 排序；回退组件分数和排名为空。one-shot 运行还会在 `predictions/reference_results/` 下保存逐参考掩码，并报告参考级宏平均、分布和逐参考指标；在线评价在预测定稿后、写入 `.batch-resume/final.json` 前运行；缺少预测或预测支持未覆盖合格像素的真值行会产生显式 `incomplete` 的 `summary.json` 并省略完整汇总指标。固定 `evaluation/` 必需文件为 `summary.json`、`metrics.csv`、`per_image.csv`、`per_image_boundaries.csv`、`per_object_coverage.csv`、`evaluation_provenance.json`、`run_provenance.json`，可选 per-class/混淆和 COCO 报告；one-shot 运行省略汇总混淆/per-class 文件，并在 `reference_level` 中记录逐参考混淆/per-class 诊断。评价分别记录 `prediction_manifest_sha256`、计数声明、真值/预测图像数、`confirmed_empty_images`、真值概念实例数和导出的候选组件数；真值概念并集是主要掩码目标，组件到实例覆盖仅作诊断。
+
 ## 说明
 
 ### 空间融合方式
@@ -860,6 +937,8 @@ head 的最终因子始终相对原始 patch 网格：`linear` 输出原始网�
 ### 兼容性与恢复
 
 semantic 训练与预测使用当前无版本的 `segment-head` 与 `segment-training-snapshot` 结构；历史编号 head/snapshot 会被拒绝并提示 `retrain with the current version` 或 `restart training with the current version`，需用当前版本重新训练。显式 `--spatial-input` 必须是当前无版本 per-layer spatial 产品，带有记录的 `whole-specimen-pad` 视图元数据、等宽来源和精确来源身份；融合、启用 L2、重排或元数据不完整的产品会被拒绝并提示 `re-extract features`，需重新提取。预测与续训恢复拟合的选择与融合配方，显式冲突在激活输出前失败。预测恢复日志把完整 `{feature, recipe}` 绑定为 `semantic_fusion_binding`；缺失或变化会在激活前拒绝并要求使用新输出目录。discover 与离线预测产品评价保持原有契约。
+
+- **Exemplar 匹配路线与边界：** 使用共享 regions 特征解析器默认值（`teacher`、backbone 归一化、`single-stage`、固定 `per-layer`/`mean`/`concat`；拒绝学习型、`weighted-sum`、`same-grid`、`multi-scale` 和 `--region-resolution`）。官方路线使用原始/去偏通道 L2 归一化特征，前向相似度 `> 0` 仅在为空时回退到 `> 90 分位`，后向最近参考投票 `ceil(S/2)`，原始空间平均连接余弦聚合（`tau=0.6`，距离阈值 `0.4`），面积权重乘以跨图与图内相似度并严格 `> 0.2` 合并阈值（包含种子），双线性 `align_corners=False` 定稿并严格 `> 0.5` 阈值且不使用 CRF；最终空掩码报告 `not_found` 并提供全图支持。位置去偏使用 ImageNet 归一化零输入、SVD `U[:, :s]`、数值秩容差 `max(D,P)*eps(dtype)*sigma_max`，候选秩为 `500`（合法时）、`floor(D/8)`、`floor(D/4)`、`floor(D/2)`；秩校准优先级为独立验证、留一参考、单参考显式未校准回退，并记录范围/条件集复用与省略原因。分数融合是非官方扩展并单独标识。框支持使用裁剪后的半开原图像素中心；点支持经共享几何映射后按 `floor(value+0.5)` 取整并夹取网格范围；`--counts-reference` 需要 `--export-components` 与 `--counts-reference-semantics candidate-components`。在线续跑绑定请求/参考/校准源摘要，持久化认证的已解析身份，仅复用经产品重读验证的行，失效已附加评价，并只在产品与评价清单完整后发布；离线评价拒绝推理专用选项与 `--resume`。可选 COCO 导出附加写入 `predictions/coco/`；裁剪/掩码图/叠加图在需要时从 `--input-images-dir` 读取 RGB。这些都是冻结特征研究输出，不构成检测或实例分割声明。
 
 ### 无监督区域发现
 

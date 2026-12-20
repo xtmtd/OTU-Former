@@ -78,10 +78,30 @@ def _fixture(
         "export_components": export_components,
     }
     if counts_reference is not None:
-        from tests.downstream.segment.exemplar.support import write_calibration_fixture
+        from tests.downstream.segment.support.fixtures import (
+            annotation,
+            coco_source,
+            image_entry,
+            polygon,
+            write_csv,
+            write_json,
+        )
 
-        truth_selection, truth_coco = write_calibration_fixture(
-            images, keys=("truth1.png",), prefix="truth"
+        truth_selection = write_csv(
+            tmp_path / "truth.csv",
+            ["image", "annotation_status", counts_reference],
+            [["t1.png", "complete", "2"], ["t2.png", "complete", "1"]],
+        )
+        truth_coco = write_json(
+            tmp_path / "truth.coco.json",
+            coco_source(
+                [image_entry(1, "t1.png", 16, 16), image_entry(2, "t2.png", 16, 16)],
+                [
+                    annotation(1, 1, 1, [polygon(2, 2, 12, 12)], bbox=(2, 2, 10, 10), area=100.0),
+                    annotation(2, 2, 1, [polygon(2, 2, 12, 12)], bbox=(2, 2, 10, 10), area=100.0),
+                ],
+                categories=[{"id": 1, "name": "Head"}],
+            ),
         )
         values["truth_data"] = truth_selection
         values["coco_instances"] = truth_coco

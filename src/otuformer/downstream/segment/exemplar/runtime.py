@@ -84,6 +84,7 @@ class ExemplarPredictionRecord:
     score_basis: str | None
     diagnostics: Mapping[str, Any] = field(default_factory=dict)
     reference_results: tuple[Mapping[str, Any], ...] = ()
+    reference_masks: tuple[Mapping[str, Any], ...] = ()
     component_clusters: tuple[Mapping[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
@@ -426,6 +427,7 @@ def _record_from_result(
     removed_invalid: tuple[Mapping[str, Any], ...],
     rank_selection: RankSelection | None,
     reference_results: tuple[Mapping[str, Any], ...] = (),
+    reference_masks: tuple[Mapping[str, Any], ...] = (),
     component_clusters: tuple[Mapping[str, Any], ...] = (),
 ) -> ExemplarPredictionRecord:
     foreground = np.asarray(labels, dtype=bool)
@@ -473,6 +475,7 @@ def _record_from_result(
         score_basis=score_basis if status == "found" else None,
         diagnostics=diagnostics,
         reference_results=reference_results,
+        reference_masks=reference_masks,
         component_clusters=component_clusters,
     )
 
@@ -990,6 +993,7 @@ def run_exemplar(
                     rank=rank_value,
                 )
                 per_reference_records: list[Mapping[str, Any]] = []
+                per_reference_masks: list[Mapping[str, Any]] = []
                 if len(product_prompts) == 1:
                     references_for_prompt = tuple(
                         _reference_sample(
@@ -1051,6 +1055,15 @@ def run_exemplar(
                                 "foreground_pixels": int(projected.sum()),
                             }
                         )
+                        per_reference_masks.append(
+                            {
+                                "reference_id": reference_key,
+                                "status": "found" if bool(projected.any()) else "not_found",
+                                "score": result.score if bool(projected.any()) else None,
+                                "score_basis": result.score_basis if bool(projected.any()) else None,
+                                "mask": projected.astype(bool),
+                            }
+                        )
                     # Primary record uses the first manifest reference; the
                     # per-reference results carry the reference-level distribution.
                     first_key, first_result, first_mask = masks[0]
@@ -1066,6 +1079,7 @@ def run_exemplar(
                         removed_invalid=removed_tuple,
                         rank_selection=rank_selection,
                         reference_results=tuple(per_reference_records),
+                        reference_masks=tuple(per_reference_masks),
                         component_clusters=_cluster_contributions(first_result, grid),
                     )
                 port.record_completed(key, record)

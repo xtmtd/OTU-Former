@@ -987,7 +987,7 @@ def resolve_exemplar_request(
         counts_semantics = str(counts_semantics)
     export_components = bool(values.get("export_components", False))
     if counts_reference is not None:
-        if not export_components:
+        if predictions is None and not export_components:
             raise ExemplarInputError(
                 "counts_reference_needs_components",
                 "--counts-reference requires --export-components",
@@ -1112,6 +1112,7 @@ def resolve_exemplar_request(
             "save_overlay": "none",
             "output_bbox_format": "xywh",
             "resume": False,
+            "export_components": False,
         }
         inactive = {
             "checkpoint",

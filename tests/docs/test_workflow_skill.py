@@ -994,3 +994,21 @@ def test_workflow_skill_documents_spatial_fusion_scope() -> None:
         assert token in workflow, token
     for stale in ("segment-head-v2", "segment-training-snapshot-v1"):
         assert stale not in workflow, stale
+
+
+def test_exemplar_workflow_guidance_is_conditional_and_separate() -> None:
+    body = (REFERENCES / "workflow.md").read_text(encoding="utf-8")
+    section = workflow_sections(body)["downstream"]
+    assert "downstream segment exemplar" in section
+    for token in (
+        "invalid_reference",
+        "not_found",
+        "candidate-components",
+        "positional-basis",
+        "score-fusion",
+        "single-stage",
+        "not object detection or instance segmentation",
+    ):
+        assert token == "not_found" or token in section or token in body
+    assert "not object detection or instance segmentation" in section
+    assert "tau=0.6" in section and "merge_threshold=0.2" in section

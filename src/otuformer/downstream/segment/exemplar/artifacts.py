@@ -359,6 +359,7 @@ def record_row_json(
     mask_path: str,
     support_path: str,
     components: Sequence[ExemplarComponent],
+    reference_results: Sequence[Mapping[str, Any]] = (),
     diagnostics: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     return _json_safe(
@@ -373,7 +374,7 @@ def record_row_json(
             "score_basis": record.score_basis,
             "components": [component.to_json() for component in components],
             "diagnostics": {} if diagnostics is None else diagnostics,
-            "reference_results": list(record.reference_results),
+            "reference_results": [dict(item) for item in reference_results],
         }
     )
 
@@ -751,11 +752,61 @@ def write_record_files(
     support_bytes = _encode_support(support)
     _atomic_write(mask_path, mask_bytes)
     _atomic_write(support_path, support_bytes)
+    reference_masks = tuple(getattr(record, "reference_masks", ()) or ())
+    persisted_refs: list[dict[str, Any]] = []
+    reference_files: list[Path] = []
+    stem = _stem(record.image_key)
+    for index, item in enumerate(reference_masks, 1):
+        if not isinstance(item, Mapping):
+            raise ValueError("reference result masks must be mappings")
+        reference_id = item.get("reference_id")
+        if not isinstance(reference_id, str) or not reference_id:
+            raise ValueError("reference result needs a non-empty reference_id")
+        status = item.get("status")
+        if status not in ("found", "not_found"):
+            raise ValueError("reference result status must be found or not_found")
+        ref_labels = np.asarray(item.get("mask"), dtype=bool)
+        if ref_labels.shape != labels.shape:
+            raise ValueError("reference result mask shape disagrees with row dimensions")
+        score = item.get("score")
+        if score is not None:
+            if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(float(score)):
+                raise ValueError("reference result score must be finite or null")
+            score = float(score)
+        basis = item.get("score_basis")
+        if basis is not None and not isinstance(basis, str):
+            raise ValueError("reference result score_basis must be text or null")
+        if status == "not_found":
+            if bool(ref_labels.any()) or score is not None or basis is not None:
+                raise ValueError("not_found reference result must have an empty mask and null score/basis")
+        else:
+            if not bool(ref_labels.any()):
+                raise ValueError("found reference result must have a non-empty mask")
+            if basis is None:
+                raise ValueError("found reference result needs a score_basis")
+            if basis == "max-accepted-cluster-combined" and score is None:
+                raise ValueError("max-accepted-cluster-combined reference result needs a score")
+            if basis == "candidate-support-fallback" and score is not None:
+                raise ValueError("candidate-support-fallback reference result score must be null")
+        ref_path = root / _PREDICTIONS / "reference_results" / f"{stem}-reference-{index:04d}.png"
+        _atomic_write(ref_path, _encode_labels(ref_labels.astype(np.uint8)))
+        reference_files.append(ref_path)
+        persisted_refs.append(
+            {
+                "reference_id": reference_id,
+                "status": status,
+                "score": score,
+                "score_basis": basis,
+                "mask_path": ref_path.relative_to(root).as_posix(),
+                "support": "full_canvas",
+            }
+        )
     row = record_row_json(
         record,
         mask_path=mask_relative,
         support_path=support_relative,
         components=components,
+        reference_results=persisted_refs,
         diagnostics=getattr(record, "diagnostics", {}),
     )
     render_components = components
@@ -786,7 +837,7 @@ def write_record_files(
         save_overlay=save_overlay,
     )
     row["exports"] = exports
-    return row, components, [mask_path, support_path, *export_files]
+    return row, components, [mask_path, support_path, *reference_files, *export_files]
 
 
 def build_exemplar_manifest(
@@ -1016,6 +1067,76 @@ def _validate_export_file(
     return (value, path, size)
 
 
+def _validate_reference_results(
+    root: Path, row: Mapping[str, Any], key: str, width: int, height: int
+) -> tuple[dict[str, Any], ...]:
+    if "reference_results" not in row:
+        return ()
+    values = row.get("reference_results")
+    if not isinstance(values, list):
+        raise ValueError(f"prediction row {key!r} reference_results must be a list")
+    normalized = []
+    seen = set()
+    for entry in values:
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"prediction row {key!r} reference_results entries must be mappings")
+        required = {"reference_id", "status", "score", "score_basis", "mask_path", "support"}
+        if not required <= set(entry):
+            raise ValueError(f"prediction row {key!r} reference result is missing required fields")
+        reference_id = entry.get("reference_id")
+        if not isinstance(reference_id, str) or not reference_id or reference_id in seen:
+            raise ValueError(f"prediction row {key!r} reference result has an invalid reference_id")
+        seen.add(reference_id)
+        status = entry.get("status")
+        if status not in ("found", "not_found"):
+            raise ValueError(f"prediction row {key!r} reference status is invalid")
+        score = entry.get("score")
+        if score is not None:
+            if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(float(score)):
+                raise ValueError(f"prediction row {key!r} reference score must be finite or null")
+            score = float(score)
+        basis = entry.get("score_basis")
+        if basis is not None and not isinstance(basis, str):
+            raise ValueError(f"prediction row {key!r} reference score_basis must be text or null")
+        if entry.get("support") != "full_canvas":
+            raise ValueError(f"prediction row {key!r} reference result must carry full support")
+        mask_path = _require_relative_path(
+            root,
+            entry.get("mask_path"),
+            directory="predictions/reference_results",
+            key=key,
+        )
+        if not mask_path.is_file() or mask_path.is_symlink():
+            raise ValueError(f"prediction row {key!r} reference mask is missing")
+        labels = _decode_png(mask_path, what="reference result mask")
+        if labels.shape != (height, width) or not np.isin(labels, (0, 1)).all():
+            raise ValueError(f"prediction row {key!r} reference mask is invalid")
+        foreground = labels.astype(bool)
+        if status == "not_found":
+            if bool(foreground.any()) or score is not None or basis is not None:
+                raise ValueError(f"not_found reference result {reference_id!r} is inconsistent")
+        else:
+            if not bool(foreground.any()):
+                raise ValueError(f"found reference result {reference_id!r} has an empty mask")
+            if basis is None:
+                raise ValueError(f"found reference result {reference_id!r} needs a score_basis")
+            if basis == "max-accepted-cluster-combined" and score is None:
+                raise ValueError(f"reference result {reference_id!r} lacks its score")
+            if basis == "candidate-support-fallback" and score is not None:
+                raise ValueError(f"reference result {reference_id!r} fallback score must be null")
+        normalized.append(
+            {
+                "reference_id": reference_id,
+                "status": status,
+                "score": score,
+                "score_basis": basis,
+                "mask_path": str(entry.get("mask_path")),
+                "support": "full_canvas",
+            }
+        )
+    return tuple(normalized)
+
+
 def _validate_exports(
     root: Path,
     row: Mapping[str, Any],
@@ -1165,9 +1286,9 @@ def _decode_row(
     diagnostics = row.get("diagnostics", {})
     if not isinstance(diagnostics, Mapping):
         raise ValueError(f"prediction row {key!r} diagnostics must be a mapping")
-    reference_results = row.get("reference_results", [])
-    if not isinstance(reference_results, list):
-        raise ValueError(f"prediction row {key!r} reference_results must be a list")
+    reference_results = _validate_reference_results(
+        root, row, key, int(width), int(height)
+    )
     exports = _validate_exports(root, row, key, int(width), int(height))
     prediction = ImagePrediction(
         image_key=key,
@@ -1188,7 +1309,7 @@ def _decode_row(
         mask_path=str(row["mask_path"]),
         support_path=str(row["support_path"]),
         diagnostics=dict(diagnostics),
-        reference_results=tuple(dict(item) for item in reference_results),
+        reference_results=reference_results,
         exports=exports,
     )
 
@@ -1428,7 +1549,7 @@ def open_exemplar_product(root: Path) -> ExemplarProduct:
     if len(set(keys)) != len(keys):
         raise ValueError("exemplar predictions index repeats an image_key")
     # Reject unexpected payloads outside the managed top-level directories.
-    allowed_tops = {"labels", "support", "components", "coco", "crops", "masked", "overlay"}
+    allowed_tops = {"labels", "support", "components", "coco", "crops", "masked", "overlay", "reference_results"}
     predictions_root = root / _PREDICTIONS
     if predictions_root.exists():
         for entry in predictions_root.iterdir():
@@ -1447,6 +1568,30 @@ def open_exemplar_product(root: Path) -> ExemplarProduct:
                 raise ValueError(
                     f"component export enabled but found row {record.image_key!r} has no components"
                 )
+    condition = manifest.get("condition") or {}
+    if condition.get("reference_mode") == "one-shot":
+        removed_ids = {
+            str(item.get("reference_id"))
+            for item in ((manifest.get("provenance") or {}).get("removed_invalid_references") or [])
+            if isinstance(item, Mapping)
+        }
+        expected_references = [
+            str(entry.get("image_key"))
+            for entry in manifest.get("references", [])
+            if str(entry.get("image_key")) not in removed_ids
+        ]
+        if not expected_references:
+            raise ValueError("one-shot exemplar product has no valid references")
+        for record in records.values():
+            actual = tuple(entry["reference_id"] for entry in record.reference_results)
+            if actual != tuple(expected_references):
+                raise ValueError(
+                    f"one-shot prediction row {record.image_key!r} reference results do not match the manifest reference set"
+                )
+    else:
+        for record in records.values():
+            if record.reference_results:
+                raise ValueError("multi-shot exemplar row must not carry one-shot reference results")
     settings = manifest.get("output_settings") or {}
     for record in records.values():
         if (

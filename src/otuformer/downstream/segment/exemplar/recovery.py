@@ -25,6 +25,7 @@ from .artifacts import (
     write_record_files,
 )
 from .inputs import ExemplarInputError, ExemplarRequest
+from .evaluation import evaluate_online_exemplar
 from .runtime import ExemplarPredictionRecord, IMPLEMENTATION_IDENTITY
 
 __all__ = [
@@ -548,7 +549,12 @@ def _validate_attached_evaluation(root: Path, manifest_sha256: str) -> list[Path
         raise ValueError("cannot publish incomplete attached evaluation")
     provenance_path = _safe_under(root, "evaluation/evaluation_provenance.json")
     provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
-    if not isinstance(provenance, Mapping) or provenance.get("prediction_manifest_sha256") != manifest_sha256:
+    if (
+        not isinstance(provenance, Mapping)
+        or provenance.get("format") != "otuformer.exemplar.evaluation.v1"
+        or provenance.get("status") != "complete"
+        or provenance.get("prediction_manifest_sha256") != manifest_sha256
+    ):
         raise ValueError(
             "attached evaluation provenance is not bound to the final prediction manifest"
         )
@@ -592,7 +598,9 @@ def publish_exemplar(
         )
         ordered_rows = [state.rows[key] for key in requested]
         product = finalize_exemplar_product(root, manifest, ordered_rows)
-        coco_files = write_exemplar_coco_exports(root, product.manifest, product)
+        write_exemplar_coco_exports(root, product.manifest, product)
+        if state.request.truth_data is not None:
+            evaluate_online_exemplar(state.request, root, root / "evaluation")
         manifest_path = root / "manifest.json"
         manifest_digest = digest_file(manifest_path)
         if manifest_digest != product.manifest_sha256:

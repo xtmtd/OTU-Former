@@ -21,6 +21,9 @@ otuformer downstream segment semantic train --checkpoint ssl.pth --input-images-
 otuformer downstream segment semantic predict --head fit/head.pth --spatial-input cache --refine-boundaries none --out-dir predictions
 otuformer downstream segment semantic evaluate --predictions predictions --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --out-dir evaluation
 otuformer downstream segment regions --spatial-input cache --method patch --k 1 --foreground-source full-image --out-dir regions-full
+otuformer downstream segment exemplar --checkpoint ssl.pth --input-images-dir images --reference-manifest references.json --support-type mask --out-dir exemplar-match
+otuformer downstream segment exemplar --spatial-input cache --input-images-dir images --reference-manifest references.json --support-type mask --feature-view debiased --basis-artifact basis.npz --out-dir exemplar-debiased
+otuformer downstream segment exemplar --predictions exemplar-match --truth-data test.csv --coco-instances parts.json --assume-annotations-complete --out-dir exemplar-eval
 otuformer downstream segment regions --checkpoint ssl.pth --input-images-dir images --method part-dino --k 8 --foreground-source alpha --out-dir regions-parts
 otuformer downstream segment regions --checkpoint ssl.pth --input-images-dir images --foreground-source coco_truth --coco-foreground masks.json --foreground-categories Head --k 8 --out-dir parts-coco
 otuformer downstream segment regions --spatial-input cache --method patch --k 4 --foreground-source full_image --reference-data reference.csv --n-reference 6000 --out-dir regions-fit
@@ -33,6 +36,8 @@ otuformer downstream segment regions --spatial-input cache --method patch --k 1 
 The standalone discovery product is `discovery/`. Adding `--truth-data` switches to joint publication under `<out-dir>/predictions` and `<out-dir>/evaluation`; subsequent offline evaluation must point at that predictions child.
 
 These commands demonstrate the output roots, augmentation/recovery requirements, and separation between source tile size and fitted network size. Replace category names and paths with those present in your own complete truth data.
+
+Exemplar matching consumes one frozen checkpoint or completed spatial product and an explicit frozen reference manifest. It is frozen-feature inference research, not a trained detector or instance segmenter; declared conditions and official-versus-extension methods remain separate. Masks use original-image coordinates; empty final masks report `not_found` with full image support.
 
 ```sh
 # Joint discovery with a single reference class and RGB inspection exports
@@ -801,6 +806,74 @@ The prototype-fit 999-region safeguard applies only while fitting prototypes; qu
 - **Applies to:** `regions`
 - **Type / default / values:** `int`; default `10`: nonnegative.
 
+### exemplar
+
+### `--reference-manifest`
+
+- **Purpose:** Frozen `otuformer.exemplar.references.v1` JSON declaring dataset, exact concept, species condition, ordered references, exclusions and the complete ordered calibration-condition set.
+- **Applies to:** `exemplar` inference; required.
+- **Type / default / values:** `Path`; default `none`.
+
+### `--support-type`
+
+- **Purpose:** Reference support input: `mask` binary mask path, `box` continuous original-coordinate `box_xyxy`, or `point` original-coordinate `point_xy`.
+- **Applies to:** `exemplar` inference; required.
+- **Type / default / values:** `str`; default `none`. Values: `mask | box | point`.
+
+### `--reference-mode`
+
+- **Purpose:** `multi-shot` uses the declared ordered reference set as one prompt; `one-shot` runs each manifest reference separately and reports reference-level distribution.
+- **Applies to:** `exemplar`.
+- **Type / default / values:** `str`; default `multi-shot`. Values: `one-shot | multi-shot`.
+
+### `--fusion-mode`
+
+- **Purpose:** `prototype` is the official INSID3 prototype-averaging route; `score` is the operator-approved OTU-Former arithmetic-mean score-fusion extension, reported separately.
+- **Applies to:** `exemplar`.
+- **Type / default / values:** `str`; default `prototype`. Values: `prototype | score`.
+
+### `--feature-view`
+
+- **Purpose:** `raw` uses raw channel-normalized spatial features; `debiased` projects off an estimated positional basis and calibrates one shared rank for the declared scope.
+- **Applies to:** `exemplar`.
+- **Type / default / values:** `str`; default `raw`. Values: `raw | debiased`.
+
+### `--calibration-data`
+
+- **Purpose:** Calibration selection CSV paired with `--calibration-coco-instances`; every selected image needs eligible confirmed-positive exact-concept truth and must be disjoint from references, targets and held-out species.
+- **Applies to:** `exemplar` debiased inference; paired with `--calibration-coco-instances`; rejected for raw view.
+- **Type / default / values:** `Path`; default `none`.
+
+### `--calibration-coco-instances`
+
+- **Purpose:** COCO instances truth for `--calibration-data`; both calibration options must be supplied together and resolve the manifest concept and dataset.
+- **Applies to:** `exemplar` debiased inference; paired with `--calibration-data`; rejected for raw view.
+- **Type / default / values:** `Path`; default `none`.
+
+### `--basis-artifact`
+
+- **Purpose:** Compatible `otuformer.exemplar.positional-basis.v1` NPZ for spatial-input debiased inference only; checkpoint debiased inference constructs the basis itself and raw inference rejects basis options.
+- **Applies to:** `exemplar` spatial-input debiased inference.
+- **Type / default / values:** `Path`; default `none`.
+
+### `--save-basis`
+
+- **Purpose:** Write the computed positional-basis NPZ for checkpoint debiased inference only; incompatible with spatial-input and raw inference and never overwrites an input.
+- **Applies to:** `exemplar` checkpoint debiased inference.
+- **Type / default / values:** `Path`; default `none`.
+
+### `--export-components`
+
+- **Purpose:** Persist connected candidate components derived from the final merged mask under `predictions/components/`; needed for `--counts-reference`; does not alter matching or the primary mask.
+- **Applies to:** `exemplar`.
+- **Type / default / values:** `bool`; default `false`.
+
+### `--counts-reference-semantics`
+
+- **Purpose:** Explicit truth-count declaration for `--counts-reference`; only `candidate-components` is accepted and compares retained candidate components, never target images or merged concepts.
+- **Applies to:** `exemplar` evaluation with `--counts-reference`.
+- **Type / default / values:** `str`; default `none`. Values: `candidate-components`.
+
 ## Inputs
 
 - **Online features:** SSL checkpoint plus `--input-images-dir`. Selected images are verified by key, size and content identity. No basename fallback is applied. A supported image suffix with unreadable/corrupt bytes is retained as a keyed prediction failure; unsafe/escaping paths and duplicate identities reject the whole request.
@@ -818,6 +891,8 @@ image,annotation_status,confirmed_empty,void_mask,specimen
 nested/a.png,complete,false,void/a.png,specimen-a
 nested/empty.png,complete,true,,specimen-b
 ```
+
+- **Exemplar references:** each manifest reference must resolve under the manifest directory without absolute paths, `.`/`..` escapes, symlink components or targets. Mask/box/point supports rasterize via shared geometry; invalid box/point are `invalid_reference` removable only when another valid reference remains, while a single invalid reference fails before output activation. `--input-data` omitted uses the all-source default before overlap checks; explicit targets must exclude references and calibration images.
 
 ## Outputs
 
@@ -845,6 +920,8 @@ Prediction diagnostics include actual window rectangles, nominal stride and each
 
 **Unsupervised regions:** `otuformer downstream segment regions` writes the current prediction product at the output root (`prediction_manifest.json`, `class_map.json`, `labels/*.png` plus `.support.json`, `regions/*.json`, `objects.csv`, `per_image.csv`) with `task="regions"`, additive `coco_instances.*.json` and authenticated `coco_exports`; cross-image reference fitting also writes `prototypes.npz` (centers float32 plus exact JSON metadata and reference identities), while reuse loads that file and image-local mode writes none. Local class names are `cluster-1`… and cross-image names `cluster-0001`…; COCO uses one `discovered-region` category with `image_local_cluster_id` locally and prototype categories with `prototype_id` cross-image; background 0 is not exported. Region scores are mean assignment cosine shifted by `(mean_cosine + 1) / 2` (not calibrated probabilities). Optional truth evaluation writes Gate A `metrics.csv`, `per_image.csv`, `per_class.csv` and `evaluation_provenance.json`; joint truth runs put them under `evaluation/`. Logs are `logs/downstream-segment-regions.log`; `reference_overlap` and `zero_unit_keys` record in-reference keys and successful all-background queries. Semantic and discover prediction runs also add separate COCO files and hashed `coco_exports` entries; historical products without that manifest key stay readable. With `--coco-mask-format polygon|both`, polygon compatibility files use `coco_instances.<representation>.polygon.json` and `exports` keys `<representation>.polygon`; interior holes are filled deterministically and recorded as polygon fidelity metadata while separate RLE files remain authoritative. Optional region inspection exports write `masked/` (`color` gives a class-colored cluster map on black; `binary`/`color` need no RGB), `overlay/` (`color-fill` gives semi-transparent class fills and contours over original RGB), and `crops/` (one RGBA crop per cluster component in `separate`, or spatial sheets/megacrops). Crops and RGB-dependent overlays or `black` masked images require explicit `--input-images-dir` with a spatial cache.
 
+**Exemplar matching:** writes a task-owned `manifest.json`, `predictions/predictions.jsonl`, `predictions/labels/*.png` and `predictions/support/*.png`, plus optional `predictions/components/`, `predictions/coco/`, `predictions/crops/`, `predictions/masked/` and `predictions/overlay/` payloads. Required row fields include `image_key`, dimensions, mask/support paths, `status` (`found` or `not_found`), nullable `score`/`score_basis` (`max-accepted-cluster-combined` or `candidate-support-fallback`), components, optional exports and diagnostics. Component scores/ranks are nullable and ordered descending by score then stable component ID; fallback components have null score and rank. One-shot runs also persist per-reference masks under `predictions/reference_results/` and report reference-level macro mean, distribution and per-reference metrics; online evaluation runs after prediction finalization and before `.batch-resume/final.json`; a truth row with missing prediction or eligible pixels outside prediction support yields an explicit `incomplete` `summary.json` and omits complete aggregate metrics. Fixed `evaluation/` required files are `summary.json`, `metrics.csv`, `per_image.csv`, `per_image_boundaries.csv`, `per_object_coverage.csv`, `evaluation_provenance.json`, `run_provenance.json`, with optional per-class/confusion and COCO reports; one-shot runs omit aggregate confusion/per-class files and record per-reference confusion/per-class diagnostics in `reference_level`. Evaluation records `prediction_manifest_sha256`, count declaration, truth/prediction image counts, `confirmed_empty_images`, truth concept-instance counts and exported candidate-component counts separately; truth concept union is the primary mask target, while component-to-instance coverage is diagnostic only.
+
 ## Notes
 
 ### Spatial fusion modes
@@ -862,6 +939,8 @@ Head final factors refer to the original patch grid: `linear` outputs the origin
 ### Compatibility and recovery
 
 Semantic training and prediction use the current unversioned `segment-head` and `segment-training-snapshot` structures; historical numbered heads and snapshots are rejected with `retrain with the current version` or `restart training with the current version` and must be retrained. Explicit `--spatial-input` must be a current unversioned per-layer spatial product with recorded `whole-specimen-pad` view metadata, equal widths and exact source identity; fused, L2-normalized, reordered or incomplete products are rejected with `re-extract features` guidance and must be re-extracted. Prediction and resume restore the fitted selector and fusion recipe, and explicit conflicts fail before output activation. Prediction recovery journals bind complete `{feature, recipe}` as `semantic_fusion_binding`; missing or changed bindings refuse before activation and require a fresh output directory. Discover and offline prediction-product evaluation keep their existing contracts.
+
+- **Exemplar matching route and limits:** use the shared regions feature resolver defaults (`teacher`, backbone norm, `single-stage`, fixed `per-layer`/`mean`/`concat`; learned, weighted-sum, `same-grid`, `multi-scale` and `--region-resolution` are rejected). The official route uses raw/debiased channel-L2-normalized features, forward similarity `> 0` with `> 90th percentile` fallback only when empty, backward nearest-reference voting `ceil(S/2)`, raw-space average-linkage cosine agglomeration (`tau=0.6`, distance threshold `0.4`), area-weight times cross-image and intra-image similarity with strict `> 0.2` merge threshold (seed included), bilinear `align_corners=False` finalization with strict `> 0.5` threshold and no CRF; empty final masks are `not_found` with full support. Positional debiasing uses ImageNet-normalized zero input, SVD `U[:, :s]`, numerical rank tolerance `max(D,P)*eps(dtype)*sigma_max`, and candidate ranks `500` (when legal), `floor(D/8)`, `floor(D/4)`, `floor(D/2)`; rank calibration precedence is independent validation, leave-one-reference-out, then explicit uncalibrated single-reference fallback, with scope/condition-set reuse and recorded omissions. Score fusion is non-official and separately identified. Box supports use clipped half-open original pixel centers; point supports map through shared geometry then `floor(value+0.5)` with grid clamping; `--counts-reference` requires `--export-components` and `--counts-reference-semantics candidate-components`. Online resume binds request/reference/calibration source digests, persists authenticated resolved identity, reuses only verified product re-reads, invalidates attached evaluation, and publishes only complete product/evaluation inventories; offline evaluation rejects inference-only options and `--resume`. Optional COCO exports are additive under `predictions/coco/`; crops/masked/overlay need RGB from `--input-images-dir` where applicable. These are frozen-feature research outputs, not detection or instance-segmentation claims.
 
 ### Unsupervised region discovery
 
