@@ -330,17 +330,39 @@ def fusion_stage_grids(
     return tuple(grids[source] for source in recipe.execution_order)
 
 
-def fusion_state_shapes(recipe: SpatialFusionRecipe) -> dict[str, tuple[int, ...]]:
+def _validated_prefix(recipe: SpatialFusionRecipe, executed_prefix: int | None) -> int:
+    if recipe.kind == "single-stage":
+        total = 1
+    else:
+        total = len(recipe.layers)
+    if executed_prefix is None:
+        return total
+    if isinstance(executed_prefix, bool) or not isinstance(executed_prefix, int):
+        raise ValueError("executed_prefix must be an integer")
+    if not 1 <= executed_prefix <= total:
+        raise ValueError(
+            f"executed_prefix must be in 1..{total}, got {executed_prefix!r}"
+        )
+    return executed_prefix
+
+
+def fusion_state_shapes(
+    recipe: SpatialFusionRecipe, *, executed_prefix: int | None = None
+) -> dict[str, tuple[int, ...]]:
     """Canonical fitted tensor names and shapes for one recipe."""
     if not isinstance(recipe, SpatialFusionRecipe):
         raise ValueError("fusion_state_shapes needs a SpatialFusionRecipe")
+    prefix = _validated_prefix(recipe, executed_prefix)
     if recipe.kind == "single-stage":
         if recipe.aggregation == "weighted-sum":
             return {"layer_weight_logits": (len(recipe.layers),)}
         return {}
     width = int(recipe.width)
     shapes: dict[str, tuple[int, ...]] = {}
+    reachable_sources = set(recipe.execution_order[:prefix])
     for index, input_width in enumerate(recipe.source_widths):
+        if index not in reachable_sources:
+            continue
         shapes[f"projections.{index}.weight"] = (
             width,
             int(input_width),
@@ -348,7 +370,7 @@ def fusion_state_shapes(recipe: SpatialFusionRecipe) -> dict[str, tuple[int, ...
             1,
         )
         shapes[f"projections.{index}.bias"] = (width,)
-    for stage in range(len(recipe.layers) - 1):
+    for stage in range(max(0, prefix - 1)):
         for conv in ("conv1", "conv2"):
             shapes[f"refinements.{stage}.{conv}.weight"] = (
                 width,
@@ -363,11 +385,13 @@ def fusion_state_shapes(recipe: SpatialFusionRecipe) -> dict[str, tuple[int, ...
 def validate_fusion_fitted_state(
     recipe: SpatialFusionRecipe,
     state: Mapping[str, torch.Tensor],
+    *,
+    executed_prefix: int | None = None,
 ) -> dict[str, torch.Tensor]:
     """Validate exact fitted-state keys, shapes, dtype and finiteness."""
     if not isinstance(state, Mapping):
         raise ValueError("fusion fitted state must be a mapping")
-    expected = fusion_state_shapes(recipe)
+    expected = fusion_state_shapes(recipe, executed_prefix=executed_prefix)
     keys = set(state)
     if keys != set(expected):
         missing = sorted(set(expected) - keys)
@@ -422,14 +446,19 @@ class SpatialFusion(nn.Module):
         self,
         recipe: SpatialFusionRecipe,
         fitted_state: Mapping[str, torch.Tensor] | None = None,
+        *,
+        executed_prefix: int | None = None,
     ) -> None:
         super().__init__()
         if not isinstance(recipe, SpatialFusionRecipe):
             raise ValueError("SpatialFusion needs a SpatialFusionRecipe")
         self.recipe = recipe
+        self.executed_prefix = _validated_prefix(recipe, executed_prefix)
         state = None
         if fitted_state is not None:
-            state = validate_fusion_fitted_state(recipe, fitted_state)
+            state = validate_fusion_fitted_state(
+                recipe, fitted_state, executed_prefix=executed_prefix
+            )
 
         if recipe.kind == "single-stage":
             if recipe.aggregation == "weighted-sum":
@@ -442,14 +471,21 @@ class SpatialFusion(nn.Module):
 
         width = int(recipe.width)
         input_widths = [int(value) for value in recipe.source_widths]
+        reachable_sources = set(recipe.execution_order[: self.executed_prefix])
         self.projections = nn.ModuleList(
             [
                 nn.Conv2d(input_width, width, 1)
-                for input_width in input_widths
+                if index in reachable_sources
+                else nn.Identity()
+                for index, input_width in enumerate(input_widths)
             ]
         )
+        reachable_refinements = max(0, self.executed_prefix - 1)
         self.refinements = nn.ModuleList(
-            [_Refinement(width) for _ in range(len(recipe.layers) - 1)]
+            [
+                _Refinement(width) if stage < reachable_refinements else nn.Identity()
+                for stage in range(len(recipe.layers) - 1)
+            ]
         )
         if state is not None:
             parameters = dict(self.named_parameters())
@@ -529,36 +565,40 @@ class SpatialFusion(nn.Module):
                     )
         return tensors
 
-    def forward(self, features: Sequence[torch.Tensor]) -> torch.Tensor:
-        tensors = self._validated_inputs(features)
+    def _single_stage(self, tensors: tuple[torch.Tensor, ...]) -> torch.Tensor:
         recipe = self.recipe
-        if recipe.kind == "single-stage":
-            if recipe.aggregation == "per-layer":
-                return tensors[0]
-            if recipe.aggregation == "mean":
-                return torch.stack(tensors, dim=0).mean(dim=0)
-            if recipe.aggregation == "concat":
-                return torch.cat(tensors, dim=1)
-            reference = tensors[0]
-            weights = torch.softmax(
-                self.layer_weight_logits.to(
-                    device=reference.device, dtype=reference.dtype
-                ),
-                dim=0,
-            ).view(-1, 1, 1, 1, 1)
-            return (torch.stack(tensors, dim=0) * weights).sum(dim=0)
+        if recipe.aggregation == "per-layer":
+            return tensors[0]
+        if recipe.aggregation == "mean":
+            return torch.stack(tensors, dim=0).mean(dim=0)
+        if recipe.aggregation == "concat":
+            return torch.cat(tensors, dim=1)
+        reference = tensors[0]
+        weights = torch.softmax(
+            self.layer_weight_logits.to(
+                device=reference.device, dtype=reference.dtype
+            ),
+            dim=0,
+        ).view(-1, 1, 1, 1, 1)
+        return (torch.stack(tensors, dim=0) * weights).sum(dim=0)
 
+    def _stages(
+        self, tensors: tuple[torch.Tensor, ...], upto: int
+    ) -> list[torch.Tensor]:
+        recipe = self.recipe
         order = recipe.execution_order
-        width = int(recipe.width)
+        if not 1 <= upto <= len(order):
+            raise ValueError(f"stage execution count {upto} is out of range")
         if recipe.kind == "same-grid":
             first = order[0]
             current = self.projections[first](tensors[first])
-            for stage in range(1, len(order)):
+            stages = [current]
+            for stage in range(1, upto):
                 source = order[stage]
                 current = current + self.projections[source](tensors[source])
                 current = self.refinements[stage - 1](current)
-            return current
-
+                stages.append(current)
+            return stages
         grid_hw = (int(tensors[0].shape[-2]), int(tensors[0].shape[-1]))
         stage_grids = fusion_stage_grids(recipe, grid_hw)
         first = order[0]
@@ -568,7 +608,8 @@ class SpatialFusion(nn.Module):
             mode="bilinear",
             align_corners=False,
         )
-        for stage in range(1, len(order)):
+        stages = [current]
+        for stage in range(1, upto):
             source = order[stage]
             target = stage_grids[stage]
             current = F.interpolate(
@@ -585,7 +626,45 @@ class SpatialFusion(nn.Module):
             )
             current = current + projected
             current = self.refinements[stage - 1](current)
-        return current
+            stages.append(current)
+        return stages
+
+    def forward_levels(
+        self, features: Sequence[torch.Tensor], *, stage_indices: tuple[int, ...]
+    ) -> tuple[torch.Tensor, ...]:
+        tensors = self._validated_inputs(features)
+        if not isinstance(stage_indices, (tuple, list)) or not all(
+            isinstance(value, int) and not isinstance(value, bool) for value in stage_indices
+        ):
+            raise ValueError("stage_indices must be a sequence of integers")
+        stages = tuple(stage_indices)
+        if len(set(stages)) != len(stages) or any(value < 0 for value in stages):
+            raise ValueError("stage_indices must be unique and non-negative")
+        if not stages:
+            return ()
+        total = 1 if self.recipe.kind == "single-stage" else len(self.recipe.execution_order)
+        if any(value >= self.executed_prefix for value in stages):
+            raise ValueError(
+                f"stage index {max(stages)} is outside executed prefix {self.executed_prefix}"
+            )
+        if any(value >= total for value in stages):
+            raise ValueError("stage index is out of range")
+        if self.recipe.kind == "single-stage":
+            output = self._single_stage(tensors)
+            return tuple(output for _ in stages)
+        outputs = self._stages(tensors, max(stages) + 1)
+        return tuple(outputs[index] for index in stages)
+
+    def forward(self, features: Sequence[torch.Tensor]) -> torch.Tensor:
+        tensors = self._validated_inputs(features)
+        recipe = self.recipe
+        if recipe.kind == "single-stage":
+            return self._single_stage(tensors)
+        if self.executed_prefix < len(recipe.execution_order):
+            raise ValueError(
+                "forward is invalid for an incomplete executed prefix; use forward_levels"
+            )
+        return self._stages(tensors, len(recipe.execution_order))[-1]
 
     def canonical_parameter_names(self) -> tuple[str, ...]:
         return tuple(sorted(name for name, _ in self.named_parameters()))

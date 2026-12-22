@@ -612,3 +612,64 @@ def test_fusion_keeps_input_order_but_executes_by_depth():
     output = fusion(inputs)
     assert torch.allclose(output[:, 0].detach(), torch.ones_like(output[:, 0].detach()))
     assert torch.allclose(output[:, 1].detach(), torch.ones_like(output[:, 1].detach()))
+
+
+def test_final_only_is_unchanged():
+    from otuformer.vision.spatial_fusion import SpatialFusion
+
+    layers = ("blocks.0", "blocks.3", "blocks.7", "blocks.11")
+    recipe = resolve_spatial_fusion(
+        layers, (2, 2, 2, 2), kind="multi-scale", aggregation="per-layer", width=2
+    )
+    fusion = SpatialFusion(recipe)
+    inputs = tuple(torch.arange(30, dtype=torch.float32).reshape(1, 2, 3, 5) for _ in layers)
+    final = fusion(inputs)
+    levels = fusion.forward_levels(inputs, stage_indices=(0, 1, 2, 3))
+    assert len(levels) == 4
+    torch.testing.assert_close(levels[-1], final)
+
+
+def test_original_recipe_prefix_geometry():
+    from otuformer.vision.spatial_fusion import (
+        SpatialFusion,
+        fusion_state_shapes,
+        validate_fusion_fitted_state,
+    )
+
+    layers = ("blocks.0", "blocks.3", "blocks.7", "blocks.11")
+    recipe = resolve_spatial_fusion(
+        layers, (2, 2, 2, 2), kind="multi-scale", aggregation="per-layer", width=2
+    )
+    full = SpatialFusion(recipe)
+    prefix = SpatialFusion(recipe, executed_prefix=2)
+    full_state = full.fitted_state()
+    prefix_shapes = fusion_state_shapes(recipe, executed_prefix=2)
+    prefix_names = set(prefix_shapes)
+    assert set(prefix.canonical_parameter_names()) == prefix_names
+    assert "projections.0.weight" not in prefix_names  # omitted tail source
+    assert "projections.1.weight" not in prefix_names
+    assert "refinements.1.conv1.weight" not in prefix_names
+    # Reachable parameters retain their original full-recipe names.
+    assert "projections.2.weight" in prefix_names and "refinements.0.conv1.weight" in prefix_names
+    prefix_state = validate_fusion_fitted_state(
+        recipe,
+        {name: full_state[name] for name in prefix_names},
+        executed_prefix=2,
+    )
+    reconstructed = SpatialFusion(
+        recipe, fitted_state=prefix_state, executed_prefix=2
+    )
+    assert set(reconstructed.canonical_parameter_names()) == prefix_names
+    with pytest.raises(ValueError):
+        validate_fusion_fitted_state(recipe, full_state, executed_prefix=2)
+    inputs = tuple(torch.arange(30, dtype=torch.float32).reshape(1, 2, 3, 5) for _ in layers)
+    with pytest.raises(ValueError, match="incomplete executed prefix"):
+        prefix(inputs)
+    full_levels = full.forward_levels(inputs, stage_indices=(0, 1))
+    prefix_levels = reconstructed.forward_levels(inputs, stage_indices=(0, 1))
+    assert tuple(full_levels[0].shape[-2:]) == (2, 3)
+    assert tuple(full_levels[1].shape[-2:]) == (3, 5)
+    for left, right in zip(full_levels, prefix_levels):
+        torch.testing.assert_close(left, right)
+    with pytest.raises(ValueError, match="unique|out of range|prefix"):
+        reconstructed.forward_levels(inputs, stage_indices=(1, 1))
