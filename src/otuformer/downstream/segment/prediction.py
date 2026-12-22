@@ -14,6 +14,13 @@ from typing import Any
 import numpy as np
 import torch
 
+from ...vision.spatial_inference import (
+    TOTAL_WINDOW_LIMIT,
+    WINDOW_LIMIT,
+    plan_windows,
+    smallest_tile_within_budget,
+    total_windows,
+)
 from .records import (
     ImagePrediction,
     SegmentRow,
@@ -46,32 +53,6 @@ def select_prediction_categories(
         diagnostics={**prediction.diagnostics, "retained_categories": [schema.name_for(i) for i in ids]},
     )
 
-#: v1 per-image safety limit on the number of sliding windows at one scale.
-WINDOW_LIMIT = 4096
-#: Cross-scale limit: the sum of every scale's windows for one image.
-TOTAL_WINDOW_LIMIT = 8192
-
-
-def total_windows(width: int, height: int, *, tile_size: int, overlap: float, scale_count: int) -> int:
-    """Planned windows for one image across all scales."""
-    if int(scale_count) < 1:
-        raise ValueError("scale_count must be positive")
-    return len(plan_windows(width, height, tile_size=tile_size, overlap=overlap)) * int(scale_count)
-
-
-def smallest_tile_within_budget(
-    width: int, height: int, *, overlap: float, scale_count: int, start: int
-) -> int | None:
-    """Smallest source tile whose total window count fits the cross-scale budget."""
-    limit = max(int(width), int(height), int(start))
-    tile = max(1, int(start))
-    while tile <= limit:
-        if total_windows(width, height, tile_size=tile, overlap=overlap, scale_count=scale_count) <= TOTAL_WINDOW_LIMIT:
-            return tile
-        tile += 32
-    return None
-
-
 def fuse_scale_probabilities(
     per_scale: "list[tuple[np.ndarray, np.ndarray]]",
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -94,57 +75,6 @@ def fuse_scale_probabilities(
     if support.any():
         out[:, support] = total[:, support] / counts[support]
     return out, support
-
-
-def _line_starts(length: int, tile: int, stride: int) -> tuple[int, ...]:
-    if length <= tile:
-        return (0,)
-    starts: list[int] = []
-    start = 0
-    while start < length - tile:
-        starts.append(start)
-        start += stride
-    starts.append(length - tile)
-    return tuple(starts)
-
-
-def plan_windows(
-    width: int, height: int, *, tile_size: int, overlap: float
-) -> tuple[tuple[int, int, int, int], ...]:
-    """Plan row-major windows before allocating anything, with a hard window cap."""
-    width, height = int(width), int(height)
-    tile = int(tile_size)
-    if width <= 0 or height <= 0:
-        raise ValueError("the image extent must be positive")
-    if tile <= 0:
-        raise ValueError("tile_size must be a positive integer")
-    if isinstance(overlap, bool) or not isinstance(overlap, (int, float)):
-        raise ValueError("tile_overlap must be a number in [0,1)")
-    overlap = float(overlap)
-    if not math.isfinite(overlap) or not 0.0 <= overlap < 1.0:
-        raise ValueError("tile_overlap must be finite and in [0,1)")
-    stride = max(1, int(math.floor(tile * (1.0 - overlap))))
-    columns = 1 + max(0, width - tile + stride - 1) // stride
-    rows = 1 + max(0, height - tile + stride - 1) // stride
-    count = columns * rows
-    if count > WINDOW_LIMIT:
-        raise ValueError(
-            f"sliding prediction needs {count} windows ({columns}x{rows}) for a "
-            f"{width}x{height} image at tile {tile} and overlap {overlap}; the v1 "
-            f"limit is {WINDOW_LIMIT}; use a larger --tile-size or a smaller "
-            "--tile-overlap"
-        )
-    x_starts = _line_starts(width, tile, stride)
-    y_starts = _line_starts(height, tile, stride)
-    windows: list[tuple[int, int, int, int]] = []
-    for top in y_starts:
-        for left in x_starts:
-            windows.append(
-                (left, top, min(left + tile, width), min(top + tile, height))
-            )
-    if len(windows) != count:  # pragma: no cover - planning is arithmetic
-        raise ValueError("window planning is inconsistent with its own count")
-    return tuple(windows)
 
 
 def _accumulate(

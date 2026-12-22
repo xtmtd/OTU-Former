@@ -19,6 +19,32 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from ..vision.geometry import GeometryTrace
     from ..data.records import FileSnapshot
 
+from ...vision.spatial_source import (
+    PreparedSpatialView,
+    SpatialFeatureError,
+    SpatialGrid,
+    SpatialSource,
+    SpatialViewRequest,
+)
+
+ViewRequest = SpatialViewRequest
+PreparedSegmentView = PreparedSpatialView
+SegmentGrid = SpatialGrid
+
+
+def segment_grid_inputs(
+    grid: SegmentGrid, *, device: "torch.device | None" = None
+) -> "tuple[torch.Tensor, ...]":
+    """Return ordered per-source CHW tensors without detaching gradients."""
+    sources = (
+        tuple(grid.layer_descriptors)
+        if grid.layer_descriptors is not None
+        else (grid.descriptors,)
+    )
+    if device is None:
+        return sources
+    return tuple(tensor.to(device) for tensor in sources)
+
 CLASS_ENCODINGS = ("uint8", "uint16")
 #: Highest output id each PNG encoding can represent losslessly.
 ENCODING_CAPACITY = {"uint8": 255, "uint16": 65535}
@@ -163,55 +189,6 @@ class SemanticTruth:
             raise ValueError("semantic truth eligibility must be Boolean")
         object.__setattr__(self, "labels", labels)
         object.__setattr__(self, "eligible", eligible)
-
-
-@dataclass(frozen=True)
-class ViewRequest:
-    """One image view to prepare: a source rectangle plus optional augmentation."""
-
-    row: SegmentRow
-    source_rect: tuple[int, int, int, int] | None = None
-    augmentation: str = "none"
-    augmentation_seed: int | None = None
-
-
-@dataclass(frozen=True)
-class PreparedSegmentView:
-    """The exact view handed to the encoder and replayed on every target."""
-
-    image_key: str
-    rgb: "torch.Tensor"
-    trace: "GeometryTrace"
-    coverage: "torch.Tensor"
-    conservative_valid: "torch.Tensor"
-    source_rect: tuple[int, int, int, int]
-
-
-@dataclass(frozen=True)
-class SegmentGrid:
-    """One frozen feature grid with the evidence needed to reconstruct it."""
-
-    image_key: str
-    descriptors: "torch.Tensor"
-    trace: "GeometryTrace"
-    coverage: "torch.Tensor"
-    conservative_valid: "torch.Tensor"
-    identity: Mapping[str, object] = field(default_factory=dict)
-    layer_descriptors: "tuple[torch.Tensor, ...] | None" = None
-
-
-def segment_grid_inputs(
-    grid: SegmentGrid, *, device: "torch.device | None" = None
-) -> "tuple[torch.Tensor, ...]":
-    """Return ordered per-source CHW tensors without detaching gradients."""
-    sources = (
-        tuple(grid.layer_descriptors)
-        if grid.layer_descriptors is not None
-        else (grid.descriptors,)
-    )
-    if device is None:
-        return sources
-    return tuple(tensor.to(device) for tensor in sources)
 
 
 @dataclass(frozen=True)
