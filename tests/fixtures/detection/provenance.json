@@ -45,7 +45,8 @@
     "upstream_expected.npz": "2ca584ea95af34c97575c50625273596c33b86c0cd2784d76ab05af26ca3ed6b",
     "/tmp/src_check/dv3_models_transformer.py": "9f9f83a54396f1acc1fa1ff9b66ddc54fe4990ab15f586f9382a31a599a4e0a3",
     "/tmp/src_check/dv3_models_global_rpe_decomp_decoder.py": "f4c77a15572b6d030b6662cad73cf80b3d4fb94ff449301ef20761d3183caffc",
-    "/tmp/src_check/dv3_box_ops.py": "09a4981ed1a031c0163d9190c166b125d5546982b8467d2e5a388edeb708edf9"
+    "/tmp/src_check/dv3_box_ops.py": "09a4981ed1a031c0163d9190c166b125d5546982b8467d2e5a388edeb708edf9",
+    "cdn_expected.npz": "0ea5ca0accad1a3be5191d162b8732d6f97755011d048f33e6ef51fb41aa4c1f"
   },
   "tolerances": {
     "atol": 1e-05,
@@ -53,5 +54,31 @@
   },
   "command": "python /tmp/gen_task4_fixture.py",
   "operator_authorization": "User confirmed in session: use existing cached /tmp/src_check pinned source without downloading; continue.",
-  "decoder_weight_mapping": "self_attn.in_proj_weight=[self_q;self_k;self_v], out_proj=self_out; cross_attn q/k/v/proj=cross_q/k/v/out; norm2=self-attn norm1, norm1=cross norm2, norm3=norm3; linear1/2=ffn; cpb_mlp1/2=rpe_x/y; spatial_shapes [(2,2)] -> key centres row-major (8,8),(24,8),(8,24),(24,24)."
+  "decoder_weight_mapping": "self_attn.in_proj_weight=[self_q;self_k;self_v], out_proj=self_out; cross_attn q/k/v/proj=cross_q/k/v/out; norm2=self-attn norm1, norm1=cross norm2, norm3=norm3; linear1/2=ffn; cpb_mlp1/2=rpe_x/y; spatial_shapes [(2,2)] -> key centres row-major (8,8),(24,8),(8,24),(24,24).",
+  "cdn_fixture": {
+    "scope": "independent manual pinned-formula oracle for grouped CDN labels/box noise/sanitizer/embedding/mask including mixed padded GT slots",
+    "seed": 11,
+    "num_denoising": 4,
+    "num_queries": 3,
+    "one_to_many_queries": 5,
+    "max_gt": 2,
+    "groups": 2,
+    "qdn": 8,
+    "counts": [
+      2,
+      1
+    ],
+    "class_pad_index": 3,
+    "view_wh": [
+      [
+        10,
+        20
+      ],
+      [
+        30,
+        40
+      ]
+    ],
+    "note": "Generated without importing project code; matches pinned/get_contrastive_denoising_training_group formulas plus documented sanitizer adapter."
+  }
 }

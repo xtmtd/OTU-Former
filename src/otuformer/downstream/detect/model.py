@@ -15,6 +15,7 @@ from ...data.provenance import canonical_digest
 from ...vision.geometry import GeometryTrace
 from ...vision.spatial_fusion import SpatialFusionRecipe, fusion_output_channels
 from .decoder import DecoderLayer, refine_boxes_pixels
+from .denoising import DenoisingInputs, denoising_identity
 from .levels import SpatialLevel
 from .positions import (
     level_position_mode,
@@ -255,10 +256,15 @@ class DetectionModel(nn.Module):
             self.query_content_m = nn.Parameter(
                 torch.randn(recipe.one_to_many_queries, hidden) * 0.02
             )
+        self.class_embed = nn.Embedding(
+            self.categories.class_count + 1,
+            hidden,
+            padding_idx=self.categories.class_count,
+        )
         # Pinned reset order: transformer xavier -> normal level embeddings ->
         # decoder trunc-normal/LayerNorm reset; head/input-projection setup follows.
         for name, parameter in self.named_parameters():
-            if name.startswith(("input_projections.", "input_norms.")):
+            if name.startswith(("input_projections.", "input_norms.", "class_embed.")):
                 continue
             if parameter.dim() > 1:
                 nn.init.xavier_uniform_(parameter)
@@ -281,6 +287,9 @@ class DetectionModel(nn.Module):
         for norm in self.input_norms:
             nn.init.constant_(norm.weight, 1.0)
             nn.init.constant_(norm.bias, 0.0)
+        nn.init.normal_(self.class_embed.weight, mean=0.0, std=0.02)
+        with torch.no_grad():
+            self.class_embed.weight[self.categories.class_count].zero_()
         class_head = nn.Linear(hidden, categories.class_count)
         with torch.no_grad():
             prior = recipe.class_prior
@@ -565,6 +574,7 @@ class DetectionModel(nn.Module):
         view_tensor = torch.tensor(view_whs, device=device, dtype=dtype)
         hidden_raw = content
         reference = references.detach()
+        previous_reference = None
         outputs = []
         for layer_index, layer in enumerate(self.decoder_layers):
             hidden_raw = layer(
@@ -580,14 +590,20 @@ class DetectionModel(nn.Module):
             output_norm = self.decoder_final_norm(hidden_raw)
             delta = self.bbox_heads[layer_index](output_norm)
             new_reference = refine_boxes_pixels(reference, delta, view_wh=view_tensor)
-            logits = self.class_heads[layer_index](output_norm)
             active_3 = active.unsqueeze(-1)
+            output_reference = new_reference if previous_reference is None else refine_boxes_pixels(
+                previous_reference, delta, view_wh=view_tensor
+            )
+            logits = self.class_heads[layer_index](output_norm)
             logits = logits.masked_fill(~active_3, 0.0)
-            normalized = new_reference / torch.cat(
+            normalized = output_reference / torch.cat(
                 (view_tensor[:, :1], view_tensor[:, 1:2], view_tensor[:, :1], view_tensor[:, 1:2]), dim=-1
             ).unsqueeze(1)
             normalized = normalized.masked_fill(~active_3, 0.0)
-            reference = torch.where(active_3, new_reference, torch.zeros_like(new_reference)).detach()
+            previous_reference = torch.where(
+                active_3, new_reference, torch.zeros_like(new_reference)
+            )
+            reference = previous_reference.detach()
             outputs.append(BranchOutput(logits=logits, boxes=normalized, active=active))
         return tuple(outputs)
 
@@ -613,9 +629,141 @@ class DetectionModel(nn.Module):
             outputs.append(BranchOutput(logits=logits, boxes=boxes, active=active))
         return tuple(outputs)
 
+    def _run_combined_branch(self, prepared, denoising: DenoisingInputs):
+        if not isinstance(denoising, DenoisingInputs):
+            raise ValueError("denoising must be DenoisingInputs or None")
+        batch = len(prepared)
+        if denoising.content.ndim != 3 or denoising.boxes_pixels.ndim != 3:
+            raise ValueError("denoising content and boxes must be batched")
+        if int(denoising.content.shape[0]) != batch or int(denoising.boxes_pixels.shape[0]) != batch:
+            raise ValueError("denoising batch must align with detection batch")
+        if int(denoising.content.shape[1]) != int(denoising.boxes_pixels.shape[1]):
+            raise ValueError("denoising content and boxes must align")
+        qdn = int(denoising.content.shape[1])
+        if denoising.boxes_pixels.shape[-1] != 4 or denoising.content.shape[-1] != self.recipe.hidden_dim:
+            raise ValueError("denoising content/boxes have wrong width")
+        one_cap = int(self.recipe.num_queries)
+        many_cap = int(self.recipe.one_to_many_queries)
+        expected_mask = (qdn + one_cap + many_cap, qdn + one_cap + many_cap)
+        if tuple(denoising.attention_mask.shape) != expected_mask:
+            raise ValueError("denoising attention_mask does not match recipe capacities")
+        device = denoising.content.device
+        dtype = denoising.content.dtype
+        q1_max = max(item["meta"]["q1"] for item in prepared)
+        qm_max = max(item["meta"]["q_many"] for item in prepared)
+        total = qdn + q1_max + qm_max
+        hidden = self.recipe.hidden_dim
+        content = torch.zeros((batch, total, hidden), device=device, dtype=dtype)
+        references = torch.zeros((batch, total, 4), device=device, dtype=dtype)
+        query_pos = torch.zeros((batch, total, hidden), device=device, dtype=dtype)
+        active = torch.zeros((batch, total), dtype=torch.bool, device=device)
+        content[:, :qdn] = denoising.content.to(device=device, dtype=dtype)
+        references[:, :qdn] = denoising.boxes_pixels.to(device=device, dtype=dtype)
+        query_pos[:, :qdn] = query_positions(
+            denoising.boxes_pixels.to(device=device, dtype=dtype),
+            pos_trans=self.pos_trans,
+            pos_trans_norm=self.pos_trans_norm,
+        )
+        active[:, :qdn] = True
+        one_start = qdn
+        many_start = qdn + q1_max
+        for row, item in enumerate(prepared):
+            content_row, refs_row, pos_row = item["one"]
+            count = int(content_row.shape[0])
+            if count:
+                content[row, one_start : one_start + count] = content_row
+                references[row, one_start : one_start + count] = refs_row
+                query_pos[row, one_start : one_start + count] = pos_row
+                active[row, one_start : one_start + count] = True
+            content_row, refs_row, pos_row = item["many"]
+            count = int(content_row.shape[0])
+            if count:
+                content[row, many_start : many_start + count] = content_row
+                references[row, many_start : many_start + count] = refs_row
+                query_pos[row, many_start : many_start + count] = pos_row
+                active[row, many_start : many_start + count] = True
+        n_max = max(int(item["memory"].shape[0]) for item in prepared)
+        memory = torch.zeros((batch, n_max, hidden), device=device, dtype=dtype)
+        memory_positions = torch.zeros((batch, n_max, hidden), device=device, dtype=dtype)
+        key_centres = torch.zeros((batch, n_max, 2), device=device, dtype=dtype)
+        key_valid = torch.zeros((batch, n_max), dtype=torch.bool, device=device)
+        view_whs = []
+        for row, item in enumerate(prepared):
+            n = int(item["memory"].shape[0])
+            memory[row, :n] = item["memory"]
+            memory_positions[row, :n] = item["memory_positions"]
+            key_centres[row, :n] = item["key_centres"]
+            key_valid[row, :n] = item["key_valid"]
+            view_whs.append(item["view_wh"])
+        view_tensor = torch.tensor(view_whs, device=device, dtype=dtype)
+        index_list = (
+            list(range(qdn))
+            + [qdn + i for i in range(q1_max)]
+            + [qdn + one_cap + j for j in range(qm_max)]
+        )
+        full_mask = denoising.attention_mask.to(device=device, dtype=torch.bool)
+        attn_mask = full_mask[index_list][:, index_list].unsqueeze(0).expand(batch, total, total)
+        hidden_raw = content
+        reference = references.detach()
+        previous_reference = None
+        one_outputs, many_outputs, dn_outputs = [], [], []
+        for layer_index, layer in enumerate(self.decoder_layers):
+            hidden_raw = layer(
+                hidden_raw,
+                query_pos=query_pos,
+                references_pixels=reference,
+                memory=memory,
+                memory_positions=memory_positions,
+                key_centres=key_centres,
+                key_valid=key_valid,
+                active=active,
+                attention_mask=attn_mask,
+            )
+            output_norm = self.decoder_final_norm(hidden_raw)
+            delta = self.bbox_heads[layer_index](output_norm)
+            new_reference = refine_boxes_pixels(reference, delta, view_wh=view_tensor)
+            active_all = active.unsqueeze(-1)
+            output_reference = new_reference if previous_reference is None else refine_boxes_pixels(
+                previous_reference, delta, view_wh=view_tensor
+            )
+            logits = self.class_heads[layer_index](output_norm)
+            normalized = output_reference / torch.cat(
+                (view_tensor[:, :1], view_tensor[:, 1:2], view_tensor[:, :1], view_tensor[:, 1:2]),
+                dim=-1,
+            ).unsqueeze(1)
+            safe_logits = logits.masked_fill(~active_all, 0.0)
+            safe_norm = normalized.masked_fill(~active_all, 0.0)
+            dn_active = active[:, :qdn]
+            one_active = active[:, one_start : one_start + q1_max]
+            many_active = active[:, many_start : many_start + qm_max]
+            dn_outputs.append(
+                BranchOutput(
+                    logits=safe_logits[:, :qdn],
+                    boxes=safe_norm[:, :qdn],
+                    active=dn_active,
+                )
+            )
+            one_outputs.append(
+                BranchOutput(
+                    logits=safe_logits[:, one_start : one_start + q1_max],
+                    boxes=safe_norm[:, one_start : one_start + q1_max],
+                    active=one_active,
+                )
+            )
+            many_outputs.append(
+                BranchOutput(
+                    logits=safe_logits[:, many_start : many_start + qm_max],
+                    boxes=safe_norm[:, many_start : many_start + qm_max],
+                    active=many_active,
+                )
+            )
+            previous_reference = torch.where(
+                active_all, new_reference, torch.zeros_like(new_reference)
+            )
+            reference = previous_reference.detach()
+        return tuple(one_outputs), tuple(many_outputs), tuple(dn_outputs)
+
     def forward(self, batch: DetectionBatch, *, denoising: Any | None = None) -> DetectorOutput:
-        if denoising is not None:
-            raise ValueError("denoising decoder integration is completed in Task 5")
         if len(batch.rows) != len(batch.levels):
             raise ValueError("detection batch rows and levels must align")
         if batch.targets is not None and len(batch.targets) != len(batch.rows):
@@ -624,8 +772,19 @@ class DetectionModel(nn.Module):
         for row_index, levels in enumerate(batch.levels):
             target = None if batch.targets is None else batch.targets[row_index]
             prepared.append(self._prepare_image(tuple(levels), target))
-        one_to_one = self._run_batched_branch(prepared, "one")
-        one_to_many = self._run_batched_branch(prepared, "many")
+        if denoising is None:
+            one_to_one = self._run_batched_branch(prepared, "one")
+            one_to_many = self._run_batched_branch(prepared, "many")
+            denoising_outputs = ()
+            metadata = {"images": [item["meta"] for item in prepared]}
+        else:
+            one_to_one, one_to_many, denoising_outputs = self._run_combined_branch(
+                prepared, denoising
+            )
+            metadata = {
+                "images": [item["meta"] for item in prepared],
+                "denoising": denoising_identity(denoising),
+            }
         batch_size = len(prepared)
         channels = self.categories.class_count
         device = prepared[0]["memory"].device if prepared else next(self.parameters()).device
@@ -644,8 +803,8 @@ class DetectionModel(nn.Module):
             one_to_one=one_to_one,
             one_to_many=one_to_many,
             proposals=BranchOutput(p_logits, p_boxes, p_active),
-            denoising=(),
-            metadata={"images": [item["meta"] for item in prepared]},
+            denoising=denoising_outputs,
+            metadata=metadata,
         )
 
 

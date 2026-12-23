@@ -60,6 +60,7 @@ def _attend(
     bias: torch.Tensor | None = None,
     key_valid: torch.Tensor | None = None,
     active: torch.Tensor | None = None,
+    attention_mask: torch.Tensor | None = None,
 ) -> torch.Tensor:
     batch, q_count, dim = query.shape
     n_count = key.shape[1]
@@ -76,6 +77,10 @@ def _attend(
         allowed = torch.ones(
             batch, 1, q_count, n_count, dtype=torch.bool, device=query.device
         )
+    if attention_mask is not None:
+        if attention_mask.shape != (batch, q_count, n_count):
+            raise ValueError("attention_mask must have shape [B,Q,N]")
+        allowed = allowed & ~attention_mask[:, None, :, :]
     if active is not None:
         inactive_rows = ~active[:, None, :, None].expand(
             batch, 1, q_count, n_count
@@ -183,6 +188,7 @@ class DecoderLayer(nn.Module):
         key_centres: torch.Tensor,
         key_valid: torch.Tensor,
         active: torch.Tensor,
+        attention_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         masked_hidden = hidden * active.unsqueeze(-1).to(hidden.dtype)
         normed = self.norm1(masked_hidden)
@@ -196,6 +202,7 @@ class DecoderLayer(nn.Module):
                 heads=self.heads,
                 key_valid=active,
                 active=active,
+                attention_mask=attention_mask,
             )
         )
         hidden = masked_hidden + self_attn
