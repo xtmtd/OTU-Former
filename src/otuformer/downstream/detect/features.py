@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Sequence
 
 import torch
@@ -89,6 +90,8 @@ def prepare_detection_features(
     plan: LevelPlan,
     requires_grad: bool,
     fusion: SpatialFusion | None = None,
+    augmentation: str = "none",
+    augmentation_seed: int | None = None,
 ) -> tuple[tuple[SpatialLevel, ...], ...]:
     """Read one row, run shared fusion once and return selected pooled levels."""
     if not isinstance(recipe, SpatialFusionRecipe):
@@ -102,6 +105,17 @@ def prepare_detection_features(
         raise ValueError(
             f"source layers {source_layers} do not match fusion recipe {recipe.layers}"
         )
+    if augmentation not in {"none", "conservative"}:
+        raise ValueError("augmentation must be 'none' or 'conservative'")
+    if augmentation != "none":
+        if not bool(getattr(source, "online", False)):
+            raise ValueError("augmented feature preparation requires an online source")
+        if augmentation_seed is None or isinstance(augmentation_seed, bool) or not isinstance(augmentation_seed, int):
+            raise ValueError("augmented feature preparation requires an integer seed")
+        if not callable(getattr(source, "prepare_detection_views", None)):
+            raise ValueError(
+                "augmented detection features require source detection-order views"
+            )
     if fusion is None:
         fusion = SpatialFusion(recipe, executed_prefix=plan.executed_prefix)
     elif fusion.recipe != recipe:
@@ -109,18 +123,37 @@ def prepare_detection_features(
     if fusion.executed_prefix < plan.executed_prefix:
         raise ValueError("fusion executed prefix is shorter than the level plan")
     output: list[tuple[SpatialLevel, ...]] = []
-    for row in rows:
-        if requires_grad and bool(getattr(source, "online", False)):
-            views = list(
-                source.prepare_views(
-                    [SpatialViewRequest(row=row)], num_workers=0
-                )
+    for row_index, row in enumerate(rows):
+        if bool(getattr(source, "online", False)) and (
+            requires_grad or augmentation != "none"
+        ):
+            seed = None
+            if augmentation != "none":
+                material = (
+                    f"{int(augmentation_seed)}:{row.image_key}:"
+                    f"{getattr(row, 'image_sha256', '')}"
+                ).encode("utf-8")
+                seed = int.from_bytes(
+                    hashlib.sha256(material).digest()[:8], "big"
+                ) & 0x7FFFFFFF
+            request = SpatialViewRequest(
+                row=row,
+                augmentation=augmentation,
+                augmentation_seed=seed,
             )
+            if augmentation == "none":
+                views = list(
+                    source.prepare_views([request], num_workers=0)
+                )
+            else:
+                views = list(
+                    source.prepare_detection_views([request], num_workers=0)
+                )
             grids = list(
                 source.encode_views(
                     views,
                     feature_source="block-grid",
-                    requires_grad=True,
+                    requires_grad=bool(requires_grad),
                 )
             )
         else:

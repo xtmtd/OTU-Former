@@ -1,0 +1,1032 @@
+"""Detection fitting with shared LR ledger, clipping, EMA and paired persistence."""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import random
+import re
+import time
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+import numpy as np
+import torch
+import torch.nn as nn
+
+from ...data.provenance import canonical_digest
+from ...downstream.batch_resume import atomic_bytes, json_bytes
+from ...training.class_weights import drw_lambda, effective_number_class_weights
+from ...training.lr_ledger import (
+    apply_group_lr,
+    build_group_lr_state,
+    validate_group_lr_state,
+    verify_group_lr,
+)
+from ...vision.spatial_fusion import SpatialFusion, SpatialFusionRecipe
+from ...vision.spatial_augmentation import CONSERVATIVE_SPATIAL
+from .criterion import detection_losses
+from .denoising import build_denoising_inputs, denoising_identity
+from .ema import DetectionEMA
+from .features import prepare_detection_features
+from .levels import LevelPlan
+from .model import DetectionBatch, DetectionRecipe, build_detector
+from .model_io import (
+    head_identity, snapshot_identity, state_sha256,
+    validate_snapshot_payload,
+)
+from .prediction import decode_detections
+from .records import DetectionSelection, FitResult
+from .targets import build_detection_target
+
+__all__ = [
+    "DetectionEMA", "preflight_detection_fit", "fit_detection",
+    "clip_owned_gradients",
+]
+
+CLIP_NORM = 0.1
+EMA_MOMENTUM = 0.9999
+EMA_WARMUP_UPDATES = 2000
+FIXED_VALIDATION_SETTINGS = {
+    "min_score": 0.0,
+    "max_detections": 100,
+    "no_nms": True,
+    "weight_source": "ema",
+    "official_iou_type": "bbox",
+    "official_max_dets": [1, 10, 100],
+}
+
+
+def _finite_number(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be finite")
+    return number
+
+
+def _positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return int(value)
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(key): _jsonable(item) for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if hasattr(value, "tolist"):
+        return _jsonable(value.tolist())
+    return str(value)
+
+
+def _row_binding(row: Any) -> dict[str, Any]:
+    return {
+        "image_key": str(row.image_key),
+        "image_ref": _jsonable(getattr(row, "image_ref", None)),
+        "width": int(row.width),
+        "height": int(row.height),
+        "image_sha256": _jsonable(getattr(row, "image_sha256", None)),
+        "coco_image_id": _jsonable(getattr(row, "coco_image_id", None)),
+        "annotations": _jsonable(list(row.annotations)),
+    }
+
+
+def _fit_binding(
+    *, run_id: str, train: DetectionSelection, val: DetectionSelection,
+    source: Any, resolved: Mapping[str, Any], contract_payload: Mapping[str, Any],
+    recipe: DetectionRecipe, fusion_recipe: SpatialFusionRecipe, plan: LevelPlan,
+) -> dict[str, Any]:
+    return {
+        "run_id": run_id,
+        "train": [_row_binding(row) for row in train.rows],
+        "val": [_row_binding(row) for row in val.rows],
+        "source": {
+            "online": bool(getattr(source, "online", False)),
+            "contract_sha256": canonical_digest(_jsonable(contract_payload)),
+            "identity": _jsonable(getattr(source, "identity", None)),
+        },
+        "settings": _jsonable(dict(resolved)),
+        "recipe_sha256": canonical_digest(_jsonable(recipe.to_json())),
+        "fusion_recipe_sha256": canonical_digest(_jsonable(fusion_recipe.to_json())),
+        "level_plan_sha256": canonical_digest(_jsonable(_plan_payload(plan))),
+    }
+
+
+def _resolve_recipe(value: Any) -> DetectionRecipe:
+    if isinstance(value, DetectionRecipe):
+        return value
+    if value is None:
+        return DetectionRecipe(
+            hidden_dim=8, encoder_layers=1, decoder_layers=1, heads=2,
+            ffn_dim=16, rpe_hidden_dim=4, num_queries=20, one_to_many_queries=60,
+            cdn_num_denoising=4,
+        )
+    if isinstance(value, Mapping):
+        return DetectionRecipe.from_json(value)
+    raise ValueError("detection_recipe must be DetectionRecipe or JSON mapping")
+
+
+def _resolve_fusion(value: Any) -> SpatialFusionRecipe:
+    if isinstance(value, SpatialFusionRecipe):
+        return value
+    if isinstance(value, Mapping):
+        return SpatialFusionRecipe.from_json(value)
+    if value is None:
+        from ...vision.spatial_fusion import resolve_spatial_fusion
+
+        return resolve_spatial_fusion(
+            ("blocks.11",), (8,), kind="single-stage", aggregation=None
+        )
+    raise ValueError("fusion_recipe must be SpatialFusionRecipe or JSON mapping")
+
+
+def _resolve_plan(value: Any) -> LevelPlan:
+    if isinstance(value, LevelPlan):
+        return value
+    if isinstance(value, Mapping):
+        return LevelPlan(
+            tuple(value["indices"]),
+            tuple(tuple(item) for item in value["output_grids"]),
+            int(value["executed_prefix"]),
+            dict(value.get("identity", {})),
+        )
+    if value is None:
+        return LevelPlan((0,), ((4, 4),), 1, {})
+    raise ValueError("level_plan must be LevelPlan or JSON mapping")
+
+
+def _plan_payload(plan: LevelPlan) -> dict[str, Any]:
+    return {
+        "indices": list(plan.indices),
+        "output_grids": [list(item) for item in plan.output_grids],
+        "executed_prefix": int(plan.executed_prefix),
+        "identity": dict(plan.identity),
+    }
+
+
+def _resolve_settings(settings: Mapping[str, Any], *, source: Any) -> dict[str, Any]:
+    if not isinstance(settings, Mapping):
+        raise ValueError("fit settings must be a mapping")
+    lr = _finite_number(settings.get("learning_rate", 1e-4), "learning_rate")
+    if lr <= 0:
+        raise ValueError("learning_rate must be positive")
+    weight_decay = _finite_number(settings.get("weight_decay", 1e-4), "weight_decay")
+    if weight_decay < 0:
+        raise ValueError("weight_decay must be non-negative")
+    max_epochs = _positive_int(settings.get("max_epochs", 50), "max_epochs")
+    schedule = settings.get("lr_schedule", settings.get("lr_schedule_state", "constant"))
+    if schedule not in ("constant", "cosine"):
+        raise ValueError("lr_schedule must be constant or cosine")
+    warmup = _finite_number(settings.get("warmup_epochs", 0.0), "warmup_epochs")
+    if warmup < 0:
+        raise ValueError("warmup_epochs must be non-negative")
+    if warmup > 0 and schedule == "constant":
+        raise ValueError("warmup_epochs is active only with cosine schedule")
+    trainable = settings.get("trainable_blocks", 0)
+    if isinstance(trainable, bool) or not isinstance(trainable, int) or trainable < 0:
+        raise ValueError("trainable_blocks must be a non-negative integer")
+    augmentation = settings.get("augmentation", "none")
+    if augmentation not in ("none", "conservative"):
+        raise ValueError("augmentation must be none or conservative")
+    long_tail = settings.get("long_tail", "none")
+    if long_tail not in ("none", "cb-drw"):
+        raise ValueError("long_tail must be none or cb-drw")
+    online = bool(getattr(source, "online", False))
+    if not online and (augmentation != "none" or trainable != 0):
+        raise ValueError("fixed spatial source rejects augmentation and encoder tuning")
+    if trainable > 0 and not online:
+        raise ValueError("positive trainable_blocks requires an online source")
+    if online and trainable > 0:
+        fusion = _resolve_fusion(settings.get("fusion_recipe"))
+        plan = _resolve_plan(settings.get("level_plan"))
+        selected, last = _reachable_tuned_blocks(fusion, plan, int(trainable))
+        if hasattr(source, "_prepared"):
+            from ...vision.spatial_source import block_names
+            names = block_names(source)
+            if last >= len(names):
+                raise ValueError(
+                    f"consumed feature block blocks.{last} is beyond encoder blocks"
+                )
+    backbone_lr = settings.get("backbone_learning_rate")
+    backbone_lr = lr / 10.0 if backbone_lr is None else _finite_number(backbone_lr, "backbone_learning_rate")
+    if backbone_lr <= 0:
+        raise ValueError("backbone_learning_rate must be positive")
+    select_by = settings.get("select_by", "ap")
+    if select_by not in ("ap", "ap50"):
+        raise ValueError("select_by must be ap or ap50")
+    patience = settings.get("early_stopping_patience")
+    if patience is not None:
+        patience = _positive_int(patience, "early_stopping_patience")
+    batch_size = _positive_int(settings.get("batch_size", 32), "batch_size")
+    save_every = _positive_int(settings.get("save_every_epochs", 10), "save_every_epochs")
+    seed = settings.get("seed", 42)
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError("seed must be an integer")
+    device = settings.get("device", "cpu")
+    if device not in ("cpu",):
+        raise ValueError("Task6 CPU fitting currently requires device=cpu")
+    cb_start = _finite_number(settings.get("cb_drw_start_fraction", 0.2), "cb_drw_start_fraction")
+    cb_ramp = _finite_number(settings.get("cb_drw_ramp_fraction", 0.1), "cb_drw_ramp_fraction")
+    if not 0.0 <= cb_start <= 1.0 or not 0.0 <= cb_ramp <= 1.0:
+        raise ValueError("CB-DRW fractions must lie in [0,1]")
+    if cb_start + cb_ramp > 1.0 + 1e-9:
+        raise ValueError("CB-DRW start + ramp fractions must not exceed 1")
+    resolved = {
+        "learning_rate": lr, "weight_decay": weight_decay, "max_epochs": max_epochs,
+        "lr_schedule": schedule, "warmup_epochs": warmup,
+        "trainable_blocks": int(trainable), "augmentation": augmentation,
+        "long_tail": long_tail, "backbone_learning_rate": backbone_lr,
+        "select_by": select_by, "early_stopping_patience": patience,
+        "batch_size": batch_size, "save_every_epochs": save_every,
+        "seed": int(seed), "device": device,
+        "cb_drw_start_fraction": cb_start, "cb_drw_ramp_fraction": cb_ramp,
+        "online": online, "clip_norm": CLIP_NORM,
+        "ema_momentum": EMA_MOMENTUM, "ema_warmup_updates": EMA_WARMUP_UPDATES,
+    }
+    return resolved
+
+
+def _annotation_ignored(annotation: Mapping[str, Any]) -> bool:
+    marker = annotation.get("ignore", False)
+    if isinstance(marker, bool):
+        ignored = marker
+    elif isinstance(marker, int) and marker in (0, 1):
+        ignored = bool(marker)
+    else:
+        raise ValueError("annotation ignore must be Boolean or 0/1")
+    crowd = annotation.get("iscrowd", 0)
+    if crowd not in (0, 1) or isinstance(crowd, bool):
+        raise ValueError("annotation iscrowd must be 0/1")
+    return ignored or crowd == 1
+
+
+def _class_counts(selection: DetectionSelection) -> list[int]:
+    selected = set(selection.categories.source_ids)
+    counts = [0] * selection.categories.class_count
+    for row in selection.rows:
+        for annotation in row.annotations:
+            if _annotation_ignored(annotation):
+                continue
+            category_id = annotation.get("category_id")
+            if category_id not in selected:
+                continue
+            counts[selection.categories.source_ids.index(category_id)] += 1
+    return counts
+
+
+def _consumed_source_layers(
+    fusion_recipe: SpatialFusionRecipe, plan: LevelPlan
+) -> tuple[str, ...]:
+    if fusion_recipe.kind == "single-stage":
+        if fusion_recipe.aggregation == "per-layer":
+            layers = tuple(fusion_recipe.layers[:1])
+        else:
+            layers = tuple(fusion_recipe.layers)
+    else:
+        prefix = int(plan.executed_prefix)
+        if not 1 <= prefix <= len(fusion_recipe.execution_order):
+            raise ValueError("executed fusion prefix is out of range")
+        indices = sorted(
+            fusion_recipe.execution_order[:prefix],
+            key=lambda index: int(fusion_recipe.layers[index].split(".")[-1]),
+        )
+        layers = tuple(fusion_recipe.layers[index] for index in indices)
+    for layer in layers:
+        parts = str(layer).split(".")
+        if len(parts) != 2 or parts[0] != "blocks" or not parts[1].isdigit():
+            raise ValueError(
+                f"feature layer {layer!r} is not a complete blocks.<index> path"
+            )
+    return layers
+
+
+def _reachable_tuned_blocks(
+    fusion_recipe: SpatialFusionRecipe, plan: LevelPlan, count: int
+) -> tuple[list[int], int]:
+    if count < 0:
+        raise ValueError("trainable_blocks must be non-negative")
+    consumed = _consumed_source_layers(fusion_recipe, plan)
+    indices = [int(layer.split(".")[-1]) for layer in consumed]
+    last = max(indices)
+    if count > last + 1:
+        raise ValueError(
+            f"trainable_blocks={count} exceeds reachable consumed suffix "
+            f"ending at blocks.{last}"
+        )
+    return list(range(last - count + 1, last + 1)), last
+
+
+def preflight_detection_fit(
+    train: DetectionSelection,
+    val: DetectionSelection,
+    source: Any,
+    settings: Mapping[str, Any],
+) -> dict[str, Any]:
+    if not isinstance(train, DetectionSelection) or not isinstance(val, DetectionSelection):
+        raise ValueError("train and val must be DetectionSelection")
+    if not train.rows or not val.rows:
+        raise ValueError("train and val selections must be nonempty")
+    if train.categories != val.categories:
+        raise ValueError("train and val category maps differ")
+    resolved = _resolve_settings(settings, source=source)
+    counts = _class_counts(train)
+    if resolved["long_tail"] == "cb-drw" and any(value <= 0 for value in counts):
+        raise ValueError("cb-drw requires eligible training objects for every selected class")
+    resolved["class_counts"] = counts
+    resolved["train_rows"] = len(train.rows)
+    resolved["val_rows"] = len(val.rows)
+    resolved["updates_per_epoch"] = math.ceil(len(train.rows) / resolved["batch_size"])
+    return resolved
+
+
+def _compose_state(detector_state: Mapping[str, Any], fusion_state: Mapping[str, Any]):
+    state = {
+        name: tensor.detach().cpu().clone()
+        for name, tensor in detector_state.items()
+    }
+    for name, tensor in fusion_state.items():
+        state[f"fusion.{name}"] = tensor.detach().cpu().clone()
+    return state
+
+
+def _split_state(state: Mapping[str, Any]):
+    detector = {k: v for k, v in state.items() if not k.startswith("fusion.")}
+    fusion = {k[len("fusion."):]: v for k, v in state.items() if k.startswith("fusion.")}
+    return detector, fusion
+
+
+def _tuned_parameters(
+    source: Any,
+    count: int,
+    *,
+    fusion_recipe: SpatialFusionRecipe,
+    plan: LevelPlan,
+) -> dict[str, nn.Parameter]:
+    if count == 0:
+        return {}
+    online = bool(getattr(source, "online", False))
+    if not online:
+        raise ValueError("tuned suffix requires an online source")
+    selected_indices, last = _reachable_tuned_blocks(fusion_recipe, plan, count)
+    selected_names = {f"blocks.{index}" for index in selected_indices}
+    if hasattr(source, "tuned_parameters") and callable(source.tuned_parameters):
+        provided = source.tuned_parameters(count)
+        if not isinstance(provided, Mapping):
+            raise ValueError("source.tuned_parameters must return a mapping")
+        result = {}
+        for name, parameter in provided.items():
+            name = str(name)
+            if not isinstance(parameter, nn.Parameter):
+                raise ValueError("tuned suffix entries must be Parameters")
+            if not any(name == block or name.startswith(block + ".") for block in selected_names):
+                raise ValueError(
+                    f"tuned parameter {name!r} is outside reachable consumed suffix "
+                    f"{sorted(selected_names)}"
+                )
+            result[name] = parameter
+        if not result:
+            raise ValueError("tuned suffix must expose at least one parameter")
+        return result
+    encoder = getattr(getattr(source, "_prepared", None), "encoder", None)
+    if encoder is None:
+        encoder = getattr(source, "encoder", None)
+    if encoder is None:
+        raise ValueError("online source has no encoder for tuned suffix")
+    backbone = getattr(encoder, "backbone", encoder)
+    blocks = getattr(backbone, "blocks", None)
+    if blocks is None:
+        raise ValueError("encoder backbone has no blocks for tuned suffix")
+    if last >= len(blocks):
+        raise ValueError(
+            f"consumed feature block blocks.{last} is beyond encoder blocks"
+        )
+    result_map: dict[str, nn.Parameter] = {}
+    for name, parameter in encoder.named_parameters():
+        for index in selected_indices:
+            marker = f"blocks.{index}."
+            position = name.find(marker)
+            if position >= 0:
+                suffix = name[position + len(marker):]
+                result_map[f"blocks.{index}.{suffix}"] = parameter
+    if not result_map:
+        raise ValueError("tuned suffix blocks expose no parameters")
+    return result_map
+
+def _freeze_encoder(source: Any, tuned: Mapping[str, nn.Parameter]) -> None:
+    if hasattr(source, "parameters") and callable(source.parameters):
+        for parameter in source.parameters():
+            if isinstance(parameter, nn.Parameter):
+                parameter.requires_grad_(False)
+    encoder = getattr(getattr(source, "_prepared", None), "encoder", None)
+    if encoder is None:
+        encoder = getattr(source, "encoder", None)
+    if encoder is None:
+        return
+    for parameter in encoder.parameters():
+        parameter.requires_grad_(False)
+    for parameter in tuned.values():
+        parameter.requires_grad_(True)
+    encoder.eval()
+
+
+def _encode_rng_state() -> dict[str, Any]:
+    python_state = random.getstate()
+    numpy_state = np.random.get_state()
+    torch_state = torch.get_rng_state().tolist()
+    return {
+        "python": {"version": python_state[0], "state": list(python_state[1]), "gauss": python_state[2]},
+        "numpy": {
+            "name": str(numpy_state[0]),
+            "keys": np.asarray(numpy_state[1]).tolist(),
+            "pos": int(numpy_state[2]),
+            "has_gauss": int(numpy_state[3]),
+            "cached_gaussian": float(numpy_state[4]),
+        },
+        "torch_cpu": {"state": torch_state},
+        "device": {"kind": "cpu", "state": torch_state},
+    }
+
+
+def _decode_rng_state(state: Mapping[str, Any]) -> None:
+    if not isinstance(state, Mapping) or set(state) != {"python", "numpy", "torch_cpu", "device"}:
+        raise ValueError("rng_state is incomplete")
+    py = state["python"]
+    random.setstate((int(py["version"]), tuple(int(v) for v in py["state"]), py["gauss"]))
+    ns = state["numpy"]
+    np.random.set_state((
+        ns["name"], np.asarray(ns["keys"], dtype=np.uint32), int(ns["pos"]),
+        int(ns["has_gauss"]), float(ns["cached_gaussian"]),
+    ))
+    torch_cpu = torch.tensor(state["torch_cpu"]["state"], dtype=torch.uint8)
+    torch.set_rng_state(torch_cpu)
+    device = state["device"]
+    if device.get("kind") == "cpu":
+        torch.set_rng_state(torch.tensor(device["state"], dtype=torch.uint8))
+    else:
+        raise ValueError("unsupported device replay state")
+
+
+def _epoch_order(count: int, seed: int, epoch: int) -> list[int]:
+    values = list(range(count))
+    random.Random(int(seed) * 100003 + int(epoch)).shuffle(values)
+    return values
+
+
+def _build_targets(rows, categories, levels_per_row):
+    targets = []
+    view_whs = []
+    for row, levels in zip(rows, levels_per_row):
+        trace = levels[0].trace
+        targets.append(build_detection_target(row, categories, trace))
+        view_whs.append((int(trace.view_wh[0]), int(trace.view_wh[1])))
+    return tuple(targets), tuple(view_whs)
+
+
+def _class_weights(resolved, counts, *, completed_updates, total_updates):
+    if resolved["long_tail"] == "none":
+        return None
+    target = effective_number_class_weights(counts)
+    lam = drw_lambda(
+        int(completed_updates), int(total_updates),
+        fractions=(resolved["cb_drw_start_fraction"], resolved["cb_drw_ramp_fraction"]),
+    )
+    weights = 1.0 + lam * (target - 1.0)
+    count_tensor = torch.as_tensor(counts, dtype=torch.float64)
+    mean = float((weights.double() * count_tensor).sum() / count_tensor.sum())
+    if mean > 0:
+        weights = weights / mean
+    return weights.float()
+
+
+def _predict_validation(model_ema, fusion_ema, source, rows, recipe, fusion_recipe, plan, categories):
+    predictions = []
+    with torch.no_grad():
+        for row in rows:
+            levels = prepare_detection_features(
+                source, (row,), recipe=fusion_recipe, plan=plan,
+                requires_grad=False, fusion=fusion_ema,
+            )
+            output = model_ema(
+                DetectionBatch(rows=(row,), levels=(levels[0],), targets=None)
+            )
+            predictions.append(
+                decode_detections(
+                    output.one_to_one[-1], row, levels[0][0].trace,
+                    min_score=0.0, max_detections=100, scale_index=0,
+                )
+            )
+    return tuple(predictions)
+
+
+_ONE_TO_ONE_COMPONENT = re.compile(r"^one_to_one_(\d+)_(vfl|bbox|giou)$")
+
+
+def _epoch_loss_record(component_sums: Mapping[str, float], count: int) -> dict[str, float]:
+    denom = max(1, int(count))
+    values = {name: float(total) / denom for name, total in component_sums.items()}
+    vfl = sum(value for name, value in values.items() if name.endswith("_vfl") or name == "vfl")
+    l1 = sum(value for name, value in values.items() if name.endswith("_bbox") or name == "bbox")
+    giou = sum(value for name, value in values.items() if name.endswith("_giou") or name == "giou")
+    proposal = sum(value for name, value in values.items() if name.startswith("proposal_"))
+    one_to_many = sum(value for name, value in values.items() if name.startswith("one_to_many_"))
+    denoising = sum(value for name, value in values.items() if name.startswith("denoising_"))
+    one_layers: dict[int, float] = {}
+    for name, value in values.items():
+        match = _ONE_TO_ONE_COMPONENT.match(name)
+        if match:
+            layer = int(match.group(1))
+            one_layers[layer] = one_layers.get(layer, 0.0) + value
+    one_to_one = sum(one_layers.values())
+    if one_layers:
+        final_layer = max(one_layers)
+        auxiliary = sum(value for layer, value in one_layers.items() if layer != final_layer)
+    else:
+        auxiliary = 0.0
+    loss = values.get("loss", vfl + l1 + giou)
+    return {
+        "loss": loss,
+        "vfl": vfl,
+        "l1": l1,
+        "giou": giou,
+        "proposal_loss": proposal,
+        "one_to_one_loss": one_to_one,
+        "one_to_many_loss": one_to_many,
+        "auxiliary_loss": auxiliary,
+        "denoising_loss": denoising,
+    }
+
+
+def clip_owned_gradients(grads: list[torch.Tensor], *, max_norm: float = CLIP_NORM) -> float:
+    """Validate and clip all unique optimizer-owned gradients in place."""
+    if not math.isfinite(float(max_norm)) or max_norm <= 0:
+        raise ValueError("max_norm must be positive and finite")
+    for grad in grads:
+        if not bool(torch.isfinite(grad).all()):
+            raise ValueError("non-finite detection gradient")
+    total_norm = math.sqrt(sum(float(grad.detach().pow(2).sum()) for grad in grads))
+    if not math.isfinite(total_norm):
+        raise ValueError("non-finite gradient norm")
+    if total_norm > max_norm:
+        coefficient = max_norm / (total_norm + 1e-6)
+        for grad in grads:
+            grad.mul_(coefficient)
+    return total_norm
+
+
+def fit_detection(
+    train: DetectionSelection,
+    val: DetectionSelection,
+    source: Any,
+    *,
+    settings: Mapping[str, Any],
+    out_dir: Path,
+    persistence: Any,
+    metrics: Callable[[tuple[Any, ...], DetectionSelection], Mapping[str, float | None]],
+    resume: Mapping[str, Any] | None = None,
+) -> FitResult:
+    resolved = preflight_detection_fit(train, val, source, settings)
+    out_dir = Path(out_dir)
+    recipe = _resolve_recipe(settings.get("detection_recipe"))
+    fusion_recipe = _resolve_fusion(settings.get("fusion_recipe"))
+    plan = _resolve_plan(settings.get("level_plan"))
+    from ...vision.features import FeatureContract
+
+    if settings.get("feature_contract") is not None:
+        contract_payload = dict(settings["feature_contract"])
+    else:
+        source_contract = getattr(source, "contract", None)
+        if source_contract is None or not hasattr(source_contract, "to_json"):
+            raise ValueError("fit needs feature_contract or a source.contract")
+        contract_payload = source_contract.to_json()
+    FeatureContract.from_json(contract_payload)
+    run_id = str(settings.get("run_id", "detection-run"))
+    binding = _fit_binding(
+        run_id=run_id, train=train, val=val, source=source,
+        resolved=resolved, contract_payload=contract_payload,
+        recipe=recipe, fusion_recipe=fusion_recipe, plan=plan,
+    )
+    resume_payload = None
+    tuned_preview = _tuned_parameters(
+        source, resolved["trainable_blocks"],
+        fusion_recipe=fusion_recipe, plan=plan,
+    )
+    tuned_preview_names = list(tuned_preview)
+    if resume is not None:
+        resume_payload = validate_snapshot_payload(resume)
+        if resume_payload["run_id"] != run_id:
+            raise ValueError("resume run_id differs from fit binding")
+        if (
+            canonical_digest(_jsonable(resume_payload["binding"]))
+            != canonical_digest(_jsonable(binding))
+        ):
+            raise ValueError("resume binding differs from current fit controls/data")
+        if (
+            resume_payload["recipe"] != recipe.to_json()
+            or resume_payload["categories"] != train.categories.to_json()
+            or canonical_digest(_jsonable(resume_payload["feature_contract"]))
+            != canonical_digest(_jsonable(contract_payload))
+            or resume_payload["fusion_recipe"] != fusion_recipe.to_json()
+            or resume_payload["level_plan"] != _plan_payload(plan)
+        ):
+            raise ValueError("resume snapshot construction differs from fit")
+        resume_binding = dict(resume_payload["encoder_binding"])
+        if (
+            resume_binding.get("trainable_blocks") != resolved["trainable_blocks"]
+            or list(resume_binding.get("tuned_parameter_names", [])) != tuned_preview_names
+            or resume_binding.get("base_checkpoint_sha256")
+            != str((settings.get("encoder_binding") or {}).get("base_checkpoint_sha256", "0" * 64))
+            or resume_binding.get("branch")
+            != str((settings.get("encoder_binding") or {}).get("branch", "teacher"))
+            or resume_binding.get("architecture_sha256")
+            != str((settings.get("encoder_binding") or {}).get("architecture_sha256", "0" * 64))
+        ):
+            raise ValueError("resume snapshot encoder binding differs from fit")
+
+    device = torch.device("cpu")
+    torch.manual_seed(resolved["seed"])
+    random.seed(resolved["seed"])
+    np.random.seed(resolved["seed"])
+    model = build_detector(
+        recipe, fusion_recipe, categories=train.categories,
+        executed_prefix=plan.executed_prefix, device=device,
+    )
+    fusion = SpatialFusion(fusion_recipe, executed_prefix=plan.executed_prefix).to(device)
+    tuned = tuned_preview
+    _freeze_encoder(source, tuned)
+    for parameter in tuned.values():
+        parameter.requires_grad_(True)
+    tuned_live = {name: parameter for name, parameter in tuned.items()}
+    tuned_names = list(tuned_live)
+    tuned_snapshot_live = {name: p.detach().cpu().clone() for name, p in tuned_live.items()}
+    ema_detector = DetectionEMA(
+        model, momentum=resolved["ema_momentum"], warmup_updates=resolved["ema_warmup_updates"]
+    )
+    ema_fusion = DetectionEMA(
+        fusion, momentum=resolved["ema_momentum"], warmup_updates=resolved["ema_warmup_updates"]
+    )
+    ema_tuned = {name: tensor.clone() for name, tensor in tuned_snapshot_live.items()}
+
+    base_binding = dict(settings.get("encoder_binding") or {})
+    base_binding.setdefault("base_checkpoint_sha256", "0" * 64)
+    base_binding.setdefault("branch", "teacher")
+    base_binding.setdefault("architecture_sha256", "0" * 64)
+    base_binding.update({
+        "trainable_blocks": resolved["trainable_blocks"],
+        "tuned_parameter_names": list(tuned_names),
+        "tuned_state_sha256": state_sha256(tuned_snapshot_live),
+    })
+    encoder_binding = base_binding
+
+    head_params = [
+        (name, parameter) for name, parameter in model.named_parameters()
+    ] + [
+        ("fusion." + name, parameter) for name, parameter in fusion.named_parameters()
+    ]
+    param_groups_plan = [{
+        "name": "head",
+        "parameter_names": [name for name, _ in head_params],
+        "base_lr": float(resolved["learning_rate"]),
+    }]
+    optimizer_groups = [{
+        "params": [parameter for _, parameter in head_params],
+        "lr": float(resolved["learning_rate"]),
+        "weight_decay": float(resolved["weight_decay"]),
+    }]
+    if tuned_names:
+        param_groups_plan.append({
+            "name": "backbone",
+            "parameter_names": list(tuned_names),
+            "base_lr": float(resolved["backbone_learning_rate"]),
+        })
+        optimizer_groups.append({
+            "params": [tuned_live[name] for name in tuned_names],
+            "lr": float(resolved["backbone_learning_rate"]),
+            "weight_decay": float(resolved["weight_decay"]),
+        })
+    optimizer = torch.optim.AdamW(
+        optimizer_groups, lr=float(resolved["learning_rate"]),
+        betas=(0.9, 0.999), eps=1e-8,
+        weight_decay=float(resolved["weight_decay"]),
+    )
+    updates_per_epoch = resolved["updates_per_epoch"]
+    lr_schedule = "constant" if resolved["lr_schedule"] == "constant" else "warmup-cosine"
+    lr_state = build_group_lr_state(
+        param_groups_plan, schedule=lr_schedule,
+        updates_per_epoch=updates_per_epoch, max_epochs=resolved["max_epochs"],
+        warmup_epochs=resolved["warmup_epochs"],
+    )
+    total_updates = resolved["max_epochs"] * updates_per_epoch
+    counts = resolved["class_counts"]
+    history = []
+    stopping = {
+        "selected_epoch": None, "selected_metric": resolved["select_by"],
+        "best_metric_value": None, "nonimproving_epochs": 0,
+    }
+    cursor = {"epoch": 0, "next_batch": 0, "optimizer_update": 0}
+    best_head = None
+    best_metric = None
+    best_epoch = None
+    sampler_next = _epoch_order(len(train.rows), resolved["seed"], 1)
+    denoising_state = {
+        "recipe": {
+            "cdn_num_denoising": int(recipe.cdn_num_denoising),
+            "cdn_label_noise_ratio": float(recipe.cdn_label_noise_ratio),
+            "cdn_box_noise_scale": float(recipe.cdn_box_noise_scale),
+            "target_repetitions": int(recipe.target_repetitions),
+        },
+        "draw_order": [],
+        "rng_state": {"strategy": "torch-generator-seed-epoch-batch", "seed": resolved["seed"]},
+    }
+    augmentation_state = {
+        "profile": resolved["augmentation"],
+        "seed": int(resolved["seed"]),
+        "config": _jsonable(CONSERVATIVE_SPATIAL) if resolved["augmentation"] == "conservative" else None,
+        "rng_policy": "sha256(seed+epoch*100000:image_key:image_sha256)&0x7fffffff",
+    }
+    if resume is not None:
+        payload = resume_payload
+        assert payload is not None
+        detector_state, fusion_state = _split_state(payload["live_state"])
+        model.load_state_dict(detector_state)
+        fusion.load_state_dict(fusion_state)
+        for name, parameter in tuned_live.items():
+            if name not in payload["live_tuned_state"]:
+                raise ValueError("resume snapshot tuned suffix is incomplete")
+            parameter.data.copy_(payload["live_tuned_state"][name].to(parameter.device))
+        ema_detector.load_state_dict({
+            "model_state": _split_state(payload["ema_state"]["model_state"])[0],
+            "updates": payload["ema_state"]["updates"],
+            "momentum": payload["ema_state"]["momentum"],
+            "warmup_updates": payload["ema_state"]["warmup_updates"],
+        })
+        ema_fusion.load_state_dict({
+            "model_state": _split_state(payload["ema_state"]["model_state"])[1],
+            "updates": payload["ema_state"]["updates"],
+            "momentum": payload["ema_state"]["momentum"],
+            "warmup_updates": payload["ema_state"]["warmup_updates"],
+        })
+        ema_tuned = {name: payload["ema_state"]["tuned_backbone_state"][name].clone() for name in tuned_names}
+        optimizer.load_state_dict(copy.deepcopy(payload["optimizer_state"]))
+        lr_state = copy.deepcopy(payload["lr_state"])
+        validate_group_lr_state(lr_state, param_groups_plan)
+        apply_group_lr(lr_state, optimizer)
+        cursor = copy.deepcopy(payload["cursor"])
+        history = copy.deepcopy(payload["history"])
+        stopping = copy.deepcopy(payload["stopping"])
+        best_head = copy.deepcopy(payload["best_head"])
+        if best_head is not None:
+            best_metric = best_head["selection"]["metric_value"]
+            best_epoch = best_head["selection"]["epoch"]
+        _decode_rng_state(payload["rng_state"])
+        sampler_next = list(payload["sampler_state"]["ordered_rows"])
+        denoising_state = copy.deepcopy(payload["denoising_state"])
+        augmentation_state = copy.deepcopy(payload["augmentation_state"])
+        start_epoch = int(cursor["epoch"]) + 1
+    else:
+        start_epoch = 1
+    if stopping["nonimproving_epochs"] is None:
+        stopping["nonimproving_epochs"] = 0
+    history_path = out_dir / "history.json"
+
+    def make_epoch_snapshot(epoch: int) -> dict[str, Any]:
+        live_state = _compose_state(model.state_dict(), fusion.state_dict())
+        ema_model_state = _compose_state(
+            ema_detector.model.state_dict(), ema_fusion.model.state_dict()
+        )
+        tuned_live_state = {name: p.detach().cpu().clone() for name, p in tuned_live.items()}
+        tuned_ema_state = {name: tensor.detach().cpu().clone() for name, tensor in ema_tuned.items()}
+        if best_head is None:
+            # A head record is only valid with a validation metric; fit always
+            # validates before snapshot publication.
+            raise ValueError("snapshot requires selected best head")
+        snapshot = {
+            "artifact_type": "detection-training-snapshot",
+            "run_id": run_id,
+            "binding": binding,
+            "recipe": recipe.to_json(),
+            "categories": train.categories.to_json(),
+            "feature_contract": contract_payload,
+            "fusion_recipe": fusion_recipe.to_json(),
+            "level_plan": _plan_payload(plan),
+            "encoder_binding": best_head["encoder_binding"],
+            "live_state": live_state,
+            "live_tuned_state": tuned_live_state,
+            "ema_state": {
+                "model_state": ema_model_state,
+                "tuned_backbone_state": tuned_ema_state,
+                "updates": int(ema_detector.updates),
+                "momentum": float(ema_detector.momentum),
+                "warmup_updates": int(ema_detector.warmup_updates),
+            },
+            "best_head": best_head,
+            "optimizer_state": copy.deepcopy(optimizer.state_dict()),
+            "parameter_groups": [
+                {
+                    "names": list(group["parameter_names"]),
+                    "lr": float(group["base_lr"]),
+                    "weight_decay": float(resolved["weight_decay"]),
+                }
+                for group in param_groups_plan
+            ],
+            "lr_state": copy.deepcopy(lr_state),
+            "cursor": copy.deepcopy(cursor),
+            "history": copy.deepcopy(history),
+            "stopping": copy.deepcopy(stopping),
+            "rng_state": _encode_rng_state(),
+            "sampler_state": {"ordered_rows": list(sampler_next), "cursor": 0},
+            "augmentation_state": copy.deepcopy(augmentation_state),
+            "denoising_state": copy.deepcopy(denoising_state),
+            "numeric_mode": "cpu-float32",
+            "validation_settings": dict(FIXED_VALIDATION_SETTINGS),
+        }
+        snapshot["identity"] = snapshot_identity(snapshot)
+        return snapshot
+
+    for epoch in range(start_epoch, resolved["max_epochs"] + 1):
+        epoch_started = time.monotonic()
+        if epoch == start_epoch and resume is not None:
+            order = list(sampler_next)
+        else:
+            order = _epoch_order(len(train.rows), resolved["seed"], epoch)
+        # Build train targets/features once per batch inside the epoch.
+        component_sums: dict[str, float] = {}
+        component_count = 0
+        for batch_index in range(0, len(order), resolved["batch_size"]):
+            batch_indices = order[batch_index : batch_index + resolved["batch_size"]]
+            batch_rows = tuple(train.rows[index] for index in batch_indices)
+            class_weights = _class_weights(
+                resolved, counts,
+                completed_updates=cursor["optimizer_update"],
+                total_updates=total_updates,
+            )
+            apply_group_lr(lr_state, optimizer)
+            levels = prepare_detection_features(
+                source, batch_rows, recipe=fusion_recipe, plan=plan,
+                requires_grad=bool(tuned_names), fusion=fusion,
+                augmentation=resolved["augmentation"],
+                augmentation_seed=resolved["seed"] + epoch * 100000,
+            )
+            targets, view_whs = _build_targets(batch_rows, train.categories, levels)
+            denoising = build_denoising_inputs(
+                targets, recipe=recipe, class_embed=model.class_embed,
+                view_wh=view_whs,
+                generator=torch.Generator().manual_seed(
+                    resolved["seed"] + epoch * 100000 + batch_index
+                ),
+            )
+            output = model(
+                DetectionBatch(rows=batch_rows, levels=levels, targets=targets),
+                denoising=denoising,
+            )
+            losses = detection_losses(
+                output, targets, recipe=recipe,
+                class_weights=class_weights, denoising=denoising,
+            )
+            loss = losses["loss"]
+            if not bool(torch.isfinite(loss)):
+                raise ValueError("non-finite detection loss")
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            owned = []
+            seen_ids = set()
+            for group in optimizer.param_groups:
+                for parameter in group["params"]:
+                    if id(parameter) in seen_ids:
+                        continue
+                    seen_ids.add(id(parameter))
+                    if parameter.grad is not None:
+                        owned.append(parameter.grad)
+            clip_owned_gradients(owned, max_norm=resolved["clip_norm"])
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            lr_state["completed_updates"] = int(lr_state["completed_updates"]) + 1
+            cursor["optimizer_update"] = int(cursor["optimizer_update"]) + 1
+            cursor["next_batch"] = int(cursor["next_batch"]) + 1
+            ema_detector.update(model)
+            ema_fusion.update(fusion)
+            decay = ema_detector.decay(ema_detector.updates)
+            with torch.no_grad():
+                for name in tuned_names:
+                    ema_tuned[name] = (
+                        ema_tuned[name] * decay
+                        + tuned_live[name].detach().cpu() * (1.0 - decay)
+                    )
+            for key, value in losses.items():
+                if key != "loss":
+                    component_sums[key] = component_sums.get(key, 0.0) + float(value.detach())
+                else:
+                    component_sums["loss"] = component_sums.get("loss", 0.0) + float(value.detach())
+            component_count += 1
+        cursor["epoch"] = epoch
+        cursor["next_batch"] = 0
+        # Fixed validation with EMA weights (including EMA tuned suffix) and
+        # score0/cap100/no NMS.
+        live_tuned_backup = {
+            name: parameter.detach().clone() for name, parameter in tuned_live.items()
+        }
+        if tuned_names:
+            with torch.no_grad():
+                for name, parameter in tuned_live.items():
+                    parameter.copy_(ema_tuned[name].to(parameter.device))
+        try:
+            predictions = _predict_validation(
+                ema_detector.model, ema_fusion.model, source, val.rows,
+                recipe, fusion_recipe, plan, train.categories,
+            )
+        finally:
+            if tuned_names:
+                with torch.no_grad():
+                    for name, parameter in tuned_live.items():
+                        parameter.copy_(live_tuned_backup[name].to(parameter.device))
+        measured = metrics(predictions, val)
+        if not isinstance(measured, Mapping):
+            raise ValueError("validation metric callback must return a mapping")
+        selected_key = resolved["select_by"]
+        selected_value = measured.get(selected_key)
+        if selected_value is None and isinstance(measured.get("official"), Mapping):
+            selected_value = measured["official"].get("AP" if selected_key == "ap" else "AP50")
+        if selected_value is None:
+            raise ValueError(f"validation selection metric {selected_key!r} is unavailable")
+        selected_value = _finite_number(selected_value, "validation selection metric")
+        vals = {key: float(value) for key, value in measured.items() if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))}
+        val_ap = vals.get("ap", vals.get("AP"))
+        val_ap50 = vals.get("ap50", vals.get("AP50"))
+        improved = best_metric is None or selected_value > best_metric
+        if improved:
+            best_metric = selected_value
+            best_epoch = epoch
+            stopping["selected_epoch"] = epoch
+            stopping["selected_metric"] = selected_key
+            stopping["best_metric_value"] = selected_value
+            stopping["nonimproving_epochs"] = 0
+            best_model_state = _compose_state(
+                ema_detector.model.state_dict(), ema_fusion.model.state_dict()
+            )
+            best_tuned_state = {name: tensor.detach().cpu().clone() for name, tensor in ema_tuned.items()}
+            best_binding = dict(encoder_binding)
+            best_binding["tuned_state_sha256"] = state_sha256(best_tuned_state)
+            best_head = {
+                "artifact_type": "detection-head",
+                "recipe": recipe.to_json(),
+                "categories": train.categories.to_json(),
+                "feature_contract": contract_payload,
+                "fusion_recipe": fusion_recipe.to_json(),
+                "level_plan": _plan_payload(plan),
+                "encoder_binding": best_binding,
+                "model_state": best_model_state,
+                "tuned_backbone_state": best_tuned_state,
+                "selection": {
+                    "weight_source": "ema",
+                    "epoch": epoch,
+                    "optimizer_update": cursor["optimizer_update"],
+                    "metric_name": selected_key,
+                    "metric_value": selected_value,
+                    "validation_identity": {"val_rows": [row.image_key for row in val.rows]},
+                    "ema": {
+                        "momentum": float(ema_detector.momentum),
+                        "warmup_updates": int(ema_detector.warmup_updates),
+                        "updates": int(ema_detector.updates),
+                    },
+                },
+            }
+            best_head["identity"] = head_identity(best_head)
+        else:
+            stopping["nonimproving_epochs"] = int(stopping["nonimproving_epochs"]) + 1
+        record = {
+            "epoch": epoch,
+            "optimizer_update": cursor["optimizer_update"],
+            **_epoch_loss_record(component_sums, component_count),
+            "val_ap": val_ap,
+            "val_ap50": val_ap50,
+            "head_lr": float(optimizer.param_groups[0]["lr"]),
+            "backbone_lr": float(optimizer.param_groups[1]["lr"]) if len(optimizer.param_groups) > 1 else None,
+            "best_epoch": best_epoch,
+            "elapsed_seconds": time.monotonic() - epoch_started,
+        }
+        history.append(record)
+        sampler_next = _epoch_order(len(train.rows), resolved["seed"], epoch + 1)
+        snapshot = make_epoch_snapshot(epoch)
+        state = {"snapshot": snapshot, "head": snapshot["best_head"]}
+        persistence.save_live_snapshot(state)
+        if improved:
+            persistence.publish_selected_head(state)
+        if (
+            resolved["early_stopping_patience"] is not None
+            and stopping["nonimproving_epochs"] >= resolved["early_stopping_patience"]
+        ):
+            break
+    if not history:
+        raise ValueError("fit produced no completed epochs")
+    atomic_bytes(history_path, json_bytes(history))
+    return FitResult(
+        head_path=out_dir / "head.pth",
+        latest_path=out_dir / "head_latest.pth",
+        history_path=history_path,
+        best_epoch=int(best_epoch),
+    )

@@ -33,7 +33,7 @@ from .geometry import (
     patch_support,
     pixel_support,
 )
-from .spatial_augmentation import photometric_only
+from .spatial_augmentation import conservative_spatial_view, photometric_only
 
 __all__ = [
     "SpatialFeatureError",
@@ -309,8 +309,99 @@ class SpatialSource:
             for request in requests:
                 yield self._prepare_one(request)
 
+    def prepare_detection_views(
+        self, requests: Sequence[SpatialViewRequest], *, num_workers: int = 0
+    ) -> Iterator[PreparedSpatialView]:
+        """Detection-order conservative views: flips then photometric, then pad.
+
+        Legacy semantic ``prepare_views`` keeps its historical photometric-first
+        operation order; this method reuses the shared detection primitive from
+        ``spatial_augmentation.conservative_spatial_view`` without changing it.
+        """
+        if self._prepared is None:
+            raise SpatialFeatureError(
+                "a cached feature source cannot prepare augmented views"
+            )
+        if int(num_workers) < 0:
+            raise SpatialFeatureError("num_workers must be non-negative")
+
+        def run(request: SpatialViewRequest) -> PreparedSpatialView:
+            if request.augmentation == "none":
+                return self._prepare_one(request)
+            if request.augmentation != "conservative":
+                raise SpatialFeatureError(
+                    "detection views support only none or conservative augmentation"
+                )
+            if request.augmentation_seed is None:
+                raise SpatialFeatureError("detection conservative view needs a seed")
+            return self._prepare_detection_conservative(request)
+
+        if num_workers:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=int(num_workers)) as workers:
+                yield from workers.map(run, requests)
+        else:
+            for request in requests:
+                yield run(request)
+
+    def _prepare_detection_conservative(
+        self, request: SpatialViewRequest
+    ) -> PreparedSpatialView:
+        from PIL import Image
+
+        row = request.row
+        if row.image_snapshot is None:
+            raise SpatialFeatureError(
+                f"{row.image_key!r} has no original image available for online encoding"
+            )
+        data = read_verified_bytes(row.image_snapshot)
+        with Image.open(io.BytesIO(data)) as opened:
+            image = opened.convert("RGB")
+        source_rect = _validated_rect(request.source_rect, row.width, row.height)
+        if source_rect != (0, 0, row.width, row.height):
+            raise SpatialFeatureError(
+                "detection conservative views require the whole-source rectangle"
+            )
+        seed = request.augmentation_seed
+        if isinstance(seed, bool) or not isinstance(seed, int):
+            raise SpatialFeatureError("detection conservative seed must be an integer")
+        viewed, primitive_trace, _realized = conservative_spatial_view(image, seed=seed)
+        pad_ops = evaluation_view_ops(
+            viewed, name="whole-specimen-pad", size=self.network_size
+        )
+        padded, pad_trace = apply_geometry(viewed, pad_ops, track=True)
+        assert pad_trace is not None
+        operations = tuple(primitive_trace.operations) + tuple(pad_trace.operations)
+        trace = GeometryTrace(
+            source_wh=(int(row.width), int(row.height)),
+            view_wh=(int(self.network_size), int(self.network_size)),
+            operations=operations,
+            source_to_view=pad_trace.source_to_view @ primitive_trace.source_to_view,
+            view_to_source=primitive_trace.view_to_source @ pad_trace.view_to_source,
+        )
+        _pixel_coverage, pixel_valid = pixel_support(trace)
+        grid_hw = (
+            int(self.contract.input_hw[0]) // int(self.contract.patch_hw[0]),
+            int(self.contract.input_hw[1]) // int(self.contract.patch_hw[1]),
+        )
+        patch_coverage, _patch_valid = patch_support(
+            trace,
+            pixel_sampling_valid=pixel_valid,
+            grid_hw=grid_hw,
+            patch_hw=tuple(int(v) for v in self.contract.patch_hw),
+        )
+        return PreparedSpatialView(
+            image_key=row.image_key,
+            rgb=normalize_tensor(padded),
+            trace=trace,
+            coverage=torch.from_numpy(np.asarray(patch_coverage, dtype=np.float32)),
+            conservative_valid=torch.from_numpy(pixel_valid),
+            source_rect=source_rect,
+        )
+
     def _apply_photometric(self, image: Any, rng: random.Random) -> Any:
-        from .spatial_augmentation import photometric_only
+        from .spatial_augmentation import conservative_spatial_view, photometric_only
 
         return photometric_only(image, rng)
 
