@@ -1,0 +1,57 @@
+{
+  "pinned_sources": {
+    "dinov3_commit": "6876159a11b4df116f30f667f8c9888617df0751",
+    "dinov3_paths": [
+      "dinov3/eval/detection/config.py",
+      "dinov3/hub/detectors.py",
+      "dinov3/eval/detection/models/global_rpe_decomp_decoder.py",
+      "dinov3/eval/detection/models/transformer.py",
+      "dinov3/eval/detection/models/transformer_encoder.py",
+      "dinov3/eval/detection/models/detr.py",
+      "dinov3/util/box_ops.py",
+      "dinov3/util/misc.py"
+    ],
+    "lightlytrain_commit": "a28369e88a866380ef8ed2df6501be247583d512",
+    "plain_detr_commit": "6ad930bb85f5d10417ebe979780132a9a466a8e0",
+    "source_cache": "/tmp/src_check (existing pinned cache; no network download during fixture generation)"
+  },
+  "settings": {
+    "hidden_dim": 8,
+    "heads": 2,
+    "rpe_hidden_dim": 4,
+    "decoder_rpe_type": "linear",
+    "feature_stride": 16,
+    "reparam": true,
+    "proposal_trial": true,
+    "decoder_fixture": {
+      "hidden_dim": 8,
+      "heads": 2,
+      "rpe_hidden_dim": 4,
+      "ffn_dim": 16,
+      "norm_type": "pre_norm",
+      "activation": "relu",
+      "feature_stride": 16,
+      "spatial_shapes": [
+        [
+          2,
+          2
+        ]
+      ]
+    }
+  },
+  "license_review": "Fixture generation used the operator-approved cached pinned source in an isolated temporary package; project code did not import or vendor upstream at runtime. Attribution and DINOv3/Plain-DETR terms remain recorded with source hashes.",
+  "fixture_scope": "upstream proposal query position, linear global RPE bias, clipped delta2bbox outputs, one pre-norm GlobalDecoderLayer activation and selected input gradient, generated from cached pinned source with matched deterministic weights",
+  "checksums": {
+    "upstream_expected.npz": "2ca584ea95af34c97575c50625273596c33b86c0cd2784d76ab05af26ca3ed6b",
+    "/tmp/src_check/dv3_models_transformer.py": "9f9f83a54396f1acc1fa1ff9b66ddc54fe4990ab15f586f9382a31a599a4e0a3",
+    "/tmp/src_check/dv3_models_global_rpe_decomp_decoder.py": "f4c77a15572b6d030b6662cad73cf80b3d4fb94ff449301ef20761d3183caffc",
+    "/tmp/src_check/dv3_box_ops.py": "09a4981ed1a031c0163d9190c166b125d5546982b8467d2e5a388edeb708edf9"
+  },
+  "tolerances": {
+    "atol": 1e-05,
+    "rtol": 0.0001
+  },
+  "command": "python /tmp/gen_task4_fixture.py",
+  "operator_authorization": "User confirmed in session: use existing cached /tmp/src_check pinned source without downloading; continue.",
+  "decoder_weight_mapping": "self_attn.in_proj_weight=[self_q;self_k;self_v], out_proj=self_out; cross_attn q/k/v/proj=cross_q/k/v/out; norm2=self-attn norm1, norm1=cross norm2, norm3=norm3; linear1/2=ffn; cpb_mlp1/2=rpe_x/y; spatial_shapes [(2,2)] -> key centres row-major (8,8),(24,8),(8,24),(24,24)."
+}
