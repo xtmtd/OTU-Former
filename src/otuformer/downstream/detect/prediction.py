@@ -388,10 +388,14 @@ def predict_detection(
     max_detections = settings.get("max_detections", 100)
     nms_iou = float(settings.get("nms_iou", 0.5))
     category_indices = settings.get("category_indices")
+    num_workers = settings.get("num_workers", 0)
+    if isinstance(num_workers, bool) or not isinstance(num_workers, int) or num_workers < 0:
+        raise ValueError("num_workers must be a non-negative integer")
     if not extra["scales"]:
         levels = prepare_detection_features(
             source, (row,), recipe=fusion_recipe, plan=level_plan,
             requires_grad=False, fusion=settings.get("fusion"),
+            num_workers=num_workers,
         )
         with torch.no_grad():
             output = model(DetectionBatch(rows=(row,), levels=(levels[0],), targets=None))
@@ -423,6 +427,7 @@ def predict_detection(
         levels = prepare_detection_features(
             scale_source, (row,), recipe=fusion_recipe, plan=level_plan,
             requires_grad=False, fusion=settings.get("fusion"),
+            num_workers=num_workers,
         )
         trace = levels[0][0].trace
         expected = (int(scale["view_hw"][1]), int(scale["view_hw"][0]))

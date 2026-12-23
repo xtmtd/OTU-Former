@@ -4,13 +4,13 @@ description: >-
   Guide an OTU-Former (image-based morphological OTU delineation) analysis from
   chat: environment check, self-supervised pre-training, fine-tuning, embedding
   extraction, clustering, annotation, diversity, frozen-feature identification,
-  deterministic mask geometry, CAM and ONNX export. Use for
+  deterministic mask geometry, axis-aligned detection, CAM and ONNX export. Use for
   English or Chinese requests such as "run OTU-Former", "train the model",
   "extract embeddings", "cluster the embeddings", "annotate the partition",
   "compute diversity", "measure the masks", "teach me with the example images",
   "why did my run fail", 或 "用 OTU-Former 做形态学 OTU 划分", "预训练/微调模型",
   "提取特征", "聚类", "注释分区", "多样性分析", "掩膜几何测量", "用示例数据演示",
-  "排查报错". The Skill
+  "检测框训练", "排查报错". The Skill
   reviews every runtime parameter, asks for approval one step at a time, and
   interprets results before suggesting the next step. Loading it permits
   guidance and read-only inspection only; it never authorizes running an
@@ -99,7 +99,15 @@ step at a time. Never run an analysis because this Skill was loaded.
     its exact settings at extraction. Omission preserves the existing vector path;
     never infer fusion or normalization the operator did not request, and read
     per-table statistics instead of assuming one global chain.
-12. **Keep representations and sources separate.** A spatial fused product
+12. **Keep detection claims category-driven.** Detection predicts axis-aligned
+    boxes, classes and scores from fitted COCO categories; it never infers
+    masks, anatomical ownership or a biological task switch, and detection
+    official COCO AP is distinct from diagnostic operating scores. Offline
+    detection evaluation never loads an encoder; fixed spatial inputs reject TTA.
+    Parameter details stay in `docs/commands/downstream-detect.md` and the live
+    schema.
+
+13. **Keep representations and sources separate.** A spatial fused product
     (`--feature-aggregation concat|mean`) stores only the final grid in the one
     current unversioned spatial structure with its real sources as provenance;
     reads inherit it and cannot re-fuse. Present PCA/query maps for the final

@@ -118,6 +118,32 @@ def _fit_binding(
     }
 
 
+def _resolve_encoder_base_binding(source: Any, settings: Mapping[str, Any]) -> dict[str, Any]:
+    base_binding = dict(settings.get("encoder_binding") or {})
+    identity = dict(getattr(source, "identity", {}) or {})
+    contract = getattr(source, "contract", None)
+    model_identity = dict(getattr(contract, "model_identity", {}) or {})
+    checkpoint_sha = identity.get("checkpoint_sha256") or model_identity.get("checkpoint_sha256")
+    if not isinstance(checkpoint_sha, str) or not checkpoint_sha:
+        checkpoint_sha = canonical_digest({
+            "mode": identity.get("mode"),
+            "product_id": identity.get("product_id"),
+            "model_identity": model_identity,
+        })
+    architecture_source = model_identity or {
+        "architecture": identity.get("model_name", "unknown")
+    }
+    base_binding.setdefault("base_checkpoint_sha256", str(checkpoint_sha))
+    base_binding.setdefault(
+        "branch",
+        str(identity.get("branch") or model_identity.get("weight_source") or "teacher"),
+    )
+    base_binding.setdefault(
+        "architecture_sha256", canonical_digest(_jsonable(architecture_source))
+    )
+    return base_binding
+
+
 def _resolve_recipe(value: Any) -> DetectionRecipe:
     if isinstance(value, DetectionRecipe):
         return value
@@ -231,6 +257,9 @@ def _resolve_settings(settings: Mapping[str, Any], *, source: Any) -> dict[str, 
     device = settings.get("device", "cpu")
     if device not in ("cpu",):
         raise ValueError("Task6 CPU fitting currently requires device=cpu")
+    num_workers = settings.get("num_workers", 0)
+    if isinstance(num_workers, bool) or not isinstance(num_workers, int) or num_workers < 0:
+        raise ValueError("num_workers must be a non-negative integer")
     cb_start = _finite_number(settings.get("cb_drw_start_fraction", 0.2), "cb_drw_start_fraction")
     cb_ramp = _finite_number(settings.get("cb_drw_ramp_fraction", 0.1), "cb_drw_ramp_fraction")
     if not 0.0 <= cb_start <= 1.0 or not 0.0 <= cb_ramp <= 1.0:
@@ -244,7 +273,7 @@ def _resolve_settings(settings: Mapping[str, Any], *, source: Any) -> dict[str, 
         "long_tail": long_tail, "backbone_learning_rate": backbone_lr,
         "select_by": select_by, "early_stopping_patience": patience,
         "batch_size": batch_size, "save_every_epochs": save_every,
-        "seed": int(seed), "device": device,
+        "seed": int(seed), "device": device, "num_workers": int(num_workers),
         "cb_drw_start_fraction": cb_start, "cb_drw_ramp_fraction": cb_ramp,
         "online": online, "clip_norm": CLIP_NORM,
         "ema_momentum": EMA_MOMENTUM, "ema_warmup_updates": EMA_WARMUP_UPDATES,
@@ -504,13 +533,14 @@ def _class_weights(resolved, counts, *, completed_updates, total_updates):
     return weights.float()
 
 
-def _predict_validation(model_ema, fusion_ema, source, rows, recipe, fusion_recipe, plan, categories):
+def _predict_validation(model_ema, fusion_ema, source, rows, recipe, fusion_recipe, plan, categories, num_workers=0):
     predictions = []
     with torch.no_grad():
         for row in rows:
             levels = prepare_detection_features(
                 source, (row,), recipe=fusion_recipe, plan=plan,
                 requires_grad=False, fusion=fusion_ema,
+                num_workers=int(num_workers),
             )
             output = model_ema(
                 DetectionBatch(rows=(row,), levels=(levels[0],), targets=None)
@@ -579,6 +609,65 @@ def clip_owned_gradients(grads: list[torch.Tensor], *, max_norm: float = CLIP_NO
     return total_norm
 
 
+def validate_detection_resume(
+    resume: Mapping[str, Any], *, train: DetectionSelection,
+    val: DetectionSelection, source: Any, settings: Mapping[str, Any],
+) -> Mapping[str, Any]:
+    """Validate a snapshot construction/binding before any output mutation."""
+    resolved = preflight_detection_fit(train, val, source, settings)
+    recipe = _resolve_recipe(settings.get("detection_recipe"))
+    fusion_recipe = _resolve_fusion(settings.get("fusion_recipe"))
+    plan = _resolve_plan(settings.get("level_plan"))
+    from ...vision.features import FeatureContract
+
+    if settings.get("feature_contract") is not None:
+        contract_payload = dict(settings["feature_contract"])
+    else:
+        source_contract = getattr(source, "contract", None)
+        if source_contract is None or not hasattr(source_contract, "to_json"):
+            raise ValueError("fit needs feature_contract or a source.contract")
+        contract_payload = source_contract.to_json()
+    FeatureContract.from_json(contract_payload)
+    run_id = str(settings.get("run_id", "detection-run"))
+    binding = _fit_binding(
+        run_id=run_id, train=train, val=val, source=source,
+        resolved=resolved, contract_payload=contract_payload,
+        recipe=recipe, fusion_recipe=fusion_recipe, plan=plan,
+    )
+    tuned_preview_names = list(_tuned_parameters(
+        source, resolved["trainable_blocks"],
+        fusion_recipe=fusion_recipe, plan=plan,
+    ))
+    payload = validate_snapshot_payload(resume)
+    if payload["run_id"] != run_id:
+        raise ValueError("resume run_id differs from fit binding")
+    if (
+        canonical_digest(_jsonable(payload["binding"]))
+        != canonical_digest(_jsonable(binding))
+    ):
+        raise ValueError("resume binding differs from current fit controls/data")
+    if (
+        payload["recipe"] != recipe.to_json()
+        or payload["categories"] != train.categories.to_json()
+        or canonical_digest(_jsonable(payload["feature_contract"]))
+        != canonical_digest(_jsonable(contract_payload))
+        or payload["fusion_recipe"] != fusion_recipe.to_json()
+        or payload["level_plan"] != _plan_payload(plan)
+    ):
+        raise ValueError("resume snapshot construction differs from fit")
+    resume_binding = dict(payload["encoder_binding"])
+    expected_binding = _resolve_encoder_base_binding(source, settings)
+    if (
+        resume_binding.get("trainable_blocks") != resolved["trainable_blocks"]
+        or list(resume_binding.get("tuned_parameter_names", [])) != tuned_preview_names
+        or resume_binding.get("base_checkpoint_sha256") != expected_binding["base_checkpoint_sha256"]
+        or resume_binding.get("branch") != expected_binding["branch"]
+        or resume_binding.get("architecture_sha256") != expected_binding["architecture_sha256"]
+    ):
+        raise ValueError("resume snapshot encoder binding differs from fit")
+    return payload
+
+
 def fit_detection(
     train: DetectionSelection,
     val: DetectionSelection,
@@ -616,37 +705,13 @@ def fit_detection(
         source, resolved["trainable_blocks"],
         fusion_recipe=fusion_recipe, plan=plan,
     )
-    tuned_preview_names = list(tuned_preview)
-    if resume is not None:
-        resume_payload = validate_snapshot_payload(resume)
-        if resume_payload["run_id"] != run_id:
-            raise ValueError("resume run_id differs from fit binding")
-        if (
-            canonical_digest(_jsonable(resume_payload["binding"]))
-            != canonical_digest(_jsonable(binding))
-        ):
-            raise ValueError("resume binding differs from current fit controls/data")
-        if (
-            resume_payload["recipe"] != recipe.to_json()
-            or resume_payload["categories"] != train.categories.to_json()
-            or canonical_digest(_jsonable(resume_payload["feature_contract"]))
-            != canonical_digest(_jsonable(contract_payload))
-            or resume_payload["fusion_recipe"] != fusion_recipe.to_json()
-            or resume_payload["level_plan"] != _plan_payload(plan)
-        ):
-            raise ValueError("resume snapshot construction differs from fit")
-        resume_binding = dict(resume_payload["encoder_binding"])
-        if (
-            resume_binding.get("trainable_blocks") != resolved["trainable_blocks"]
-            or list(resume_binding.get("tuned_parameter_names", [])) != tuned_preview_names
-            or resume_binding.get("base_checkpoint_sha256")
-            != str((settings.get("encoder_binding") or {}).get("base_checkpoint_sha256", "0" * 64))
-            or resume_binding.get("branch")
-            != str((settings.get("encoder_binding") or {}).get("branch", "teacher"))
-            or resume_binding.get("architecture_sha256")
-            != str((settings.get("encoder_binding") or {}).get("architecture_sha256", "0" * 64))
-        ):
-            raise ValueError("resume snapshot encoder binding differs from fit")
+    resume_payload = (
+        validate_detection_resume(
+            resume, train=train, val=val, source=source, settings=settings,
+        )
+        if resume is not None
+        else None
+    )
 
     device = torch.device("cpu")
     torch.manual_seed(resolved["seed"])
@@ -672,10 +737,7 @@ def fit_detection(
     )
     ema_tuned = {name: tensor.clone() for name, tensor in tuned_snapshot_live.items()}
 
-    base_binding = dict(settings.get("encoder_binding") or {})
-    base_binding.setdefault("base_checkpoint_sha256", "0" * 64)
-    base_binding.setdefault("branch", "teacher")
-    base_binding.setdefault("architecture_sha256", "0" * 64)
+    base_binding = _resolve_encoder_base_binding(source, settings)
     base_binding.update({
         "trainable_blocks": resolved["trainable_blocks"],
         "tuned_parameter_names": list(tuned_names),
@@ -871,6 +933,7 @@ def fit_detection(
                 requires_grad=bool(tuned_names), fusion=fusion,
                 augmentation=resolved["augmentation"],
                 augmentation_seed=resolved["seed"] + epoch * 100000,
+                num_workers=resolved["num_workers"],
             )
             targets, view_whs = _build_targets(batch_rows, train.categories, levels)
             denoising = build_denoising_inputs(
@@ -938,6 +1001,7 @@ def fit_detection(
             predictions = _predict_validation(
                 ema_detector.model, ema_fusion.model, source, val.rows,
                 recipe, fusion_recipe, plan, train.categories,
+                num_workers=resolved["num_workers"],
             )
         finally:
             if tuned_names:

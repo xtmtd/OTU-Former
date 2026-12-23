@@ -26,6 +26,7 @@ from otuformer.cli import cluster as _cluster_mod
 from otuformer.cli import diversity as _diversity_mod
 from otuformer.cli import downstream as _downstream_mod
 from otuformer.cli import downstream_classify as _downstream_classify_mod
+from otuformer.cli import downstream_detect as _downstream_detect_mod
 from otuformer.cli import downstream_measure as _downstream_measure_mod
 from otuformer.cli import downstream_segment as _downstream_segment_mod
 from otuformer.cli import doctor as _doctor_mod
@@ -92,3 +93,4 @@ _downstream_mod.app.command(
     ),
 )(_downstream_measure_mod.measure_command)
 _downstream_mod.app.add_typer(_downstream_segment_mod.app, name="segment")
+_downstream_mod.app.add_typer(_downstream_detect_mod.app, name="detect")

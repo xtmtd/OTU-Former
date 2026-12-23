@@ -244,8 +244,12 @@ class DetectionProductWriter:
         model_identity: Mapping[str, Any] | None = None,
         overlay_settings: Mapping[str, Any] | None = None,
         resume: bool = False,
+        bbox_format: str = "xywh",
     ) -> None:
         self.root = Path(root)
+        if bbox_format not in ("xywh", "xyxy"):
+            raise ValueError("bbox_format must be xywh or xyxy")
+        self.bbox_format = bbox_format
         self.rows = tuple(rows)
         if not isinstance(categories, CategoryMap):
             raise ValueError("DetectionProductWriter needs CategoryMap")
@@ -363,6 +367,18 @@ class DetectionProductWriter:
         self._numeric[key] = (prediction, rel, sha)
         return sha
 
+    def discard_numeric(self, key: str) -> None:
+        """Remove a committed numeric unit so a failed image carries no unit."""
+        entry = self._numeric.pop(key, None)
+        if entry is None:
+            return
+        _prediction, rel, _sha = entry
+        path = self.root / rel
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
     def write_overlay(self, prediction: DetectionPrediction, rgb: Any) -> str:
         validate_prediction(
             prediction, category_count=self.categories.class_count,
@@ -463,9 +479,14 @@ class DetectionProductWriter:
                     category_name = self.categories.names[class_index]
                     box = prediction.boxes_xywh[index]
                     score = float(prediction.scores[index])
+                    display_box = (
+                        box if self.bbox_format == "xywh"
+                        else [box[0], box[1], box[0] + box[2], box[1] + box[3]]
+                    )
                     detection_rows.append([
                         key, detection_id, source_id, category_name, _fmt(score),
-                        _fmt(box[0]), _fmt(box[1]), _fmt(box[2]), _fmt(box[3]),
+                        _fmt(display_box[0]), _fmt(display_box[1]),
+                        _fmt(display_box[2]), _fmt(display_box[3]),
                         "true" if bool(prediction.clipped[index]) else "false",
                     ])
                     coco_results.append({

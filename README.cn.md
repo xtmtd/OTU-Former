@@ -165,20 +165,20 @@ otuformer --install-completion
 | `otuformer diversity` | 计算群落 alpha 多样性指数。 | [docs/commands/diversity.cn.md](docs/commands/diversity.cn.md) |
 | `otuformer cam` | 生成 GradCAM 等热图。 | [docs/commands/cam.cn.md](docs/commands/cam.cn.md) |
 | `otuformer export` | 导出 ONNX 模型。 | [docs/commands/export.cn.md](docs/commands/export.cn.md) |
+| `otuformer downstream detect` | 使用共享空间特征训练、续训、预测或离线评估轴对齐检测框，包含 EMA 快照、多尺度 TTA 与 COCO 指标。 | [docs/commands/downstream-detect.cn.md](docs/commands/downstream-detect.cn.md) |
 | `otuformer downstream classify` | 在冻结特征或最后 N 个在线块上训练／续训 AdamW 线性头，以及预测、检索、kNN、拒判校准和离线评估。 | [docs/commands/downstream-classify.cn.md](docs/commands/downstream-classify.cn.md) |
 | `otuformer downstream measure` | 测量整虫与部位：原始几何、可选双轴支持诊断（默认 `none`）、低值 KDE／稀少高值直方图筛选、独立联合／尾群对照、区域图、骨架路径与标定。 | [docs/commands/downstream-measure.cn.md](docs/commands/downstream-measure.cn.md) |
-
 | `otuformer downstream segment discover` | 发现类别无关前景候选并离线评价已保存 discovery 产品。 | [docs/commands/downstream-segment-discover.cn.md](docs/commands/downstream-segment-discover.cn.md) |
 | `otuformer downstream segment semantic train` | 训练一个冻结骨干语义像素头并写出可恢复 head/恢复快照。 | [docs/commands/downstream-segment-semantic-train.cn.md](docs/commands/downstream-segment-semantic-train.cn.md) |
 | `otuformer downstream segment semantic predict` | 使用已拟合语义头预测无损类别 mask 与带分数区域。 | [docs/commands/downstream-segment-semantic-predict.cn.md](docs/commands/downstream-segment-semantic-predict.cn.md) |
 | `otuformer downstream segment semantic evaluate` | 对照显式真值行离线评价已保存语义预测产品。 | [docs/commands/downstream-segment-semantic-evaluate.cn.md](docs/commands/downstream-segment-semantic-evaluate.cn.md) |
 | `otuformer downstream segment regions` | 聚类 patch/Part-DINO 区域、拟合原型并评价已保存区域产品。 | [docs/commands/downstream-segment-regions.cn.md](docs/commands/downstream-segment-regions.cn.md) |
 | `otuformer downstream segment exemplar` | 使用人类 CSV 或高级冻结 manifest 输入在目标图片中匹配参考概念。 | [docs/commands/downstream-segment-exemplar.cn.md](docs/commands/downstream-segment-exemplar.cn.md) |
+
 ## 许可证
 
 自 v0.11.0 起，本项目按 [OTU-Former Research and Commercial Use License Notice](LICENSE) 分发：在保留本声明的前提下允许学术、教育与非商业研究使用；商业使用（包括企业内部使用、付费分析或咨询、商业再分发）需事先获得版权持有人的书面许可。这是 source-available 软件，**并非 OSI 认证的开源软件**；v0.11.0 之前发布的版本仍可按 MIT 许可证使用。
 你运行软件产生的输出（嵌入、OTU/丰度表、多样性统计、图表、CAM 图像）不因本声明附加任何限制；检查点、导出的模型与第三方材料仍适用各自的条款。
-
 ## 联系方式
 
 - 邮箱：`xtmtd.zf@gmail.com`

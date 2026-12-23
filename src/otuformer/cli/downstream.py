@@ -16,7 +16,7 @@ from otuformer.cli import docs_url
 class _DownstreamGroup(TyperGroup):
     def list_commands(self, ctx):
         commands = super().list_commands(ctx)
-        order = {"classify": 0, "measure": 1, "segment": 2}
+        order = {"classify": 0, "measure": 1, "segment": 2, "detect": 3}
         return sorted(commands, key=lambda name: order.get(name, len(order)))
 
 
@@ -29,6 +29,8 @@ app = typer.Typer(
         "existing COCO instances or explicit PNG masks.\n\n"
         "Run 'otuformer downstream segment --help' for foreground discovery and\n"
         "frozen-backbone semantic masks.\n\n"
+        "Run 'otuformer downstream detect --help' for axis-aligned box detection\n"
+        "training, recoverable prediction and offline evaluation.\n\n"
         "This group is navigation only; it never runs an analysis by itself.\n\n"
         "Docs:\n"
         f"  {docs_url('downstream-classify')}\n"
@@ -38,7 +40,8 @@ app = typer.Typer(
         f"  {docs_url('downstream-segment-semantic-predict')}\n"
         f"  {docs_url('downstream-segment-semantic-evaluate')}\n"
         f"  {docs_url('downstream-segment-regions')}\n"
-        f"  {docs_url('downstream-segment-exemplar')}"
+        f"  {docs_url('downstream-segment-exemplar')}\n"
+        f"  {docs_url('downstream-detect')}"
     ),
     no_args_is_help=True,
     cls=_DownstreamGroup,

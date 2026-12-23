@@ -114,6 +114,14 @@ TASK_MANUALS = {
         ("downstream segment exemplar",),
     ),
     "downstream-measure": ("downstream measure", ("downstream measure",)),
+    "downstream-detect": (
+        "downstream detect",
+        (
+            "downstream detect train",
+            "downstream detect predict",
+            "downstream detect evaluate",
+        ),
+    ),
     "downstream-classify": (
         "downstream classify",
         (

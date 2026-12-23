@@ -166,20 +166,20 @@ architectural responsibilities.
 | `otuformer diversity` | Compute community alpha diversity indices. | [docs/commands/diversity.md](docs/commands/diversity.md) |
 | `otuformer cam` | Generate GradCAM and other heatmaps. | [docs/commands/cam.md](docs/commands/cam.md) |
 | `otuformer export` | Export model to ONNX format. | [docs/commands/export.md](docs/commands/export.md) |
+| `otuformer downstream detect` | Train, resume, predict or offline-evaluate axis-aligned boxes with shared spatial features, EMA snapshots, TTA and COCO metrics. | [docs/commands/downstream-detect.md](docs/commands/downstream-detect.md) |
 | `otuformer downstream classify` | Train or resume an AdamW linear head over frozen features or the last N online blocks, predict, retrieve, run kNN, calibrate rejection, or evaluate saved evidence. | [docs/commands/downstream-classify.md](docs/commands/downstream-classify.md) |
 | `otuformer downstream measure` | Measure masks and parts: original geometry, optional dual-axis support diagnostics (default `none`), low KDE / rare-high histogram screening, separate joint/tail comparisons, region plots, skeleton paths and calibration. | [docs/commands/downstream-measure.md](docs/commands/downstream-measure.md) |
-
 | `otuformer downstream segment discover` | Find class-agnostic foreground candidates and evaluate saved discovery products offline. | [docs/commands/downstream-segment-discover.md](docs/commands/downstream-segment-discover.md) |
 | `otuformer downstream segment semantic train` | Train one frozen-backbone semantic pixel head and write resumable head/recovery snapshots. | [docs/commands/downstream-segment-semantic-train.md](docs/commands/downstream-segment-semantic-train.md) |
 | `otuformer downstream segment semantic predict` | Predict lossless class masks and scored regions with a fitted semantic head. | [docs/commands/downstream-segment-semantic-predict.md](docs/commands/downstream-segment-semantic-predict.md) |
 | `otuformer downstream segment semantic evaluate` | Score a saved semantic prediction product offline against explicit truth rows. | [docs/commands/downstream-segment-semantic-evaluate.md](docs/commands/downstream-segment-semantic-evaluate.md) |
 | `otuformer downstream segment regions` | Cluster patch/Part-DINO regions, fit prototypes and evaluate saved region products. | [docs/commands/downstream-segment-regions.md](docs/commands/downstream-segment-regions.md) |
 | `otuformer downstream segment exemplar` | Match a reference concept across target images with human CSV or advanced frozen manifest inputs. | [docs/commands/downstream-segment-exemplar.md](docs/commands/downstream-segment-exemplar.md) |
+
 ## License
 
 From v0.11.0 this project is distributed under the [OTU-Former Research and Commercial Use License Notice](LICENSE): academic, educational, and non-commercial research use is permitted with the notice retained, while commercial use (including enterprise internal use, paid analysis or consulting, and commercial redistribution) requires prior written permission from the copyright holder. This is source-available software, **not OSI-approved open source**; versions published before v0.11.0 remain available under the MIT License.
 Outputs you generate (embeddings, OTU/abundance tables, diversity statistics, figures, CAM images) carry no additional restriction from this notice, while checkpoints, exported models, and third-party material keep their own terms.
-
 ## Contact
 
 - Email: `xtmtd.zf@gmail.com`

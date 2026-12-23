@@ -114,6 +114,21 @@ def _same_head(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
     return _payload_sha(left) == _payload_sha(right)
 
 
+def _periodic_snapshot_rel(
+    snapshot: Mapping[str, Any]
+) -> str | None:
+    """Return the periodic path when the epoch honors save_every_epochs."""
+    binding = snapshot.get("binding", {})
+    settings = binding.get("settings", {}) if isinstance(binding, Mapping) else {}
+    interval = settings.get("save_every_epochs", 1) if isinstance(settings, Mapping) else 1
+    if isinstance(interval, bool) or not isinstance(interval, int) or interval < 1:
+        interval = 1
+    epoch = int(snapshot["cursor"]["epoch"])
+    if epoch % interval != 0:
+        return None
+    return f"snapshots/head_epoch-{epoch:04d}.pth"
+
+
 def publish_detection_training_pair(
     out_dir: Path, snapshot: Mapping[str, Any], head: Mapping[str, Any]
 ) -> None:
@@ -147,8 +162,7 @@ def publish_detection_training_pair(
     stage.mkdir(parents=True, exist_ok=True)
     atomic_bytes(stage / "snapshot.pth", snapshot_bytes)
     atomic_bytes(stage / "head.pth", head_bytes)
-    epoch = int(snapshot["cursor"]["epoch"])
-    periodic_rel = f"snapshots/head_epoch-{epoch:04d}.pth"
+    periodic_rel = _periodic_snapshot_rel(snapshot)
     marker = {
         "artifact_type": "detection-training-pair",
         "run_id": snapshot["run_id"],
@@ -165,9 +179,11 @@ def publish_detection_training_pair(
 
 
 def _publish_finals(
-    out_dir: Path, stage: Path, snapshot_bytes: bytes, head_bytes: bytes, *, period_rel: str
+    out_dir: Path, stage: Path, snapshot_bytes: bytes, head_bytes: bytes,
+    *, period_rel: str | None,
 ) -> None:
-    atomic_bytes(_safe_child(out_dir, period_rel), snapshot_bytes)
+    if period_rel is not None:
+        atomic_bytes(_safe_child(out_dir, period_rel), snapshot_bytes)
     atomic_bytes(_safe_child(out_dir, "head_latest.pth"), snapshot_bytes)
     atomic_bytes(_safe_child(out_dir, "head.pth"), head_bytes)
 
@@ -200,8 +216,7 @@ def recover_detection_training_pair(out_dir: Path) -> dict[str, Any] | None:
         ):
             try:
                 snapshot = torch.load(stage / "snapshot.pth", map_location="cpu", weights_only=False)
-                epoch = int(snapshot["cursor"]["epoch"])
-                period_rel = f"snapshots/head_epoch-{epoch:04d}.pth"
+                period_rel = _periodic_snapshot_rel(snapshot)
                 _publish_finals(out_dir, stage, snapshot_bytes, head_bytes, period_rel=period_rel)
                 marker["status"] = "complete"
                 _write_marker(out_dir, marker)

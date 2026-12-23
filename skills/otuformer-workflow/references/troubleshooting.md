@@ -218,3 +218,13 @@ rather than a preference.
   Failed figures are listed with their reasons; they are never retried silently.
 - `SnapshotDriftError` or `input_changed` means an input changed between
   preflight and reading. Re-run from a stable copy instead of mixing bytes.
+
+
+## Detection failures
+
+- Official COCO AP and diagnostic operating metrics are different quantities. `--score-threshold` and `--iou-threshold` affect only diagnostic matching/counts and threshold curves; they never change official AP or select a deployment threshold.
+- Fixed `--spatial-input` detection sources are single-view only: reject `--augmentation`, positive `--trainable-blocks` and `--tta-scales`; choose an online `--checkpoint` plus images when those features are requested.
+- Detection train/online predict currently require a resolved CPU device. Explicit CUDA/MPS requests are refused rather than silently switched; `evaluate` has no device, encoder or checkpoint options and runs offline from saved predictions only.
+- Resume binding mismatches (labels, selections, source contract, settings or `run_id`) fail before writing. For an interrupted training pair, resume from the same output directory's `head_latest.pth` so its owned `writing` generation is recovered first; do not bypass the marker.
+- Missing truth images or failed prediction units make coverage incomplete/partial, not a reduced denominator. Unavailable classes or area buckets stay empty, never zero; use `--resume` for prediction to retry only failed/damaged units.
+- If training curve plotting fails, numeric `logs/epoch_metrics.detect.csv` and history remain; report the run as incomplete rather than successful.

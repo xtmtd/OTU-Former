@@ -506,11 +506,40 @@ for leaf in _SEGMENT_LEAVES:
         **{name: {"path_role": "label_csv"} for name in ("train_data", "val_data", "truth_data", "input_data")},
     }
 
+_DETECT_LEAVES = {
+    "downstream detect train": {
+        "train_data": {"path_role": "label_csv"},
+        "val_data": {"path_role": "label_csv"},
+        "coco_instances": {"path_role": "annotation_source"},
+        "input_images_dir": {"path_role": "images_dir"},
+        "checkpoint": {"path_role": "checkpoint"},
+        "spatial_input": {"path_role": "feature_table"},
+        "resume": {"path_role": "resume_checkpoint"},
+        "out_dir": {"path_role": "output_dir"},
+    },
+    "downstream detect predict": {
+        "head": {"path_role": "head_checkpoint"},
+        "input_data": {"path_role": "label_csv"},
+        "input_images_dir": {"path_role": "images_dir"},
+        "checkpoint": {"path_role": "checkpoint"},
+        "spatial_input": {"path_role": "feature_table"},
+        "out_dir": {"path_role": "output_dir"},
+    },
+    "downstream detect evaluate": {
+        "predictions": {"path_role": "prediction_artifact"},
+        "truth_data": {"path_role": "label_csv"},
+        "coco_instances": {"path_role": "annotation_source"},
+        "out_dir": {"path_role": "output_dir"},
+    },
+}
+_CONSTRAINTS.update(_DETECT_LEAVES)
+
 #: Leaves whose output is a directory that must exist or be created.
 _OUTPUT_DIR_COMMANDS = (
     *_OUTPUT_DIR_COMMANDS,
     *_DOWNSTREAM_LEAVES,
     *_SEGMENT_LEAVES,
+    *_DETECT_LEAVES,
     MEASURE_COMMAND,
 )
 
@@ -1559,6 +1588,12 @@ def validate_constraints(
     elif command in _DOWNSTREAM_LEAVES:
         validate_downstream(
             _DOWNSTREAM_OPERATION[command], values, explicit_options=explicit_options
+        )
+    elif command in _DETECT_LEAVES:
+        from otuformer.downstream.detect.runtime import validate_detect_request
+
+        validate_detect_request(
+            command.rsplit(" ", 1)[1], values, explicit_options=explicit_options
         )
 
     return unresolved

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Sequence
+from typing import Any, Sequence
 
 import torch
 import torch.nn.functional as F
@@ -92,6 +92,7 @@ def prepare_detection_features(
     fusion: SpatialFusion | None = None,
     augmentation: str = "none",
     augmentation_seed: int | None = None,
+    num_workers: int = 0,
 ) -> tuple[tuple[SpatialLevel, ...], ...]:
     """Read one row, run shared fusion once and return selected pooled levels."""
     if not isinstance(recipe, SpatialFusionRecipe):
@@ -107,6 +108,8 @@ def prepare_detection_features(
         )
     if augmentation not in {"none", "conservative"}:
         raise ValueError("augmentation must be 'none' or 'conservative'")
+    if isinstance(num_workers, bool) or not isinstance(num_workers, int) or num_workers < 0:
+        raise ValueError("num_workers must be a non-negative integer")
     if augmentation != "none":
         if not bool(getattr(source, "online", False)):
             raise ValueError("augmented feature preparation requires an online source")
@@ -122,11 +125,13 @@ def prepare_detection_features(
         raise ValueError("fusion recipe disagrees with the requested recipe")
     if fusion.executed_prefix < plan.executed_prefix:
         raise ValueError("fusion executed prefix is shorter than the level plan")
-    output: list[tuple[SpatialLevel, ...]] = []
-    for row_index, row in enumerate(rows):
-        if bool(getattr(source, "online", False)) and (
-            requires_grad or augmentation != "none"
-        ):
+    row_list = tuple(rows)
+    prepared_grids: list[Any] = []
+    if bool(getattr(source, "online", False)) and (
+        requires_grad or augmentation != "none"
+    ):
+        requests = []
+        for row in row_list:
             seed = None
             if augmentation != "none":
                 material = (
@@ -136,38 +141,35 @@ def prepare_detection_features(
                 seed = int.from_bytes(
                     hashlib.sha256(material).digest()[:8], "big"
                 ) & 0x7FFFFFFF
-            request = SpatialViewRequest(
-                row=row,
-                augmentation=augmentation,
-                augmentation_seed=seed,
-            )
-            if augmentation == "none":
-                views = list(
-                    source.prepare_views([request], num_workers=0)
-                )
-            else:
-                views = list(
-                    source.prepare_detection_views([request], num_workers=0)
-                )
-            grids = list(
-                source.encode_views(
-                    views,
-                    feature_source="block-grid",
-                    requires_grad=bool(requires_grad),
-                )
-            )
+            requests.append(SpatialViewRequest(
+                row=row, augmentation=augmentation, augmentation_seed=seed,
+            ))
+        if augmentation == "none":
+            views = list(source.prepare_views(requests, num_workers=num_workers))
         else:
-            grids = list(
-                source.iter_grids(
-                    [row],
-                    feature_source="block-grid",
-                    batch_size=1,
-                    num_workers=0,
-                )
+            views = list(
+                source.prepare_detection_views(requests, num_workers=num_workers)
             )
-        if len(grids) != 1:
+        if len(views) != len(row_list):
+            raise ValueError("spatial source must yield exactly one view per row")
+        for view in views:
+            grids = list(source.encode_views(
+                [view], feature_source="block-grid",
+                requires_grad=bool(requires_grad),
+            ))
+            if len(grids) != 1:
+                raise ValueError("spatial source must yield exactly one grid per row")
+            prepared_grids.append(grids[0])
+    else:
+        grids = list(source.iter_grids(
+            row_list, feature_source="block-grid",
+            batch_size=1, num_workers=num_workers,
+        ))
+        if len(grids) != len(row_list):
             raise ValueError("spatial source must yield exactly one grid per row")
-        grid = grids[0]
+        prepared_grids = grids
+    output: list[tuple[SpatialLevel, ...]] = []
+    for row, grid in zip(row_list, prepared_grids):
         layer_tensors = (
             tuple(grid.layer_descriptors)
             if grid.layer_descriptors is not None
