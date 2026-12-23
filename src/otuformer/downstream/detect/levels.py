@@ -44,6 +44,7 @@ class SpatialLevel:
     centres_xy: torch.Tensor
     bin_extents_xyxy: torch.Tensor
     trace: GeometryTrace
+    pooled: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.stage_index, bool) or not isinstance(self.stage_index, int) or self.stage_index < 0:
@@ -64,6 +65,8 @@ class SpatialLevel:
             raise ValueError("SpatialLevel bin_extents_xyxy must have shape (H, W, 4)")
         if int(self.trace.view_wh[0]) <= 0 or int(self.trace.view_wh[1]) <= 0:
             raise ValueError("SpatialLevel trace needs positive view dimensions")
+        if not isinstance(self.pooled, bool):
+            raise ValueError("SpatialLevel pooled provenance must be a bool")
 
 
 @dataclass(frozen=True)
@@ -283,4 +286,5 @@ def pool_detection_level(level: SpatialLevel, output_hw: tuple[int, int]) -> Spa
             dtype=level.bin_extents_xyxy.dtype
         ),
         trace=level.trace,
+        pooled=True,
     )

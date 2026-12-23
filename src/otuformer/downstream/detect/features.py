@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import MutableMapping
 from typing import Any, Sequence
 
 import torch
 import torch.nn.functional as F
 
+from ...data.provenance import canonical_digest
 from ...vision.spatial_fusion import SpatialFusion, SpatialFusionRecipe
 from ...vision.spatial_source import SpatialSource, SpatialViewRequest
 from .levels import LevelPlan, SpatialLevel, pool_detection_level
@@ -93,6 +95,9 @@ def prepare_detection_features(
     augmentation: str = "none",
     augmentation_seed: int | None = None,
     num_workers: int = 0,
+    device: torch.device | None = None,
+    grid_cache: MutableMapping[str, Any] | None = None,
+    cache_batch_size: int = 8,
 ) -> tuple[tuple[SpatialLevel, ...], ...]:
     """Read one row, run shared fusion once and return selected pooled levels."""
     if not isinstance(recipe, SpatialFusionRecipe):
@@ -110,6 +115,12 @@ def prepare_detection_features(
         raise ValueError("augmentation must be 'none' or 'conservative'")
     if isinstance(num_workers, bool) or not isinstance(num_workers, int) or num_workers < 0:
         raise ValueError("num_workers must be a non-negative integer")
+    if (
+        isinstance(cache_batch_size, bool)
+        or not isinstance(cache_batch_size, int)
+        or cache_batch_size <= 0
+    ):
+        raise ValueError("cache_batch_size must be a positive integer")
     if augmentation != "none":
         if not bool(getattr(source, "online", False)):
             raise ValueError("augmented feature preparation requires an online source")
@@ -127,7 +138,57 @@ def prepare_detection_features(
         raise ValueError("fusion executed prefix is shorter than the level plan")
     row_list = tuple(rows)
     prepared_grids: list[Any] = []
-    if bool(getattr(source, "online", False)) and (
+    cache_enabled = (
+        grid_cache is not None
+        and bool(getattr(source, "online", False))
+        and not requires_grad
+        and augmentation == "none"
+    )
+    if cache_enabled:
+        assert grid_cache is not None
+        contract = getattr(source, "contract", None)
+        contract_payload = (
+            contract.to_json() if hasattr(contract, "to_json") else {}
+        )
+        namespace = canonical_digest({
+            "source_identity": dict(getattr(source, "identity", {}) or {}),
+            "layer": str(getattr(source, "layer", "")),
+            "layers": list(getattr(source, "layers", ()) or ()),
+            "branch": str(getattr(source, "branch", "")),
+            "norm": str(getattr(source, "norm", "")),
+            "contract": contract_payload,
+            "feature_source": "block-grid",
+        })
+        keys = [
+            canonical_digest({
+                "namespace": namespace,
+                "image_key": row.image_key,
+                "image_sha256": str(getattr(row, "image_sha256", "")),
+                "width": getattr(row, "width", None),
+                "height": getattr(row, "height", None),
+            })
+            for row in row_list
+        ]
+        prepared_grids = [grid_cache.get(key) for key in keys]
+        missing = [index for index, grid in enumerate(prepared_grids) if grid is None]
+        if missing:
+            missing_rows = tuple(row_list[index] for index in missing)
+            requests = [SpatialViewRequest(row=row, augmentation="none") for row in missing_rows]
+            views = list(source.prepare_views(requests, num_workers=num_workers))
+            if len(views) != len(missing_rows):
+                raise ValueError("spatial source must yield exactly one view per row")
+            for start in range(0, len(views), cache_batch_size):
+                stop = min(len(views), start + cache_batch_size)
+                chunk_views = views[start:stop]
+                grids = list(source.encode_views(
+                    chunk_views, feature_source="block-grid", requires_grad=False,
+                ))
+                if len(grids) != len(chunk_views):
+                    raise ValueError("spatial source must yield exactly one grid per row")
+                for index, grid in zip(missing[start:stop], grids):
+                    prepared_grids[index] = grid
+                    grid_cache[keys[index]] = grid
+    elif bool(getattr(source, "online", False)) and (
         requires_grad or augmentation != "none"
     ):
         requests = []
@@ -180,7 +241,19 @@ def prepare_detection_features(
                 f"spatial grid has {len(layer_tensors)} layer(s), recipe needs "
                 f"{len(recipe.layers)}"
             )
-        batch = [tensor.unsqueeze(0) for tensor in layer_tensors]
+        if device is not None:
+            target_device = torch.device(device)
+        else:
+            parameter = next(fusion.parameters(), None)
+            if parameter is None:
+                parameter = next(fusion.buffers(), None)
+            target_device = (
+                parameter.device if parameter is not None else layer_tensors[0].device
+            )
+        batch = [
+            tensor.unsqueeze(0).to(device=target_device)
+            for tensor in layer_tensors
+        ]
         selected_stages = fusion.forward_levels(batch, stage_indices=plan.indices)
         base_height, base_width = int(layer_tensors[0].shape[-2]), int(layer_tensors[0].shape[-1])
         base_valid = _grid_valid(grid, base_height, base_width)

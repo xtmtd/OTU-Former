@@ -93,17 +93,13 @@ TASK_MANUALS = {
         "downstream segment discover",
         ("downstream segment discover",),
     ),
-    "downstream-segment-semantic-train": (
-        "downstream segment semantic train",
-        ("downstream segment semantic train",),
-    ),
-    "downstream-segment-semantic-predict": (
-        "downstream segment semantic predict",
-        ("downstream segment semantic predict",),
-    ),
-    "downstream-segment-semantic-evaluate": (
-        "downstream segment semantic evaluate",
-        ("downstream segment semantic evaluate",),
+    "downstream-segment-semantic": (
+        "downstream segment semantic",
+        (
+            "downstream segment semantic train",
+            "downstream segment semantic predict",
+            "downstream segment semantic evaluate",
+        ),
     ),
     "downstream-segment-regions": (
         "downstream segment regions",
@@ -926,7 +922,7 @@ def test_global_cls_readout_documentation_contracts() -> None:
 
 def test_spatial_fusion_documentation_contracts() -> None:
     for lang, suffix in (("en", ".md"), ("cn", ".cn.md")):
-        text = (COMMAND_DOCS / f"downstream-segment-semantic-train{suffix}").read_text(encoding="utf-8")
+        text = (COMMAND_DOCS / f"downstream-segment-semantic{suffix}").read_text(encoding="utf-8")
         for option in (
             "--feature-layer-preset",
             "--feature-aggregation",
@@ -949,8 +945,8 @@ def test_spatial_fusion_documentation_contracts() -> None:
             "segment-training-snapshot-v1",
         ):
             assert stale not in text, (lang, stale)
-    en = (COMMAND_DOCS / "downstream-segment-semantic-train.md").read_text(encoding="utf-8")
-    cn = (COMMAND_DOCS / "downstream-segment-semantic-train.cn.md").read_text(encoding="utf-8")
+    en = (COMMAND_DOCS / "downstream-segment-semantic.md").read_text(encoding="utf-8")
+    cn = (COMMAND_DOCS / "downstream-segment-semantic.cn.md").read_text(encoding="utf-8")
     assert "nonlinear" in en and "非线性" in cn
     assert "retrain with the current version" in en
     assert "re-extract" in en
@@ -958,3 +954,131 @@ def test_spatial_fusion_documentation_contracts() -> None:
     # Generic spatial product support is unchanged and fused products stay
     # rejected for segmentation.
     assert "per-layer" in en and "per-layer" in cn
+
+
+def test_detection_manual_uses_functional_groups_and_five_field_parameter_records():
+    import re
+
+    expected_groups = (
+        (
+            "Input options, shared where they apply",
+            "Feature source, shared by `train`, `predict`",
+            "Task and algorithm options, shared where they apply",
+            "Runtime and output options, shared where they apply",
+            "`train`", "`predict`", "`evaluate`",
+        ),
+        (
+            "共享数据输入选项",
+            "特征来源（`train`、`predict` 共享）",
+            "共享任务与算法选项",
+            "共享运行时与输出选项",
+            "`train`", "`predict`", "`evaluate`",
+        ),
+    )
+    required = {
+        "en": ("Purpose", "Applies to", "Type / default / values", "Constraints / effects"),
+        "cn": ("用途", "适用命令", "类型/默认值/取值", "约束/影响"),
+    }
+    ordered = {
+        "en": ("Purpose", "Format / minimum fields", "Applies to", "Type / default / values", "Constraints / effects"),
+        "cn": ("用途", "格式/最少字段", "适用命令", "类型/默认值/取值", "约束/影响"),
+    }
+    for lang, suffix, groups in (
+        ("en", ".md", expected_groups[0]),
+        ("cn", ".cn.md", expected_groups[1]),
+    ):
+        text = (COMMAND_DOCS / f"downstream-detect{suffix}").read_text(encoding="utf-8")
+        body = section_text(text, "Parameters")
+        found_groups = tuple(
+            line[4:].strip() for line in body.splitlines()
+            if line.startswith("### ") and not re.match(r"### `--", line)
+        )
+        assert found_groups == groups
+        blocks = re.split(r"^### `--", body, flags=re.M)[1:]
+        assert blocks
+        for block in blocks:
+            labels = []
+            for line in block.splitlines():
+                match = re.match(r"^- \*\*(.+?):\*\*", line)
+                if match:
+                    labels.append(match.group(1))
+            assert all(label in labels for label in required[lang]), block[:80]
+            positions = [ordered[lang].index(label) for label in labels if label in ordered[lang]]
+            assert positions == sorted(positions), block[:80]
+        assert "--no-learn-query-content" not in body
+
+
+def test_segment_semantic_manual_groups_shared_and_leaf_specific_options():
+    import re
+
+    expected = (
+        (
+            "Input options, shared where they apply",
+            "Feature source, shared by `train`, `predict`",
+            "Task and algorithm options, shared where they apply",
+            "Runtime and output options, shared where they apply",
+            "`train`", "`predict`", "`evaluate`",
+        ),
+        (
+            "共享数据输入选项",
+            "特征来源（`train`、`predict` 共享）",
+            "共享任务与算法选项",
+            "共享运行时与输出选项",
+            "`train`", "`predict`", "`evaluate`",
+        ),
+    )
+    for suffix, groups in ((".md", expected[0]), (".cn.md", expected[1])):
+        text = (COMMAND_DOCS / f"downstream-segment-semantic{suffix}").read_text(encoding="utf-8")
+        body = section_text(text, "Parameters")
+        headings = tuple(
+            line[4:].strip() for line in body.splitlines()
+            if line.startswith("### ") and not re.match(r"### `--", line)
+        )
+        assert headings == groups
+        flags = re.findall(r"^### `(--[^`]+)`", body, flags=re.MULTILINE)
+        assert len(flags) == len(set(flags))
+        assert "--resume" in flags
+
+
+def test_detection_curve_cadence_and_history_docs_consistency():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    design = (root / "docs/superpowers/specs/2026-12-22-downstream-detection-design.md").read_text()
+    plan = (root / "docs/superpowers/plans/2026-12-22-downstream-detection.md").read_text()
+    manual = (root / "docs/commands/downstream-detect.md").read_text()
+    manual_cn = (root / "docs/commands/downstream-detect.cn.md").read_text()
+    workflow = (root / "skills/otuformer-workflow/references/workflow.md").read_text()
+    troubleshooting = (
+        root / "skills/otuformer-workflow/references/troubleshooting.md"
+    ).read_text()
+    assert "training curve PDF is not regenerated per epoch" in design
+    assert "once after the fit completes successfully" in design
+    assert "no separate `history.json` is published" in design
+    assert "Runtime batch4/workers4/CPUs8/seed42" in design
+    assert "`--batch-size` 4" in plan
+    assert "Y5 — Once-per-completed-fit curve generation" in plan
+    assert "only CSV is per-epoch and the curve is generated once after completion" in plan
+    assert "curve PDF is generated once after a completed fit" in manual
+    assert "No `history.json` is written" in manual
+    assert "曲线 PDF 仅在训练完成" in manual_cn
+    assert "不再写出 `history.json`" in manual_cn
+    assert "generated once after a completed fit" in workflow
+    assert "no `history.json`" in workflow
+    assert "curve PDF is generated once after a completed fit" in troubleshooting
+    assert "no `history.json` is written" in troubleshooting
+    retired = (
+        "both derived diagnostics committed after each completed epoch",
+        "rewritten atomically after each completed epoch together with regenerated curve PDF",
+        "after every completed epoch atomically rewrite `history.json`",
+        "refreshed per completed epoch and rebuilt/truncated from the pair on",
+        "after each epoch it is published first, then derived CSV/curve files are refreshed",
+        "all three derived diagnostics",
+    )
+    for name, text in (
+        ("design", design), ("plan", plan), ("manual", manual),
+        ("manual_cn", manual_cn), ("workflow", workflow),
+        ("troubleshooting", troubleshooting),
+    ):
+        for phrase in retired:
+            assert phrase not in text, f"{name} still has retired cadence: {phrase}"

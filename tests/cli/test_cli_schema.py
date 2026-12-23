@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -2173,3 +2174,44 @@ def test_similarity_options_are_rejected_for_spatial_output_by_the_validator() -
                 "similarity_max_images": 5,
             },
         )
+
+
+def test_resume_option_renders_after_overwrite_in_every_help() -> None:
+    from typer.testing import CliRunner
+
+    runner = CliRunner()
+    root = get_command(app)
+    checked = 0
+    for path in executable_leaf_paths():
+        command = root
+        for part in path:
+            command = command.commands[part]
+        names = {parameter.name for parameter in command.params}
+        if not {"resume", "overwrite"} <= names:
+            continue
+        result = runner.invoke(app, [*path, "--help"])
+        assert result.exit_code == 0, result.output
+        plain_lines = [
+            re.sub(
+                r"[\x00-\x08\x0b-\x1f\x7f]",
+                "",
+                re.sub(
+                    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))",
+                    "",
+                    line,
+                ),
+            ).replace("\u00a0", " ")
+            for line in result.output.splitlines()
+        ]
+        line_positions: dict[str, int] = {}
+        for index, line in enumerate(plain_lines):
+            stripped = re.sub(r"^[\s|│]+", "", line)
+            for name in ("overwrite", "resume"):
+                if name not in line_positions and re.match(rf"^--{name}(?:\s|$)", stripped):
+                    line_positions[name] = index
+        assert set(line_positions) == {"overwrite", "resume"}, (
+            " ".join(path), plain_lines[-20:],
+        )
+        assert line_positions["overwrite"] < line_positions["resume"], " ".join(path)
+        checked += 1
+    assert checked >= 12

@@ -254,9 +254,9 @@ def _resolve_settings(settings: Mapping[str, Any], *, source: Any) -> dict[str, 
     seed = settings.get("seed", 42)
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise ValueError("seed must be an integer")
-    device = settings.get("device", "cpu")
-    if device not in ("cpu",):
-        raise ValueError("Task6 CPU fitting currently requires device=cpu")
+    device = str(settings.get("device", "cpu")).lower()
+    if device not in ("cpu", "cuda", "mps"):
+        raise ValueError("device must be cpu, cuda, or mps")
     num_workers = settings.get("num_workers", 0)
     if isinstance(num_workers, bool) or not isinstance(num_workers, int) or num_workers < 0:
         raise ValueError("num_workers must be a non-negative integer")
@@ -464,10 +464,18 @@ def _freeze_encoder(source: Any, tuned: Mapping[str, nn.Parameter]) -> None:
     encoder.eval()
 
 
-def _encode_rng_state() -> dict[str, Any]:
+def _encode_rng_state(device: torch.device) -> dict[str, Any]:
     python_state = random.getstate()
     numpy_state = np.random.get_state()
     torch_state = torch.get_rng_state().tolist()
+    if device.type == "cpu":
+        device_state = torch_state
+    elif device.type == "mps":
+        device_state = torch.mps.get_rng_state().cpu().tolist()
+    elif device.type == "cuda":
+        device_state = torch.cuda.get_rng_state(device).cpu().tolist()
+    else:
+        raise ValueError("unsupported device replay state")
     return {
         "python": {"version": python_state[0], "state": list(python_state[1]), "gauss": python_state[2]},
         "numpy": {
@@ -478,11 +486,11 @@ def _encode_rng_state() -> dict[str, Any]:
             "cached_gaussian": float(numpy_state[4]),
         },
         "torch_cpu": {"state": torch_state},
-        "device": {"kind": "cpu", "state": torch_state},
+        "device": {"kind": str(device.type), "state": device_state},
     }
 
 
-def _decode_rng_state(state: Mapping[str, Any]) -> None:
+def _decode_rng_state(state: Mapping[str, Any], device: torch.device) -> None:
     if not isinstance(state, Mapping) or set(state) != {"python", "numpy", "torch_cpu", "device"}:
         raise ValueError("rng_state is incomplete")
     py = state["python"]
@@ -494,11 +502,39 @@ def _decode_rng_state(state: Mapping[str, Any]) -> None:
     ))
     torch_cpu = torch.tensor(state["torch_cpu"]["state"], dtype=torch.uint8)
     torch.set_rng_state(torch_cpu)
-    device = state["device"]
-    if device.get("kind") == "cpu":
-        torch.set_rng_state(torch.tensor(device["state"], dtype=torch.uint8))
+    saved_device = state["device"]
+    if not isinstance(saved_device, Mapping) or set(saved_device) != {"kind", "state"}:
+        raise ValueError("unsupported device replay state")
+    if saved_device.get("kind") != device.type:
+        raise ValueError(
+            f"device replay state {saved_device.get('kind')!r} does not match "
+            f"resolved device {device.type!r}"
+        )
+    saved_state = torch.tensor(saved_device["state"], dtype=torch.uint8)
+    if device.type == "cpu":
+        torch.set_rng_state(saved_state)
+    elif device.type == "mps":
+        torch.mps.set_rng_state(saved_state)
+    elif device.type == "cuda":
+        torch.cuda.set_rng_state(saved_state, device)
     else:
         raise ValueError("unsupported device replay state")
+
+
+def _device_generator(device: torch.device, seed: int) -> torch.Generator:
+    return torch.Generator(device=device).manual_seed(int(seed))
+
+
+def _cpu_copy(value: Any) -> Any:
+    if isinstance(value, torch.Tensor):
+        return value.detach().cpu().clone()
+    if isinstance(value, Mapping):
+        return {key: _cpu_copy(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_cpu_copy(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_cpu_copy(item) for item in value)
+    return copy.deepcopy(value)
 
 
 def _epoch_order(count: int, seed: int, epoch: int) -> list[int]:
@@ -533,14 +569,38 @@ def _class_weights(resolved, counts, *, completed_updates, total_updates):
     return weights.float()
 
 
-def _predict_validation(model_ema, fusion_ema, source, rows, recipe, fusion_recipe, plan, categories, num_workers=0):
+def _log_event(message: str) -> None:
+    import sys
+
+    from tqdm import tqdm
+
+    with tqdm.external_write_mode(file=sys.stderr):
+        print(message)
+
+
+def _log_number(value: Any) -> str:
+    if value is None:
+        return "none"
+    if isinstance(value, float):
+        return format(value, ".6g")
+    return str(value)
+
+
+def _predict_validation(
+    model_ema, fusion_ema, source, rows, recipe, fusion_recipe, plan, categories,
+    num_workers=0, device=None, desc="Detect validation", *,
+    grid_cache=None, cache_batch_size: int = 8,
+):
+    from ...utils.progress import progress
+
     predictions = []
     with torch.no_grad():
-        for row in rows:
+        for row in progress(rows, desc=desc, unit="image", leave=False):
             levels = prepare_detection_features(
                 source, (row,), recipe=fusion_recipe, plan=plan,
                 requires_grad=False, fusion=fusion_ema,
-                num_workers=int(num_workers),
+                num_workers=int(num_workers), device=device,
+                grid_cache=grid_cache, cache_batch_size=cache_batch_size,
             )
             output = model_ema(
                 DetectionBatch(rows=(row,), levels=(levels[0],), targets=None)
@@ -678,6 +738,7 @@ def fit_detection(
     persistence: Any,
     metrics: Callable[[tuple[Any, ...], DetectionSelection], Mapping[str, float | None]],
     resume: Mapping[str, Any] | None = None,
+    diagnostics: Callable[[list[Mapping[str, Any]]], None] | None = None,
 ) -> FitResult:
     resolved = preflight_detection_fit(train, val, source, settings)
     out_dir = Path(out_dir)
@@ -712,9 +773,37 @@ def fit_detection(
         if resume is not None
         else None
     )
+    if resume_payload is not None:
+        cursor = resume_payload["cursor"]
+        stopping_state = resume_payload["stopping"]
+        patience = resolved["early_stopping_patience"]
+        nonimproving = stopping_state.get("nonimproving_epochs")
+        stopped_early = (
+            patience is not None
+            and isinstance(nonimproving, int)
+            and not isinstance(nonimproving, bool)
+            and nonimproving >= patience
+        )
+        if int(cursor["epoch"]) >= int(resolved["max_epochs"]) or stopped_early:
+            if diagnostics is not None:
+                diagnostics(copy.deepcopy(list(resume_payload["history"])))
+            best_head = resume_payload["best_head"]
+            if not isinstance(best_head, Mapping) or not isinstance(
+                best_head.get("selection"), Mapping
+            ):
+                raise ValueError("completed resume snapshot lacks selected best head")
+            return FitResult(
+                head_path=out_dir / "head.pth",
+                latest_path=out_dir / "head_latest.pth",
+                best_epoch=int(best_head["selection"]["epoch"]),
+            )
 
-    device = torch.device("cpu")
+    device = torch.device(resolved["device"])
     torch.manual_seed(resolved["seed"])
+    if device.type == "mps":
+        torch.mps.manual_seed(resolved["seed"])
+    elif device.type == "cuda":
+        torch.cuda.manual_seed_all(resolved["seed"])
     random.seed(resolved["seed"])
     np.random.seed(resolved["seed"])
     model = build_detector(
@@ -729,6 +818,14 @@ def fit_detection(
     tuned_live = {name: parameter for name, parameter in tuned.items()}
     tuned_names = list(tuned_live)
     tuned_snapshot_live = {name: p.detach().cpu().clone() for name, p in tuned_live.items()}
+    grid_cache = (
+        {}
+        if bool(getattr(source, "online", False))
+        and not tuned_names
+        and resolved["augmentation"] == "none"
+        else None
+    )
+    cache_batch_size = int(resolved["batch_size"])
     ema_detector = DetectionEMA(
         model, momentum=resolved["ema_momentum"], warmup_updates=resolved["ema_warmup_updates"]
     )
@@ -840,12 +937,14 @@ def fit_detection(
         apply_group_lr(lr_state, optimizer)
         cursor = copy.deepcopy(payload["cursor"])
         history = copy.deepcopy(payload["history"])
+        if diagnostics is not None:
+            diagnostics(copy.deepcopy(history))
         stopping = copy.deepcopy(payload["stopping"])
         best_head = copy.deepcopy(payload["best_head"])
         if best_head is not None:
             best_metric = best_head["selection"]["metric_value"]
             best_epoch = best_head["selection"]["epoch"]
-        _decode_rng_state(payload["rng_state"])
+        _decode_rng_state(payload["rng_state"], device)
         sampler_next = list(payload["sampler_state"]["ordered_rows"])
         denoising_state = copy.deepcopy(payload["denoising_state"])
         augmentation_state = copy.deepcopy(payload["augmentation_state"])
@@ -854,8 +953,17 @@ def fit_detection(
         start_epoch = 1
     if stopping["nonimproving_epochs"] is None:
         stopping["nonimproving_epochs"] = 0
-    history_path = out_dir / "history.json"
-
+    if resume is not None:
+        _log_event(
+            f"[Info] Detect train: resume epoch={cursor['epoch']} "
+            f"optimizer_update={cursor['optimizer_update']} "
+            f"next_epoch={start_epoch}"
+        )
+    else:
+        _log_event(
+            f"[Info] Detect train: start epochs={resolved['max_epochs']} "
+            f"device={resolved['device']}"
+        )
     def make_epoch_snapshot(epoch: int) -> dict[str, Any]:
         live_state = _compose_state(model.state_dict(), fusion.state_dict())
         ema_model_state = _compose_state(
@@ -887,7 +995,7 @@ def fit_detection(
                 "warmup_updates": int(ema_detector.warmup_updates),
             },
             "best_head": best_head,
-            "optimizer_state": copy.deepcopy(optimizer.state_dict()),
+            "optimizer_state": _cpu_copy(optimizer.state_dict()),
             "parameter_groups": [
                 {
                     "names": list(group["parameter_names"]),
@@ -900,17 +1008,22 @@ def fit_detection(
             "cursor": copy.deepcopy(cursor),
             "history": copy.deepcopy(history),
             "stopping": copy.deepcopy(stopping),
-            "rng_state": _encode_rng_state(),
+            "rng_state": _encode_rng_state(device),
             "sampler_state": {"ordered_rows": list(sampler_next), "cursor": 0},
             "augmentation_state": copy.deepcopy(augmentation_state),
             "denoising_state": copy.deepcopy(denoising_state),
-            "numeric_mode": "cpu-float32",
+            "numeric_mode": f"{resolved['device']}-float32",
             "validation_settings": dict(FIXED_VALIDATION_SETTINGS),
         }
         snapshot["identity"] = snapshot_identity(snapshot)
         return snapshot
 
-    for epoch in range(start_epoch, resolved["max_epochs"] + 1):
+    from ...utils.progress import progress
+
+    for epoch in progress(
+        range(start_epoch, resolved["max_epochs"] + 1),
+        desc="Detect train", unit="epoch",
+    ):
         epoch_started = time.monotonic()
         if epoch == start_epoch and resume is not None:
             order = list(sampler_next)
@@ -919,7 +1032,10 @@ def fit_detection(
         # Build train targets/features once per batch inside the epoch.
         component_sums: dict[str, float] = {}
         component_count = 0
-        for batch_index in range(0, len(order), resolved["batch_size"]):
+        for batch_index in progress(
+            range(0, len(order), resolved["batch_size"]),
+            desc=f"Detect epoch {epoch}", unit="batch", leave=False,
+        ):
             batch_indices = order[batch_index : batch_index + resolved["batch_size"]]
             batch_rows = tuple(train.rows[index] for index in batch_indices)
             class_weights = _class_weights(
@@ -933,14 +1049,15 @@ def fit_detection(
                 requires_grad=bool(tuned_names), fusion=fusion,
                 augmentation=resolved["augmentation"],
                 augmentation_seed=resolved["seed"] + epoch * 100000,
-                num_workers=resolved["num_workers"],
+                num_workers=resolved["num_workers"], device=device,
+                grid_cache=grid_cache, cache_batch_size=cache_batch_size,
             )
             targets, view_whs = _build_targets(batch_rows, train.categories, levels)
             denoising = build_denoising_inputs(
                 targets, recipe=recipe, class_embed=model.class_embed,
                 view_wh=view_whs,
-                generator=torch.Generator().manual_seed(
-                    resolved["seed"] + epoch * 100000 + batch_index
+                generator=_device_generator(
+                    device, resolved["seed"] + epoch * 100000 + batch_index
                 ),
             )
             output = model(
@@ -1001,7 +1118,9 @@ def fit_detection(
             predictions = _predict_validation(
                 ema_detector.model, ema_fusion.model, source, val.rows,
                 recipe, fusion_recipe, plan, train.categories,
-                num_workers=resolved["num_workers"],
+                num_workers=resolved["num_workers"], device=device,
+                desc=f"Detect validation {epoch}",
+                grid_cache=grid_cache, cache_batch_size=cache_batch_size,
             )
         finally:
             if tuned_names:
@@ -1080,17 +1199,31 @@ def fit_detection(
         persistence.save_live_snapshot(state)
         if improved:
             persistence.publish_selected_head(state)
+        if diagnostics is not None:
+            diagnostics(copy.deepcopy(history))
+        _log_event(
+            "[Info] Detect train: epoch_complete "
+            f"epoch={record['epoch']} update={record['optimizer_update']} "
+            f"loss={_log_number(record['loss'])} vfl={_log_number(record['vfl'])} "
+            f"l1={_log_number(record['l1'])} giou={_log_number(record['giou'])} "
+            f"val_ap={_log_number(record['val_ap'])} "
+            f"val_ap50={_log_number(record['val_ap50'])} "
+            f"best_epoch={record['best_epoch']} "
+            f"elapsed={record['elapsed_seconds']:.2f}s"
+        )
         if (
             resolved["early_stopping_patience"] is not None
             and stopping["nonimproving_epochs"] >= resolved["early_stopping_patience"]
         ):
+            _log_event(
+                f"[Info] Detect train: early_stop epoch={epoch} "
+                f"patience={resolved['early_stopping_patience']}"
+            )
             break
     if not history:
         raise ValueError("fit produced no completed epochs")
-    atomic_bytes(history_path, json_bytes(history))
     return FitResult(
         head_path=out_dir / "head.pth",
         latest_path=out_dir / "head_latest.pth",
-        history_path=history_path,
         best_epoch=int(best_epoch),
     )

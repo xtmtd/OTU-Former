@@ -191,6 +191,25 @@ def test_all_empty_hybrid_denominator_clamps_after_multiplying():
     assert torch.isfinite(logs_one.grad).all() and torch.isfinite(logs_many.grad).all()
 
 
+@pytest.mark.skipif(
+    not torch.backends.mps.is_available(), reason="MPS is unavailable"
+)
+def test_class_weights_accept_cpu_tensor_on_accelerator_outputs():
+    device = torch.device("mps")
+    recipe = _recipe()
+    target = _target([[0.5, 0.5, 0.2, 0.2]], [0])
+    logits = torch.tensor([[[2.0, -1.0]]], device=device, requires_grad=True)
+    boxes = torch.tensor([[[0.5, 0.5, 0.2, 0.2]]], device=device)
+    active = torch.ones(1, 1, dtype=torch.bool, device=device)
+    branch = BranchOutput(logits, boxes, active)
+    weights = torch.tensor([0.5, 1.5])
+    losses = detection_losses(_output(branch), (target,), recipe=recipe, class_weights=weights)
+    assert losses["one_to_one_0_vfl"].device.type == "mps"
+    assert torch.isfinite(losses["loss"])
+    losses["loss"].backward()
+    assert logits.grad is not None and torch.isfinite(logits.grad).all()
+
+
 def test_class_weights_are_global_not_minibatch_renormalized():
     recipe = _recipe()
     target0 = _target([[0.5, 0.5, 0.2, 0.2]], [0])

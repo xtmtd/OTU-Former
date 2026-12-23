@@ -51,6 +51,18 @@ def _load_json(path: Path) -> Any:
     return value
 
 
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
 def _unique(pairs):
     result = {}
     for key, value in pairs:
@@ -265,11 +277,14 @@ def open_detection_predictions(root: Path) -> Mapping[str, object]:
                 raise ValueError("detections.csv category differs from numeric unit")
             if not math.isclose(float(row[4]), float(prediction.scores[index]), rel_tol=0, abs_tol=1e-12):
                 raise ValueError("detections.csv score differs from numeric unit")
+            box_values = [float(v) for v in prediction.boxes_xywh[index]]
             expected_coco.append({
                 "image_id": position,
                 "category_id": source_id,
-                "bbox": [float(v) for v in prediction.boxes_xywh[index]],
+                "bbox": box_values,
                 "score": float(prediction.scores[index]),
+                "area": box_values[2] * box_values[3],
+                "detection_id": index + 1,
             })
     if len(coco_results) != len(expected_coco):
         raise ValueError("coco_results.json count differs from numeric units")
@@ -284,6 +299,101 @@ def open_detection_predictions(root: Path) -> Mapping[str, object]:
             or any(abs(float(a) - b) > 1e-12 for a, b in zip(actual["bbox"], expected["bbox"]))
         ):
             raise ValueError("coco_results.json differs from numeric units")
+    if "coco_instances.json" in file_paths:
+        coco_document = _load_json(root / "coco_instances.json")
+        if (
+            not isinstance(coco_document, Mapping)
+            or set(coco_document) != {"info", "images", "annotations", "categories"}
+        ):
+            raise ValueError("coco_instances.json document keys are invalid")
+        if not isinstance(coco_document["info"], Mapping):
+            raise ValueError("coco_instances.json info is invalid")
+        expected_images = [
+            {
+                "id": position,
+                "file_name": image_meta[key]["image"],
+                "width": image_meta[key]["width"],
+                "height": image_meta[key]["height"],
+            }
+            for position, key in enumerate(requested, start=1)
+        ]
+        images = coco_document["images"]
+        if not isinstance(images, list) or len(images) != len(expected_images):
+            raise ValueError("coco_instances.json images differ from images.csv")
+        for actual_image, expected_image in zip(images, expected_images):
+            if (
+                not isinstance(actual_image, Mapping)
+                or set(actual_image) != {"id", "file_name", "width", "height"}
+                or not _is_int(actual_image["id"])
+                or actual_image["id"] != expected_image["id"]
+                or not isinstance(actual_image["file_name"], str)
+                or actual_image["file_name"] != expected_image["file_name"]
+                or not _is_int(actual_image["width"])
+                or actual_image["width"] != expected_image["width"]
+                or not _is_int(actual_image["height"])
+                or actual_image["height"] != expected_image["height"]
+            ):
+                raise ValueError("coco_instances.json images differ from images.csv")
+        expected_categories = [
+            {"id": int(source_id), "name": name}
+            for source_id, name in zip(categories.source_ids, categories.names)
+        ]
+        category_entries = coco_document["categories"]
+        if not isinstance(category_entries, list) or len(category_entries) != len(expected_categories):
+            raise ValueError("coco_instances.json categories differ from manifest")
+        for actual_category, expected_category in zip(category_entries, expected_categories):
+            if (
+                not isinstance(actual_category, Mapping)
+                or set(actual_category) != {"id", "name"}
+                or not _is_int(actual_category["id"])
+                or actual_category["id"] != expected_category["id"]
+                or not isinstance(actual_category["name"], str)
+                or actual_category["name"] != expected_category["name"]
+            ):
+                raise ValueError("coco_instances.json categories differ from manifest")
+        annotations = coco_document["annotations"]
+        if not isinstance(annotations, list) or len(annotations) != len(expected_coco):
+            raise ValueError("coco_instances.json count differs from numeric units")
+        annotation_keys = {
+            "id", "image_id", "category_id", "bbox", "area",
+            "iscrowd", "score", "detection_id",
+        }
+        for index, (actual, expected) in enumerate(zip(annotations, expected_coco), start=1):
+            if not isinstance(actual, Mapping) or set(actual) != annotation_keys:
+                raise ValueError("coco_instances.json annotation keys are invalid")
+            bbox = actual["bbox"]
+            if (
+                not _is_int(actual["id"])
+                or actual["id"] != index
+                or not _is_int(actual["image_id"])
+                or actual["image_id"] != expected["image_id"]
+                or not _is_int(actual["category_id"])
+                or actual["category_id"] != expected["category_id"]
+                or not _is_int(actual["detection_id"])
+                or actual["detection_id"] != expected["detection_id"]
+                or not isinstance(bbox, list)
+                or len(bbox) != 4
+                or any(not _is_number(value) for value in bbox)
+                or any(abs(float(value) - target) > 1e-12 for value, target in zip(bbox, expected["bbox"]))
+                or not _is_number(actual["area"])
+                or not math.isclose(
+                    float(actual["area"]),
+                    float(expected["area"]),
+                    rel_tol=0,
+                    abs_tol=1e-12,
+                )
+                or not math.isclose(
+                    float(actual["area"]),
+                    float(bbox[2]) * float(bbox[3]),
+                    rel_tol=0,
+                    abs_tol=1e-12,
+                )
+                or not _is_int(actual["iscrowd"])
+                or actual["iscrowd"] != 0
+                or not _is_number(actual["score"])
+                or actual["score"] != expected["score"]
+            ):
+                raise ValueError("coco_instances.json differs from numeric units")
     return {
         "manifest": manifest,
         "categories": categories,

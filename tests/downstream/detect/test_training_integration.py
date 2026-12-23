@@ -36,12 +36,12 @@ from tests.downstream.segment.support.segment_features import (
 )
 
 
-def _setup(tmp_path: Path, *, layer: str = "blocks.0", size: int = 64):
+def _setup(tmp_path: Path, *, layer: str = "blocks.0", size: int = 64, device: str = "cpu"):
     checkpoint = _checkpoint(
         tmp_path / "ssl.pth", {"teacher": _state(3, size=size)}, size=size
     )
     source = prepare_spatial_source(
-        checkpoint=checkpoint, extract_size=size, device="cpu",
+        checkpoint=checkpoint, extract_size=size, device=device,
         purpose="detect", layer=layer,
     )
     rows = []
@@ -87,7 +87,7 @@ def _setup(tmp_path: Path, *, layer: str = "blocks.0", size: int = 64):
 
 def _settings(source, fusion, plan, *, content: bool = True, max_epochs: int = 2,
               trainable_blocks: int = 0, augmentation: str = "conservative",
-              run_id: str = "real-replay") -> dict:
+              run_id: str = "real-replay", device: str = "cpu") -> dict:
     recipe = DetectionRecipe(
         hidden_dim=8, encoder_layers=1, decoder_layers=1, heads=2,
         ffn_dim=16, rpe_hidden_dim=4, num_queries=20,
@@ -98,7 +98,7 @@ def _settings(source, fusion, plan, *, content: bool = True, max_epochs: int = 2
         "detection_recipe": recipe, "fusion_recipe": fusion, "level_plan": plan,
         "feature_contract": source.contract.to_json(),
         "learning_rate": 1e-3, "max_epochs": max_epochs, "batch_size": 2,
-        "seed": 11, "save_every_epochs": 1, "device": "cpu", "run_id": run_id,
+        "seed": 11, "save_every_epochs": 1, "device": device, "run_id": run_id,
         "trainable_blocks": trainable_blocks, "augmentation": augmentation,
     }
 
@@ -342,6 +342,34 @@ def test_real_tiny_encoder_paired_interrupted_replay_tuned_suffix(tmp_path):
         tmp_path / "tuned", content=True, trainable_blocks=1,
         augmentation="conservative",
     )
+
+
+@pytest.mark.skipif(
+    not torch.backends.mps.is_available(), reason="MPS is unavailable"
+)
+def test_mps_online_source_fit_publishes_valid_head_and_snapshot(tmp_path):
+    from otuformer.downstream.detect.model_io import validate_head_payload
+
+    checkpoint, source, rows, train, val, fusion, plan = _setup(
+        tmp_path, device="mps"
+    )
+    settings = _settings(
+        source, fusion, plan, max_epochs=1, augmentation="none", device="mps"
+    )
+    contract = source.contract.to_json()
+    out_dir = tmp_path / "fit"
+    with source:
+        result = fit_detection(
+            train, val, source, settings=settings, out_dir=out_dir,
+            persistence=DetectionPersistence(out_dir),
+            metrics=RecordingMetrics(),
+        )
+    head = torch.load(result.head_path, map_location="cpu", weights_only=False)
+    validate_head_payload(head)
+    latest = torch.load(result.latest_path, map_location="cpu", weights_only=False)
+    assert latest["numeric_mode"] == "mps-float32"
+    assert latest["rng_state"]["device"]["kind"] == "mps"
+    assert latest["feature_contract"] == contract
 
 
 def test_conservative_seed_is_batch_independent_and_stable(tmp_path):

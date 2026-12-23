@@ -374,7 +374,10 @@ def detection_losses(
             raise ValueError("class_weights must match the class count")
         if not bool(torch.isfinite(class_weights).all()) or bool((class_weights <= 0).any()):
             raise ValueError("class_weights must be finite and positive")
-        factor = class_weights.detach()
+        factor = class_weights.detach().to(
+            device=output.proposals.logits.device,
+            dtype=output.proposals.logits.dtype,
+        )
 
     components: dict[str, torch.Tensor] = {}
 
@@ -387,17 +390,18 @@ def detection_losses(
         for name, value in parts.items():
             components[f"one_to_one_{layer_index}_{name}"] = value
 
-    repeated = _repeat_targets(targets, int(recipe.target_repetitions))
-    many_boxes = max(1.0, raw_total * float(recipe.target_repetitions))
-    for layer_index, layer in enumerate(output.one_to_many):
-        indices = _match_with_recipe(layer, repeated, recipe)
-        parts = _branch_components(
-            layer, repeated, indices, num_boxes=many_boxes, recipe=recipe,
-            class_weights=class_weights, class_weight_factor=factor,
-        )
-        weight = float(recipe.hybrid_weight)
-        for name, value in parts.items():
-            components[f"one_to_many_{layer_index}_{name}"] = value * weight
+    if int(recipe.one_to_many_queries) > 0:
+        repeated = _repeat_targets(targets, int(recipe.target_repetitions))
+        many_boxes = max(1.0, raw_total * float(recipe.target_repetitions))
+        for layer_index, layer in enumerate(output.one_to_many):
+            indices = _match_with_recipe(layer, repeated, recipe)
+            parts = _branch_components(
+                layer, repeated, indices, num_boxes=many_boxes, recipe=recipe,
+                class_weights=class_weights, class_weight_factor=factor,
+            )
+            weight = float(recipe.hybrid_weight)
+            for name, value in parts.items():
+                components[f"one_to_many_{layer_index}_{name}"] = value * weight
 
     proposal_indices = _match_with_recipe(output.proposals, targets, recipe)
     proposal_parts = _branch_components(

@@ -25,7 +25,7 @@ src/otuformer/
 ├── cli/          command parsing and workflow orchestration
 ├── data/         shared input records, readers, validation, and provenance
 ├── delineation/  clustering, partitioning, annotation, and diversity logic
-├── downstream/   downstream classify, measure, and segment workflows
+├── downstream/   downstream classify, measure, segment, and detect workflows
 ├── embedding/    extraction, evaluation, pseudo-labeling, and similarity
 ├── spatial/      spatial feature extraction, storage, and evaluation
 ├── training/     pretraining, fine-tuning, objectives, and reporting
@@ -65,7 +65,7 @@ in `pyproject.toml`; the dependency list in the v1 product design is historical.
 
 The v1 command and product-design baseline is recorded in the [v1 product design](2026-03-29-otuformer-v1-product-design.md). Feature-specific relational queue behavior is documented in the [relational FIFO design](2026-11-10-relational-fifo-design.md).
 
-Core modules must remain importable without importing the CLI. This supports
+Feature-specific workflow contracts are recorded in their designs, including the [downstream detection design](2026-12-22-downstream-detection-design.md). Core modules must remain importable without importing the CLI. This supports
 internal composition and possible future Python use, but does not by itself
 promise a stable public Python API. The spatial feature-reading design's
 [§6.1 narrow API](2026-11-12-spatial-geometry-features-design.md) defines the

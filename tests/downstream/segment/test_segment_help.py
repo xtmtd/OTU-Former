@@ -31,17 +31,19 @@ def test_shared_panel_meanings_and_reference_pointer(operation):
             assert options[name].rich_help_panel == "Feature source"
     expected = {
         "discover": "downstream-segment-discover",
-        "train": "downstream-segment-semantic-train",
-        "predict": "downstream-segment-semantic-predict",
-        "evaluate": "downstream-segment-semantic-evaluate",
+        "train": "downstream-segment-semantic",
+        "predict": "downstream-segment-semantic",
+        "evaluate": "downstream-segment-semantic",
     }[operation]
     assert docs_url(expected) in command.help
 
 
 def test_train_checkpoint_controls_share_one_panel():
     options = {p.name: p for p in _leaf("train").params}
-    for name in ("early_stopping_patience", "resume", "save_every_epochs"):
+    for name in ("early_stopping_patience", "save_every_epochs"):
         assert options[name].rich_help_panel == "Validation and checkpoints"
+    for name in ("out_dir", "overwrite", "resume"):
+        assert options[name].rich_help_panel == "Output and safety"
     panels = {p.rich_help_panel for p in _leaf("train").params if p.rich_help_panel}
     assert "Recovery and safety" not in panels
 
@@ -96,7 +98,7 @@ def test_output_and_safety_panel_is_rendered_last(operation):
 @pytest.mark.parametrize("suffix", [".md", ".cn.md"])
 def test_command_reference_explains_modes_and_contracts_beyond_help(suffix):
     root = Path(__file__).resolve().parents[3]
-    leaves = ("discover", "semantic-train", "semantic-predict", "semantic-evaluate", "regions", "exemplar")
+    leaves = ("discover", "semantic", "regions", "exemplar")
     texts = {
         leaf: (root / f"docs/commands/downstream-segment-{leaf}{suffix}").read_text()
         for leaf in leaves
@@ -155,7 +157,7 @@ def test_documentation_landing_plan_was_moved_without_losing_steps():
     assert "Section 10.8" not in text
     for suffix, heading in ((".md", "## Version Notes"), (".cn.md", "## 版本注记")):
         root_docs = Path(__file__).resolve().parents[3] / "docs/commands"
-        for leaf in ("discover", "semantic-train", "semantic-predict", "semantic-evaluate", "regions", "exemplar"):
+        for leaf in ("discover", "semantic", "regions", "exemplar"):
             command_doc = (root_docs / f"downstream-segment-{leaf}{suffix}").read_text()
             assert heading not in command_doc
 
@@ -219,3 +221,49 @@ def test_exemplar_shared_option_help_and_panels_align_with_sibling_leaves():
             assert help_text
     for option in ("--truth-data", "--categories", "--assume-annotations-complete", "--input-bbox-format", "--coco-instances"):
         assert exemplar[option][1] == "Input data", option
+
+
+@pytest.mark.parametrize("suffix", [".md", ".cn.md"])
+def test_segment_semantic_manual_coco_contract_is_truth_only(suffix):
+    root = Path(__file__).resolve().parents[3]
+    text = (root / f"docs/commands/downstream-segment-semantic{suffix}").read_text(encoding="utf-8")
+    params = text.split("## Parameters" if suffix == ".md" else "## 参数", 1)[1].split(
+        "## Inputs" if suffix == ".md" else "## 输入", 1
+    )[0]
+    block = params.split("### `--coco-instances`", 1)[1].split("\n### `--", 1)[0]
+    for forbidden in (
+        "--reference-data",
+        "--foreground-source",
+        "--calibration-data",
+        "--calibration-coco-instances",
+        "annotation_id",
+        "concept category",
+        "参考注释",
+    ):
+        assert forbidden not in block, forbidden
+    assert "`train`" in block and "`evaluate`" in block
+    assert "`predict`" in block
+
+
+@pytest.mark.parametrize("suffix", [".md", ".cn.md"])
+def test_segment_semantic_manual_summary_supports_trainable_fusion_routes(suffix):
+    root = Path(__file__).resolve().parents[3]
+    text = (root / f"docs/commands/downstream-segment-semantic{suffix}").read_text(encoding="utf-8")
+    summary = text.split("## Inputs" if suffix == ".md" else "## 输入", 1)[1]
+    stale = (
+        "nonlinear/unsupported",
+        "single-stage` is the only supported fusion recipe",
+        "unsupported and must not be described as fixed linear probes",
+        "not silently accepted as linear prediction",
+        "非线性/不支持的 trainable 路线",
+        "唯一支持的融合配方",
+        "不支持，不能描述为固定线性 probe",
+        "不会被静默当作线性预测接受",
+    )
+    for phrase in stale:
+        assert phrase not in summary, phrase
+    for term in ("same-grid", "multi-scale", "weighted-sum"):
+        assert term in summary, term
+    assert ("nonlinear" in summary and "fitted fusion" in summary) if suffix == ".md" else (
+        "非线性" in summary and "拟合融合" in summary
+    )

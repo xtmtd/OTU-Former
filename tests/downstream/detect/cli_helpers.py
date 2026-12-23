@@ -73,7 +73,7 @@ def train_args(data: dict, out_dir: Path, *, extra: list[str] | None = None,
         "--val-data", str(data["val_csv"]),
         "--coco-instances", str(data["coco"]),
         "--feature-layers", feature_layers,
-        "--num-queries", str(num_queries), "--batch-size", "3",
+        "--one-to-one-queries", str(num_queries), "--batch-size", "3",
         "--device", "cpu", "--cpus", "1", "--save-every-epochs", str(save_every),
         "--out-dir", str(out_dir),
     ]

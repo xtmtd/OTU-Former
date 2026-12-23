@@ -35,7 +35,7 @@ def test_tiny_cli_both_content_modes_online_and_negative(tmp_path):
     data = dataset(tmp_path / "data")
     for content in (True, False):
         fit = tmp_path / f"fit-{content}"
-        extra = ["--max-epochs", "1"] + ([] if content else ["--no-learn-query-content"])
+        extra = ["--max-epochs", "1"] + ([] if content else ["--learn-query-content", "false"])
         result = invoke(train_args(data, fit, extra=extra))
         assert result.exit_code == 0, result.output
         product = tmp_path / f"pred-{content}"
@@ -88,7 +88,7 @@ def test_tiny_cli_resume_after_interrupted_pair_publication(tmp_path, monkeypatc
     result = invoke(args)
     assert result.exit_code != 0
     assert json.loads((fit / "training_pair.json").read_text())["status"] == "writing"
-    assert not (fit / "snapshots").exists() or not list((fit / "snapshots").glob("head_epoch-*.pth"))
+    assert not list(fit.glob("head_epoch_*.pth"))
     monkeypatch.setattr(snapshots, "_publish_finals", original)
     result = invoke(args + ["--resume", str(fit / "head_latest.pth")])
     assert result.exit_code == 0, result.output
@@ -99,7 +99,7 @@ def test_tiny_cli_resume_after_interrupted_pair_publication(tmp_path, monkeypatc
     log = (fit / "logs" / "downstream-detect-train.log").read_text(encoding="utf-8")
     assert "[Resume]" in log and "[Error] interrupted pair publication" not in log
     assert json.loads((fit / "training_pair.json").read_text())["status"] == "complete"
-    assert not (fit / "snapshots").exists() or not list((fit / "snapshots").glob("head_epoch-*.pth"))
+    assert not list(fit.glob("head_epoch_*.pth"))
     # Resume construction/binding mismatch must fail before log/output mutation.
     sentinel = fit / "sentinel.txt"
     sentinel.write_text("keep", encoding="utf-8")
@@ -201,7 +201,7 @@ def test_predict_overlay_failure_keeps_product_valid_and_resume_retries(tmp_path
     result = invoke(train_args(data, fit, extra=["--max-epochs", "1"]))
     assert result.exit_code == 0, result.output
     product = tmp_path / "pred"
-    original = DetectionProductWriter.write_overlay
+    original = DetectionProductWriter.write_exports
     calls = {"count": 0}
 
     def fail_first(self, prediction, rgb):
@@ -210,7 +210,7 @@ def test_predict_overlay_failure_keeps_product_valid_and_resume_retries(tmp_path
             raise OSError("simulated overlay failure")
         return original(self, prediction, rgb)
 
-    monkeypatch.setattr(DetectionProductWriter, "write_overlay", fail_first)
+    monkeypatch.setattr(DetectionProductWriter, "write_exports", fail_first)
     args = predict_args(data, fit / "head.pth", product, extra=["--save-overlay", "color"])
     result = invoke(args)
     assert result.exit_code == 1, result.output
@@ -221,11 +221,16 @@ def test_predict_overlay_failure_keeps_product_valid_and_resume_retries(tmp_path
     assert set(loaded["predictions"]) == {"e.png"}
     failed_key = loaded["manifest"]["failures"][0]["image_key"]
     assert failed_key == "c.png"
+    partial_log = (product / "logs" / "downstream-detect-predict.log").read_text(encoding="utf-8")
+    assert "[Warning] Detect predict: 1 of 2 image(s) failed" in partial_log
+    assert "c.png: simulated overlay failure" in partial_log
+    assert "[Stage] partial" in partial_log
+    assert "[Stage] completed" not in partial_log
     assert not any(
         entry["path"].startswith("predictions/") and failed_key in entry["path"]
         for entry in loaded["manifest"]["files"]
     )
-    monkeypatch.setattr(DetectionProductWriter, "write_overlay", original)
+    monkeypatch.setattr(DetectionProductWriter, "write_exports", original)
     result = invoke(args + ["--resume"])
     assert result.exit_code == 0, result.output
     assert "detect predict: complete" in result.output
@@ -242,7 +247,9 @@ def test_train_geometry_preflight_preserves_sentinel_on_infeasible_capacity(tmp_
     sentinel = fit / "keep.txt"
     sentinel.write_text("keep", encoding="utf-8")
     result = invoke(train_args(
-        data, fit, extra=["--overwrite", "--max-epochs", "1"], num_queries=300,
+        data, fit,
+        extra=["--overwrite", "--max-epochs", "1", "--one-to-many-queries", "1500"],
+        num_queries=300,
     ))
     assert result.exit_code == 2
     assert "preflight" in result.output

@@ -628,6 +628,10 @@ def finetune(
     ),
     seed: int = typer.Option(42, "--seed", help="Random seed.",
         rich_help_panel="Runtime and reproducibility",),
+    overwrite: bool = typer.Option(
+        False, "--overwrite", help="Clear an existing non-empty output directory.",
+        rich_help_panel="Recovery and safety",
+    ),
     resume: str = typer.Option(
         "",
         "--resume",
@@ -636,10 +640,6 @@ def finetune(
             "state; saved optimizer settings override the LR and weight-decay "
             "options)."
         ),
-        rich_help_panel="Recovery and safety",
-    ),
-    overwrite: bool = typer.Option(
-        False, "--overwrite", help="Clear an existing non-empty output directory.",
         rich_help_panel="Recovery and safety",
     ),
 ) -> None:

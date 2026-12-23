@@ -41,7 +41,7 @@ def test_snapshot_roundtrip_restores_live_ema_not_best_live(tmp_path):
             assert marker["status"] == "complete" and marker["generation"] == 1
             assert (out_dir / "head.pth").is_file()
             assert (out_dir / "head_latest.pth").is_file()
-            assert (out_dir / "snapshots" / "head_epoch-0002.pth").is_file()
+            assert (out_dir / "head_epoch_0002.pth").is_file()
             loaded = load_detection_snapshot(
                 out_dir / "head_latest.pth", expected=expected_construction(snap), out_dir=out_dir
             )

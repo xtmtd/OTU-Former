@@ -520,7 +520,7 @@ errors differently).
 
 - **`downstream segment regions`**: cluster frozen spatial patch descriptors or discover Part-DINO-style regions without training. Patch mode with `--foreground-source full_image` is exploratory background-sensitive clustering, not object discovery; Part-DINO requires alpha/COCO foreground and explicit RGB for cached features. Discovered clusters are region groups, not anatomical part labels. Use single-image mode by default, `--reference-data` for cross-image prototype fitting, `--prototypes` to reuse a saved artifact, and `--predictions` for offline truth evaluation without a checkpoint. Outputs include the prediction product, optional `prototypes.npz`, additive COCO exports, Gate A evaluation tables, reference-overlap/`zero_unit_keys` provenance and `logs/downstream-segment-regions.log`; `--coco-representation merged|components|both` defaults to separate both files and is inactive for offline evaluation; optional `--coco-mask-format rle|polygon|both` defaults to authoritative RLE and adds pixel-edge polygon compatibility JSON; polygon files fill interior holes deterministically and record fidelity/count metadata while RLE stays exact (polygon JSON still needs COCO-to-LabelMe conversion). Optional inspection exports include `--save-masked-image color` (cluster-colored mask on black, cache-safe), `--save-overlay color-fill` (alpha-blended class fills plus contours; needs original RGB via `--input-images-dir` with a cache), and `--save-object-crops separate|sheet|megacrops` (region components; needs RGB). Part-DINO-only resource options (`--region-resolution`, `--ramp-width`, `--watershed-min-distance`, `--min-region-area`) are inactive for patch clustering; original resolution uses their defaults 5/2/10 when omitted. Online `regions` supports in-place `--resume` (incompatible with `--overwrite`) and shows terminal progress; original resolution defaults to 5/2/10 when omitted. `--coco-foreground`/`--foreground-categories` require `--foreground-source coco_truth`; evaluation truth uses `--coco-instances`. Learned fusion routes are unsupported; optional COCO support needs the `annotations` extra.
 
-- **`downstream segment exemplar`**: frozen-feature exemplar matching for a declared reference concept, with explicit operator design/format approval and separate condition reporting; not object detection or instance segmentation. Mask, box, and positive-point references are separate conditions; targets are RGB-only and exclude reference images, calibration images, and held-out-species references. Use frozen RGB targets for online encoding or a compatible shared spatial cache (debiased cache-only runs need a compatible positional-basis artifact; checkpoint debiased runs build it and may `--save-basis`). The shared regions feature resolver supports only single-stage fixed `per-layer`/`mean`/`concat` aggregation; learned/weighted-sum/same-grid/multi-scale fusion and `--region-resolution` are rejected. Official INSID3 prototype-averaging constants (`tau=0.6`/distance `0.4`, `merge_threshold=0.2`, bilinear `>0.5` finalization, no CRF) and the separately identified operator-approved arithmetic-mean score-fusion extension are fixed; rank calibration precedence is independent validation, leave-one-reference-out, then uncalibrated single-reference fallback with recorded omissions. Outputs include task-owned `manifest.json` and `predictions/` masks/support, optional candidate components/COCO/crops/masked/overlay exports (RGB needed for crops/overlay/black), `--counts-reference` with fixed `candidate-components` semantics (online auto-enables component export; offline requires existing declared components), fixed `evaluation/` reports, and shared `--resume` recovery; invalid box/point supports become `invalid_reference` and are removed only when another valid reference remains; empty final masks are `not_found` with full support; never describe candidate components or concepts as anatomical parts or instances. Human reference use starts from `--reference-data refs.csv` plus one `--categories` concept (auto resolves explicit annotation supports, valid RGBA alpha, or requires explicit `--foreground-source full-image` for plain RGB; never guesses background), with `--reference-manifest` reserved for advanced reproducible manifests. Parameter defaults, choices and help live in the runtime schema and the six leaf manuals `docs/commands/downstream-segment-{discover,semantic-train,semantic-predict,semantic-evaluate,regions,exemplar}.md`.
+- **`downstream segment exemplar`**: frozen-feature exemplar matching for a declared reference concept, with explicit operator design/format approval and separate condition reporting; not object detection or instance segmentation. Mask, box, and positive-point references are separate conditions; targets are RGB-only and exclude reference images, calibration images, and held-out-species references. Use frozen RGB targets for online encoding or a compatible shared spatial cache (debiased cache-only runs need a compatible positional-basis artifact; checkpoint debiased runs build it and may `--save-basis`). The shared regions feature resolver supports only single-stage fixed `per-layer`/`mean`/`concat` aggregation; learned/weighted-sum/same-grid/multi-scale fusion and `--region-resolution` are rejected. Official INSID3 prototype-averaging constants (`tau=0.6`/distance `0.4`, `merge_threshold=0.2`, bilinear `>0.5` finalization, no CRF) and the separately identified operator-approved arithmetic-mean score-fusion extension are fixed; rank calibration precedence is independent validation, leave-one-reference-out, then uncalibrated single-reference fallback with recorded omissions. Outputs include task-owned `manifest.json` and `predictions/` masks/support, optional candidate components/COCO/crops/masked/overlay exports (RGB needed for crops/overlay/black), `--counts-reference` with fixed `candidate-components` semantics (online auto-enables component export; offline requires existing declared components), fixed `evaluation/` reports, and shared `--resume` recovery; invalid box/point supports become `invalid_reference` and are removed only when another valid reference remains; empty final masks are `not_found` with full support; never describe candidate components or concepts as anatomical parts or instances. Human reference use starts from `--reference-data refs.csv` plus one `--categories` concept (auto resolves explicit annotation supports, valid RGBA alpha, or requires explicit `--foreground-source full-image` for plain RGB; never guesses background), with `--reference-manifest` reserved for advanced reproducible manifests. Parameter defaults, choices and help live in the runtime schema and the five leaf manuals `docs/commands/downstream-segment-{discover,semantic,regions,exemplar}.md`.
 
 ### downstream detect
 
@@ -535,18 +535,30 @@ vocabulary before proposing a fit.
   `--spatial-input`, and `--coco-instances`. Fixed features reject augmentation
   and `--trainable-blocks`; positive tuned blocks train the last N consumed
   source blocks. The fitted model uses DINOv3-style encoder/decoder geometry,
-  candidate content (learned by default or `--no-learn-query-content`),
-  hybrid training, exact CDN, gradient clipping, EMA selection and paired
+  candidate content (learned by default or `--learn-query-content false`),
+  configurable one-to-one/one-to-many query capacities, CDN and RPE width
+  (defaults 300/0/100/224), exact CDN when enabled, gradient clipping, EMA
+  selection with RPE axis decomposition and SDPA cross-attention, and paired
   `head.pth`/`head_latest.pth` recovery. `--select-by ap|ap50` uses fixed EMA
   one-to-one decoding with score floor 0, cap 100, no NMS and official COCO
-  bbox AP; keep `logs/epoch_metrics.detect.csv` and
-  `logs/training_curves_detect.pdf`. Resume only a matching snapshot in its
-  paired output directory or branch it into a fresh directory; changed data,
-  labels, source or fit controls are refused.
+  bbox AP. The completed training pair is authoritative for each epoch;
+  `logs/epoch_metrics.detect.csv` is refreshed per completed epoch and
+  rebuilt/truncated from the pair on resume/recovery, while
+  `logs/training_curves_detect.pdf` is generated once after a completed fit
+  (no `history.json`; periodic snapshots are root-level
+  `head_epoch_{epoch:04d}.pth`). Curves mark the selected-best epoch with a
+  dashed line; logs print `selected_best` once and list saved artifacts. Frozen online unaugmented
+  fits cache raw feature grids per fit in CPU memory. Resume only a matching
+  snapshot in its paired output directory or branch it into a fresh directory;
+  changed data, labels, source or fit controls are refused.
 - `downstream detect predict` — restores the fitted head and matching online or
-  fixed source, publishes `prediction_manifest.json`, `images.csv`,
-  `detections.csv`, `coco_results.json`, per-image numeric units and optional
-  `overlay/` PNGs. Single-view order is score cap then source clipping then
+  fixed source (using the fitted base input size; no `--extract-size`
+  override, extra sizes use `--tta-scales`), publishes `prediction_manifest.json`,
+  `images.csv`, `detections.csv`, flat `coco_results.json`, full
+  `coco_instances.json`, checksummed per-image numeric units under
+  `predictions/`, and optional source-named `overlay/`, `crops/` and `masked/`
+  PNGs (`--save-overlay`, `--save-object-crops`, `--save-masked-image`).
+  Single-view order is score cap then source clipping then
   inclusive floor then category filter without replenishment; repeatable
   `--tta-scales` uses per-scale candidates, class-aware NMS, final cap and then
   category filter, with a per-view 4096 token budget and no aggregate work cap.
@@ -557,15 +569,19 @@ vocabulary before proposing a fit.
   device runtime. Reports official COCO bbox AP/AP50/AP75, AR and area groups,
   per-class/per-image diagnostics, confusion, errors, PR curves and a 0.00–1.00
   threshold sweep. `score-threshold`/`iou-threshold` and threshold curves are
-  diagnostic only and never change official AP or select a deployment threshold.
+  diagnostic only and never change official AP or select a deployment threshold;
+  unlike `predict --min-score` they cannot recover boxes removed before saving.
   Missing truth or incomplete predictions fail coverage instead of shrinking the
   denominator; unavailable classes/areas stay empty, never zero.
 
 Parameter definitions, types, choices and defaults live in the runtime schema and
 the bilingual manual `docs/commands/downstream-detect.md`; do not copy a flag
-table into the Skill. Training and online prediction currently require a resolved
-CPU device; explicit unavailable accelerators are refused rather than silently
-switched.
+table into the Skill. Training and online prediction use the resolved CPU, CUDA
+or MPS device; `auto` prefers CUDA, then MPS, then CPU, and explicit unavailable
+accelerators fail rather than silently switching. CPU exact replay is separate
+from accelerator runs and resume across device kinds is rejected. If training
+is killed or runs out of memory, lower `--batch-size`; combined one-to-many/CDN
+self-attention memory scales with batch size when those branches are enabled.
 
 ### Downstream batch inference recovery
 

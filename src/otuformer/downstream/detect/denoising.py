@@ -96,7 +96,7 @@ def build_denoising_inputs(
         return None
     groups = max(1, num_denoising // max_gt)
     qdn = int(max_gt * 2 * groups)
-    device = targets[0].boxes.device
+    device = class_embed.weight.device
     dtype = targets[0].boxes.dtype
     batch = len(targets)
 

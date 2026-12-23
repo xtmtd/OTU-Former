@@ -198,11 +198,59 @@ def test_coco_crowd_ignore_and_maxdets():
         compute_detection_metrics(preds, truth, settings={"max_dets": [0, 10, 100]})
     with pytest.raises(ValueError, match="prediction cap"):
         compute_detection_metrics(preds, truth, settings={"max_dets": [1, 10, 100], "prediction_cap": 50})
+    assert set(metrics["official"]) == {
+        "AP", "AP50", "AP75", "AP_small", "AP_medium", "AP_large",
+        "AR_1", "AR_10", "AR_100", "AR_small", "AR_medium", "AR_large",
+    }
     nonstandard = compute_detection_metrics(
         preds, truth, settings={"max_dets": [1, 10, 50], "prediction_cap": 50}
     )
     assert nonstandard["settings"]["official_nonstandard_max_dets"] is True
     assert nonstandard["settings"]["max_dets"] == (1, 10, 50)
+    assert nonstandard["official"]["AP"] == pytest.approx(1.0)
+    assert set(nonstandard["official"]) == {
+        "AP", "AP50", "AP75", "AP_small", "AP_medium", "AP_large",
+        "AR_1", "AR_10", "AR_50", "AR_small", "AR_medium", "AR_large",
+    }
+    assert nonstandard["official"]["AR_1"] == pytest.approx(1.0)
+    assert nonstandard["official"]["AR_10"] == pytest.approx(1.0)
+    assert nonstandard["official"]["AR_50"] == pytest.approx(1.0)
+    assert "AR_100" not in nonstandard["official"]
+    custom_limits = compute_detection_metrics(
+        preds, truth, settings={"max_dets": [5, 10, 50], "prediction_cap": 50}
+    )
+    assert set(custom_limits["official"]) == {
+        "AP", "AP50", "AP75", "AP_small", "AP_medium", "AP_large",
+        "AR_5", "AR_10", "AR_50", "AR_small", "AR_medium", "AR_large",
+    }
+
+
+def test_diagnostic_f1_piecewise_available_zero_and_unavailable():
+    truth = make_truth([[ann(1, 7, (10, 10, 20, 20))]])
+    wrong = pred("img1", [[80, 80, 10, 10]], [0.9], [0], order=[(0, 0, 0)])
+    failed = compute_detection_metrics(
+        (wrong,), truth, settings={"score_threshold": 0.5, "persistence_floor": 0.2}
+    )
+    assert failed["operating"]["precision"] == 0.0
+    assert failed["operating"]["recall"] == 0.0
+    assert failed["operating"]["f1"] == 0.0
+    assert failed["per_class"][0]["precision"] == 0.0
+    assert failed["per_class"][0]["recall"] == 0.0
+    assert failed["per_class"][0]["f1"] == 0.0
+    assert failed["per_class"][1]["precision"] is None
+    assert failed["per_class"][1]["recall"] is None
+    assert failed["per_class"][1]["f1"] is None
+    assert failed["threshold_metrics"][50]["f1"] == 0.0
+    assert failed["threshold_metrics"][10]["f1"] is None  # below persistence floor
+    perfect = pred("img1", [[10, 10, 20, 20]], [0.9], [0], order=[(0, 0, 0)])
+    good = compute_detection_metrics(
+        (perfect,), truth, settings={"score_threshold": 0.5, "persistence_floor": 0.2}
+    )
+    assert good["operating"]["precision"] == 1.0
+    assert good["operating"]["recall"] == 1.0
+    assert good["operating"]["f1"] == 1.0
+    assert good["per_class"][0]["f1"] == 1.0
+    assert good["threshold_metrics"][50]["f1"] == 1.0
 
 
 def test_report_ap_matches_coco_tensors():
@@ -229,3 +277,18 @@ def test_report_ap_matches_coco_tensors():
     # PR rows contain class and macro over available classes.
     assert any(row["category"] == "macro" for row in metrics["pr_curve"])
     assert {row["category"] for row in metrics["pr_curve"]} >= {"Head", "Pronotum", "macro"}
+
+
+def test_equal_iou_multiple_truth_boxes_uses_smallest_id():
+    truth = make_truth([[
+        ann(9, 7, (10, 10, 20, 20)),
+        ann(3, 7, (10, 10, 20, 20)),
+    ]])
+    prediction = pred("img1", [[10, 10, 20, 20]], [1.0], [0], order=[(0, 0, 0)])
+    metrics = compute_detection_metrics((prediction,), truth, settings={})
+    assert metrics["official"]["AP"] == pytest.approx(0.505, abs=1e-3)
+    unmatched = [
+        row for row in metrics["errors"]
+        if row["error"] == "unmatched_truth"
+    ]
+    assert [row["annotation_id"] for row in unmatched] == [9]

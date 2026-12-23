@@ -99,7 +99,6 @@ def train_command(
         "--monitor", help="Validation metric for best-head selection and early stopping: accuracy or balanced-accuracy (mean class recall).", rich_help_panel="Validation and checkpoints"),
     early_stopping_patience: int | None = typer.Option(None, "--early-stopping-patience", help="Stop after this many epochs without validation improvement. Use a positive integer or omit to disable.", rich_help_panel="Validation and checkpoints"),
     save_every_epochs: int = typer.Option(10, "--save-every-epochs", help="Save checkpoint every N epochs. Also save the final training snapshot.", rich_help_panel="Validation and checkpoints"),
-    resume: Path | None = typer.Option(None, "--resume", help="Training snapshot (.pth). Resupply matching inputs. Only the same run’s head_latest.pth can resume in place. Incompatible with --overwrite.", path_type=Path, rich_help_panel="Validation and checkpoints"),
     augmentation: str = typer.Option("none", "--augmentation", help="Training image augmentation: none, conservative, or global-barcode. Augmented views require --checkpoint.", rich_help_panel="Optimization"),
     learning_rate: float = typer.Option(1e-3, "--learning-rate", help="AdamW learning rate for the classifier head.", rich_help_panel="Optimization"),
     lr_schedule: str = typer.Option("constant", "--lr-schedule", help="Learning-rate schedule: constant (default) or warmup-cosine. warmup-cosine warms up linearly from 0.1x then decays on the discrete cosine kernel to 0.01x; the same trajectory applies to both groups. CB-DRW keeps its own horizon. A resumed run keeps its saved mode.", case_sensitive=False, rich_help_panel="Optimization"),
@@ -116,6 +115,7 @@ def train_command(
     seed: int = typer.Option(42, "--seed", help="Random seed. Must be nonnegative.", rich_help_panel="Runtime and reproducibility"),
     out_dir: Path = typer.Option(..., "--out-dir", help="Output directory.", path_type=Path, rich_help_panel="Output and safety"),
     overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
+    resume: Path | None = typer.Option(None, "--resume", help="Training snapshot (.pth). Resupply matching inputs. Only the same run’s head_latest.pth can resume in place. Incompatible with --overwrite.", path_type=Path, rich_help_panel="Output and safety"),
 ) -> None:
     from otuformer.cli.downstream_support import run_leaf
 
@@ -177,11 +177,11 @@ def predict_command(
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading.", rich_help_panel="Runtime and reproducibility"),
     device: str = typer.Option("auto", "--device", help=_DEVICE_HELP + " Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     seed: int = typer.Option(42, "--seed", help="Random seed.", rich_help_panel="Runtime and reproducibility"),
-    resume: bool = typer.Option(False, "--resume", help="Continue the same request in --out-dir; excludes --overwrite. Single writer only.", rich_help_panel="Output and safety"),
     include_input_column: list[str] | None = typer.Option(None, "--include-input-column", help="Copy named columns from the selection CSV into predictions.csv as input_<name>; repeatable.", rich_help_panel="Output and safety"),
     save_probabilities: bool = typer.Option(False, "--save-probabilities", help="Also save pre-rejection raw logits in logits.csv and softmax probabilities in probabilities.csv (one column per head class).", rich_help_panel="Output and safety"),
     out_dir: Path = typer.Option(..., "--out-dir", help="Output directory.", path_type=Path, rich_help_panel="Output and safety"),
     overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
+    resume: bool = typer.Option(False, "--resume", help="Continue the same request in --out-dir; excludes --overwrite. Single writer only.", rich_help_panel="Output and safety"),
 ) -> None:
     from otuformer.cli.downstream_support import run_leaf
 
@@ -235,9 +235,9 @@ def retrieve_command(
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading.", rich_help_panel="Runtime and reproducibility"),
     device: str = typer.Option("auto", "--device", help=_DEVICE_HELP + " Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     seed: int = typer.Option(42, "--seed", help="Random seed.", rich_help_panel="Runtime and reproducibility"),
-    resume: bool = typer.Option(False, "--resume", help="Continue the same request in --out-dir; excludes --overwrite. Single writer only.", rich_help_panel="Output and safety"),
     out_dir: Path = typer.Option(..., "--out-dir", help="Output directory.", path_type=Path, rich_help_panel="Output and safety"),
     overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
+    resume: bool = typer.Option(False, "--resume", help="Continue the same request in --out-dir; excludes --overwrite. Single writer only.", rich_help_panel="Output and safety"),
 ) -> None:
     from otuformer.cli.downstream_support import run_leaf
 
@@ -288,10 +288,10 @@ def knn_command(
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading.", rich_help_panel="Runtime and reproducibility"),
     device: str = typer.Option("auto", "--device", help=_DEVICE_HELP + " Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     seed: int = typer.Option(42, "--seed", help="Random seed.", rich_help_panel="Runtime and reproducibility"),
-    resume: bool = typer.Option(False, "--resume", help="Continue the same request in --out-dir; excludes --overwrite. Single writer only.", rich_help_panel="Output and safety"),
     include_input_column: list[str] | None = typer.Option(None, "--include-input-column", help="Copy named columns from the selection CSV into predictions.csv as input_<name>; repeatable.", rich_help_panel="Output and safety"),
     out_dir: Path = typer.Option(..., "--out-dir", help="Output directory.", path_type=Path, rich_help_panel="Output and safety"),
     overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
+    resume: bool = typer.Option(False, "--resume", help="Continue the same request in --out-dir; excludes --overwrite. Single writer only.", rich_help_panel="Output and safety"),
 ) -> None:
     from otuformer.cli.downstream_support import run_leaf
 

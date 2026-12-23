@@ -278,6 +278,15 @@ def test_snapshot_rejects_missing_ema_counter_duplicate_optimizer_and_checksum()
     bad = {**snap, "ema_state": {k: v for k, v in snap["ema_state"].items() if k != "updates"}}
     with pytest.raises(ValueError, match="missing"):
         validate_snapshot_payload(bad)
+    for bad_rng in (
+        {"kind": "tpu", "state": [1]},
+        {"kind": "mps", "state": []},
+        {"kind": "mps"},
+    ):
+        bad_rng_state = {**snap, "rng_state": {**snap["rng_state"], "device": bad_rng}}
+        bad_rng_state["identity"] = snapshot_identity(bad_rng_state)
+        with pytest.raises(ValueError, match="rng_state.device|device replay"):
+            validate_snapshot_payload(bad_rng_state)
     dup_names = list(snap["parameter_groups"][0]["names"])
     bad = {
         **snap,

@@ -515,6 +515,7 @@ _DETECT_LEAVES = {
         "checkpoint": {"path_role": "checkpoint"},
         "spatial_input": {"path_role": "feature_table"},
         "resume": {"path_role": "resume_checkpoint"},
+        "learn_query_content": {"boolean_literal": True},
         "out_dir": {"path_role": "output_dir"},
     },
     "downstream detect predict": {

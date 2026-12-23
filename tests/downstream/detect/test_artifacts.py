@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
@@ -247,3 +249,275 @@ def test_numeric_unit_geometry_order_bounds_and_reader_tamper(tmp_path):
             open_detection_predictions(product)
     rewrite(base_payload)
     assert open_detection_predictions(product)["predictions"]["a"].order == ((0, 0, 0),)
+
+
+def test_full_coco_and_inspection_exports_use_source_names(tmp_path):
+    rows = (row("a"), row("nested/a"))
+    product = tmp_path / "out"
+    categories = CategoryMap(("Head", "Pronotum"), (7, 9))
+    w = DetectionProductWriter(
+        product,
+        binding={"requested_keys": [r.image_key for r in rows]},
+        rows=rows,
+        categories=categories,
+        request={"min_score": 0.001, "max_detections": 100},
+        model_sha256="c" * 64,
+        overlay_settings={
+            "save_overlay": "color-fill",
+            "save_masked_image": "black",
+            "save_object_crops": "separate",
+        },
+    )
+    hit = prediction("a")
+    empty = prediction("nested/a", boxes=[], scores=[], classes=[], order=[], clipped=[])
+    w.write_numeric(hit)
+    w.write_numeric(empty)
+    image = Image.new("RGB", (20, 10), (10, 20, 30))
+    paths = w.write_exports(hit, image)
+    assert set(paths) == {
+        "overlay/a.png", "masked/a.png", "crops/0001-a/0001-Head.png",
+    }
+    assert (product / "overlay" / "a.png").is_file()
+    assert (product / "masked" / "a.png").is_file()
+    assert (product / "crops" / "0001-a" / "0001-Head.png").is_file()
+    manifest = w.finalize("complete", [])
+    listed = {entry["path"] for entry in manifest["files"]}
+    assert "coco_instances.json" in listed
+    assert {"overlay/a.png", "masked/a.png", "crops/0001-a/0001-Head.png"} <= listed
+    document = json.loads((product / "coco_instances.json").read_text())
+    assert document["images"] == [
+        {"id": 1, "file_name": "a.jpg", "width": 20, "height": 10},
+        {"id": 2, "file_name": "nested/a.jpg", "width": 20, "height": 10},
+    ]
+    assert document["categories"] == [
+        {"id": 7, "name": "Head"}, {"id": 9, "name": "Pronotum"},
+    ]
+    assert len(document["annotations"]) == 1
+    assert document["annotations"][0]["image_id"] == 1
+    assert document["annotations"][0]["category_id"] == 7
+    assert document["annotations"][0]["detection_id"] == 1
+    loaded = open_detection_predictions(product)
+    assert set(loaded["predictions"]) == {"a", "nested/a"}
+    document["annotations"][0]["score"] = 0.1
+    (product / "coco_instances.json").write_text(json.dumps(document))
+    with pytest.raises(ValueError, match="manifest file checksum"):
+        open_detection_predictions(product)
+
+
+def test_export_name_collisions_and_unsafe_paths_rejected_before_mutation(tmp_path):
+    categories = CategoryMap(("Head",), (7,))
+    for keys in (("a.png", "a.jpg"), ("A.png", "a.png"), ("../a.png",)):
+        product = tmp_path / ("bad-" + str(abs(hash(keys))))
+        with pytest.raises(ValueError):
+            DetectionProductWriter(
+                product,
+                binding={"requested_keys": list(keys)},
+                rows=tuple(row(key) for key in keys),
+                categories=categories,
+                request={"min_score": 0.001, "max_detections": 100},
+                model_sha256="c" * 64,
+                overlay_settings={"save_overlay": "color"},
+            )
+        assert not product.exists()
+
+
+def test_partial_export_failure_cleans_owned_files_and_retry_has_manifest(tmp_path, monkeypatch):
+    from otuformer.downstream.detect import artifacts
+
+    rows = (row("a"),)
+    product = tmp_path / "out"
+    settings = {
+        "save_overlay": "color",
+        "save_masked_image": "black",
+        "save_object_crops": "separate",
+    }
+    categories = CategoryMap(("Head", "Pronotum"), (7, 9))
+    w = DetectionProductWriter(
+        product, binding={"requested_keys": ["a"]}, rows=rows,
+        categories=categories, request={"min_score": 0.001, "max_detections": 100},
+        model_sha256="c" * 64, overlay_settings=settings,
+    )
+    hit = prediction("a")
+    w.write_numeric(hit)
+    image = Image.new("RGB", (20, 10), (10, 20, 30))
+    original = artifacts.render_crops
+
+    def fail_crops(*args, **kwargs):
+        raise RuntimeError("injected crop failure")
+
+    monkeypatch.setattr(artifacts, "render_crops", fail_crops)
+    with pytest.raises(RuntimeError, match="injected crop failure"):
+        w.write_exports(hit, image)
+    assert not (product / "overlay" / "a.png").exists()
+    assert not (product / "masked" / "a.png").exists()
+    assert "a" not in w._exports
+    # A failed row must not leave stale exports or numeric evidence in a failed product.
+    w.discard_numeric("a")
+    failed = w.finalize("failed", {"a": "injected crop failure"})
+    assert not any(entry["path"].startswith(("overlay/", "masked/", "crops/")) for entry in failed["files"])
+    loaded = open_detection_predictions(product)
+    assert loaded["manifest"]["status"] == "failed"
+    # Retrying the row in the same writer recovers cleanly and publishes exports.
+    monkeypatch.setattr(artifacts, "render_crops", original)
+    w.write_numeric(hit)
+    paths = w.write_exports(hit, image)
+    assert set(paths) == {
+        "overlay/a.png", "masked/a.png", "crops/0001-a/0001-Head.png",
+    }
+    complete = w.finalize("complete", [])
+    listed = {entry["path"] for entry in complete["files"]}
+    assert {"overlay/a.png", "masked/a.png", "crops/0001-a/0001-Head.png"} <= listed
+
+
+def test_adversarial_separate_crop_names_use_unique_namespace(tmp_path):
+    categories = CategoryMap(("x-0001-y", "y"), (1, 2))
+    rows = (
+        DetectionRow(
+            image_key="a.jpg", image_ref="a.jpg", path=None, width=20, height=10,
+            image_sha256="1" * 64, image_snapshot=None, coco_image_id=1,
+            annotations=(), identity={},
+        ),
+        DetectionRow(
+            image_key="a-0001-x.jpg", image_ref="a-0001-x.jpg", path=None,
+            width=20, height=10, image_sha256="2" * 64, image_snapshot=None,
+            coco_image_id=2, annotations=(), identity={},
+        ),
+    )
+    product = tmp_path / "out"
+    w = DetectionProductWriter(
+        product, binding={"requested_keys": [r.image_key for r in rows]},
+        rows=rows, categories=categories,
+        request={"min_score": 0.001, "max_detections": 100},
+        model_sha256="c" * 64,
+        overlay_settings={"save_object_crops": "separate"},
+    )
+    first = prediction("a.jpg", classes=[0], order=((0, 0, 0),))
+    second = prediction("a-0001-x.jpg", classes=[1], order=((0, 0, 1),))
+    image = Image.new("RGB", (20, 10), (10, 20, 30))
+    w.write_numeric(first)
+    w.write_numeric(second)
+    first_paths = w.write_exports(first, image)
+    second_paths = w.write_exports(second, image)
+    assert first_paths == ["crops/0001-a/0001-x-0001-y.png"]
+    assert second_paths == ["crops/0002-a-0001-x/0001-y.png"]
+    assert len(set(first_paths) & set(second_paths)) == 0
+    manifest = w.finalize("complete", [])
+    listed = {entry["path"] for entry in manifest["files"]}
+    assert set(first_paths + second_paths) <= listed
+    loaded = open_detection_predictions(product)
+    assert set(loaded["predictions"]) == {"a.jpg", "a-0001-x.jpg"}
+
+
+def test_resumed_writer_restores_export_ownership_and_cleans_on_failure(tmp_path, monkeypatch):
+    from otuformer.downstream.detect import artifacts
+
+    rows = (row("a"),)
+    product = tmp_path / "out"
+    settings = {
+        "save_overlay": "color",
+        "save_masked_image": "black",
+        "save_object_crops": "separate",
+    }
+    categories = CategoryMap(("Head", "Pronotum"), (7, 9))
+    kwargs = dict(
+        binding={"requested_keys": ["a"]}, rows=rows, categories=categories,
+        request={"min_score": 0.001, "max_detections": 100},
+        model_sha256="c" * 64, overlay_settings=settings,
+    )
+    hit = prediction("a")
+    image = Image.new("RGB", (20, 10), (10, 20, 30))
+    w = DetectionProductWriter(product, **kwargs)
+    w.write_numeric(hit)
+    w.write_exports(hit, image)
+    w.finalize("complete", [])
+    expected = (
+        "overlay/a.png", "masked/a.png", "crops/0001-a/0001-Head.png",
+    )
+    assert all((product / rel).is_file() for rel in expected)
+    # Damage export payloads while authenticated journal metadata stays valid.
+    (product / "masked" / "a.png").unlink()
+    (product / "crops" / "0001-a" / "0001-Head.png").write_bytes(b"damaged")
+    resumed = DetectionProductWriter(product, resume=True, **kwargs)
+    assert set(resumed._exports["a"]) == set(expected)
+    original = artifacts.render_masked
+
+    def fail_masked(*args, **kwargs):
+        raise RuntimeError("injected resumed mask failure")
+
+    monkeypatch.setattr(artifacts, "render_masked", fail_masked)
+    with pytest.raises(RuntimeError, match="injected resumed mask failure"):
+        resumed.write_exports(hit, image)
+    # Overlay was re-rendered before the mask failure; restored crops were stale.
+    assert all(not (product / rel).exists() for rel in expected)
+    assert "a" not in resumed._exports
+    resumed.discard_numeric("a")
+    failed = resumed.finalize("failed", {"a": "injected resumed mask failure"})
+    assert not any(
+        entry["path"].startswith(("overlay/", "masked/", "crops/"))
+        for entry in failed["files"]
+    )
+    loaded_failed = open_detection_predictions(product)
+    assert loaded_failed["manifest"]["status"] == "failed"
+    # Retry publishes clean exports and a consistent manifest.
+    monkeypatch.setattr(artifacts, "render_masked", original)
+    resumed.write_numeric(hit)
+    paths = resumed.write_exports(hit, image)
+    assert set(paths) == set(expected)
+    complete = resumed.finalize("complete", [])
+    listed = {entry["path"] for entry in complete["files"]}
+    assert set(expected) <= listed
+    assert all((product / rel).is_file() for rel in expected)
+    assert open_detection_predictions(product)["manifest"]["status"] == "complete"
+
+
+def _rehash_manifest(product):
+    manifest_path = product / "prediction_manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    for entry in manifest["files"]:
+        path = product / entry["path"]
+        data = path.read_bytes()
+        entry["bytes"] = len(data)
+        entry["sha256"] = hashlib.sha256(data).hexdigest()
+    manifest_path.write_text(json.dumps(manifest, indent=2))
+
+
+def test_full_coco_rehashed_semantic_tampering_is_rejected(tmp_path):
+    import copy
+
+    rows = (row("a"),)
+    product = tmp_path / "out"
+    w = writer(product, rows)
+    w.write_numeric(prediction("a"))
+    w.finalize("complete", [])
+    doc_path = product / "coco_instances.json"
+    manifest_path = product / "prediction_manifest.json"
+    original_doc_bytes = doc_path.read_bytes()
+    original_doc = json.loads(original_doc_bytes)
+    original_manifest = manifest_path.read_text()
+    mutations = [
+        lambda doc: doc["annotations"][0].__setitem__("area", -999),
+        lambda doc: doc["annotations"][0].__setitem__("area", 999),
+        lambda doc: doc["annotations"][0].__setitem__("detection_id", 999),
+        lambda doc: doc["annotations"][0].__setitem__("detection_id", True),
+        lambda doc: doc["annotations"][0].__setitem__("detection_id", "1"),
+        lambda doc: doc["annotations"][0].pop("detection_id"),
+        lambda doc: doc["annotations"][0].pop("area"),
+        lambda doc: doc["annotations"][0].__setitem__("extra", 1),
+        lambda doc: doc["annotations"][0].__setitem__("iscrowd", True),
+        lambda doc: doc["annotations"][0].__setitem__("id", True),
+        lambda doc: doc["annotations"][0].__setitem__("category_id", True),
+        lambda doc: doc["annotations"][0].__setitem__("bbox", [2.0, 2.0, 4.0]),
+        lambda doc: doc["annotations"][0].__setitem__("score", 0.1),
+        lambda doc: doc["images"][0].__setitem__("id", True),
+        lambda doc: doc["categories"][0].__setitem__("id", True),
+    ]
+    for mutate in mutations:
+        document = copy.deepcopy(original_doc)
+        mutate(document)
+        doc_path.write_text(json.dumps(document))
+        _rehash_manifest(product)
+        with pytest.raises(ValueError, match="coco_instances"):
+            open_detection_predictions(product)
+        doc_path.write_bytes(original_doc_bytes)
+        manifest_path.write_text(original_manifest)
+    assert open_detection_predictions(product)["manifest"]["status"] == "complete"

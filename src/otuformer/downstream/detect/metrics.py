@@ -195,7 +195,7 @@ def _diagnostic_match(
                 iou = _xyxy_iou_xywh(box, gt["bbox"])
                 if iou > best_iou or (
                     iou == best_iou and best_gt is not None
-                    and gt["annotation_id"] < best_gt["annotation_id"]
+                    and gt["annotation_id"] < best_gt[1]["annotation_id"]
                 ):
                     best_iou = iou
                     best_gt = (gt_index, gt)
@@ -365,15 +365,52 @@ def _official_metrics(
         coco_eval.accumulate()
         coco_eval.summarize()
     stats = coco_eval.stats
-    summary = {}
-    for key, value in zip(_OFFICIAL_KEYS, stats):
-        number = float(value)
-        summary[key] = number if number >= 0 else None
-    precision = coco_eval.eval["precision"]
-    recall = coco_eval.eval["recall"]
     params = coco_eval.params
     iou_thrs = list(params.iouThrs)
     max_dets = list(params.maxDets)
+    precision = coco_eval.eval["precision"]
+    recall = coco_eval.eval["recall"]
+    if tuple(max_dets) == (1, 10, 100):
+        summary = {}
+        for key, value in zip(_OFFICIAL_KEYS, stats):
+            number = float(value)
+            summary[key] = number if number >= 0 else None
+    else:
+        area_labels = list(params.areaRngLbl)
+
+        def _mean_precision(area: str, max_index: int, iou: float | None = None):
+            area_index = area_labels.index(area)
+            if iou is None:
+                values = precision[:, :, :, area_index, max_index]
+            else:
+                matches = np.where(np.isclose(iou_thrs, iou))[0]
+                if matches.size == 0:
+                    return None
+                iou_index = int(matches[0])
+                values = precision[iou_index : iou_index + 1, :, :, area_index, max_index]
+            valid = values[values > -1]
+            return float(valid.mean()) if valid.size else None
+
+        def _mean_recall(area: str, max_index: int):
+            area_index = area_labels.index(area)
+            values = recall[:, :, area_index, max_index]
+            valid = values[values > -1]
+            return float(valid.mean()) if valid.size else None
+
+        final_index = len(max_dets) - 1
+        summary = {
+            "AP": _mean_precision("all", final_index),
+            "AP50": _mean_precision("all", final_index, 0.5),
+            "AP75": _mean_precision("all", final_index, 0.75),
+            "AP_small": _mean_precision("small", final_index),
+            "AP_medium": _mean_precision("medium", final_index),
+            "AP_large": _mean_precision("large", final_index),
+        }
+        for index, limit in enumerate(max_dets):
+            summary[f"AR_{limit}"] = _mean_recall("all", index)
+        summary["AR_small"] = _mean_recall("small", final_index)
+        summary["AR_medium"] = _mean_recall("medium", final_index)
+        summary["AR_large"] = _mean_recall("large", final_index)
     per_class = []
     for class_index, source_id in enumerate(cat_ids):
         if source_id not in list(params.catIds):
@@ -509,7 +546,8 @@ def compute_detection_metrics(
         precision = tp / (tp + fp) if (tp + fp) > 0 else None
         recall = tp / (tp + fn) if (tp + fn) > 0 else None
         f1 = (
-            2 * precision * recall / (precision + recall)
+            0.0 if precision == 0.0 and recall == 0.0
+            else 2 * precision * recall / (precision + recall)
             if precision is not None and recall is not None and precision + recall > 0
             else None
         )
@@ -541,7 +579,8 @@ def compute_detection_metrics(
             precision = tp / (tp + fp) if (tp + fp) > 0 else None
             recall = tp / (tp + fn) if (tp + fn) > 0 else None
             f1 = (
-                2 * precision * recall / (precision + recall)
+                0.0 if precision == 0.0 and recall == 0.0
+                else 2 * precision * recall / (precision + recall)
                 if precision is not None and recall is not None and precision + recall > 0
                 else None
             )
@@ -574,7 +613,8 @@ def compute_detection_metrics(
     micro_precision = total_tp / (total_tp + total_fp) if total_tp + total_fp else None
     micro_recall = total_tp / (total_tp + total_fn) if total_tp + total_fn else None
     micro_f1 = (
-        2 * micro_precision * micro_recall / (micro_precision + micro_recall)
+        0.0 if micro_precision == 0.0 and micro_recall == 0.0
+        else 2 * micro_precision * micro_recall / (micro_precision + micro_recall)
         if micro_precision is not None and micro_recall is not None
         and micro_precision + micro_recall > 0 else None
     )

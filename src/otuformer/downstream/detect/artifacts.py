@@ -14,6 +14,13 @@ from PIL import Image, ImageDraw
 from ...data.provenance import canonical_digest
 from ...downstream.batch_resume import BatchJournal, atomic_bytes, digest_file, json_bytes
 from .records import CategoryMap, DetectionPrediction, DetectionRow
+from .exports import (
+    artifact_stem,
+    render_crops,
+    render_masked,
+    render_overlay,
+    validate_export_names,
+)
 
 __all__ = [
     "DetectionProductWriter",
@@ -261,10 +268,24 @@ class DetectionProductWriter:
         if len(self.model_sha256) != 64:
             raise ValueError("model_sha256 must be a 64-hex digest")
         self.model_identity = dict(model_identity or {"model_sha256": self.model_sha256})
-        self.overlay_settings = dict(overlay_settings or {})
+        settings = dict(overlay_settings or {})
+        self.save_overlay = str(settings.get("save_overlay", "none"))
+        self.save_object_crops = str(settings.get("save_object_crops", "none"))
+        self.save_masked_image = str(settings.get("save_masked_image", "none"))
+        self.overlay_settings = dict(settings)
         self.requested_keys = tuple(row.image_key for row in self.rows)
         if len(set(self.requested_keys)) != len(self.requested_keys):
             raise ValueError("rows repeat image_key")
+        if any(
+            mode != "none"
+            for mode in (self.save_overlay, self.save_object_crops, self.save_masked_image)
+        ):
+            validate_export_names(
+                self.requested_keys,
+                save_object_crops=self.save_object_crops,
+                save_masked_image=self.save_masked_image,
+                save_overlay=self.save_overlay,
+            )
         if "requested_keys" in binding and tuple(binding["requested_keys"]) != self.requested_keys:
             raise ValueError("binding requested_keys must follow row order")
         bound = dict(binding)
@@ -275,7 +296,7 @@ class DetectionProductWriter:
         )
         self._rows = {row.image_key: row for row in self.rows}
         self._numeric: dict[str, tuple[DetectionPrediction, str, str]] = {}
-        self._overlays: dict[str, str] = {}
+        self._exports: dict[str, tuple[str, ...]] = {}
         for key in self.requested_keys:
             record = self.journal.read_unit("predict", key)
             if record is not None:
@@ -283,6 +304,43 @@ class DetectionProductWriter:
                 if prediction is not None:
                     rel = _numeric_path(self.root, key)
                     self._numeric[key] = (prediction, rel, digest_file(self.root / rel))
+            self._restore_owned_exports(key)
+
+    def _restore_owned_exports(self, key: str) -> None:
+        """Restore authenticated per-row export ownership even if payloads need repair."""
+        value = self.journal.unit_value("overlay", key)
+        if value is None:
+            return
+        if not isinstance(value, Mapping) or value.get("image_key") != key:
+            raise ValueError("invalid export ownership metadata")
+        exports = value.get("exports")
+        if exports is None:
+            return
+        if not isinstance(exports, list) or any(
+            not isinstance(rel, str) or not rel for rel in exports
+        ):
+            raise ValueError("invalid export ownership metadata")
+        restored: list[str] = []
+        root = self.root.resolve()
+        for rel in exports:
+            relative = Path(rel)
+            if (
+                relative.is_absolute()
+                or ".." in relative.parts
+                or not relative.parts
+                or relative.parts[0] not in ("overlay", "crops", "masked")
+            ):
+                raise ValueError("unexpected export ownership path")
+            target = self.root / relative
+            if not target.resolve().is_relative_to(root):
+                raise ValueError("escaping export ownership path")
+            current = self.root
+            for part in relative.parts:
+                current = current / part
+                if current.is_symlink():
+                    raise ValueError("symlink export ownership path")
+            restored.append(relative.as_posix())
+        self._exports[key] = tuple(dict.fromkeys(restored))
 
     @staticmethod
     def _json(value: Any) -> bytes:
@@ -367,8 +425,25 @@ class DetectionProductWriter:
         self._numeric[key] = (prediction, rel, sha)
         return sha
 
+    def _cleanup_export_paths(self, relative_paths: Sequence[str]) -> None:
+        for rel in relative_paths:
+            path = self.root / rel
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            for parent in path.parents:
+                if parent == self.root:
+                    break
+                try:
+                    parent.rmdir()
+                except OSError:
+                    break
+
     def discard_numeric(self, key: str) -> None:
         """Remove a committed numeric unit so a failed image carries no unit."""
+        exports = self._exports.pop(key, ())
+        self._cleanup_export_paths(exports)
         entry = self._numeric.pop(key, None)
         if entry is None:
             return
@@ -379,14 +454,14 @@ class DetectionProductWriter:
         except OSError:
             pass
 
-    def write_overlay(self, prediction: DetectionPrediction, rgb: Any) -> str:
+    def write_exports(self, prediction: DetectionPrediction, rgb: Any) -> list[str]:
         validate_prediction(
             prediction, category_count=self.categories.class_count,
             scale_limit=self.scale_limit, query_limit=self.query_limit,
         )
         key = prediction.image_key
         if key not in self._rows:
-            raise ValueError("overlay image_key is outside the fixed request")
+            raise ValueError("export image_key is outside the fixed request")
         row = self._rows[key]
         validate_prediction(
             prediction, category_count=self.categories.class_count,
@@ -396,40 +471,88 @@ class DetectionProductWriter:
         if key not in self._numeric:
             record = self.journal.read_unit("predict", key)
             if record is None:
-                raise ValueError("overlay requires a committed numeric unit")
+                raise ValueError("export requires a committed numeric unit")
             healthy = self._read_healthy_numeric(key, record)
             if healthy is None:
-                raise ValueError("overlay requires a healthy numeric unit")
+                raise ValueError("export requires a healthy numeric unit")
             rel = _numeric_path(self.root, key)
             self._numeric[key] = (healthy, rel, digest_file(self.root / rel))
         stored_prediction, numeric_rel, numeric_sha = self._numeric[key]
         if not _prediction_equal(stored_prediction, prediction):
-            raise ValueError("overlay prediction differs from committed numeric unit")
-        image = _rgb_image(rgb)
-        if image.size != (int(self._rows[key].width), int(self._rows[key].height)):
-            raise ValueError("overlay RGB dimensions differ from row")
-        draw = ImageDraw.Draw(image)
-        for index in range(int(prediction.scores.shape[0])):
-            x, y, w, h = (float(v) for v in prediction.boxes_xywh[index])
-            draw.rectangle((x, y, x + w, y + h), outline=(255, 0, 0), width=1)
-        rel = "overlay/" + hashlib.sha256(key.encode()).hexdigest() + ".png"
-        path = self.root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        buffer = io_bytes = __import__("io").BytesIO()
-        image.save(buffer, format="PNG")
-        atomic_bytes(path, buffer.getvalue())
-        numeric_path = self.root / numeric_rel
-        value = {
-            "image_key": key,
-            "source_sha256": self._rows[key].image_sha256,
-            "numeric_path": numeric_rel,
-            "numeric_sha256": numeric_sha,
-            "numeric_generation": self.journal.unit_record("predict", key)["content_sha256"],
-            "overlay_settings": self.overlay_settings,
-        }
-        self.journal.commit_unit("overlay", key, value, files=[path])
-        self._overlays[key] = rel
-        return rel
+            raise ValueError("export prediction differs from committed numeric unit")
+        enabled = (
+            self.save_overlay != "none"
+            or self.save_masked_image != "none"
+            or self.save_object_crops != "none"
+        )
+        if not enabled:
+            self._exports[key] = ()
+            return []
+        previous_exports = self._exports.get(key, ())
+        export_paths: list[Path] = []
+        try:
+            if rgb is None:
+                raise ValueError("inspection exports require original RGB pixels")
+            image = _rgb_image(rgb)
+            if image.size != (int(self._rows[key].width), int(self._rows[key].height)):
+                raise ValueError("export RGB dimensions differ from row")
+            stem = artifact_stem(key)
+            image_index = self.requested_keys.index(key) + 1
+            if self.save_overlay != "none":
+                path = self.root / "overlay" / f"{stem}.png"
+                render_overlay(
+                    path, prediction, image, categories=self.categories,
+                    mode=self.save_overlay,
+                )
+                export_paths.append(path)
+            if self.save_masked_image != "none":
+                path = self.root / "masked" / f"{stem}.png"
+                render_masked(
+                    path, prediction, image, categories=self.categories,
+                    mode=self.save_masked_image,
+                )
+                export_paths.append(path)
+            if self.save_object_crops != "none":
+                rendered = render_crops(
+                    self.root / "crops", prediction, image, stem=stem,
+                    image_index=image_index, categories=self.categories,
+                    mode=self.save_object_crops,
+                )
+                export_paths.extend(
+                    self.root / Path(item).relative_to(self.root) for item in rendered
+                )
+            relative_paths = [path.relative_to(self.root).as_posix() for path in export_paths]
+            value = {
+                "image_key": key,
+                "source_sha256": self._rows[key].image_sha256,
+                "numeric_path": numeric_rel,
+                "numeric_sha256": numeric_sha,
+                "numeric_generation": self.journal.unit_record("predict", key)["content_sha256"],
+                "overlay_settings": self.overlay_settings,
+                "exports": relative_paths,
+            }
+            self.journal.commit_unit("overlay", key, value, files=export_paths)
+        except Exception:
+            # A failed renderer or journal commit must leave no partial/stale
+            # exports that a later retry or manifest could pick up.
+            new_relative = [path.relative_to(self.root).as_posix() for path in export_paths]
+            self._cleanup_export_paths([*previous_exports, *new_relative])
+            self._exports.pop(key, None)
+            raise
+        self._exports[key] = tuple(relative_paths)
+        return relative_paths
+
+    def write_overlay(self, prediction: DetectionPrediction, rgb: Any) -> str:
+        modes = (self.save_overlay, self.save_object_crops, self.save_masked_image)
+        changed = all(mode == "none" for mode in modes)
+        if changed:
+            self.save_overlay = "color"
+        try:
+            paths = self.write_exports(prediction, rgb)
+        finally:
+            if changed:
+                self.save_overlay = "none"
+        return next((path for path in paths if path.startswith("overlay/")), "")
 
     def finalize(self, status: str, failures: Any) -> dict[str, Any]:
         if status not in ("complete", "partial", "failed"):
@@ -459,6 +582,9 @@ class DetectionProductWriter:
         product_rows = []
         detection_rows = []
         coco_results = []
+        coco_images = []
+        coco_annotations = []
+        annotation_id = 0
         detections_by_key = {}
         for position, row in enumerate(self.rows, start=1):
             key = row.image_key
@@ -470,6 +596,12 @@ class DetectionProductWriter:
                 key, row.image_ref, position, source_coco_id, row.width, row.height,
                 status_row, count,
             ])
+            coco_images.append({
+                "id": position,
+                "file_name": row.image_ref,
+                "width": int(row.width),
+                "height": int(row.height),
+            })
             if prediction is not None and status_row == "success":
                 detections_by_key[key] = prediction
                 for detection_id in range(1, count + 1):
@@ -495,6 +627,17 @@ class DetectionProductWriter:
                         "bbox": [float(v) for v in box],
                         "score": score,
                     })
+                    annotation_id += 1
+                    coco_annotations.append({
+                        "id": annotation_id,
+                        "image_id": position,
+                        "category_id": source_id,
+                        "bbox": [float(v) for v in box],
+                        "area": float(box[2]) * float(box[3]),
+                        "iscrowd": 0,
+                        "score": score,
+                        "detection_id": detection_id,
+                    })
         failed_keys_from_rows = {
             row[0] for row in product_rows if row[6] == "failed"
         }
@@ -518,10 +661,27 @@ class DetectionProductWriter:
         images_csv = self.root / "images.csv"
         detections_csv = self.root / "detections.csv"
         coco_json = self.root / "coco_results.json"
+        coco_instances_json = self.root / "coco_instances.json"
         _write_csv(images_csv, IMAGES_HEADER, product_rows)
         _write_csv(detections_csv, DETECTIONS_HEADER, detection_rows)
         atomic_bytes(coco_json, json_bytes(coco_results))
+        coco_document = {
+            "info": {
+                "description": "otuformer downstream detect predictions",
+                "version": "1.0",
+            },
+            "images": coco_images,
+            "annotations": coco_annotations,
+            "categories": [
+                {"id": int(source_id), "name": name}
+                for source_id, name in zip(
+                    self.categories.source_ids, self.categories.names
+                )
+            ],
+        }
+        atomic_bytes(coco_instances_json, json_bytes(coco_document))
         prediction_files = []
+        export_files = []
         for key in self.requested_keys:
             if key not in self._numeric:
                 continue
@@ -531,11 +691,17 @@ class DetectionProductWriter:
                 prediction_files.append({
                     "path": rel, "bytes": path.stat().st_size, "sha256": sha,
                 })
+            for export_rel in self._exports.get(key, ()):
+                export_path = self.root / export_rel
+                if export_path.is_file():
+                    export_files.append(_file_entry(self.root, export_path))
         files = [
             _file_entry(self.root, images_csv),
             _file_entry(self.root, detections_csv),
             _file_entry(self.root, coco_json),
+            _file_entry(self.root, coco_instances_json),
             *prediction_files,
+            *export_files,
         ]
         manifest = {
             "artifact_type": "detection-predictions",
@@ -557,7 +723,10 @@ class DetectionProductWriter:
         atomic_bytes(manifest_path, json_bytes(manifest))
         self.journal.commit_publication(
             record=manifest_path,
-            files=[images_csv, detections_csv, coco_json],
+            files=[
+                images_csv, detections_csv, coco_json, coco_instances_json,
+                *[self.root / item["path"] for item in export_files],
+            ],
         )
         return manifest
 

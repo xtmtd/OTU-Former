@@ -649,6 +649,14 @@ def pretrain(
         ),
         rich_help_panel="Recovery and safety",
     ),
+    overwrite: bool = typer.Option(
+        False, "--overwrite", help=(
+            "Clear an existing non-empty output directory after preflight. "
+            "Execution failures leave partial output in place; it cannot be "
+            "combined with --resume."
+        ),
+        rich_help_panel="Recovery and safety",
+    ),
     resume: str = typer.Option(
         "",
         "--resume",
@@ -657,14 +665,6 @@ def pretrain(
             "output directory and the recorded data/settings are required: a "
             "changed or missing snapshot is rejected instead of partially "
             "restored, and omitted settings inherit the saved values."
-        ),
-        rich_help_panel="Recovery and safety",
-    ),
-    overwrite: bool = typer.Option(
-        False, "--overwrite", help=(
-            "Clear an existing non-empty output directory after preflight. "
-            "Execution failures leave partial output in place; it cannot be "
-            "combined with --resume."
         ),
         rich_help_panel="Recovery and safety",
     ),

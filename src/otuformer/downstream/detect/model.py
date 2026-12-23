@@ -97,12 +97,12 @@ class DetectionRecipe:
     encoder_norm: str = "post"
     decoder_norm: str = "pre"
     final_norm: bool = True
-    rpe_hidden_dim: int = 512
+    rpe_hidden_dim: int = 224
     rpe_type: str = "linear"
     reparam: bool = True
     look_forward_twice: bool = True
     num_queries: int = 300
-    one_to_many_queries: int = 1500
+    one_to_many_queries: int = 0
     target_repetitions: int = 6
     hybrid_weight: float = 1.0
     learn_query_content: bool = True
@@ -137,13 +137,15 @@ class DetectionRecipe:
             "ffn_dim",
             "rpe_hidden_dim",
             "num_queries",
-            "one_to_many_queries",
             "target_repetitions",
-            "cdn_num_denoising",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
+        for name in ("one_to_many_queries", "cdn_num_denoising"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
         if self.hidden_dim % self.heads != 0:
             raise ValueError("hidden_dim must be divisible by heads")
         if self.encoder_norm != "post" or self.decoder_norm != "pre" or not self.final_norm:
@@ -253,9 +255,10 @@ class DetectionModel(nn.Module):
             self.query_content_1 = nn.Parameter(
                 torch.randn(recipe.num_queries, hidden) * 0.02
             )
-            self.query_content_m = nn.Parameter(
-                torch.randn(recipe.one_to_many_queries, hidden) * 0.02
-            )
+            if recipe.one_to_many_queries > 0:
+                self.query_content_m = nn.Parameter(
+                    torch.randn(recipe.one_to_many_queries, hidden) * 0.02
+                )
         self.class_embed = nn.Embedding(
             self.categories.class_count + 1,
             hidden,
@@ -333,6 +336,7 @@ class DetectionModel(nn.Module):
             centres_xy=level.centres_xy,
             bin_extents_xyxy=level.bin_extents_xyxy,
             trace=level.trace,
+            pooled=level.pooled,
         )
 
     def _run_branch(
@@ -432,6 +436,7 @@ class DetectionModel(nn.Module):
                     centres_xy=level.centres_xy,
                     bin_extents_xyxy=level.bin_extents_xyxy,
                     trace=level.trace,
+                    pooled=level.pooled,
                 )
             )
             offset += count
@@ -492,18 +497,24 @@ class DetectionModel(nn.Module):
         q_many = min(m_queries, max(0, available - q1)) if training else 0
         targets_count = 0 if target is None else int(target.labels.numel())
         if training and targets_count > 0:
-            if q1 < targets_count or q_many < self.recipe.target_repetitions * targets_count:
+            need_many = self.recipe.one_to_many_queries > 0
+            required_many = self.recipe.target_repetitions * targets_count
+            if q1 < targets_count or (need_many and q_many < required_many):
+                need = f"q1>={targets_count}"
+                if need_many:
+                    need += f" and qm>={required_many}"
                 raise ValueError(
                     "insufficient eligible proposals for hybrid targets: "
-                    f"need q1>={targets_count} and "
-                    f"qm>={self.recipe.target_repetitions * targets_count}, "
-                    f"have q1={q1}, qm={q_many}, available={available}"
+                    f"need {need}, have q1={q1}, qm={q_many}, available={available}"
                 )
         selected = ranked[: q1 + q_many]
         references_all = proposal_boxes[selected].detach()
         if self.recipe.learn_query_content:
             content_1 = self.query_content_1[:q1]
-            content_m = self.query_content_m[:q_many]
+            if q_many:
+                content_m = self.query_content_m[:q_many]
+            else:
+                content_m = content_1.new_zeros((0, self.recipe.hidden_dim))
         else:
             content_1 = inventory.memory[selected[:q1]].detach()
             content_m = inventory.memory[selected[q1 : q1 + q_many]].detach()
@@ -521,6 +532,9 @@ class DetectionModel(nn.Module):
         return {
             "one": (content_1, refs_1, pos_1),
             "many": (content_m, refs_m, pos_m),
+            "key_grid_shapes": tuple(
+                (int(height), int(width)) for _, height, width in shapes
+            ),
             "memory": encoded_tokens,
             "memory_positions": positions,
             "key_centres": key_centres,
@@ -572,6 +586,7 @@ class DetectionModel(nn.Module):
             view_whs.append(item["view_wh"])
         view_whs = tuple(view_whs)
         view_tensor = torch.tensor(view_whs, device=device, dtype=dtype)
+        key_grids = tuple(tuple(item["key_grid_shapes"]) for item in prepared)
         hidden_raw = content
         reference = references.detach()
         previous_reference = None
@@ -586,6 +601,7 @@ class DetectionModel(nn.Module):
                 key_centres=key_centres,
                 key_valid=key_valid,
                 active=active,
+                key_grid_shapes=key_grids,
             )
             output_norm = self.decoder_final_norm(hidden_raw)
             delta = self.bbox_heads[layer_index](output_norm)
@@ -703,6 +719,7 @@ class DetectionModel(nn.Module):
         )
         full_mask = denoising.attention_mask.to(device=device, dtype=torch.bool)
         attn_mask = full_mask[index_list][:, index_list].unsqueeze(0).expand(batch, total, total)
+        key_grids = tuple(tuple(item["key_grid_shapes"]) for item in prepared)
         hidden_raw = content
         reference = references.detach()
         previous_reference = None
@@ -718,6 +735,7 @@ class DetectionModel(nn.Module):
                 key_valid=key_valid,
                 active=active,
                 attention_mask=attn_mask,
+                key_grid_shapes=key_grids,
             )
             output_norm = self.decoder_final_norm(hidden_raw)
             delta = self.bbox_heads[layer_index](output_norm)

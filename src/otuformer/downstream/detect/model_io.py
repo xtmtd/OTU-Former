@@ -664,6 +664,14 @@ def validate_snapshot_payload(payload: Any, *, expected: Mapping[str, Any] | Non
     _exact_keys(rng, {"python", "numpy", "torch_cpu", "device"}, name="rng_state")
     if any(rng[key] is None for key in ("python", "numpy", "torch_cpu", "device")):
         raise ValueError("rng_state requires replay state for python/numpy/torch CPU/device")
+    saved_device = rng["device"]
+    if not isinstance(saved_device, Mapping):
+        raise ValueError("rng_state device replay state must be a mapping")
+    _exact_keys(saved_device, {"kind", "state"}, name="rng_state.device")
+    if saved_device["kind"] not in ("cpu", "cuda", "mps"):
+        raise ValueError("rng_state device replay kind is unsupported")
+    if not isinstance(saved_device["state"], list) or not saved_device["state"]:
+        raise ValueError("rng_state device replay state must be a nonempty list")
     sampler = payload["sampler_state"]
     if not isinstance(sampler, Mapping):
         raise ValueError("sampler_state must be a mapping")

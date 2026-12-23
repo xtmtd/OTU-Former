@@ -35,7 +35,8 @@ def test_train_logs_csv_history_and_curves(trained):
     marker = json.loads((fit / "training_pair.json").read_text())
     assert marker["status"] == "complete"
     assert (fit / "head.pth").is_file() and (fit / "head_latest.pth").is_file()
-    assert (fit / "snapshots" / "head_epoch-0001.pth").is_file()
+    assert (fit / "head_epoch_0001.pth").is_file()
+    assert not (fit / "history.json").exists()
     csv_path = fit / "logs" / "epoch_metrics.detect.csv"
     header = csv_path.read_text(encoding="utf-8").splitlines()[0].split(",")
     assert header == [
@@ -54,10 +55,16 @@ def test_train_logs_csv_history_and_curves(trained):
     for token in (
         "Command: otuformer downstream detect train",
         "Requested settings:", "Effective settings:",
-        "[Stage] execution started", "[Stage] completed", "[Saved]",
+        "Resolved device: cpu", "[Stage] execution started",
+        "[Info] Detect train: start", "[Info] Detect train: epoch_complete",
+        "[Info] Detect train: selected_best", "[Info] Detect train: complete",
+        "[Stage] completed", "[Saved]",
     ):
         assert token in log
     assert "[Error]" not in log
+    assert "Training history:" not in log
+    assert log.count("[Info] Detect train: selected_best") == 1
+    assert "\r" not in log and "\x1b" not in log
 
 
 def test_predict_logs_summary_and_products(trained):
@@ -70,10 +77,12 @@ def test_predict_logs_summary_and_products(trained):
     header = (product / "detections.csv").read_text(encoding="utf-8").splitlines()[0]
     assert header == "image_key,detection_id,category_id,category,score,bbox_x,bbox_y,bbox_width,bbox_height,clipped"
     overlay = list((product / "overlay").glob("*.png"))
-    assert len(overlay) == 2
+    assert sorted(path.name for path in overlay) == ["c.png", "e.png"]
     log = (product / "logs" / "downstream-detect-predict.log").read_text(encoding="utf-8")
+    assert "Resolved device: cpu" in log
     assert "[Summary] requested=2 success=2 empty=" in log
     assert "[Saved]" in log and "[Stage] completed" in log
+    assert "\r" not in log and "\x1b" not in log
 
 
 def test_offline_evaluate_has_no_encoder_or_device(monkeypatch, tmp_path, trained):
@@ -104,9 +113,11 @@ def test_offline_evaluate_has_no_encoder_or_device(monkeypatch, tmp_path, traine
         assert (out_dir / name).is_file(), name
     log = (out_dir / "logs" / "downstream-detect-evaluate.log").read_text(encoding="utf-8")
     assert "downstream detect evaluate" in log
+    assert "[Metrics] Detect evaluate: AP=" in log
     assert "[Stage] completed" in log
     assert "device" not in log
     assert "checkpoint" not in log
+    assert "\r" not in log and "\x1b" not in log
 
 
 def test_predict_resume_reuses_healthy_numeric_without_inference(monkeypatch, trained):
@@ -150,3 +161,77 @@ def test_explicit_predict_num_workers_reaches_feature_preparation(monkeypatch, t
     ))
     assert result.exit_code == 0, result.output
     assert seen and all(value == 2 for value in seen)
+
+
+def test_predict_exports_full_coco_and_source_named_inspection_files(trained, tmp_path):
+    data, fit, _product = trained
+    product = tmp_path / "exports"
+    result = invoke(predict_args(data, fit / "head.pth", product, extra=[
+        "--save-overlay", "color-fill",
+        "--save-object-crops", "separate",
+        "--save-masked-image", "binary",
+    ]))
+    assert result.exit_code == 0, result.output
+    loaded = open_detection_predictions(product)
+    assert loaded["manifest"]["status"] == "complete"
+    listed = {entry["path"] for entry in loaded["manifest"]["files"]}
+    assert "coco_instances.json" in listed
+    document = json.loads((product / "coco_instances.json").read_text())
+    assert set(document) == {"info", "images", "annotations", "categories"}
+    assert [image["file_name"] for image in document["images"]] == ["c.png", "e.png"]
+    assert (product / "overlay" / "c.png").is_file()
+    assert (product / "masked" / "c.png").is_file()
+    crops = sorted((product / "crops").glob("*/*.png"))
+    assert crops and any(path.parent.name.startswith("0001-c") for path in crops)
+    assert all("-Head.png" in path.name or "-Pronotum.png" in path.name for path in crops)
+    log = (product / "logs" / "downstream-detect-predict.log").read_text(encoding="utf-8")
+    assert "[Saved]" in log
+    assert "coco_instances.json" in log
+    assert "predictions/" not in log.split("[Saved]", 1)[1]
+
+
+def test_train_curve_generated_once_after_completed_fit(tmp_path, monkeypatch):
+    from otuformer.downstream.detect import runtime
+
+    data = dataset(tmp_path / "data")
+    fit = tmp_path / "fit"
+    calls = []
+    original = runtime._training_curves
+
+    def spy(path, history):
+        rows = list(csv.DictReader((fit / "logs" / "epoch_metrics.detect.csv").open()))
+        calls.append((len(rows), path.exists()))
+        return original(path, history)
+
+    monkeypatch.setattr(runtime, "_training_curves", spy)
+    result = invoke(train_args(data, fit, extra=["--max-epochs", "2"]))
+    assert result.exit_code == 0, result.output
+    assert calls == [(2, False)]
+    assert (fit / "logs" / "training_curves_detect.pdf").read_bytes().startswith(b"%PDF")
+
+
+def test_train_curve_failure_keeps_pair_and_resume_regenerates(tmp_path, monkeypatch):
+    from otuformer.downstream.detect import runtime
+
+    data = dataset(tmp_path / "data")
+    fit = tmp_path / "fit"
+    original = runtime._training_curves
+
+    def fail(path, history):
+        raise RuntimeError("injected curve failure")
+
+    monkeypatch.setattr(runtime, "_training_curves", fail)
+    result = invoke(train_args(data, fit, extra=["--max-epochs", "1"]))
+    assert result.exit_code == 2
+    assert json.loads((fit / "training_pair.json").read_text())["status"] == "complete"
+    assert len((fit / "logs" / "epoch_metrics.detect.csv").read_text().splitlines()) == 2
+    assert not (fit / "logs" / "training_curves_detect.pdf").exists()
+    log = (fit / "logs" / "downstream-detect-train.log").read_text(encoding="utf-8")
+    assert "training curve plotting failed; numeric epoch CSV retained" in log
+    assert "[Stage] completed" not in log
+    monkeypatch.setattr(runtime, "_training_curves", original)
+    result = invoke(train_args(data, fit, extra=["--max-epochs", "1"]) + [
+        "--resume", str(fit / "head_latest.pth"),
+    ])
+    assert result.exit_code == 0, result.output
+    assert (fit / "logs" / "training_curves_detect.pdf").read_bytes().startswith(b"%PDF")

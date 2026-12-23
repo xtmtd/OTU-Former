@@ -46,7 +46,7 @@ def test_interrupted_pair_write_recovers_only_owned_generation(tmp_path, monkeyp
         out_dir / "head_latest.pth", expected=expected_construction(snap), out_dir=out_dir
     )
     assert loaded["run_id"] == snap["run_id"]
-    assert (out_dir / "snapshots" / "head_epoch-0002.pth").is_file()
+    assert (out_dir / "head_epoch_0002.pth").is_file()
 
 
 def test_completed_pair_checksum_tamper_rejected(tmp_path):
@@ -70,6 +70,6 @@ def test_marker_and_periodic_names_exact(tmp_path):
     out_dir = tmp_path / "out"
     publish_detection_training_pair(out_dir, snap, snap["best_head"])
     assert sorted(p.relative_to(out_dir).as_posix() for p in out_dir.rglob("*") if p.is_file()) == [
-        "head.pth", "head_latest.pth", "snapshots/head_epoch-0003.pth", "training_pair.json"
+        "head.pth", "head_epoch_0003.pth", "head_latest.pth", "training_pair.json"
     ]
     assert json.loads((out_dir / "training_pair.json").read_text())["generation"] == 1

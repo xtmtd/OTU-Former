@@ -30,9 +30,7 @@ app = typer.Typer(
         "  exemplar  match a reference concept across target images\n\n"
         "Docs:\n"
         f"  {docs_url('downstream-segment-discover')}\n"
-        f"  {docs_url('downstream-segment-semantic-train')}\n"
-        f"  {docs_url('downstream-segment-semantic-predict')}\n"
-        f"  {docs_url('downstream-segment-semantic-evaluate')}\n"
+        f"  {docs_url('downstream-segment-semantic')}\n"
         f"  {docs_url('downstream-segment-regions')}\n"
         f"  {docs_url('downstream-segment-exemplar')}"
     ),
@@ -44,9 +42,7 @@ semantic_app = typer.Typer(
     help=(
         "One frozen-backbone linear head: train, predict, evaluate.\n\n"
         "Docs:\n"
-        f"  {docs_url('downstream-segment-semantic-train')}\n"
-        f"  {docs_url('downstream-segment-semantic-predict')}\n"
-        f"  {docs_url('downstream-segment-semantic-evaluate')}"
+        f"  {docs_url('downstream-segment-semantic')}"
     ),
     no_args_is_help=True,
     context_settings={"help_option_names": ["-h", "--help"]},
@@ -218,9 +214,9 @@ def discover_command(
     batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading and image preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
     cpus: int = typer.Option(8, "--cpus", help="CPU threads for PyTorch and numerical operations; separate from image workers.", rich_help_panel="Runtime and reproducibility"),
-    resume: bool = typer.Option(False, "--resume", help="Continue this same request in --out-dir. Incompatible with --overwrite; single writer only.", rich_help_panel="Output and safety"),
     out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Output directory for the product. With truth evaluation, writes predictions/ and evaluation/ children.", rich_help_panel="Output and safety"),
     overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
+    resume: bool = typer.Option(False, "--resume", help="Continue this same request in --out-dir. Incompatible with --overwrite; single writer only.", rich_help_panel="Output and safety"),
     save_object_crops: str = typer.Option("none", "--save-object-crops", help="Crop export: none | separate (per object) | sheet (source-position union) | megacrops (source-position union per distance group). Native RGBA; RGB needed; explicit value required.", rich_help_panel="Output and safety"),
     megaregion_distance_px: float = typer.Option(5.0, "--megaregion-distance-px", help="Inclusive original-pixel foreground distance for transitive spatial groups; finite and >=0 (default 5). Does not change masks or region counts.", rich_help_panel="Output and safety"),
     save_masked_image: str = typer.Option("none", "--save-masked-image", help="Masked image: none (default, no export) | black (foreground black, RGB background) | binary (white foreground, black background) | color (solid class-colored foreground on black; no RGB needed).", rich_help_panel="Output and safety"),
@@ -428,14 +424,14 @@ def semantic_train_command(
     boundary_weight: float = typer.Option(0.0, "--boundary-weight", help="Extra cross-entropy weight on the one-cell inner boundary of the augmented truth: 0 disables. Dice and selection are unchanged.", rich_help_panel="Optimization"),
     augmentation: str = typer.Option("none", "--augmentation", help="Training views: none | conservative | native (experimental). conservative adds photometric jitter and flips; native also crops at the inference tile scale. Both require checkpoint encoding and original RGB; a cache supports none only.", rich_help_panel="Augmentation"),
     save_every_epochs: int = typer.Option(10, "--save-every-epochs", help="Save a recovery snapshot every N epochs.", rich_help_panel="Validation and checkpoints"),
-    resume: Path | None = typer.Option(None, "--resume", path_type=Path, help="Training snapshot. Resupply matching inputs. Only the same run's head_latest.pth can resume in place. Incompatible with --overwrite.", rich_help_panel="Validation and checkpoints"),
     seed: int = typer.Option(42, "--seed", help="Random seed. Must be nonnegative.", rich_help_panel="Runtime and reproducibility"),
     device: str = typer.Option("auto", "--device", help="Device: auto | cpu | cuda | mps. Used for checkpoint encoding; the linear head trains on CPU and a spatial cache needs no encoder.", rich_help_panel="Runtime and reproducibility"),
     batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for head updates and checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading and image preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
     cpus: int = typer.Option(8, "--cpus", help="CPU threads for PyTorch and numerical operations; separate from image workers.", rich_help_panel="Runtime and reproducibility"),
     out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Output directory.", rich_help_panel="Output and safety"),
-    overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety")
+    overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
+    resume: Path | None = typer.Option(None, "--resume", path_type=Path, help="Training snapshot. Resupply matching inputs. Only the same run's head_latest.pth can resume in place. Incompatible with --overwrite.", rich_help_panel="Output and safety")
 ) -> None:
     """Train one frozen-backbone 1x1 linear head for mutually exclusive classes.
 
@@ -531,9 +527,9 @@ def semantic_predict_command(
     batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading and image preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
     cpus: int = typer.Option(8, "--cpus", help="CPU threads for PyTorch and numerical operations; separate from image workers.", rich_help_panel="Runtime and reproducibility"),
-    resume: bool = typer.Option(False, "--resume", help="Continue this same request in --out-dir. Incompatible with --overwrite; single writer only.", rich_help_panel="Output and safety"),
     out_dir: Path = typer.Option(..., "--out-dir", path_type=Path, help="Output directory.", rich_help_panel="Output and safety"),
     overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
+    resume: bool = typer.Option(False, "--resume", help="Continue this same request in --out-dir. Incompatible with --overwrite; single writer only.", rich_help_panel="Output and safety"),
     save_object_crops: str = typer.Option("none", "--save-object-crops", help="Crop export: none | separate (per object) | sheet (source-position union) | megacrops (source-position union per distance group). Native RGBA; RGB needed; explicit value required.", rich_help_panel="Output and safety"),
     megaregion_distance_px: float = typer.Option(5.0, "--megaregion-distance-px", help="Inclusive original-pixel foreground distance for transitive spatial groups; finite and >=0 (default 5). Does not change masks or region counts.", rich_help_panel="Output and safety"),
     save_masked_image: str = typer.Option("none", "--save-masked-image", help="Masked image: none (default, no export) | black (foreground black, RGB background) | binary (white foreground, black background) | color (solid class-colored foreground on black; no RGB needed).", rich_help_panel="Output and safety"),
@@ -757,6 +753,6 @@ def exemplar_command(
 app.command("discover", help=f"{discover_command.__doc__}\nDocs:\n  {docs_url('downstream-segment-discover')}")(discover_command)
 app.command("regions", help=f"{regions_command.__doc__}\nDocs:\n  {docs_url('downstream-segment-regions')}")(regions_command)
 app.command("exemplar", help=f"{exemplar_command.__doc__}\nDocs:\n  {docs_url('downstream-segment-exemplar')}")(exemplar_command)
-semantic_app.command("train", help=f"{semantic_train_command.__doc__}\nDocs:\n  {docs_url('downstream-segment-semantic-train')}")(semantic_train_command)
-semantic_app.command("predict", help=f"{semantic_predict_command.__doc__}\nDocs:\n  {docs_url('downstream-segment-semantic-predict')}")(semantic_predict_command)
-semantic_app.command("evaluate", help=f"{semantic_evaluate_command.__doc__}\nDocs:\n  {docs_url('downstream-segment-semantic-evaluate')}")(semantic_evaluate_command)
+semantic_app.command("train", help=f"{semantic_train_command.__doc__}\nDocs:\n  {docs_url('downstream-segment-semantic') + '#train'}")(semantic_train_command)
+semantic_app.command("predict", help=f"{semantic_predict_command.__doc__}\nDocs:\n  {docs_url('downstream-segment-semantic') + '#predict'}")(semantic_predict_command)
+semantic_app.command("evaluate", help=f"{semantic_evaluate_command.__doc__}\nDocs:\n  {docs_url('downstream-segment-semantic') + '#evaluate'}")(semantic_evaluate_command)

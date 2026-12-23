@@ -170,7 +170,6 @@ class DetectionPrediction:
 class FitResult:
     head_path: Path
     latest_path: Path
-    history_path: Path
     best_epoch: int
 
 

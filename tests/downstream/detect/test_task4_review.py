@@ -10,6 +10,7 @@ import torch
 import torch.nn as nn
 
 from otuformer.downstream.detect.decoder import DecoderLayer
+from otuformer.downstream.detect.levels import pool_detection_level
 from otuformer.downstream.detect.model import build_detector
 from otuformer.downstream.detect.positions import (
     level_position_mode,
@@ -218,6 +219,8 @@ def test_multilevel_model_has_no_single_grid_transforms_and_uses_actual_geometry
         enc_output_proj=transforms,
         proposal_strides=strides,
     )
+    assert inv.identity["proposal_centre_policy"] == "actual-geometry"
+    assert inv.identity["proposal_centres_from_actual_geometry"] is True
     offset = inv.source_offsets[1]
     expected_identity = shifted.centres_xy.reshape(16, 2)
     torch.testing.assert_close(inv.boxes_cxcywh_pixels[offset : offset + 16, :2], expected_identity)
@@ -233,6 +236,36 @@ def test_multilevel_model_has_no_single_grid_transforms_and_uses_actual_geometry
         bin_extents_xyxy=shifted.bin_extents_xyxy + torch.tensor([1.0, 2.0, 3.0, 4.0]),
     )
     assert level_position_mode(nonuniform) == "real-centre"
+
+
+def test_model_preserves_pooled_provenance_for_proposal_dispatch(monkeypatch):
+    import otuformer.downstream.detect.model as model_module
+
+    recipe = _recipe()
+    model = _model(recipe)
+    native = _level(14, 14, 224, recipe.hidden_dim)
+    pooled = pool_detection_level(native, (7, 7))
+    assert native.pooled is False and pooled.pooled is True
+    projected = model._project_level(pooled)
+    assert projected.pooled is True
+    captured = {}
+    original = model_module.proposal_inventory
+
+    def spy(levels, recipe_arg, **kwargs):
+        captured["pooled"] = [level.pooled for level in levels]
+        inventory = original(levels, recipe_arg, **kwargs)
+        captured["policy"] = inventory.identity["proposal_centre_policy"]
+        captured["first"] = inventory.boxes_cxcywh_pixels[0, :2].detach().clone()
+        return inventory
+
+    monkeypatch.setattr(model_module, "proposal_inventory", spy)
+    model(DetectionBatch(
+        rows=(SimpleNamespace(image_key="a"),),
+        levels=((pooled,),), targets=None,
+    ))
+    assert captured["pooled"] == [True]
+    assert captured["policy"] == "actual-geometry"
+    torch.testing.assert_close(captured["first"], torch.tensor([16.0, 16.0]))
 
 
 def test_pinned_decoder_layer_activation_and_selected_gradient_match_upstream():

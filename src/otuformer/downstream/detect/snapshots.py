@@ -126,7 +126,7 @@ def _periodic_snapshot_rel(
     epoch = int(snapshot["cursor"]["epoch"])
     if epoch % interval != 0:
         return None
-    return f"snapshots/head_epoch-{epoch:04d}.pth"
+    return f"head_epoch_{epoch:04d}.pth"
 
 
 def publish_detection_training_pair(
@@ -267,7 +267,11 @@ def load_snapshot_bytes(
     if path.name == "head_latest.pth":
         if digest_file(path) != marker["snapshot_sha256"]:
             raise ValueError("latest snapshot checksum differs from pair marker")
-    elif path.parent.name == "snapshots" and path.name.startswith("head_epoch-"):
+    elif (
+        path.parent == out_dir
+        and path.name.startswith("head_epoch_")
+        and path.suffix == ".pth"
+    ):
         if digest_file(path) != marker["snapshot_sha256"]:
             raise ValueError("periodic snapshot is not the current paired generation")
     else:

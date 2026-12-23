@@ -151,7 +151,11 @@ def write_detection_reports(out_dir: Path, metrics: Mapping[str, Any]) -> tuple[
     # alongside an incomplete report.
     for name in plot_paths:
         (out_dir / name).unlink(missing_ok=True)
-    for name, renderer in plot_paths.items():
+    from ...utils.progress import progress
+
+    for name, renderer in progress(
+        plot_paths.items(), desc="Detect evaluate plots", unit="figure", leave=False,
+    ):
         target = out_dir / name
         try:
             renderer(target, metrics)

@@ -18,6 +18,13 @@ def test_validate_request_rejects_conflicts_and_preserves_required():
     assert values["detection_level_policy"] == "selected"
     assert values["augmentation"] == "none"
     assert values["long_tail"] == "none"
+    parsed = validate_detect_request(
+        "train", {**train, "learn_query_content": "false", "lr_schedule": "warmup-cosine"}
+    )
+    assert parsed["learn_query_content"] is False
+    assert parsed["lr_schedule"] == "cosine"
+    with pytest.raises(ValueError, match="true or false"):
+        validate_detect_request("train", {**train, "learn_query_content": "maybe"})
     with pytest.raises(ValueError, match="exactly one feature source"):
         validate_detect_request("train", {**train, "spatial_input": "cache"})
     with pytest.raises(ValueError, match="fixed spatial inputs"):
@@ -59,6 +66,26 @@ def test_validate_request_rejects_conflicts_and_preserves_required():
         validate_detect_request("evaluate", {**evaluate, "max_dets": (10, 10, 100)})
     with pytest.raises(ValueError, match="must not exceed"):
         validate_detect_request("evaluate", {**evaluate, "max_detections": 5})
+
+
+def test_runtime_device_resolution_allows_accelerators_and_refuses_missing(monkeypatch):
+    import torch
+
+    from otuformer.downstream.detect import runtime
+    from otuformer.utils import device as device_module
+
+    resolved = {
+        "auto": torch.device("mps"),
+        "cpu": torch.device("cpu"),
+        "mps": torch.device("mps"),
+        "cuda": torch.device("cpu"),
+    }
+    monkeypatch.setattr(device_module, "resolve_device", lambda requested: resolved[requested])
+    assert runtime._resolve_device("auto", needs_encoder=True) == "mps"
+    assert runtime._resolve_device("cpu", needs_encoder=False) == "cpu"
+    assert runtime._resolve_device("mps", needs_encoder=True) == "mps"
+    with pytest.raises(ValueError, match="unavailable"):
+        runtime._resolve_device("cuda", needs_encoder=True)
 
 
 def test_predict_and_evaluate_offline_require_no_model_options():
@@ -138,3 +165,28 @@ def test_training_geometry_preflight_streams_rows_without_grad(tmp_path, monkeyp
         not any(call["grad_fns"]) and not any(call["requires_grad"])
         for call in calls
     )
+
+
+def test_train_extract_size_propagates_to_spatial_source(tmp_path, monkeypatch):
+    from otuformer.downstream.detect import runtime
+    from tests.downstream.detect.cli_helpers import dataset, invoke, train_args
+
+    data = dataset(tmp_path / "data")
+    seen = []
+    original = runtime._source_kwargs
+
+    def spy(values, **kwargs):
+        seen.append(kwargs.get("extract_size"))
+        return original(values, **kwargs)
+
+    monkeypatch.setattr(runtime, "_source_kwargs", spy)
+    result = invoke(train_args(data, tmp_path / "explicit", extra=["--max-epochs", "1"]))
+    assert result.exit_code == 0, result.output
+    assert seen == ["64"]
+    seen.clear()
+    args = train_args(data, tmp_path / "auto", extra=["--max-epochs", "1"])
+    index = args.index("--extract-size")
+    del args[index : index + 2]
+    result = invoke(args)
+    assert result.exit_code == 0, result.output
+    assert seen == ["auto"]

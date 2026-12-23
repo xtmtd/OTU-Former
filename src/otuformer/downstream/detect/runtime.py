@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import json
 import math
+import os
 import shutil
 import sys
+import tempfile
 import time
 import traceback
 from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
@@ -18,6 +21,7 @@ import numpy as np
 from PIL import Image
 
 from ...data.provenance import canonical_digest, snapshot_bytes
+from ...downstream.batch_resume import atomic_bytes, json_bytes
 from ...utils import io as io_utils
 
 __all__ = [
@@ -33,7 +37,9 @@ _FEATURE_FUSIONS = ("single-stage", "same-grid", "multi-scale")
 _FEATURE_AGGREGATIONS = (None, "per-layer", "mean", "concat", "weighted-sum")
 _LEVEL_POLICIES = ("all", "selected", "budget")
 _BBOX_FORMATS = ("xywh", "xyxy", "auto")
-_OVERLAY_CHOICES = ("none", "color")
+_OVERLAY_CHOICES = ("none", "color", "color-fill", "monochrome")
+_CROP_CHOICES = ("none", "separate", "sheet")
+_MASKED_CHOICES = ("none", "black", "binary", "color")
 _DISPLAY_BBOX = ("xywh", "xyxy")
 
 _HISTORY_COLUMNS = [
@@ -68,6 +74,12 @@ def _positive_int(value: Any, name: str) -> int:
     return int(value)
 
 
+def _nonnegative_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"--{name.replace('_', '-')} must be a non-negative integer")
+    return int(value)
+
+
 def _source_options(values: Mapping[str, Any]) -> None:
     checkpoint = _given(values, "checkpoint")
     spatial = _given(values, "spatial_input")
@@ -83,7 +95,8 @@ def _source_options(values: Mapping[str, Any]) -> None:
         raise ValueError("--feature-branch must be teacher or student")
     if str(values.get("feature_norm", "backbone")).lower() not in ("backbone", "none"):
         raise ValueError("--feature-norm must be backbone or none")
-    if str(values.get("feature_fusion", "single-stage")) not in _FEATURE_FUSIONS:
+    fusion = values.get("feature_fusion")
+    if fusion is not None and str(fusion) not in _FEATURE_FUSIONS:
         raise ValueError("--feature-fusion must be single-stage, same-grid or multi-scale")
     aggregation = values.get("feature_aggregation")
     if aggregation is not None and aggregation not in ("per-layer", "mean", "concat", "weighted-sum"):
@@ -114,6 +127,20 @@ def validate_detect_request(
     if not isinstance(values, Mapping):
         raise ValueError("detection request must be a mapping")
     result = dict(values)
+    if "num_queries" in result:
+        raise ValueError("--num-queries is no longer supported; use --one-to-one-queries")
+    if operation != "train":
+        structural = sorted(
+            name for name in (
+                "one_to_one_queries", "one_to_many_queries",
+                "num_denoising", "rpe_hidden_dim",
+            )
+            if name in result
+        )
+        if structural:
+            raise ValueError(
+                f"structural option(s) are active only for train: {', '.join(structural)}"
+            )
     if not _given(result, "out_dir"):
         raise ValueError("--out-dir is required")
     result["out_dir"] = Path(result["out_dir"])
@@ -169,11 +196,30 @@ def validate_detect_request(
         if "detection_token_budget" in explicit_options and policy != "budget":
             raise ValueError("--detection-token-budget is active only with --detection-level-policy budget")
         result["detection_token_budget"] = int(budget)
-        num_queries = _positive_int(result.get("num_queries", 300), "num_queries")
-        result["num_queries"] = num_queries
+        one_to_one = _positive_int(
+            result.get("one_to_one_queries", 300), "one_to_one_queries"
+        )
+        result["one_to_one_queries"] = one_to_one
+        result["one_to_many_queries"] = _nonnegative_int(
+            result.get("one_to_many_queries", 0), "one_to_many_queries"
+        )
+        result["num_denoising"] = _nonnegative_int(
+            result.get("num_denoising", 100), "num_denoising"
+        )
+        result["rpe_hidden_dim"] = _positive_int(
+            result.get("rpe_hidden_dim", 224), "rpe_hidden_dim"
+        )
         learn = result.get("learn_query_content", True)
-        if not isinstance(learn, bool):
-            raise ValueError("--learn-query-content must be Boolean")
+        if isinstance(learn, str):
+            normalized = learn.strip().lower()
+            if normalized in {"true", "1", "yes", "y"}:
+                learn = True
+            elif normalized in {"false", "0", "no", "n"}:
+                learn = False
+            else:
+                raise ValueError("--learn-query-content must be true or false")
+        elif not isinstance(learn, bool):
+            raise ValueError("--learn-query-content must be true or false")
         result["learn_query_content"] = learn
         result["learning_rate"] = _finite(result.get("learning_rate", 1e-4), "learning_rate", low=0)
         if result["learning_rate"] <= 0:
@@ -181,12 +227,14 @@ def validate_detect_request(
         result["weight_decay"] = _finite(result.get("weight_decay", 1e-4), "weight_decay", low=0)
         result["max_epochs"] = _positive_int(result.get("max_epochs", 50), "max_epochs")
         schedule = str(result.get("lr_schedule", "constant")).lower()
+        if schedule == "warmup-cosine":
+            schedule = "cosine"
         if schedule not in ("constant", "cosine"):
-            raise ValueError("--lr-schedule must be constant or cosine")
+            raise ValueError("--lr-schedule must be constant or warmup-cosine")
         result["lr_schedule"] = schedule
         warmup = _finite(result.get("warmup_epochs", 0.0), "warmup_epochs", low=0)
         if warmup > 0 and schedule == "constant":
-            raise ValueError("--warmup-epochs is active only with --lr-schedule cosine")
+            raise ValueError("--warmup-epochs is active only with --lr-schedule warmup-cosine")
         result["warmup_epochs"] = warmup
         trainable = result.get("trainable_blocks", 0)
         if isinstance(trainable, bool) or not isinstance(trainable, int) or trainable < 0:
@@ -231,7 +279,7 @@ def validate_detect_request(
         if start + ramp > 1.0 + 1e-9:
             raise ValueError("CB-DRW start and ramp fractions must sum to at most 1")
         result["drw_start_fraction"], result["drw_ramp_fraction"] = start, ramp
-        result["batch_size"] = _positive_int(result.get("batch_size", 32), "batch_size")
+        result["batch_size"] = _positive_int(result.get("batch_size", 4), "batch_size")
         workers = result.get("num_workers", 4)
         if isinstance(workers, bool) or not isinstance(workers, int) or workers < 0:
             raise ValueError("--num-workers must be a non-negative integer")
@@ -335,8 +383,16 @@ def validate_detect_request(
         raise ValueError("--nms-iou is active only when multiple --tta-scales are requested")
     overlay = str(result.get("save_overlay", "none")).lower()
     if overlay not in _OVERLAY_CHOICES:
-        raise ValueError("--save-overlay must be none or color")
+        raise ValueError("--save-overlay must be none, color, color-fill or monochrome")
     result["save_overlay"] = overlay
+    crops = str(result.get("save_object_crops", "none")).lower()
+    if crops not in _CROP_CHOICES:
+        raise ValueError("--save-object-crops must be none, separate or sheet")
+    result["save_object_crops"] = crops
+    masked = str(result.get("save_masked_image", "none")).lower()
+    if masked not in _MASKED_CHOICES:
+        raise ValueError("--save-masked-image must be none, black, binary or color")
+    result["save_masked_image"] = masked
     bbox = str(result.get("output_bbox_format", "xywh")).lower()
     if bbox not in _DISPLAY_BBOX:
         raise ValueError("--output-bbox-format must be xywh or xyxy")
@@ -345,7 +401,7 @@ def validate_detect_request(
         raise ValueError("--resume and --overwrite cannot be used together")
     result["resume"] = bool(result.get("resume", False))
     result["overwrite"] = bool(result.get("overwrite", False))
-    result["batch_size"] = _positive_int(result.get("batch_size", 32), "batch_size")
+    result["batch_size"] = _positive_int(result.get("batch_size", 4), "batch_size")
     workers = result.get("num_workers", 4)
     if isinstance(workers, bool) or not isinstance(workers, int) or workers < 0:
         raise ValueError("--num-workers must be a non-negative integer")
@@ -401,6 +457,7 @@ def _log_value(value: Any) -> Any:
 
 class _RunLog:
     def __init__(self, out_dir: Path, operation: str, *, append: bool = False) -> None:
+        self.operation = operation
         self.path = Path(out_dir) / "logs" / f"downstream-detect-{operation}.log"
         self.append = append
         self.logger = None
@@ -418,7 +475,9 @@ class _RunLog:
     def __exit__(self, exc_type, exc, tb):
         try:
             if exc is not None:
-                if isinstance(exc, (ValueError, OSError, FileExistsError)):
+                if isinstance(exc, KeyboardInterrupt):
+                    print(f"[Info] Detect {self.operation}: interrupted")
+                elif isinstance(exc, (ValueError, OSError, FileExistsError)):
                     print(f"[Error] {exc}")
                 else:
                     print(f"[Error] {type(exc).__name__}: {exc}")
@@ -441,6 +500,8 @@ def _write_log_header(
     requested = {k: v for k, v in values.items() if k in explicit_options}
     log_block("Requested settings", _log_value(requested))
     log_block("Effective settings", _log_value(effective))
+    if "device" in effective:
+        print(f"Resolved device: {effective['device']}")
     if values.get("resume"):
         print(f"[Resume] from {values['resume']}")
     print("[Stage] execution started")
@@ -449,15 +510,21 @@ def _write_log_header(
 def _resolve_device(requested: str, *, needs_encoder: bool) -> str:
     from ...utils.device import resolve_device
 
+    del needs_encoder
+    requested = (requested or "auto").lower()
     resolved = resolve_device(requested)
-    if not needs_encoder:
-        return "cpu"
-    if resolved.type != "cpu":
-        raise ValueError(
-            "detection runtime currently supports resolved CPU devices only; "
-            f"--device {requested} resolved to {resolved}"
-        )
-    return "cpu"
+    if requested in ("cuda", "mps") and resolved.type != requested:
+        raise ValueError(f"requested device {requested} is unavailable")
+    return resolved.type
+
+
+def _warn_device(device: str) -> None:
+    if device != "mps":
+        return
+    import torch
+    from ...training.runtime import warn_if_mps_fallback_unarmed
+
+    warn_if_mps_fallback_unarmed(torch.device(device))
 
 
 def _source_kwargs(values: Mapping[str, Any], *, layer: str | None = None,
@@ -497,7 +564,7 @@ def _fusion_recipe(source: Any, values: Mapping[str, Any]):
 
     return resolve_spatial_fusion(
         tuple(source.layers), tuple(int(v) for v in source.source_widths),
-        kind=str(values.get("feature_fusion", "single-stage")),
+        kind=str(values.get("feature_fusion") or "single-stage"),
         aggregation=values.get("feature_aggregation"),
     )
 
@@ -547,7 +614,7 @@ def _source_encoder_binding(source: Any) -> dict[str, str]:
 
 def _training_settings(
     values: Mapping[str, Any], source: Any, recipe_payload: Mapping[str, Any],
-    fusion_recipe: Any, plan: Any,
+    fusion_recipe: Any, plan: Any, *, device: str = "cpu",
 ) -> dict[str, Any]:
     encoder_binding = _source_encoder_binding(source)
     return {
@@ -569,7 +636,7 @@ def _training_settings(
         "batch_size": values["batch_size"],
         "save_every_epochs": values["save_every_epochs"],
         "seed": values["seed"],
-        "device": "cpu",
+        "device": str(device),
         "cb_drw_start_fraction": values["drw_start_fraction"],
         "cb_drw_ramp_fraction": values["drw_ramp_fraction"],
         "run_id": "detection-run",
@@ -582,29 +649,37 @@ def _recipe(values: Mapping[str, Any]):
     from .model import DetectionRecipe
 
     return DetectionRecipe(
-        num_queries=int(values["num_queries"]),
+        num_queries=int(values["one_to_one_queries"]),
+        one_to_many_queries=int(values.get("one_to_many_queries", 0)),
+        cdn_num_denoising=int(values.get("num_denoising", 100)),
+        rpe_hidden_dim=int(values.get("rpe_hidden_dim", 224)),
         learn_query_content=bool(values["learn_query_content"]),
     )
 
 
+def _history_csv_bytes(history: list[Mapping[str, Any]]) -> bytes:
+    handle = io.StringIO(newline="")
+    writer = csv.writer(handle, lineterminator="\n")
+    writer.writerow(_HISTORY_COLUMNS)
+    for record in history:
+        row: list[str] = []
+        for name in _HISTORY_COLUMNS:
+            value = record.get(name)
+            if value is None:
+                row.append("")
+            elif isinstance(value, float):
+                if not math.isfinite(value):
+                    raise ValueError(f"non-finite history value for {name}")
+                row.append(format(value, ".17g"))
+            else:
+                row.append(str(value))
+        writer.writerow(row)
+    return handle.getvalue().encode("utf-8")
+
+
 def _history_csv(path: Path, history: list[Mapping[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle, lineterminator="\n")
-        writer.writerow(_HISTORY_COLUMNS)
-        for record in history:
-            row: list[str] = []
-            for name in _HISTORY_COLUMNS:
-                value = record.get(name)
-                if value is None:
-                    row.append("")
-                elif isinstance(value, float):
-                    if not math.isfinite(value):
-                        raise ValueError(f"non-finite history value for {name}")
-                    row.append(format(value, ".17g"))
-                else:
-                    row.append(str(value))
-            writer.writerow(row)
+    atomic_bytes(path, _history_csv_bytes(history))
 
 
 def _training_curves(path: Path, history: list[Mapping[str, Any]]) -> None:
@@ -615,32 +690,77 @@ def _training_curves(path: Path, history: list[Mapping[str, Any]]) -> None:
     import matplotlib.pyplot as plt
     from matplotlib.backends.backend_pdf import PdfPages
 
+    handle, temp_name = tempfile.mkstemp(
+        dir=path.parent, prefix=f".{path.name}.tmp-", suffix=".pdf"
+    )
+    os.close(handle)
+    temp_path = Path(temp_name)
+    def _plot_value(item: Mapping[str, Any], name: str) -> float:
+        value = item.get(name)
+        return np.nan if value in (None, "") else float(value)
+
     epochs = [int(item["epoch"]) for item in history]
-    with PdfPages(path) as pdf:
-        figure, axes = plt.subplots(3, 1, figsize=(7, 9), constrained_layout=True)
-        for name in ("loss", "vfl", "l1", "giou"):
-            values = [item.get(name) for item in history]
-            if any(v is not None for v in values):
-                axes[0].plot(epochs, [np.nan if v is None else float(v) for v in values], label=name)
-        axes[0].set_title("Detection losses")
-        axes[0].set_xlabel("epoch")
-        axes[0].legend()
-        for name in ("val_ap", "val_ap50"):
-            values = [item.get(name) for item in history]
-            if any(v is not None for v in values):
-                axes[1].plot(epochs, [np.nan if v is None else float(v) for v in values], label=name)
-        axes[1].set_title("Validation AP")
-        axes[1].set_xlabel("epoch")
-        axes[1].legend()
-        for name in ("head_lr", "backbone_lr"):
-            values = [item.get(name) for item in history]
-            if any(v is not None for v in values):
-                axes[2].plot(epochs, [np.nan if v is None else float(v) for v in values], label=name)
-        axes[2].set_title("Learning rates")
-        axes[2].set_xlabel("epoch")
-        axes[2].legend()
-        pdf.savefig(figure)
-        plt.close(figure)
+    try:
+        with PdfPages(temp_path) as pdf:
+            figure, axes = plt.subplots(3, 1, figsize=(7, 9), constrained_layout=True)
+            for name in ("loss", "vfl", "l1", "giou"):
+                values = [item.get(name) for item in history]
+                if any(v not in (None, "") for v in values):
+                    axes[0].plot(epochs, [_plot_value(item, name) for item in history], label=name)
+            axes[0].set_title("Detection losses")
+            axes[0].set_xlabel("epoch")
+            axes[0].legend()
+            for name in ("val_ap", "val_ap50"):
+                values = [item.get(name) for item in history]
+                if any(v not in (None, "") for v in values):
+                    axes[1].plot(epochs, [_plot_value(item, name) for item in history], label=name)
+            axes[1].set_title("Validation AP")
+            axes[1].set_xlabel("epoch")
+            axes[1].legend()
+            for name in ("head_lr", "backbone_lr"):
+                values = [item.get(name) for item in history]
+                if any(v not in (None, "") for v in values):
+                    axes[2].plot(epochs, [_plot_value(item, name) for item in history], label=name)
+            axes[2].set_title("Learning rates")
+            axes[2].set_xlabel("epoch")
+            axes[2].legend()
+            best_epoch = next(
+                (
+                    int(item["best_epoch"])
+                    for item in reversed(history)
+                    if item.get("best_epoch") not in (None, "")
+                ),
+                None,
+            )
+            if best_epoch is not None:
+                for axis in axes:
+                    axis.axvline(
+                        best_epoch,
+                        color="black",
+                        linestyle="--",
+                        label=f"selected epoch {best_epoch}",
+                    )
+                    axis.legend(fontsize=7)
+            pdf.savefig(figure)
+            plt.close(figure)
+        atomic_bytes(path, temp_path.read_bytes())
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+def _write_training_diagnostics(out_dir: Path, history: list[Mapping[str, Any]]) -> None:
+    _history_csv(out_dir / "logs" / "epoch_metrics.detect.csv", history)
+
+
+def _write_final_training_curves(
+    path: Path, history: list[Mapping[str, Any]]
+) -> None:
+    try:
+        _training_curves(path, history)
+    except Exception as error:
+        raise ValueError(
+            "training curve plotting failed; numeric epoch CSV retained"
+        ) from error
 
 
 def _preview_resume_snapshot(path: Path, out_dir: Path):
@@ -735,13 +855,16 @@ def _preflight_training_geometry(
         fusion_recipe, executed_prefix=plan.executed_prefix
     ).to(device)
     hidden = int(recipe_obj.hidden_dim)
+    from ...utils.progress import progress
+
     with torch.no_grad():
-        for row in train.rows:
+        for row in progress(train.rows, desc="Detect preflight", unit="image", leave=False):
             # Stream one row at a time and discard activations immediately; the
             # preflight must not retain dataset-sized feature or graph memory.
             row_result = prepare_detection_features(
                 source, (row,), recipe=fusion_recipe, plan=plan,
                 requires_grad=False, fusion=fusion, num_workers=0,
+                device=device,
             )
             if len(row_result) != 1:
                 raise ValueError(
@@ -790,14 +913,18 @@ def _preflight_training_geometry(
             q_many = min(
                 int(recipe_obj.one_to_many_queries), max(0, available - q1)
             )
+            need_many = int(recipe_obj.one_to_many_queries) > 0
             required_many = int(recipe_obj.target_repetitions) * target_count
-            if q1 < target_count or q_many < required_many:
+            if q1 < target_count or (need_many and q_many < required_many):
+                need = f"q1>={target_count}"
+                if need_many:
+                    need += f" and qm>={required_many}"
                 raise ValueError(
                     f"preflight infeasible hybrid target capacity for {row.image_key}: "
-                    f"need q1>={target_count} and qm>={required_many}, "
+                    f"need {need}, "
                     f"static geometry yields q1={q1}, qm={q_many}, eligible={available}; "
-                    "increase --extract-size/levels/token budget or reduce "
-                    "--num-queries/targets"
+                    "increase --extract-size/levels/token budget or adjust "
+                    "--one-to-one-queries/--one-to-many-queries/targets"
                 )
             del row_levels, row_result, geometry_levels, inventory, target
 
@@ -812,7 +939,6 @@ def run_detect_train(
     )
     from .metrics import compute_detection_metrics
     from .training import fit_detection, preflight_detection_fit
-    from ...utils.logging import log_block
 
     values = validate_detect_request("train", request, explicit_options=explicit_options)
     out_dir = Path(values["out_dir"])
@@ -827,6 +953,7 @@ def run_detect_train(
     except (ValueError, OSError, FileExistsError) as error:
         raise ValueError(str(error)) from error
     device = _resolve_device(str(values["device"]), needs_encoder=True)
+    _warn_device(device)
     _apply_cpu_budget(values["cpus"])
     image_root = values.get("input_images_dir")
     train = load_detection_selection(
@@ -848,12 +975,16 @@ def run_detect_train(
     from ...vision.spatial_source import prepare_spatial_source
 
     with ExitStack() as stack:
-        kwargs = _source_kwargs(values, device=device)
+        kwargs = _source_kwargs(
+            values, device=device, extract_size=values["extract_size"]
+        )
         source = stack.enter_context(prepare_spatial_source(**kwargs))
         fusion_recipe = _fusion_recipe(source, values)
         plan = _plan_for_grid(fusion_recipe, _grid_hw(source.contract), values)
         recipe = _recipe(values)
-        fit_settings = _training_settings(values, source, recipe.to_json(), fusion_recipe, plan)
+        fit_settings = _training_settings(
+            values, source, recipe.to_json(), fusion_recipe, plan, device=device,
+        )
         preflight_detection_fit(train, val, source, fit_settings)
         recipe_obj = _recipe(values)
         _preflight_training_geometry(
@@ -901,30 +1032,54 @@ def run_detect_train(
                 train, val, source, settings=fit_settings, out_dir=out_dir,
                 persistence=persistence, metrics=validate_metrics,
                 resume=resume_payload,
+                diagnostics=lambda hist: _write_training_diagnostics(out_dir, list(hist)),
             )
-            import json
-            history = json.loads(result.history_path.read_text(encoding="utf-8"))
-            if not isinstance(history, list):
-                raise ValueError("training history must be a JSON array")
             csv_path = out_dir / "logs" / "epoch_metrics.detect.csv"
-            _history_csv(csv_path, history)
             curves = out_dir / "logs" / "training_curves_detect.pdf"
-            try:
-                _training_curves(curves, history)
-            except Exception as error:
-                print(f"[Error] training curve plotting failed: {error}")
-                raise ValueError("training curve plotting failed; numeric history retained") from error
-            print(f"[Saved] {result.head_path}")
-            print(f"[Saved] {result.latest_path}")
-            print(f"[Saved] {out_dir / 'training_pair.json'}")
-            print(f"[Saved] {result.history_path}")
-            print(f"[Saved] {csv_path}")
-            print(f"[Saved] {curves}")
-            print(f"[Stage] completed in {time.monotonic() - started:.2f}s")
-            log_block("Training history", [
-                {key: value for key, value in record.items() if key != "elapsed_seconds"}
-                for record in history
+            with csv_path.open("r", encoding="utf-8", newline="") as handle:
+                history_rows = list(csv.DictReader(handle))
+            _write_final_training_curves(curves, history_rows)
+            saved_paths = [result.head_path, result.latest_path]
+            saved_paths.extend(
+                sorted(out_dir.glob("head_epoch_*.pth"), key=lambda path: path.name)
+            )
+            saved_paths.extend([
+                out_dir / "training_pair.json", csv_path, curves,
             ])
+            for path in saved_paths:
+                print(f"[Saved] {path}")
+            best_record = next(
+                (
+                    record for record in history_rows
+                    if record.get("epoch") == str(result.best_epoch)
+                ),
+                {},
+            )
+            selected_key = values["select_by"]
+            selected_column = "val_ap" if selected_key == "ap" else "val_ap50"
+            selected_raw = best_record.get(selected_column)
+            selected_value = (
+                format(float(selected_raw), ".6g") if selected_raw not in (None, "") else "none"
+            )
+            print(
+                f"[Info] Detect train: selected_best epoch={result.best_epoch} "
+                f"metric={selected_key} value={selected_value}"
+            )
+            val_ap = (
+                format(float(best_record["val_ap"]), ".6g")
+                if best_record.get("val_ap") not in (None, "") else "none"
+            )
+            val_ap50 = (
+                format(float(best_record["val_ap50"]), ".6g")
+                if best_record.get("val_ap50") not in (None, "") else "none"
+            )
+            print(
+                f"[Info] Detect train: complete epochs={len(history_rows)} "
+                f"best_epoch={result.best_epoch} "
+                f"val_ap={val_ap} val_ap50={val_ap50} "
+                f"elapsed={time.monotonic() - started:.2f}s"
+            )
+            print(f"[Stage] completed in {time.monotonic() - started:.2f}s")
         return result
 
 
@@ -1125,6 +1280,8 @@ def run_detect_predict(
     explicit_options: frozenset[str] = frozenset(),
     command_line: str | None = None,
 ) -> dict[str, Any]:
+    import torch
+
     from .artifacts import DetectionProductWriter
     from .model import DetectionBatch
     from .model_io import load_detection_head
@@ -1133,6 +1290,7 @@ def run_detect_predict(
     )
     from .features import prepare_detection_features
     from .recovery import open_detection_predictions
+    from ...utils.progress import progress
     from ...vision.spatial_source import prepare_spatial_source
 
     values = validate_detect_request("predict", request, explicit_options=explicit_options)
@@ -1157,7 +1315,20 @@ def run_detect_predict(
     branch = str((base_contract.get("model_identity") or {}).get("weight_source", "teacher"))
     needs_encoder = _given(values, "checkpoint")
     device = _resolve_device(str(values["device"]), needs_encoder=needs_encoder)
+    _warn_device(device)
     rows = _load_prediction_rows(values)
+    if (
+        values["save_overlay"] != "none"
+        or values["save_object_crops"] != "none"
+        or values["save_masked_image"] != "none"
+    ):
+        from .exports import validate_export_names
+        validate_export_names(
+            [row.image_key for row in rows],
+            save_object_crops=values["save_object_crops"],
+            save_masked_image=values["save_masked_image"],
+            save_overlay=values["save_overlay"],
+        )
     if values["categories"]:
         wanted = tuple(values["categories"])
         if len(set(wanted)) != len(wanted) or not set(wanted) <= set(head_categories.names):
@@ -1263,6 +1434,10 @@ def run_detect_predict(
             "persistence_floor": float(values["min_score"]),
             "prediction_cap": int(values["max_detections"]),
         }
+        if values["save_object_crops"] != "none":
+            request_payload["save_object_crops"] = values["save_object_crops"]
+        if values["save_masked_image"] != "none":
+            request_payload["save_masked_image"] = values["save_masked_image"]
         model_sha = head["identity"].get("model_sha256") or head["identity"]["semantic_sha256"]
         binding = {
             "operation": "detection-predict",
@@ -1287,7 +1462,11 @@ def run_detect_predict(
                 out_dir, binding=binding, rows=rows, categories=categories,
                 request=request_payload, model_sha256=model_sha,
                 model_identity={"model_sha256": model_sha, "semantic_sha256": head["identity"].get("semantic_sha256")},
-                overlay_settings={"save_overlay": values["save_overlay"]},
+                overlay_settings={
+                    "save_overlay": values["save_overlay"],
+                    "save_object_crops": values["save_object_crops"],
+                    "save_masked_image": values["save_masked_image"],
+                },
                 resume=resume, bbox_format=values["output_bbox_format"],
             )
             if resume:
@@ -1297,7 +1476,7 @@ def run_detect_predict(
                     key: entry[0] for key, entry in writer._numeric.items()
                 }
             failures: dict[str, str] = {}
-            for row in rows:
+            for row in progress(rows, desc="Detect predict", unit="image"):
                 try:
                     prediction = existing_predictions.get(row.image_key)
                     if prediction is None:
@@ -1308,8 +1487,9 @@ def run_detect_predict(
                                 source, (row,), recipe=fusion_recipe, plan=plan,
                                 requires_grad=False, fusion=fusion,
                                 num_workers=int(values["num_workers"]),
+                                device=torch.device(device),
                             )
-                            with __import__("torch").no_grad():
+                            with torch.no_grad():
                                 output = model(DetectionBatch(rows=(row,), levels=(levels[0],), targets=None))
                             scale_predictions.append(decode_detections(
                                 output.one_to_one[-1], row, levels[0][0].trace,
@@ -1321,6 +1501,7 @@ def run_detect_predict(
                                     scale_source, (row,), recipe=fusion_recipe,
                                     plan=scale_plan, requires_grad=False, fusion=fusion,
                                     num_workers=int(values["num_workers"]),
+                                    device=torch.device(device),
                                 )
                                 trace = scale_levels[0][0].trace
                                 expected = (
@@ -1329,7 +1510,7 @@ def run_detect_predict(
                                 )
                                 if tuple(int(v) for v in trace.view_wh) != expected:
                                     raise ValueError("TTA source view size differs from requested scale")
-                                with __import__("torch").no_grad():
+                                with torch.no_grad():
                                     output = model(DetectionBatch(
                                         rows=(row,), levels=(scale_levels[0],), targets=None,
                                     ))
@@ -1352,26 +1533,51 @@ def run_detect_predict(
                                 ),
                             )
                     writer.write_numeric(prediction)
-                    if values["save_overlay"] == "color":
+                    if (
+                        values["save_overlay"] != "none"
+                        or values["save_object_crops"] != "none"
+                        or values["save_masked_image"] != "none"
+                    ):
                         rgb = _load_rgb_for_row(row)
                         if rgb is None:
-                            raise ValueError("--save-overlay color requires original RGB input")
-                        writer.write_overlay(prediction, rgb)
+                            raise ValueError("inspection exports require original RGB input")
+                        writer.write_exports(prediction, rgb)
                 except Exception as error:  # noqa: BLE001 - per-row failure recorded
-                    # A failed row must not retain a committed numeric unit; remove
-                    # it so manifest failure/count/reader consistency holds and a
-                    # later --resume retries the whole row.
-                    if row.image_key in writer._numeric:
-                        writer.discard_numeric(row.image_key)
+                    # A failed row must not retain a committed numeric unit or
+                    # stale owned exports (including ownership restored from a
+                    # prior resumed journal); remove both so manifest/status
+                    # consistency holds and a later --resume retries the row.
+                    writer.discard_numeric(row.image_key)
                     failures[row.image_key] = str(error)
             failed = len(failures)
             status = "complete" if failed == 0 else ("failed" if failed == len(rows) else "partial")
             manifest = writer.finalize(status, failures)
             print(f"[Summary] requested={manifest['counts']['requested']} success={manifest['counts']['success']} empty={manifest['counts']['empty']} failed={manifest['counts']['failed']}")
+            if failures:
+                print(
+                    f"[Warning] Detect predict: {failed} of {len(rows)} image(s) "
+                    "failed; details in prediction_manifest.json"
+                )
+                for key, reason in list(failures.items())[:3]:
+                    print(f"[Warning] Detect predict: {key}: {reason}")
+                if failed > 3:
+                    print(
+                        f"[Warning] Detect predict: {failed - 3} more failed image(s); "
+                        "see prediction_manifest.json"
+                    )
+            seen_directories: set[str] = set()
             for entry in manifest["files"]:
-                print(f"[Saved] {out_dir / entry['path']}")
+                relative = str(entry["path"])
+                if "/" in relative:
+                    directory = relative.split("/", 1)[0]
+                    if directory not in seen_directories:
+                        seen_directories.add(directory)
+                        print(f"[Saved] {out_dir / directory}")
+                else:
+                    print(f"[Saved] {out_dir / relative}")
             print(f"[Saved] {out_dir / 'prediction_manifest.json'}")
-            print(f"[Stage] completed in {time.monotonic() - started:.2f}s")
+            stage_word = "completed" if status == "complete" else status
+            print(f"[Stage] {stage_word} in {time.monotonic() - started:.2f}s")
             return {
                 "status": manifest["status"],
                 "manifest": manifest,
@@ -1460,6 +1666,17 @@ def run_detect_evaluate(
             values["predictions"], truth, out_dir=out_dir,
             settings=settings, product_reader=open_detection_predictions,
         )
+        official = result.metrics.get("official", result.metrics.get("summary", {}))
+        if isinstance(official, Mapping):
+            parts = []
+            for key in ("AP", "AP50", "AP75", "AP_small", "AP_medium", "AP_large"):
+                if key in official:
+                    value = official[key]
+                    parts.append(
+                        f"{key}={format(value, '.6g') if isinstance(value, float) else value}"
+                    )
+            if parts:
+                print("[Metrics] Detect evaluate: " + " ".join(parts))
         print(f"[Summary] status={result.metrics.get('status', 'complete')} requested={len(truth.rows)}")
         evaluation_path = out_dir / "evaluation.json"
         for path in result.files:

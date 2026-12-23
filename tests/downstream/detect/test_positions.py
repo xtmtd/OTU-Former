@@ -39,6 +39,41 @@ def test_rpe_linear_corner_minus_key_pixels():
     assert torch.isfinite(far_actual).all()
 
 
+def test_chunked_checkpointed_rpe_matches_direct_and_backprops(monkeypatch):
+    import otuformer.downstream.detect.decoder as decoder
+
+    layer = DecoderLayer(
+        hidden_dim=8, heads=2, ffn_dim=16, rpe_hidden_dim=4
+    )
+    boxes = torch.tensor([
+        [[10.0, 20.0, 4.0, 6.0], [30.0, 40.0, 8.0, 10.0]],
+        [[12.0, 22.0, 5.0, 7.0], [32.0, 42.0, 9.0, 11.0]],
+    ])
+    keys = torch.tensor([
+        [[3.0, 5.0], [7.0, 11.0], [13.0, 17.0]],
+        [[4.0, 6.0], [8.0, 12.0], [14.0, 18.0]],
+    ])
+    direct = layer.rpe_bias(boxes, keys)
+    calls = []
+    original = decoder._checkpoint
+
+    def spy(function, *args, **kwargs):
+        calls.append(function)
+        return original(function, *args, **kwargs)
+
+    monkeypatch.setattr(decoder, "_checkpoint", spy)
+    monkeypatch.setattr(decoder, "_RPE_DIRECT_ELEMENT_LIMIT", 0)
+    monkeypatch.setattr(decoder, "_RPE_CHUNK_ELEMENT_LIMIT", 4)
+    chunked = layer.rpe_bias(boxes, keys)
+    assert calls
+    torch.testing.assert_close(chunked, direct, atol=1e-5, rtol=1e-4)
+    chunked.square().sum().backward()
+    assert all(
+        parameter.grad is not None and torch.isfinite(parameter.grad).all()
+        for parameter in layer.rpe_x.parameters()
+    )
+
+
 def test_query_and_2d_sine_positions_shape_and_scale():
     hidden = 16
     pos_trans = nn.Linear(hidden * 2, hidden * 2)

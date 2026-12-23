@@ -136,9 +136,16 @@ class TeeLogger:
         clean_message = self.ANSI_PATTERN.sub("", message)
         is_progress = any(pattern in message for pattern in self.PROGRESS_PATTERNS)
         if not is_progress:
+            if self._last_was_progress and not clean_message.strip():
+                # tqdm's final clear/close can write several whitespace/newline
+                # chunks after carriage-return frames. Show them on the terminal,
+                # keep the progress state until real content, and never persist
+                # blank progress artifacts in the log.
+                self.terminal.write(clean_message)
+                self.terminal.flush()
+                return
             if self._last_was_progress and clean_message.strip():
                 self.terminal.write("\n")
-                self.log.write("\n")
                 self._at_line_start = True
             self._write_with_timestamp(clean_message)
             self.terminal.flush()

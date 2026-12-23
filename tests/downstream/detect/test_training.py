@@ -131,6 +131,71 @@ class RecordingMetrics:
         return {"ap": 0.5, "ap50": 0.6}
 
 
+def test_device_rng_state_roundtrips_and_rejects_device_mismatch():
+    for device in [torch.device("cpu")] + (
+        [torch.device("mps")] if torch.backends.mps.is_available() else []
+    ):
+        if device.type == "mps":
+            torch.mps.manual_seed(123)
+        else:
+            torch.manual_seed(123)
+        state = training._encode_rng_state(device)
+        assert state["device"]["kind"] == device.type
+        expected = torch.rand(4, device=device)
+        torch.rand(4, device=device)
+        training._decode_rng_state(state, device)
+        torch.testing.assert_close(torch.rand(4, device=device), expected, rtol=0, atol=0)
+    cpu_state = training._encode_rng_state(torch.device("cpu"))
+    with pytest.raises(ValueError, match="does not match"):
+        training._decode_rng_state(cpu_state, torch.device("mps"))
+
+
+@pytest.mark.skipif(
+    not torch.backends.mps.is_available(), reason="MPS is unavailable"
+)
+def test_mps_tiny_fit_records_device_rng_and_cpu_snapshots(tmp_path):
+    rows = make_rows()
+    categories = CategoryMap(("Head", "Pronotum"), (7, 9))
+    train = DetectionSelection(tuple(rows), categories, {"fold": "train"})
+    val = DetectionSelection((rows[0],), categories, {"fold": "val"})
+    source = make_source(rows)
+    persistence = RecordingPersistence()
+    settings = make_settings(source, max_epochs=1, device="mps")
+    fit_detection(
+        train, val, source, settings=settings, out_dir=tmp_path / "mps-fit",
+        persistence=persistence, metrics=RecordingMetrics(),
+    )
+    snapshot = persistence.saved[-1]["snapshot"]
+    validate_snapshot_payload(snapshot)
+    assert snapshot["numeric_mode"] == "mps-float32"
+    assert snapshot["rng_state"]["device"]["kind"] == "mps"
+    assert all(tensor.device.type == "cpu" for tensor in snapshot["live_state"].values())
+    optimizer_state = next(iter(snapshot["optimizer_state"]["state"].values()))
+    assert optimizer_state["exp_avg"].device.type == "cpu"
+
+
+def test_training_progress_is_displayed_only_on_terminal(tmp_path, monkeypatch, capsys):
+    import sys
+
+    rows = make_rows()
+    categories = CategoryMap(("Head", "Pronotum"), (7, 9))
+    train = DetectionSelection(tuple(rows), categories, {"fold": "train"})
+    val = DetectionSelection((rows[0],), categories, {"fold": "val"})
+    source = make_source(rows)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    fit_detection(
+        train, val, source,
+        settings=make_settings(source, max_epochs=1),
+        out_dir=tmp_path / "out", persistence=RecordingPersistence(),
+        metrics=RecordingMetrics(),
+    )
+    captured = capsys.readouterr()
+    for label in ("Detect train", "Detect epoch 1", "Detect validation 1"):
+        assert label in captured.err
+    assert "[Info] Detect train: epoch_complete" in captured.out
+    assert "\r" not in captured.out and "\x1b" not in captured.out
+
+
 def test_fit_wires_paired_persistence_and_validation_metric(tmp_path):
     rows = make_rows()
     categories = CategoryMap(("Head", "Pronotum"), (7, 9))
@@ -236,3 +301,4 @@ def test_clip_nonfinite_refuses_update(tmp_path, monkeypatch):
         )
     assert persistence.saved == [] and persistence.published == []
     assert not (tmp_path / "out" / "history.json").exists()
+    assert not list((tmp_path / "out").glob("head_epoch_*.pth"))

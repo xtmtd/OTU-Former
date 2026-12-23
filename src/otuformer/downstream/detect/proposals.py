@@ -31,6 +31,47 @@ def _uniform_centres(height, width, view_wh, device, dtype):
     return torch.stack((xs[None, :].expand(height, width), ys[:, None].expand(height, width)), dim=-1)
 
 
+def _is_regular_full_support_level(level: SpatialLevel, view_wh: tuple[int, int]) -> bool:
+    """Select upstream regular-grid proposal centres only for native full geometry."""
+    if level.pooled:
+        return False
+    height, width = int(level.tensor.shape[1]), int(level.tensor.shape[2])
+    view_width, view_height = view_wh
+    if not torch.equal(level.coverage, torch.ones_like(level.coverage)) or not bool(
+        level.conservative_valid.all()
+    ):
+        return False
+    device = level.centres_xy.device
+    dtype = level.centres_xy.dtype
+    expected_centres = _uniform_centres(
+        height, width, (view_width, view_height), device, dtype
+    )
+    x_edges = torch.arange(width + 1, device=device, dtype=dtype) * (
+        float(view_width) / width
+    )
+    y_edges = torch.arange(height + 1, device=device, dtype=dtype) * (
+        float(view_height) / height
+    )
+    expected_extents = torch.stack(
+        (
+            x_edges[:-1].unsqueeze(0).expand(height, width),
+            y_edges[:-1].unsqueeze(1).expand(height, width),
+            x_edges[1:].unsqueeze(0).expand(height, width),
+            y_edges[1:].unsqueeze(1).expand(height, width),
+        ),
+        dim=-1,
+    )
+    return bool(
+        torch.allclose(level.centres_xy.to(device=device, dtype=dtype), expected_centres, atol=1e-4, rtol=1e-5)
+        and torch.allclose(
+            level.bin_extents_xyxy.to(device=device, dtype=dtype),
+            expected_extents,
+            atol=1e-4,
+            rtol=1e-5,
+        )
+    )
+
+
 def proposal_inventory(
     levels: tuple[SpatialLevel, ...],
     recipe,
@@ -59,6 +100,7 @@ def proposal_inventory(
                 raise ValueError("proposal transform/stride counts differ")
             grid_h, grid_w = int(tensor.shape[1]), int(tensor.shape[2])
             base_mask = (level.coverage <= 0).to(device=device, dtype=torch.float32)
+            regular = _is_regular_full_support_level(level, (view_w, view_h))
             mem4 = tensor.unsqueeze(0)
             masks = []
             grids = []
@@ -71,7 +113,11 @@ def proposal_inventory(
                     else base_mask > 0.5
                 )
                 flat = mem[0].permute(1, 2, 0).reshape(h * w, hidden)
-                if (h, w) == (grid_h, grid_w):
+                if regular:
+                    centres_grid = _uniform_centres(
+                        h, w, (view_w, view_h), device, dtype
+                    )
+                elif (h, w) == (grid_h, grid_w):
                     centres_grid = level.centres_xy.to(device=device, dtype=dtype)
                 else:
                     centres_grid = F.interpolate(
@@ -121,7 +167,10 @@ def proposal_inventory(
                 "source_offsets": offsets,
                 "eligibility": [0.01, 0.99],
                 "learned_pyramid": True,
-                "proposal_centres_from_actual_geometry": True,
+                "proposal_centres_from_actual_geometry": not regular,
+                "proposal_centre_policy": (
+                    "upstream-regular-grid" if regular else "actual-geometry"
+                ),
             }
             identity["digest"] = canonical_digest(identity)
             return ProposalInventory(memory, boxes, valid, tuple(offsets), identity)

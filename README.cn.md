@@ -169,9 +169,7 @@ otuformer --install-completion
 | `otuformer downstream classify` | 在冻结特征或最后 N 个在线块上训练／续训 AdamW 线性头，以及预测、检索、kNN、拒判校准和离线评估。 | [docs/commands/downstream-classify.cn.md](docs/commands/downstream-classify.cn.md) |
 | `otuformer downstream measure` | 测量整虫与部位：原始几何、可选双轴支持诊断（默认 `none`）、低值 KDE／稀少高值直方图筛选、独立联合／尾群对照、区域图、骨架路径与标定。 | [docs/commands/downstream-measure.cn.md](docs/commands/downstream-measure.cn.md) |
 | `otuformer downstream segment discover` | 发现类别无关前景候选并离线评价已保存 discovery 产品。 | [docs/commands/downstream-segment-discover.cn.md](docs/commands/downstream-segment-discover.cn.md) |
-| `otuformer downstream segment semantic train` | 训练一个冻结骨干语义像素头并写出可恢复 head/恢复快照。 | [docs/commands/downstream-segment-semantic-train.cn.md](docs/commands/downstream-segment-semantic-train.cn.md) |
-| `otuformer downstream segment semantic predict` | 使用已拟合语义头预测无损类别 mask 与带分数区域。 | [docs/commands/downstream-segment-semantic-predict.cn.md](docs/commands/downstream-segment-semantic-predict.cn.md) |
-| `otuformer downstream segment semantic evaluate` | 对照显式真值行离线评价已保存语义预测产品。 | [docs/commands/downstream-segment-semantic-evaluate.cn.md](docs/commands/downstream-segment-semantic-evaluate.cn.md) |
+| `otuformer downstream segment semantic` | 训练、预测或离线评估冻结骨干语义像素头，输出无损类别 mask、带分数区域、恢复快照与显式真值报告。 | [docs/commands/downstream-segment-semantic.cn.md](docs/commands/downstream-segment-semantic.cn.md) |
 | `otuformer downstream segment regions` | 聚类 patch/Part-DINO 区域、拟合原型并评价已保存区域产品。 | [docs/commands/downstream-segment-regions.cn.md](docs/commands/downstream-segment-regions.cn.md) |
 | `otuformer downstream segment exemplar` | 使用人类 CSV 或高级冻结 manifest 输入在目标图片中匹配参考概念。 | [docs/commands/downstream-segment-exemplar.cn.md](docs/commands/downstream-segment-exemplar.cn.md) |
 
