@@ -1,8 +1,8 @@
 # OTU-Former Documentation Conventions — Design
 
 Original date: 2026-09-29
-Status: **Current owner; Task 3 convention revision in progress.** The first `downstream-classify` heading-level batch is complete and accepted. The revised help/manual conventions and validator alignment are pending focused verification and operator acceptance.
-Scope: README, runtime CLI help, and `docs/commands/` manuals. Workflow Skill changes are excluded from Task 3 and reserved for Task 7.
+Status: **Current normative owner.** Historical migration and acceptance remain in their plans. The operator approved the integrated downstream parameter-family/template revisions on 2026-12-24 after reviewer verification. Approval of these conventions does not change supported CLI behavior or authorize implementation.
+Scope: README, runtime CLI help, and `docs/commands/` manuals. The workflow Skill has its own owner and consumes the approved command contracts rather than defining alternative parameter semantics.
 
 ## 1. Purpose and scope
 
@@ -12,14 +12,15 @@ and links here; it does not duplicate these templates. Rules are maintained
 against the current runtime command tree and focused documentation validation,
 not release-specific file counts or one-time migration requirements.
 
-Task 3's approved direction is concise help, command manuals as the full current
-contract, consistent parameter classification and records, and no required
-version-history section. The workflow Skill is outside Task 3 and remains
-assigned to Task 7.
+Use concise help, command manuals as the full current contract, consistent
+parameter classification and records, and no required version-history section.
+Shared implementation modules do not establish shared user semantics by themselves:
+this owner standardizes names, explanations and navigation, while training,
+inference, artifact and task designs retain their scientific/runtime contracts.
 
 This document does not authorize runtime behavior or CLI changes, help/manual
 migration batches, version changes, or releases. Those require the specific
-proposals and approvals in the parent migration plan. The CSV `image`/`id` rule
+proposals and approvals in the applicable implementation plan. The CSV `image`/`id` rule
 below is a target documentation contract; if a runtime reader differs, propose
 a separate evidence-backed implementation batch before changing code.
 
@@ -195,10 +196,89 @@ Use these functional families in the same order in CLI help and in the
 4. **Output and safety:** output destinations, overwrite, resume/recovery and
    persisted products or export controls.
 
-Omit empty groups. A multi-leaf manual lists each leaf's applicable options in
-full; common options are not replaced with a cross-page reference. Cross-cutting
-reference documents may explain shared behavior but do not replace the leaf's
-parameter record.
+Omit empty groups. A multi-leaf manual may define a genuinely shared option
+once in its functional group, with an explicit Applies to list and every
+leaf-specific type, default, mode or effect stated in the record. Put remaining
+options under their owning leaves. If the variants cannot be explained clearly
+in one record, split them by leaf rather than hiding a difference. Shared sections
+and leaf sections together must cover each leaf completely; a cross-page reference
+is not a substitute for its parameter record. Cross-cutting reference documents
+may explain shared behavior without replacing these command-local records.
+
+**Canonical help panels and order:** Use the following English titles and
+relative order across top-level and nested executable commands. Omit empty
+panels; do not add ineffective options or training controls to prediction/offline
+leaves merely to fill the sequence. `doctor` and `update` may retain their small
+unpanelled operational option sets; built-in help/completion controls are outside
+this parameter taxonomy.
+
+| Order | Panel title | Ownership |
+| --- | --- | --- |
+| 1 | `Input and identity` | Dataset/image/table inputs, annotations, IDs, split/group/query/gallery selectors and source-selection metadata |
+| 2 | `Feature source` | Checkpoints/initial weights, exported encoders, cached features, readout artifacts, feature branch/layer/pooling/normalization and input encoding/preprocessing settings |
+| 3 | `Model` | Model architecture, head/decoder dimensions and structural task-model settings; not optimizer or deployment-output settings |
+| 4 | Task-specific algorithm panels | Scientifically distinct objectives, discovery/foreground/region generation, measurement, clustering or other task algorithms; explicit order belongs to the leaf's reviewed layout |
+| 5 | `Optimization` | Trainable blocks/freezing, epochs, optimizer/group LRs, schedules, warmup, weight decay and training-only loss weighting policies |
+| 6 | `Augmentation` | Training views/crops, augmentation recipe and orientation policy; not inference resize/TTA |
+| 7 | `Validation and checkpoints` | Training monitor/selection, early-stopping patience, validation cadence, checkpoint save cadence and retention |
+| 8 | `Inference` | Prediction-time recipes, TTA scales and scientific prediction/fusion settings |
+| 9 | `Ranking` | Retrieval/kNN ranking, neighbor counts and ranking-score controls |
+| 10 | `Rejection` | Prediction acceptance/unknown thresholds and rejection policy |
+| 11 | `Calibration` | Classification threshold-fitting targets/protocol; unrelated spatial measurement calibration stays in its task-specific algorithm panel |
+| 12 | `Evaluation and reporting` | Evaluation metrics/protocol, reporting/diagnostic sampling and frequency, visualization contents and display settings |
+| 13 | `Runtime and reproducibility` | Device, batch size, workers, CPU budgets, seed and applicable strict deterministic execution |
+| 14 | `Output and safety` | Output destinations/products/formats, serialization/export switches, overwrite and resume/recovery |
+
+Training follows input/feature/model/task, Optimization, Augmentation, Validation
+and checkpoints, optional Evaluation and reporting, Runtime and reproducibility,
+Output and safety. Prediction follows input/feature/model/task, Inference,
+applicable Ranking/Rejection, optional Evaluation and reporting, runtime, output.
+Offline evaluation follows input, applicable task/evaluation controls, runtime,
+output. A mixed-purpose leaf uses the same relative order for all applicable
+panels; mode applicability is stated on each affected option, not represented by
+repeating a panel in a different position.
+
+Do not use alternate titles such as `Input`, `Input data`, `Input and output`,
+`Input, output, and initialization`, `Model and feature source`, `Detection
+model`, `Views and augmentation`, `Optimization and teacher`, `Prediction`,
+`Safety` or `Recovery and safety` for these common roles. Task-specific algorithm
+panels may use precise domain titles; record their per-leaf order explicitly and
+keep the same order in help and leaf-local manual sections. They cannot swallow
+common-role parameters simply to avoid an applicable common panel. Do not merge
+common panels even when one contains only one option; omit only empty ones.
+
+**Parameter placement is semantic, not based on declaration history or name
+alone:**
+
+- Put the same role in the same panel across leaves. `--out-dir`, overwrite and
+  resume belong at the end in Output and safety; an input image root belongs in
+  Input and identity even when encoding uses it. Model initialization checkpoint
+  and its weight-source selector belong in Feature source, not recovery/safety.
+- Use Feature source for inference input size/transform and feature construction;
+  use Augmentation for training crop/view construction. An evaluation-only resize
+  used by periodic training diagnostics belongs in Evaluation and reporting;
+  document that it does not set training crop size. TTA belongs in Inference.
+- Put augmentation/orientation controls in Augmentation on every training leaf;
+  optimizer/schedule/teacher update controls in Optimization. Keep scientific
+  objective definitions/targets in task algorithm panels, even when a related
+  scalar also participates in the objective. An existing objective parameter's
+  scientific owner resolves genuinely ambiguous roles in the reviewed layout.
+- Put monitor, patience, checkpoint cadence and retention in Validation and
+  checkpoints, including final/latest-only trainers without a best monitor.
+  Logging frequency and auxiliary metric/UMAP controls belong in Evaluation and
+  reporting. Runtime seeds/device/batch/workers do not move into task panels.
+- Put product selection, file format and export-only serialization controls in
+  Output and safety. Controls changing actual features, scores, regions, boxes
+  or masks stay in their feature/task/inference panels, not output merely because
+  their results are saved. For example, algorithmic region merging is a task
+  control, while saving an overlay is an output-product switch; visualization
+  styling belongs in Evaluation and reporting.
+
+Help and its manual use the same functional classification. Shared-first
+multi-leaf manuals may document shared options once with explicit applicability
+and variants as above; their section structure need not copy each leaf's panels
+literally. Preserve the applicable relative panel order inside each leaf and do
+not use shared prose to conceal a differently classified option.
 
 ### 4.2 Five-field parameter record
 
@@ -226,6 +306,16 @@ brief explanation and typical use for **each value**, not one general sentence
 for the option. Keep long mathematical rationale out of the record and link or
 explain it in the appropriate detailed contract. Safety, resume, overwrite,
 resource and output effects belong in Constraints / effects whenever relevant.
+
+**Effective-value explanation:** Distinguish a parser default from an effective
+value inherited from a fitted head, prototype, readout artifact or resume state.
+State what omission, explicit `auto`, explicit zero and an explicit conflicting
+value mean where they differ. Describe conditional defaults and inactive-option
+rejection without advertising proposed values as current behavior. For repeatable
+options, show one occurrence per value and define ordering, duplicates and units;
+for comma-separated selectors, show the actual accepted syntax instead. Do not
+infer that every list-valued parameter uses the same encoding. State whether an
+option is hidden, reserved or unsupported in a source mode when that matters.
 
 **Compatibility alias format:** Keep the canonical spelling alone in the
 parameter heading. If implemented aliases exist, add one optional metadata line
@@ -293,7 +383,10 @@ manual. Use this order:
 4. **Options:** preserve every runtime option and its automatic type, default,
    required marker and enumerated choices. Order option panels as input and
    identity, task/algorithm, device/parallelism, output/safety; omit empty groups
-   and use only a few purpose-based subgroups inside task/algorithm.
+   and use the canonical common titles, semantic ownership and relative order in
+   §4.1. Keep only a few purpose-based subgroups for genuinely task-specific
+   algorithms; their reviewed per-leaf sequence is explicit, not declaration-order
+   accident.
 
 Keep each option's custom help short and useful. State its purpose; do not repeat
 metadata already rendered by the CLI. Add the minimum CSV column requirement
@@ -312,141 +405,100 @@ authorize bulk shortening or runtime edits by itself.
 
 ### 5.1 Reusable parameter templates
 
-Use this catalog when standardizing option names, defaults/choices, panel placement
-or custom help. It is based on the 21 registered runtime leaves inspected for
-this revision (238 distinct long option names plus `-y`; 239 declared flag spellings across 21 leaves; 65 long names occur in more than one leaf). The
-listed defaults and meanings describe the current CLI, not approved target
-values. A repeated name is reusable only when its role and behavior match; mark
-other occurrences as explicit variants. Commands not named in a template keep
-their leaf-specific parameters and use the general rules above.
+Use these templates for equivalent user roles, not to impose identical algorithms,
+defaults or supported modes. Derive current command paths, canonical spellings,
+aliases, types and parser defaults from the registered CLI and its schema; verify
+effective values, validation and side effects with the owning resolver/runtime.
+Do not freeze command counts, shared-option counts or per-leaf defaults here.
+The catalog is not a full option inventory: manuals retain complete leaf records.
 
-#### Approved canonical parameter names
+#### Canonical parameter names
 
-These target names are approved for functionally equivalent parameters in new
-development and subsequent Task 3 migration proposals. They are not a claim that
-the existing CLI already accepts them. Command manuals and runtime schemas must
-continue to describe implemented spellings until their migration is completed.
-Naming approval does not approve aliases, removal of old spellings, default or
-behavior changes, or persisted-field migrations. The parent plan records the
-approved preference to retain old spellings wherever feasible; exact alias
-sets, exceptions and conversion rules remain batch execution decisions. Apply the same name only to the same functional
-role, and preserve each leaf's actual input schema and applicability.
+Use the following established spellings for matching roles. Existing aliases
+remain compatibility inputs, not additional concepts or a naming pattern for new
+options. Consult the current schema for each leaf's accepted aliases; the examples
+below are not an exhaustive alias registry. A new name, alias removal or meaning
+change still needs its own approved migration.
 
-| Functional role | Canonical name | Existing spellings / affected leaves | Required distinction |
-|---|---|---|---|
-| Source image root | `--input-images-dir` | Replace `cam --images-dir`; retain existing uses elsewhere. | Requiredness and image/feature/cache modes remain leaf-specific. |
-| Random seed | `--seed` | Replace `cluster --random-state`; retain existing uses elsewhere. | State the randomized operation; do not change its default or seed algorithm. |
-| Total training epochs | `--max-epochs` | Replace `finetune --finetune-epochs`; retain pretrain and downstream training names. | Total includes completed epochs on resume, not additional epochs. |
-| Base or primary learning rate | `--learning-rate` | Replace `pretrain --lr`; retain classify/segment primary head rates. | Explain the optimized component; a primary rate does not replace separately controlled component rates. |
-| Explicit backbone learning rate | `--backbone-learning-rate` | Replace `finetune --finetune-lr`; retain segment's existing option. | Finetune backbone rate and segment unfrozen-block rate retain their different applicability/defaults. |
-| Explicit head learning rate | `--head-learning-rate` | Replace `finetune --metric-head-lr`. | Includes the embedding head and, where applicable, classifier; preserve fallback to the backbone rate. Do not add a second name for a primary head rate already exposed as `--learning-rate`. |
-| Best-epoch selection metric | `--select-by` | Replace `downstream classify train --monitor`; retain segment train's name. | Preserve task-specific choices, tie handling and early-stopping behavior. |
-| Visualization switch | `--visualize` | Replace `downstream measure --visualise`. | Standardize spelling only; do not merge with `--save-overlay` or role-specific visualization controls. |
-| General input selection CSV | `--input-data` | Replace `extract --label-csv` and `cam --label-csv`; retain downstream input-selection names. | Selection and metadata roles remain explicit; cluster's metrics label CSV stays `--label-csv` (existing `--labels` alias is not generalized). |
-| Feature checkpoint branch | `--feature-branch` | Replace extract/export `--use-student` with an explicit `teacher`/`student` selector; retain downstream names. | Preserve per-product support and checkpoint-family behavior. A boolean-to-choice conversion needs explicit omission and conflict rules; pretrain initialization remains `--init-source`. |
-| Support-estimation replicates | `--support-replicates` | Replace cluster `--num-replicates` and diversity `--nj-bootstrap`. | Zero disables; preserve UPGMA versus NJ outputs and defaults. |
-| Support-estimation resampling | `--support-mode` | Retain cluster name; replace diversity `--nj-bootstrap-mode`. | Preserve `subsample` versus `bootstrap` meanings. |
-| Support subsampling fraction | `--subsample-ratio` | Retain cluster name; replace diversity `--nj-subsample-ratio`. | Fraction of embedding dimensions; retain mode-specific applicability. |
-| Main CPU computation parallelism | `--cpus` (retained) | Pretrain/finetune/extract/segment use numerical-library threads; cluster/diversity use support-estimation thread pools; measurement uses image-level processes. | Explain each leaf's unit, stage, default and cap. This is not a strict whole-program CPU-core limit; loading workers and nested library threads may be separate. |
-| Image loading/preparation workers | `--num-workers` (retained) | Existing image-loading/preparation leaves; CAM currently marks it reserved. | Distinct from `--cpus` where both exist. Explain the actual stage and zero-worker behavior where supported; preserve reserved status. |
+| Functional role | Canonical name | Compatibility and scope |
+| --- | --- | --- |
+| Source image root | `--input-images-dir` | CAM retains `--images-dir` as an alias; image/feature/cache requiredness is leaf-specific. |
+| Random seed | `--seed` | Cluster retains `--random-state`; state the randomized operation, not a universal exact-replay promise. |
+| Total training epochs | `--max-epochs` | Finetune retains `--finetune-epochs`; totals include completed epochs on resume, not additional epochs. |
+| Primary learning rate | `--learning-rate` | Pretrain retains `--lr`; name the optimized component rather than assuming it is always a head. |
+| Separate backbone rate | `--backbone-learning-rate` | Finetune retains `--finetune-lr`; tuning eligibility, parameter groups and fallback remain task-specific. |
+| Separate head rate | `--head-learning-rate` | Finetune retains `--metric-head-lr`; covers its embedding head and applicable classifier, with the documented backbone-rate fallback. Do not duplicate a primary head rate already named `--learning-rate`. |
+| Best-epoch metric | `--select-by` | Classify retains `--monitor`; supported metrics, ties, cadence and stopping remain task-owned. No decorative option for final/latest-only trainers. |
+| Visualization switch | `--visualize` | Measurement retains `--visualise`; not interchangeable with overlays, crop exports or task-specific visualization controls. |
+| General selection CSV | `--input-data` | Extract/CAM retain `--label-csv`; cluster's metrics label CSV still uses `--label-csv`/`--labels` for a different role. |
+| Encoder branch | `--feature-branch` | Teacher/student selection where supported. Removed `--use-student` is not an accepted alias; initialization source remains `--init-source`. |
+| Support estimation | `--support-replicates`, `--support-mode`, `--subsample-ratio` | Cluster/diversity keep their implemented legacy aliases; retain UPGMA versus NJ products and resampling semantics. |
+| Main CPU computation | `--cpus` | Name library threads, thread-pool workers or image worker processes, stage, cap and serial behavior. Not a whole-program core limit. |
+| Image preparation/loading | `--num-workers` | Distinct from `--cpus`; name the stage and zero-worker behavior. Reserved options must remain explicitly reserved. |
 
-**Retained names and boundaries:** Do not rename network input-size controls in
-this migration: retain `--imgsz`, `--extract-size` and the separate crop/tile
-controls with their current roles. Retain `--cam-batch-size` separately from
-`--batch-size` (the current CAM CLI caps its effective value at 8). Retain
-`--num-workers` for DataLoader workers, including CAM's reserved status;
-`--checkpoint`, `--head`, `--init-checkpoint` and `--init-source` for their distinct
-model roles; path-valued versus boolean `--resume`; and separate
-`--feature-norm` / `--feature-l2-normalize` controls. Existing shared role names
-such as `--train-data`, `--val-data`, `--query-data`, `--gallery-data`,
-`--truth-data`, `--known-data`, `--unknown-data`, `--visualize-data`,
-`--out-dir`, `--overwrite`, `--device` and `--weight-decay` remain unchanged.
-Defaults, CSV semantics and persistence contracts are not normalized by naming.
+Retain distinct model roles (`--checkpoint`, `--head`,`--readout-artifact`,
+`--init-checkpoint`), data roles (`--train-data`, `--val-data`,
+`--truth-data`, `--query-data`, `--gallery-data`, `--known-data`,
+`--unknown-data`, `--reference-data`, `--calibration-data`), and output/safety
+roles. Retain `--imgsz`, `--extract-size` and crop/tile controls with their
+actual meanings; `--cam-batch-size` is not an alias of `--batch-size` and its
+current effective cap of 8 must remain explicit in CAM help/manual guidance. Do not
+merge `--feature-norm` with `--feature-l2-normalize`, or path-valued training
+`--resume` with boolean batch recovery. Shared spellings do not normalize
+schemas, scientific behavior, defaults or persisted keys.
 
-**CPU parallelism guidance:** Keep the existing `--cpus` name across numerical
-threads, support-estimation thread pools and image-processing pools. These are
-alternative implementations of a command's main CPU parallelism, not a reason
-to expose separate names. Keep `--num-workers` independently adjustable for
-image loading/preparation where applicable. Help must name the controlled stage
-and unit (library threads, thread-pool workers or worker processes), plus any
-serial behavior and effective cap needed to choose a value. Do not promise a
-whole-program core limit or imply control of nested threads/other pools. Preserve
-existing scheduling and defaults; this decision does not introduce a global
-resource allocator. More specific controls require a demonstrated need to tune
-multiple computation pools independently within one command.
+#### Shared help and parameter-record templates
 
-**Learning-rate role guidance:** A primary `--learning-rate` may control the
-pretraining model or a downstream task head; help must name the actual component.
-An independently adjustable backbone/head rate uses its qualified name. In
-finetune, explicitly state that `--head-learning-rate` covers the embedding head
-and applicable classifier and defaults to `--backbone-learning-rate`. In
-classify/segment training, state that the primary `--learning-rate` is for the
-head and explain a separate backbone rate where available. Do not infer
-identical optimized components or inheritance behavior from shared spelling.
+Use the short form in help, filling in the actual component/stage and important
+warning. Put the full applicability, effective-value and compatibility explanation
+in the leaf's five-field manual record. The families below describe reusable
+explanations, not a requirement that every listed task expose every option.
 
-**Validation and schema guidance:** When reporting renamed options, leaf-specific
-errors use the implemented canonical spelling. Shared validators with different
-leaf spellings use a leaf-supplied canonical spelling (from the existing runtime
-option/schema metadata where available) or unambiguous neutral wording; do not
-guess the flag from a preserved internal identifier. Do not import CLI/schema
-code into core validators just to format an error. Test the user-visible message
-for each affected renamed leaf. Unchanged `--cpus` errors remain valid.
+| Family / existing names | Reusable short form | Required leaf-specific explanation |
+| --- | --- | --- |
+| Input roles: `--input-data`, train/val/truth/query/gallery/known/unknown/reference/calibration data | `CSV selecting <role> rows; required fields: <minimum fields>.` | Image path versus stable identity (§4.3), labels/support/group requirements, split overlap rules and whether this role fits, calibrates, predicts or evaluates. Do not use final test rows for selection/calibration by implication. |
+| Source alternatives: `--checkpoint`, `--embeddings`, `--spatial-input`, `--feature-id` | `<Online encoder checkpoint / compatible fixed feature product> for <operation>.` | Exact source alternatives, input family, feature identity, image-root needs and source-mode restrictions. Fixed products do not provide online augmentation, backbone gradients or unencoded TTA views. |
+| Fitted artifacts: `--head`, `--readout-artifact`, `--prototypes`, `--basis-artifact`, `--reference-manifest` | `Fitted <artifact> used for <operation>.` | Distinct artifact types and pairing/identity constraints; inherited settings and explicit conflicts; whether a file is loaded, fitted or exported. A matching shape/name is not compatibility. |
+| Feature selection: `--feature-branch`, `--feature-layers`, `--feature-layer-preset` | `Read <branch / ordered complete-block sources / named source preset> for <representation>.` | Selector syntax, mutual exclusion, block indexing/order, supported presets and omission/inheritance. Do not imply all consumers accept the same selector forms. |
+| Feature processing: `--feature-norm`, `--feature-aggregation`, `--feature-patch-pool`, `--feature-fusion` | `<Normalize / aggregate / pool / fuse> <the named representation>.` | Global image vectors versus spatial grids; operation order, allowed combinations, fixed versus learned state and fitted identity. Regions/exemplar fixed-fusion restrictions are not semantic/detect learned-fusion support. |
+| Resolution and spatial inference: `--extract-size`, `--inference-mode`, `--tile-size`, `--tile-overlap`, `--tta-scales` where supported | `<Input side / window size / extra inference sides> for <stage>.` | Pixels versus ratios, source versus model coordinates, patch compatibility, base-size inheritance, overlap/duplicate rules, online/cache availability and work limits. Training crops, evaluation extraction, fusion levels and TTA views are different concepts. |
+| Training optimization: `--learning-rate`, qualified component rates, `--weight-decay`, `--max-epochs`, `--lr-schedule`, `--warmup-epochs` | `<Rate / decay / schedule / warmup> for <optimized component>.` | Parameter groups/fallbacks, epoch versus update timebase, fractional warmup, active schedules, conditional defaults, planned horizon and saved-state inheritance. Templates do not change the current defaults. |
+| Backbone training: `--trainable-blocks` | `Train <task-defined suffix of N transformer blocks>; 0 trains no transformer blocks.` | Suffix endpoint, source reachability, non-block backbone/head trainability, eligible architecture, original-image/online needs and separate LR. Finetune retains trainable non-block parameters at zero; strict downstream freezing is task-specific. Classify frozen CPU and online tuned execution paths need different device descriptions. |
+| Augmentation and long tail: `--augmentation`, `--long-tail`, DRW controls | `Training <views / loss weighting>: <each supported value and meaning>.` | Task recipe, geometry/labels, fixed-feature limits and recovery. CB-DRW classification, positive detection VFL weighting and semantic pixel CE weighting are not one loss contract. |
+| Validation/saves: `--select-by`, `--early-stopping-patience`, `--save-every-epochs` | `<Monitor / patience / snapshot cadence> for <validation or recovery role>.` | Monitor definition/direction, patience unit, ties/cadence, saved-best versus latest, checkpoint publication and resume. Do not introduce best selection into pretrain/finetune via shared wording. |
+| Annotations: `--coco-instances`, `--categories`, `--assume-annotations-complete`, `--input-bbox-format` | `<Truth annotations / exact category selection / completeness assertion / input box format>.` | Truth versus foreground/reference inputs, category names/order/default scope, partial/unknown annotations and override precedence. Annotation presence alone does not establish completeness; input parsing is not output serialization. |
+| Foreground/reference/calibration controls | `<Source / support / calibration selection> for <specific task stage>.` | Reference support types, alpha versus annotation/full-image meaning, fitting/calibration scope and matching query conditions. Same flag or value spelling across regions/exemplar is not identical behavior. |
+| Scores, thresholds and caps | `<Threshold / cap> applied at <named prediction, ranking or evaluation stage>.` | Inclusive/exclusive boundary, unit, per-image/per-class scope and order versus filtering. Predict-time deletion cannot be recovered by evaluate; diagnostic thresholds/caps do not redefine official AP. `--max-detections` and COCO `--max-dets` are not synonyms. |
+| Calibration/rejection: `--calibration`, `--score-method`, rejection thresholds | `<Calibration artifact / score / manual threshold> for <rejection decision>.` | Score direction/range, known/unknown selection roles, manual-versus-fitted interactions, gallery/model/feature identity and applicable inference recipe. Do not imply thresholds transfer across changed representations. |
+| Runtime: `--device`, `--batch-size`, `--num-workers`, `--cpus`, `--seed` | `<Device / batch size / loading workers / CPU parallelism / seed> for <actual operation>.` | Encoding versus optimization versus report stages, tuned/frozen/fixed paths, caps, reserved options and fallback. State controlled randomness, not a cross-environment bitwise guarantee. Strict determinism is not a supported option until separately implemented. |
+| Offline evaluation: `--predictions`, `--truth-data` | `Saved <product> to evaluate against <exact truth selection>; no encoder runs.` | Accepted product family, row/coverage matching, required companion evidence and input/output separation. Online options retained in combined-mode leaves must have explicit offline applicability/rejection rules. |
+| Output and recovery: `--out-dir`, `--overwrite`, `--resume` | `Directory for <product/report>.` / `Replace existing output after preflight.` / `Continue <training snapshot / same batch request>.` | Cleanup/failure residue, path versus boolean resume, saved configuration, repaired units and incompatible requests. Never promise generic rollback, atomicity or universal checkpoint support. |
+| Product selection: `--output-kind` | `Product to write: <each value, contents and typical use>.` | Explain every supported value; extraction and ONNX export have different product contracts. State companion artifacts and feature/format constraints instead of transferring a value's meaning between commands. |
+| Export/render controls: `--save-overlay`, `--save-object-crops`, `--save-masked-image`, `--output-bbox-format`, `--coco-representation`, `--coco-mask-format` | `Export <product/representation> in <coordinate/serialization form>.` | Task-specific accepted modes, original-image support, clipping/crop geometry, holes/fidelity and whether controls change scored predictions or presentation only. Box-only detection does not acquire segmentation/mask support through shared export names. |
 
-Schema parameter identity is command-scoped: use `(command path, name)` for
-internal lookup and the same entry's `opts[0]` for canonical display/argv. Neither
-`name` nor `opts[0]` alone establishes cross-command semantic equivalence; compare
-role, type, applicability and effects before aggregating parameter families.
+#### Reuse and semantic boundaries
 
-#### Global templates
+- Use the same name and reusable explanation only when role, type, applicability,
+  units, source-mode effects and omission/inheritance semantics match. Specialize
+  the component/stage phrase and constraints; do not copy unrelated choices or
+  defaults just because a helper or option name is shared.
+- Shared vision, training, input-validation and export behavior belongs to its
+  lower-level owner under the master architecture. CLI modules own parsing and
+  orchestration. Reuse existing definitions where semantics match, but do not
+  import another task's CLI/runtime to obtain help text or add a global option
+  registry solely to centralize prose. A local template is sufficient where there
+  is real identical reuse; different help can be correct when behavior differs.
+- Error messages use the leaf's implemented canonical spelling or unambiguous
+  neutral wording. Shared validators accept the necessary naming context without
+  importing CLI/schema merely to format an error; preserve input validation.
+- Schema identity is command-scoped: use `(command path, parameter name)`, and that
+  entry's first option spelling for canonical argv/display. Do not group by an
+  internal identifier or flag alone. Help, schema, bilingual records and relevant
+  Skill guidance change together only in an approved behavior/help migration.
+- Logs/progress, scientific monitor/reproducibility/TTA rules and artifact schemas
+  remain with their normative owners. This catalog governs how to explain those
+  contracts; it neither approves warmup defaults nor adds TTA/strict-mode support.
 
-| Template | Current uses / distinctions | Reusable help form |
-|---|---|---|
-| Output directory `--out-dir` | 19 leaves. Required in downstream leaves; standalone commands have different `runs/<command>` defaults. Some outputs are products, others reports. | `Directory for <product/report>.` Runtime shows requiredness/default. Name the output role; add a safety/overlap constraint only where it differs. |
-| Replace output `--overwrite` | 19 leaves, default `False`. Actual cleanup and failure residue differ by command. | `Replace existing output after preflight.` Add the command-specific cleanup/failure boundary; never imply rollback or atomicity generically. |
-| Image root `--input-images-dir` | 12 current leaves; CAM currently uses `--images-dir` and targets the canonical name above. Required for image-backed training/extraction; optional or mode-dependent for downstream/cache and measurement workflows. | `Root directory of the source images.` Add when required and the exact mode/CSV column that uses it. |
-| Model checkpoint `--checkpoint` | 12 leaves; required in `cam`/`export`, optional in feature-source alternatives, initialization input in `finetune`, resume is a separate option. | `Checkpoint used for <initialize/encode/infer/export>.` State the role, accepted family only when constrained, and source alternatives/conflicts. Never call initialization, inference and resume one contract. |
-| Compute device `--device` | 12 leaves; current choices are `auto`, `cpu`, `cuda`, `mps`, usually default `auto`. Downstream linear heads may train on CPU while the device is used only for feature encoding. | `Device for <actual computation>.` Choices/default are runtime-rendered. Name the computation and any different device used by another stage. |
-| Encoding batch `--batch-size` | 11 leaves, currently default `32`; scope differs between training updates and feature encoding. | `Batch size for <encoding / head updates / both>.` Keep the scope phrase; runtime renders the value. |
-| Loader workers `--num-workers` | 12 leaves, current default `4`; `cam` marks the option reserved, while other commands use it for actual image loading/preparation. | `DataLoader workers for <loading stage>.` A reserved option must say it is reserved and must not borrow the active-worker template. |
-| Reproducibility `--seed` | 11 current leaves, current default `42`; cluster's `--random-state` targets the same name; `evaluate` uses it for deterministic reporting rather than model inference. | `Random seed for <randomized operation>.` Add a range only if that leaf enforces one. |
-| Main CPU parallelism `--cpus` | 10 leaves; numerical-library threads in pretrain/finetune/extract/segment, support-estimation thread pools in cluster/diversity, image-level processes in measurement; defaults include `1`, `8`, `12`. | `CPU threads for <libraries/operations>.` / `Thread-pool workers for support estimation.` / `Image worker processes; 1 runs serially, capped by selected image count.` Explain the actual stage/unit; preserve scope, default and cap without promising a whole-program CPU limit. |
-| Existing-run recovery `--resume` | 9 leaves; path-valued checkpoint in pretrain/finetune/classify-train, boolean continuation in classify inference and segment. Omitted values may inherit saved settings; restrictions vary. | Path form: `Checkpoint for resuming <training run>.` Boolean form: `Continue this same request in <output directory>.` State input resupply, inheritance and overwrite compatibility only as applicable. |
-| Selection CSVs | Shared role names include `--train-data`, `--val-data`, `--truth-data`, `--query-data`, `--gallery-data`, `--visualize-data`; schemas vary by workflow and image/feature mode. | `<Role> CSV selecting <rows>. Required columns: <minimum role-specific fields>.` For image-reading workflows, `image` is the image-root-relative path and row identity; with both columns, `image` resolves the file and `id` is stable identity; with only `id`, it must be a valid image-root-relative path and serves as both. In feature-only/result-selection workflows, `id` alone identifies the row and is not interpreted as an image path. Add the exact role-specific label/group/truth fields. |
-
-#### Workflow-local parameter matrix
-
-The matrix groups parameters by shared function across command families. The
-name column records current spellings and approved canonical targets from the
-table above; target spellings are not current CLI aliases until implemented. Reuse names and help when contracts
-match; retain the listed leaf-specific constraints. Runtime-rendered types,
-defaults and choices remain authoritative until a separately approved migration.
-
-| Function / roles | Applicable leaves | Current name → approved target / retained name | Reusable help template | Keep explicit |
-|---|---|---|---|---|
-| Training selection | `pretrain`, `finetune`, `downstream classify train`, `downstream segment semantic train` | `--train-data` → `--train-data`; `--val-data` → `--val-data` | `CSV selecting <training/validation> rows with <required columns>.` | Labels are optional for pretrain; labels define classes for fine-tune/classification; segment uses supervised rows. Classification validation labels must cover training classes; segment validation rows must be disjoint. Image-reading identity follows §4.3, including `id`-only relative image paths. |
-| Training duration/saves | Same four training leaves | `--finetune-epochs` → `--max-epochs`; other `--max-epochs` and `--save-every-epochs` retain their names | `Total training epochs, including completed epochs on resume.` / `Save a <checkpoint/recovery snapshot> every N epochs.` | Current total-epoch defaults are 20 for finetune (`--finetune-epochs`) and 50 for the other three leaves; preserve them. Segment calls it a recovery snapshot; retain final-save behavior where applicable. |
-| Optimizer | Same four training leaves | `--lr` → `--learning-rate`; `--finetune-lr` → `--backbone-learning-rate`; `--metric-head-lr` → `--head-learning-rate`; existing `--learning-rate`, `--backbone-learning-rate` and `--weight-decay` retain their roles | `AdamW <learning rate/weight decay> for <model component>.` | Distinguish encoder vs head rates. Weight-decay defaults are 0.05 for pretrain and 0.0001 for fine-tune/classification/segment heads; do not silently normalize. |
-| Training augmentation / recovery | Same four training leaves | `--augmentation` → `--augmentation`; path-valued `--resume` → `--resume` | `Training augmentation: <value>: <short meaning/use>; ...` / `Checkpoint path for resuming this training run; resupply matching inputs.` | Choices, experimental/cache/checkpoint constraints, snapshot identity, inherited settings and overwrite conflict vary by leaf. Explain every enum value. Boolean inference `--resume` is a different contract and is not included here. |
-| Shared training runtime | Same four training leaves | `--batch-size`, `--num-workers`, `--device`, `--seed` keep current names | `Batch size for <head updates / feature encoding / both>.` / `DataLoader workers for <loading stage>.` / `Device for <actual computation>.` / `Random seed.` | Current batch size 32, workers 4, seed 42. Linear heads train on CPU; device selects feature-encoding device. Segment retains `--cpus` for numerical-library threads, separate from image-loading/preparation `--num-workers`. |
-| Image-root and model source | `extract`, `cam`, classify `predict`/`retrieve`/`knn`/`calibrate`, segment `discover`/`semantic train`/`semantic predict`; also training leaves | CAM `--images-dir` → `--input-images-dir`; existing `--input-images-dir` and `--checkpoint` retain their names | `Root directory for image paths in the selected rows.` / `Checkpoint used to <initialize / encode / predict / export> for <operation>.` | Requiredness, cache/offline availability, checkpoint family and source alternatives vary. Initialization, inference, export and resume roles must not be conflated. Image IDs follow §4.3. |
-| Feature representation / preprocessing | `extract`, `export`, CAM and downstream classify/segment leaves that expose these controls | `--use-student` → `--feature-branch` with the conversion rules above; existing `--feature-branch`, `--feature-layers`, `--feature-norm`, `--extract-size`, `--eval-transform` retain their names | `Feature/preprocessing setting for <operation>; omitted <uses default / inherits fitted-head or checkpoint setting>.` | State choices and explain each value briefly. Predict-time explicit values may have to match the fitted head. `--use-student` is not mechanically equivalent to branch selection; product applicability differs. |
-| Feature product selection | `extract`, `export`, segment cache consumers | `--output-kind` → `--output-kind`; `--spatial-input` → `--spatial-input` | `Product to write: <value>: <what it contains and typical use>; ...` / `Completed spatial-feature product used instead of online checkpoint encoding.` | Explain every `--output-kind` value; extract and export produce different product contracts. State mutual exclusion and feature compatibility for spatial input. |
-| Feature encoding / inference runtime | `extract`, `cam`, classify `predict`/`retrieve`/`knn`/`calibrate`, segment `discover`/`semantic train`/`semantic predict` | `--batch-size`, `--num-workers`, `--device`, `--seed` keep current names | Reuse global runtime templates, naming the encoded/predicted stage. | Cached input can bypass the encoder; `cam`'s worker option is reserved. Do not describe head training as device-accelerated when the head is CPU-trained. |
-| Query / gallery / calibration rows | classify `predict`, `retrieve`, `knn`, `calibrate`, `evaluate` where exposed | `--query-data`, `--gallery-data`, `--known-data`, `--unknown-data` keep role names | `CSV selecting <query/gallery/known/unknown> rows with <required columns>; labels are <required/optional for this operation>.` | State scoring/calibration role and query-gallery ID disjointness where enforced. For image-reading modes follow §4.3; feature-only IDs are identities, not image paths. |
-| General input selection | `extract`, `cam`, classify `predict`, segment `discover`/`semantic predict` | extract/CAM `--label-csv` → `--input-data`; existing `--input-data` retained | `CSV selecting input images with <required columns>; optional metadata: <fields>.` | Preserve each reader's current schema and selection behavior. Cluster's metrics-only label CSV keeps its name. Target CSV identity semantics do not independently authorize reader changes. |
-| Best-epoch metric | classify `train`, segment `semantic train` | `--monitor` → `--select-by`; existing segment name retained | `Validation metric for best-epoch selection and early stopping: <value>: <meaning>; ...` | Choices, ties, warmup/weighting and early-stopping rules remain task-specific; resume identity is preserved. |
-| Support estimation | `cluster`, `diversity` | `--num-replicates` / `--nj-bootstrap` → `--support-replicates`; `--nj-bootstrap-mode` → `--support-mode`; `--nj-subsample-ratio` → `--subsample-ratio`; `--cpus` retained | `Support-estimation replicates; 0 disables.` / `Resampling: subsample (without replacement) or bootstrap (with replacement).` / `Fraction of feature dimensions per subsample.` / `Thread-pool workers for support estimation.` | UPGMA clade support and NJ consensus products differ. Preserve defaults, seed behavior, output names and mode-specific applicability. |
-| Saved-product evaluation | classify `evaluate`, segment `semantic evaluate`, offline segment `discover` | `--predictions` → `--predictions`; `--truth-data` → `--truth-data` | `Saved <prediction/ranking> product to evaluate; this mode does not run model inference.` / `CSV selecting the exact truth rows required for <metric/task>.` | State accepted artifact kind, exact truth matching/coverage and required companion evidence. Do not list encoder/checkpoint options for offline evaluation. |
-| Report destination / replacement | All product and report leaves; especially saved-product evaluators | `--out-dir`, `--overwrite` keep current names | `Directory for <product/report>.` / `Replace existing output after preflight.` | Evaluation output must be separate from its input product. Describe cleanup and failure residue per leaf; never imply generic rollback/atomicity. |
-| Measurement source / workers | `downstream measure` | `--cpus`, `--coco-instances`, `--mask-dir`, `--categories` retain their names | `Choose one input source: <COCO instance masks / explicit mask directory>.` / `Repeatable exact category name; omitted selects <runtime default>.` / `<Operation> worker processes; 1 runs serially.` | State image-root requirements, mask schema, category behavior and worker unit/cap. This budget is image-level process parallelism, distinct from numerical-library threads and support-estimation thread pools. |
-
-This matrix is the reusable help-template source for functionally similar
-parameters across workflows, including training, extraction/prediction and
-evaluation. It is not a full inventory of leaf-specific algorithm controls;
-those remain in command documents. An approved target name still needs an execution batch identifying affected
-leaves and compatibility consequences; any default or behavior change needs its
-own decision;
-this matrix alone authorizes no runtime changes.
 
 ### 5.2 Published help URLs
 
@@ -468,12 +520,15 @@ requirement.
 6.1 **Checklist.** A new command is not complete until all of the following
 hold. An internal module with no CLI surface needs no README row and no command
 document; document it in the relevant design spec only when it introduces an
-architectural contract or user-visible behaviour. Under the current
-architecture, a top-level command is a single-callback sub-Typer app exposing
-named options rather than positional arguments (the corpus tests enforce this):
+architectural contract or user-visible behaviour. Apply this checklist to each
+executable leaf, including nested downstream leaves. A navigation group links its
+task manuals and does not acquire a synthetic executable parameter set; supported
+leaves expose named options rather than positional arguments:
 
-1. **README command table**: one row added, with a link to the new document. No
-   per-command prose is added to the README.
+1. **README command table**: ensure the owning task/command has a row linking
+   its manual. A new leaf in an existing multi-leaf manual need not add a duplicate
+   task row; keep the manual mapping and command-tree closure checks current. No
+   per-command reference prose is added to the README.
 2. **Bilingual pair**: `docs/commands/<name>.md` and
    `docs/commands/<name>.cn.md`, both created in the same change, both opening
    with the language switch line.
@@ -493,6 +548,12 @@ named options rather than positional arguments (the corpus tests enforce this):
    user-visible contract the module introduces.
 9. **Structure and pairing**: `test_every_command_doc_has_a_chinese_twin` and
    `test_command_doc_pairs_are_well_formed` pass.
+10. **Shared-family review**: compare applicable names, roles, syntax, panels,
+    help forms and semantic variants against §§4.1/5.1 before introducing a new
+    synonym or copying a parameter bundle. Record the leaf's exact applicable
+    panel sequence and common-option placements, including any task-specific
+    subgroup order; check both live option metadata and rendered help. Record behavior differences with the
+    task owner rather than silently broadening another task's supported modes.
 
 6.2 **README exceptions (setup and operational content).** Installation,
 `doctor`, `update`, and the cross-cutting behaviours (Logging, Graceful
@@ -609,48 +670,36 @@ cover rendered options and concise point-of-use warnings; corpus checks cover
 the detailed contract. Update both sides together when an approved batch moves
 or changes user-facing content.
 
-7.6 **Option coverage is enforced structurally, not by spot-check.** The
-existing `test_command_doc_covers_every_cli_option` checks documented option
-sets against the runtime command tree for each bilingual command manual. Extend
-it in an approved implementation batch to validate leaf/group coverage and new
-parameter-record fields; its current heading check does not prove defaults,
-values, prose or effects match runtime.
+7.6 **Option coverage follows executable leaves.** Walk the registered
+Click/Typer command tree recursively. Navigation groups are not executable
+leaves; top-level callbacks and nested classify/segment/detect leaves all need
+coverage under their full command paths. Resolve the owning manual through the
+current task/manual mapping, not a filename guessed from the last path component.
 
-Reading the headings matters: a flag merely mentioned inside a description would
-otherwise be mistaken for a documented option. Real options come from
-`mod.app.registered_callback.callback`, with `ctx` excluded, and each remaining
-parameter's declared option strings read from its `OptionInfo.param_decls`,
-falling back to the kebab-cased parameter name when that tuple is empty. Typer
-infers `--foo` from a bare `foo: str = typer.Option(...)`, so a future command that
-declares no explicit name would otherwise contribute an empty option set; this
-project declares every option explicitly today, but the rule is a standing
-convention (Section 6.1). Deriving kebab-case from the name alone is not enough,
-because an option may declare an alias: `cluster` declares `--label-csv` together
-with `--labels`, and `label_csv -> --label-csv` alone would make the documented
-`--labels` look like a flag the CLI does not have.
-`--label-csv` / `--labels` is the only such alias in the CLI today, but the rule
-must handle aliases rather than the single case. Typer's `--help`,
-`--install-completion`, and `--show-completion` are injected by Click and never
-appear in the callback signature, so they need no filtering.
+Read canonical spellings and aliases from each live parameter's option metadata,
+excluding context and built-in help controls. Never derive external spelling from
+an internal Python name alone: finetune's internal identifiers intentionally
+retain old names, and several leaves accept compatibility aliases. Keep canonical
+headings and alias metadata distinct as required by §4.2.
 
-The current option-set comparison is bidirectional: a missing runtime option
-or a documented non-option fails. It does not validate the full Section 4.2
-record.
-The two reference documents are excluded because no single command owns them
-(Section 4.4); Section 7.7 covers them instead. These tests do not compare
-defaults or allowed values; Section 9 states how those are verified. The
-introspection follows the existing `_finetune_param_names` precedent in
-`tests/test_cli_smoke.py`, and every command is a single-callback Typer app, so
-one helper covers all of them.
-
-Two assertions make that architecture explicit rather than assumed, so a future
-change fails with a reason instead of silently deriving a wrong option set:
-`assert not app.registered_commands`, because a top-level command must be
-registered as a sub-Typer app; and `assert isinstance(parameter.default,
-OptionInfo)` for every callback parameter, because `ArgumentInfo.param_decls` is
-`None` and the kebab-case fallback would otherwise invent a bogus `--path` for a
-positional argument. If a positional argument is ever genuinely needed, extend
-the skeleton and these rules deliberately rather than loosening the test.
+The bidirectional option/manual check detects missing and invented options in both
+languages. Structural record/panel checks and manual type/default checks provide
+additional coverage; rendered-help checks cover the user's actual presentation.
+A four-family rank check alone is insufficient: check exact canonical common
+panel titles, each leaf's full applicable panel sequence (including task-specific
+subgroups), semantic placement of common-role options, and that no required leaf
+is silently omitted. Capture rendered help at a fixed supported width to check
+actual panel order, duplicate/missing panels and option visibility; do not rely
+only on Python declaration order or a brittle byte-for-byte terminal snapshot.
+Manual section/record checks cover the corresponding functional classification
+in both languages, allowing the shared-first multi-leaf structure in §4.1.
+Tests consume the registered tree and small explicit expected layouts/placements;
+this rule does not require a production-wide dynamic option registry or a new
+persisted schema field for help grouping.
+None of these checks proves the scientific prose, supported source modes,
+effective inheritance or cross-option side effects. Review those against the owning implementation and
+contract. If argument shapes or command registration change, extend the tests
+deliberately rather than weakening coverage to accommodate a missing leaf.
 
 7.7 **Reference documents get literal pair-level checks instead.** A reference
 document maps to no single command and carries no `Parameters` section
@@ -716,8 +765,8 @@ headings and command names, drop the whole contract, and still pass.
 
 7.8 **Cross-document links are asserted, not merely resolved.** Section 4.4 makes
 reference documents reachable from the commands they serve, and the reverse.
-That obligation is currently unverified, so a missing link, a wrong-language
-target, or plain-text command names would all pass. Two small checks close it:
+Resolve local links and verify the required same-language edges separately;
+plain-text command names are not links. The checks have different responsibilities:
 
 - `test_local_document_links_resolve` — for every non-HTTP Markdown link in both
   READMEs and in every `docs/commands/*.md`: split off any `#fragment`; resolve
@@ -727,11 +776,9 @@ target, or plain-text command names would all pass. Two small checks close it:
   This is what catches a design-spec link left root-relative after its paragraph
   moves into `docs/commands/` ([landing plan §8.2](../plans/2026-09-29-otuformer-documentation-conventions.md#82-document-inventory)). Fragments are matched against
   explicit anchors rather than a reimplementation of GitHub's heading slugs: slug
-  rules are language- and Unicode-dependent, so a slugifier would give false
-  results on the Chinese files. Only two fragments exist in the whole set — the
-  `doctor` and `update` README anchors of Section 6.3 — so the strict rule costs
-  nothing, and it is what makes those anchors load-bearing rather than
-  decorative.
+  rules are language- and Unicode-dependent. The README operational anchors of
+  §6.3 and any new fragment targets must remain explicit; do not rely on a fixed
+  fragment count.
 - `test_reference_links_are_correct` — assert the required edges, same language
   only: `pretrain` and `finetune` link `training-augmentation` and
   `embedding-metrics`; `extract` links `embedding-metrics`; the Chinese files
@@ -834,9 +881,9 @@ A skipped required check is not a pass.
 - The README's `Project Structure` links the real package directory, and the
   master design's tree is reduced to directories, because a hand-written
   file-by-file tree had already drifted.
-- The `evaluate` sub-section is deleted rather than recorded: there is no
-  `evaluate` command and no design for one, so the master design does not
-  mention it at all.
+- There is no standalone top-level `evaluate` command. Task-specific offline
+  evaluation remains documented under its owning downstream task; do not infer
+  absence of those leaves from the top-level command table.
 - The README owns the inline `doctor` and `update` surfaces, and lists every
   option the CLI defines for them, including the `-y` alias of `--yes`.
 - Local Markdown links must resolve from the linking file's own directory, and
@@ -846,9 +893,9 @@ A skipped required check is not a pass.
   slugs are language-dependent.
 - A reference document must not grow a `Parameters` section; the pair test asserts
   its absence, so the single-definition rule of Section 4.1 stays enforced.
-- Top-level commands are single-callback sub-Typer apps exposing named options;
-  the documentation tests assert that shape instead of assuming it, so a future
-  positional argument fails with an explicit message.
+- Documentation coverage walks executable leaves recursively, including nested
+  downstream tasks, and uses command-scoped option identities. Navigation groups
+  are not surrogate commands; supported leaves expose named options.
 - Each README's command table is asserted as a complete `command → target`
   mapping, so a wrong-but-existing target (an English row pointing at a `.cn.md`
   document, or `doctor` pointing at `#update-command`) fails.

@@ -1,6 +1,6 @@
 # Reusable Training Contracts
 
-**Status: Design of record.** The baseline was approved on 2026-12-12, the augmentation amendment on 2026-12-13, the shared feature contracts — including preset consistency and block-output source contracts — on 2026-12-14, and the global CLS learned-fusion/pooled-patch amendment on 2026-12-15. The shared multi-level spatial-output and multi-scale inference principles were approved on 2026-12-22; their interfaces, persisted-format details, implementation plan and execution remain separately gated.
+**Status: Design of record.** The baseline and earlier feature, augmentation and spatial-inference contracts retain their recorded approvals. The operator agreed the training-consistency/inference direction and exclusions on 2026-12-24 and accepted the substance on follow-up review. The operator approved the integrated wording on 2026-12-24 after reviewer verification; concrete interfaces, persisted-format deltas, implementation plan and execution require separate approval. Existing workflow behavior remains the compatibility baseline until migration is approved.
 
 ## Purpose and Scope
 
@@ -48,6 +48,13 @@ These rules govern features a workflow elects to support. They do not select alg
 - Record resolved schedule settings needed to reproduce or resume a run. Reject inactive or contradictory options rather than silently ignoring them.
 - A shared name such as `warmup-cosine` does not imply a shared timebase or identical update sequence.
 
+#### Conditional warmup default
+
+- For a new run using warmup-cosine with warmup omitted, resolve three finite nonnegative, potentially fractional epochs. Explicit zero continues to disable warmup. Keep each command's schedule default: pretrain currently uses warmup-cosine; finetune, classify, semantic and detect currently use constant.
+- Constant resolves no active warmup (effective zero); an omitted conditional default is not an explicit contradictory request. Preserve rejection of an explicitly supplied nonzero warmup with constant. Validate explicit non-finite/negative values before output mutation.
+- Display the requested/omitted and effective settings without changing the established log-block provenance semantics. New-run default resolution must not leak into saved-state inheritance. On resume, use the saved schedule/warmup and the documented historical interpretation of missing fields; reject incompatible explicit overrides under existing rules. Do not substitute three for a saved zero.
+- Keep each schedule's existing timebase, floor/cap, horizon-extension behavior, boundary values and parameter-group ratios. A shared default does not authorize merging intentionally different schedule kernels. The implementation plan must pin tests for omitted, explicit zero, fractional, inactive, short-horizon and saved/legacy resume cases in every affected family.
+
 ### SSL downstream feature and backbone-training modes
 
 - A downstream task initialized from SSL weights may consume task-compatible online features or compatible fixed features exported by `extract`. These are distinct input paths; neither implies the other is implemented for every task.
@@ -61,8 +68,6 @@ These rules govern features a workflow elects to support. They do not select alg
 - Arbitrary or non-contiguous **unfreezing** requires a separate task-driven design covering optimizer, checkpoint, and resume semantics. This restriction concerns updates to backbone parameters. Readout follows the shared feature contracts above. Reject configurations where selected outputs leave requested trainable blocks unreachable from the loss.
 
 ### Augmentation contracts
-
-**Amendment status:** Approved 2026-12-13.
 
 - Augmentation profiles are task-scoped. Define their expanded geometric/photometric settings and the version or identity needed for reproducibility and recovery; a shared profile name does not establish identical transformations across tasks.
 - State the biological invariances explicitly, including view/marker identity, rotation/reflection, diagnostic colors, and specimen retention. Do not infer orientation invariance from a workflow name or add transformations merely to make profiles look consistent.
@@ -82,10 +87,18 @@ Concrete transforms, supported profiles and task-specific geometry remain with t
 
 ### Validation, selection, and early stopping
 
-- Each workflow explicitly identifies its validation monitor, optimization direction, selected checkpoint/epoch, and stopping reason.
+- Each workflow explicitly identifies its selection policy and stopping reason: a validation monitor, direction and selected checkpoint/epoch where selection exists, or a final/latest-only policy otherwise.
 - Preserve task-specific metrics and selection rules. Do not force unrelated tasks onto a common metric or universal early-stopping policy.
 - Represent unavailable metrics distinctly from measured zero, and define what happens when the selected monitor is unavailable.
 - If patience-based stopping is supported, document the patience unit, improvement/tie rule, validation cadence, selected-best behavior, and resume state. A flag with the same name is reusable only when those semantics match.
+- Distinguish training objectives, health diagnostics, validation scores and checkpoint-selection monitors. A diagnostic trend is not a universal quality ranking. Keep training, validation and final test roles separate; a report or supplied label column alone does not authorize selecting on test data.
+- Pretrain and metric finetune use final/latest outputs without an automatic best monitor or early stopping. Log their existing objectives and available health diagnostics without claiming a universal best representation. Preserve existing checkpoint retention/publication rather than adding a deployment artifact solely to satisfy a summary template.
+- Classify, semantic and detect retain their existing task-owned selection monitor, direction, improvement/tie rule, validation cadence, unavailable-monitor behavior and stopping policy. Surface the actual selected state; do not unify these algorithms through a reporting helper. Any future selectable pretrain/finetune monitor requires a separately approved purpose and validation protocol.
+
+### Metric vocabulary
+
+- Each task defines a vocabulary mapping machine field to professional display name, train/validation split, definition, reduction/denominator, range/unit, optimization direction when meaningful, applicability, missing/non-finite behavior, producer and authoritative artifact/state. Link existing definitions rather than duplicating complete schemas.
+- Shared names require equivalent semantics. Distinguish total weighted objective from raw loss components, Top-1 accuracy from balanced accuracy, foreground from all-class means, and AP@[0.50:0.95] from AP50. State whether bounded scores are fractions or percentages; presentation conversion must be explicit and must not alter serialized values.
 
 ### Evaluation and reporting
 
@@ -93,9 +106,11 @@ Concrete transforms, supported profiles and task-specific geometry remain with t
 - Separate evaluation computation from presentation where both command-line and domain workflows need the same domain result. CLI modules own command orchestration and terminal presentation; domain modules own reusable scientific behavior.
 - Treat checkpoint and report formats as compatibility contracts. Any persisted schema change follows the artifact-contract authority and its migration decision; this document does not redefine those schemas.
 
-## Shared Spatial Inference Contracts
+<a id="shared-spatial-inference-contracts"></a>
 
-**Amendment status:** Principles approved 2026-12-22; implementation and exact persisted-format changes require separate design, plan and execution approval.
+## Shared Inference Contracts
+
+### Spatial outputs and windows
 
 A **view scale** is an encoder input size, a **fusion level** is a feature/fusion stage within one encoded view, and a **window** is a source-image crop in original coordinates.
 
@@ -108,8 +123,41 @@ A **view scale** is an encoder input size, a **fusion level** is a feature/fusio
 
 The [segmentation adoption amendment](2026-12-04-downstream-segmentation-design.md#16-shared-spatial-inference-adoption--2026-12-22) preserves current semantic prediction behavior while adopting matching shared components. The [downstream detection design](2026-12-22-downstream-detection-design.md) is the second consumer and pins the detection-specific adoption of these shared contracts.
 
+### Multi-scale adoption and applicability
+
+Extend view planning only where matching global and spatial consumers need equivalent behavior, below task orchestration; do not force image vectors into spatial-output contracts. The multi-scale contract covers deterministic input-size TTA, not random test augmentation, flip/rotation TTA, multi-layer readout, or training augmentation recipes.
+
+| Consumer | Scope and required task-owned semantics |
+| --- | --- |
+| Semantic and detect prediction | Converge existing options/planning while preserving probability-support fusion versus box mapping/deduplication and current default single-view behavior |
+| Classify prediction and calibration/rejection | Equal-mean per-view probabilities from the same compatible fitted head/readout; max-softmax uses the fused distribution, gallery-cosine uses matching normalized multi-scale descriptors; bind calibration and recovery to the actual recipe |
+| Global embedding extraction feeding retrieval/kNN | L2-normalize each finite nonzero view vector, equally average, then L2-normalize the mean; same source/readout/preprocessing/sizes on both sides with explicit identity; encode at the image boundary, not in pure table/ranking operations |
+| Discover, regions and exemplar | TTA is outside the approved scope, including prototype/reference construction and calibration; adoption requires explicit applicable research and demonstrated benefit |
+| Measurement and offline result/table operations | No TTA option or image re-inference; may consume compatible products generated upstream |
+| Training | No TTA in the optimization loop; any multi-scale periodic evaluation is a separately declared evaluation recipe, not a silent training/default change |
+
+- Distinguish training crop/view dimensions, periodic metric-extraction size, fitted prediction size and additional inference sizes. In pretrain, extract-size is periodic metric/UMAP extraction, not the training crop control. Preserve option meaning and avoid introducing an alias based on a false equivalence.
+- Keep TTA opt-in; do not claim quality gains without representative evaluation. Input upsampling cannot recreate missing source detail. Report added views and bounded work, and reject unsupported positional/shape adaptations and unrepresented cache views before activation/output mutation when knowable.
+- Adopting inference interfaces use consistent tta-scales semantics based on existing semantic/detect behavior: additional absolute patch-compatible input sizes, fitted/base view always included, deterministic order, explicit duplicate/invalid-size policy. Exact accepted syntax and any change to existing behavior require the command matrix and compatibility decision; no multiplicative-scale reinterpretation of current options.
+- Multi-scale probabilities, logits and embeddings are different reductions. Classification uses equal-mean probabilities, not mean logits or classification of an averaged descriptor. Build each view independently from the original decoded image with the same named evaluation transform at that target side; preserve its aspect-ratio/crop/pad, interpolation and normalization policy. Use no new view weights or automatic scale selection. Fix positional/preprocessing policy, valid support and fit/inference compatibility per task. Reuse fitted weights rather than inventing per-scale fitted models or resizing cached activations as new evidence.
+- A changed global descriptor needs a distinct semantic identity even at unchanged width. Checkpoint/branch, ordered sources, learned readout, sizes, preprocessing and aggregation/normalization are part of compatibility. Define gallery/query and train/inference compatibility rather than silently mixing representations or assuming an old single-scale fitted head is automatically compatible.
+- Calibration/rejection uses the inference recipe it was fitted for; adding prediction scales must not silently reuse incompatible thresholds. Define explicit manual-threshold behavior too. Recovery binds resolved view/aggregation and source identities. Any required feature/calibration/recovery schema changes need concrete before/after proposals and approval; existing single-scale products retain their documented legacy interpretation.
+- Verify one-view equivalence, online/exported parity where supported, view order and validation, positional compatibility, aggregation/normalization, calibration mismatch rejection, source identity and supported recovery. Mathematical checks are not evidence of improved biological task quality; acceptance reports separate software correctness, performance and measured quality.
+
+## Reproducibility
+
+- Default behavior controls intentional randomness without globally enabling strict deterministic kernels. The seed contract covers actual stochastic operations, not just presence of a CLI flag. Commands without stochastic behavior do not need a decorative seed option.
+- Seed Python, NumPy, PyTorch and library/local generators actually used by the workflow before their first stochastic use. Define stable input order, shuffling, sampling, initialization and augmentation streams; document derived stream identities. Audit DataLoader generator/worker behavior, persistent workers and task-local generators against the supported PyTorch versions rather than assuming an absent worker initializer proves a defect.
+- Separate training RNG from optional validation, diagnostics, visualization and reporting. Enabling an auxiliary report must not change training sampling, initialization, augmentation or updates. Preserve intended stochastic augmentation rather than reducing augmentation diversity to achieve repeatability.
+- A supported replay claim fixes code/library/backend/device, numerical settings, data/model identity and order, batch size, worker/thread configuration and other relevant runtime conditions. Same seed alone does not imply bitwise equality across devices, releases, batch sizes or worker counts. Record the bounded effective settings needed to interpret a claim; do not dump environment variables or an arbitrary dependency inventory into logs.
+- Add optional strict determinism to applicable stochastic/model-execution entry points. Strict requests select supported deterministic algorithms and reject unsupported operations or unmet startup prerequisites explicitly, without a silent warn-only fallback or a success claim after failure. Define exact option spelling, supported backends, numerical scope and any process-start prerequisites in the implementation proposal. Do not change global/user configuration or environment silently; restore any process-global runtime settings changed inside reusable calls on success and failure.
+- Ordinary continuation retains existing task-supported cross-device/configuration behavior, with an explicit reduced-replay guarantee when conditions change; strict replay requires complete validated state and fixed supported replay conditions. Missing historical state may allow ordinary best-effort continuation, but cannot silently satisfy a strict request; reject the strict request rather than fabricating state or downgrading it. This does not add a separate exact-resume option.
+- Strict mode does not disable random augmentation, imply full-precision execution, or promise portability. Warn/document its potential performance cost. Preflight known incompatibilities without modifying output; runtime-discovered unsupported operations follow normal failed/interrupted output-safety behavior.
+- Verification includes two fresh runs under a fixed supported environment, isolation from optional reports, and supported-boundary recovery comparison. Pin exact equality where supported and justified numerical tolerances otherwise; do not compare wall-clock or timestamps as scientific output. Strict-mode tests must cover unsupported-operation failure and setting restoration. CPU evidence is not CUDA/MPS acceptance.
+
 ## Configuration, Checkpoints, and Resume
 
+- Recovery is separate from fresh-run repeatability. For each trainer, inventory RNG streams, sampler position, optimizer/scheduler, scaler, model and other stochastic state required at its promised recovery boundary. Verify uninterrupted versus resumed execution there; do not promise mid-epoch replay where only epoch boundaries are durable. Missing historical state must have an explicit limited-guarantee or rejection policy, never a retroactive exact-replay claim. Changes to persisted state require artifact-owner review and separate approval.
 - New options state applicability and are validated before output creation or destructive overwrite.
 - Persist resolved values that affect model structure, trainable parameters, optimizer groups, data identity, schedule progress, validation selection, or loss behavior when needed to reproduce and resume a run.
 - A resume must validate identity and parameter-group compatibility before loading optimizer state. Do not rely on a downstream shape/load error to explain configuration drift.
@@ -126,8 +174,8 @@ The [segmentation adoption amendment](2026-12-04-downstream-segmentation-design.
 ## Relationship to Other Documents
 
 - The master architecture design owns the concise package/layer model, placement rules, and dependency direction; the documentation conventions own README and CLI help. This document does not replace those rules.
-- The [spatial feature-reading design](2026-11-12-spatial-geometry-features-design.md) owns spatial feature products. The [artifact and table contracts design, X-06](2026-12-10-artifact-and-table-contracts-design.md#scope-and-existing-owners) covers the embedding artifact family; the [v1 product design](2026-03-29-otuformer-v1-product-design.md#13-extract) records the `embeddings.csv` columns. The [extract command guide](../../commands/extract.md) documents the user-facing command contract. The [shared feature contracts](#shared-feature-contracts) define common readout and identity requirements. The [SSL downstream conventions](#ssl-downstream-feature-and-backbone-training-modes) govern backbone updates for applicable tasks.
+- The [spatial feature-reading design](2026-11-12-spatial-geometry-features-design.md) owns spatial feature products. The [artifact and table contracts design](2026-12-10-artifact-and-table-contracts-design.md) defines shared table and compatibility policy for embedding artifacts; the [v1 product design](2026-03-29-otuformer-v1-product-design.md#13-extract) records the `embeddings.csv` columns. The [extract command guide](../../commands/extract.md) documents the user-facing command contract. The [shared feature contracts](#shared-feature-contracts) define common readout and identity requirements. The [SSL downstream conventions](#ssl-downstream-feature-and-backbone-training-modes) govern backbone updates for applicable tasks.
 - The artifact-contract design owns persisted artifact schemas and compatibility policy.
 - The development testing policy owns test selection, regression triggers, device boundaries, and evidence requirements.
-- Project plans own task scope, file-level migration proposals, sequencing, approval gates, and acceptance records.
+- Project plans own task scope, file-level migration proposals, sequencing, approval gates, and acceptance records. A new training-consistency plan will name exact call sites, compatibility/format decisions, backend/quality gates and focused checks. Prior task acceptance does not authorize this migration.
 - CLI manuals, README, and workflow Skills describe supported user workflows and options; update them when approved changes alter those surfaces, without copying this normative policy wholesale.

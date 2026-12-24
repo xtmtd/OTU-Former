@@ -136,6 +136,6 @@ The plan must cover, at minimum:
 - [Masked pretraining design](2026-09-20-otuformer-masked-pretrain-v070-design.md), including its fixed A+ layer-count statement that this topic proposes to supersede for new runs. The proposed preset-resolution formulas are defined in [§5.1](#51-presets-and-block-identity), not in the shared normative contract.
 - [Reusable training contracts](2026-12-11-reusable-architecture-and-training-contracts-design.md).
 - [Pretrain preflight contract](2026-11-04-pretrain-preflight-consistency-design.md).
-- [Artifact and checkpoint contract owner](2026-12-10-artifact-and-table-contracts-design.md#scope-and-existing-owners), especially X-07.
+- [Artifact compatibility policy](2026-12-10-artifact-and-table-contracts-design.md); concrete checkpoint and feature schemas remain with their feature-specific owners.
 - [Vision feature-reading implementation](../../../src/otuformer/vision/features.py), [pretraining forward](../../../src/otuformer/vision/model.py), [patch configuration/resume resolver](../../../src/otuformer/training/patch_objective.py), and [pretrain preflight](../../../src/otuformer/training/pretrain_recipe.py).
 - The completed [multi-layer extraction plan](../plans/2026-12-12-multilayer-feature-extraction.md) is existing implementation evidence, not a plan to reopen.
