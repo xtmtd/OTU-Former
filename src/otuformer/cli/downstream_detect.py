@@ -206,37 +206,37 @@ def train_command(
     train_data: Path = typer.Option(
         ..., "--train-data", path_type=Path,
         help="Training selection CSV. Required column: image (relative path); optional id, annotation_status, confirmed_empty, coco_image_id and metadata columns.",
-        rich_help_panel="Input data",
+        rich_help_panel='Input and identity',
     ),
     val_data: Path = typer.Option(
         ..., "--val-data", path_type=Path,
         help="Validation selection CSV with the same required columns; must use the training category vocabulary and disjoint images/groups.",
-        rich_help_panel="Input data",
+        rich_help_panel='Input and identity',
     ),
     coco_instances: Path = typer.Option(
         ..., "--coco-instances", path_type=Path,
         help="COCO instance JSON supplying declared bbox truth and named categories for the selected rows.",
-        rich_help_panel="Input data",
+        rich_help_panel='Input and identity',
     ),
     categories: list[str] | None = typer.Option(
         None, "--categories",
         help="Repeatable exact COCO category name defining the fitted class order; omitted selects every named category in COCO ID order.",
-        rich_help_panel="Input data",
+        rich_help_panel='Input and identity',
     ),
     assume_annotations_complete: bool = typer.Option(
         False, "--assume-annotations-complete",
         help="Confirm selected-category annotations are complete for rows without annotation_status. CSV annotation_status=complete is read automatically; explicit partial/unknown rows fail.",
-        rich_help_panel="Input data",
+        rich_help_panel='Input and identity',
     ),
     input_bbox_format: str = typer.Option(
         "xywh", "--input-bbox-format",
         help="COCO box format: xywh (x,y,width,height) | xyxy (corner coordinates) | auto (requires one uniquely valid interpretation across selected boxes; ambiguous boxes fail).",
-        rich_help_panel="Input data",
+        rich_help_panel='Input and identity',
     ),
     group_column: str | None = typer.Option(
         None, "--group-column",
         help="Non-empty specimen or group CSV column; train and validation groups must be disjoint when supplied.",
-        rich_help_panel="Input data",
+        rich_help_panel='Input and identity',
     ),
     checkpoint: Path | None = _SOURCE_OPTIONS["checkpoint"],
     spatial_input: Path | None = _SOURCE_OPTIONS["spatial_input"],
@@ -259,42 +259,42 @@ def train_command(
     detection_level_policy: str = typer.Option(
         "selected", "--detection-level-policy",
         help="Detection level policy: all reads every fused level; selected uses --detection-levels; budget pools levels within --detection-token-budget.",
-        rich_help_panel="Detection model",
+        rich_help_panel='Model',
     ),
     detection_levels: list[int] | None = typer.Option(
         None, "--detection-levels",
         help="Repeatable ordered stage indices; active only with --detection-level-policy selected.",
-        rich_help_panel="Detection model",
+        rich_help_panel='Model',
     ),
     detection_token_budget: int = typer.Option(
         4096, "--detection-token-budget",
         help="Total spatial-position budget across selected levels; active only with --detection-level-policy budget.",
-        rich_help_panel="Detection model",
+        rich_help_panel='Model',
     ),
     one_to_one_queries: int = typer.Option(
         300, "--one-to-one-queries",
         help="One-to-one query capacity of the fitted head and prediction decoder.",
-        rich_help_panel="Detection model",
+        rich_help_panel='Model',
     ),
     one_to_many_queries: int = typer.Option(
         0, "--one-to-many-queries",
         help="Training-only one-to-many query capacity; 0 disables the one-to-many branch.",
-        rich_help_panel="Detection model",
+        rich_help_panel='Model',
     ),
     num_denoising: int = typer.Option(
         100, "--num-denoising",
         help="Contrastive denoising query budget; 0 disables CDN construction and loss.",
-        rich_help_panel="Detection model",
+        rich_help_panel='Model',
     ),
     rpe_hidden_dim: int = typer.Option(
         224, "--rpe-hidden-dim",
         help="Hidden width of the x/y RPE MLPs in every decoder layer; must be positive.",
-        rich_help_panel="Detection model",
+        rich_help_panel='Model',
     ),
     learn_query_content: str = typer.Option(
         "true", "--learn-query-content",
         help="Query content source: true uses learned query banks; false uses detached selected candidate memory activations.",
-        rich_help_panel="Detection model",
+        rich_help_panel='Model',
     ),
     learning_rate: float = typer.Option(
         1e-4, "--learning-rate",
@@ -346,6 +346,11 @@ def train_command(
         help="Fraction of planned optimizer updates for the CB-DRW ramp; 0 applies full weights at the start. Requires --long-tail cb-drw.",
         rich_help_panel="Optimization",
     ),
+    augmentation: str = typer.Option(
+        "none", "--augmentation",
+        help="Training image augmentation: none | conservative. conservative applies detection-order flips and photometric jitter; requires an online checkpoint.",
+        rich_help_panel="Augmentation",
+    ),
     select_by: str = typer.Option(
         "ap", "--select-by",
         help="Best-epoch validation metric on fixed EMA decoding: ap (official COCO AP@[0.50:0.95]) | ap50 (AP50). Validation uses score floor 0, cap 100 and no NMS.",
@@ -360,11 +365,6 @@ def train_command(
         10, "--save-every-epochs",
         help="Save a periodic snapshot every N epochs; the paired latest/EMA snapshot still updates every completed epoch.",
         rich_help_panel="Validation and checkpoints",
-    ),
-    augmentation: str = typer.Option(
-        "none", "--augmentation",
-        help="Training image augmentation: none | conservative. conservative applies detection-order flips and photometric jitter; requires an online checkpoint.",
-        rich_help_panel="Augmentation",
     ),
     batch_size: int = typer.Option(
         4, "--batch-size",
@@ -451,17 +451,17 @@ def predict_command(
     head: Path = typer.Option(
         ..., "--head", path_type=Path,
         help="Fitted detection head.pth. Its recipe, categories, feature contract and fusion binding are enforced.",
-        rich_help_panel="Input data",
+        rich_help_panel='Input and identity',
     ),
     input_data: Path | None = typer.Option(
         None, "--input-data", path_type=Path,
         help="Optional prediction selection CSV. Required column: image (path relative to --input-images-dir); optional id and metadata columns. Omitted: all images in --input-images-dir in sorted relative order.",
-        rich_help_panel="Input data",
+        rich_help_panel='Input and identity',
     ),
     categories: list[str] | None = typer.Option(
         None, "--categories",
         help="Repeatable exact trained category name applied after the global cap and score floor without replenishment; omitted keeps all fitted classes.",
-        rich_help_panel="Input data",
+        rich_help_panel='Input and identity',
     ),
     checkpoint: Path | None = _PREDICT_SOURCE_OPTIONS["checkpoint"],
     spatial_input: Path | None = _PREDICT_SOURCE_OPTIONS["spatial_input"],
@@ -479,22 +479,22 @@ def predict_command(
     tta_scales: list[int] | None = typer.Option(
         None, "--tta-scales",
         help="Repeatable extra native-patch side lengths for serial multi-scale TTA; the fitted base size is always included, while duplicates and base size are rejected. Requires --checkpoint.",
-        rich_help_panel="Prediction",
+        rich_help_panel='Inference',
     ),
     min_score: float = typer.Option(
         0.001, "--min-score",
         help="Inclusive score floor in [0,1] applied after source clipping; boxes below it are dropped.",
-        rich_help_panel="Prediction",
+        rich_help_panel='Inference',
     ),
     max_detections: int = typer.Option(
         100, "--max-detections",
         help="Per-image output cap applied before category filtering; must be a positive integer.",
-        rich_help_panel="Prediction",
+        rich_help_panel='Inference',
     ),
     nms_iou: float = typer.Option(
         0.5, "--nms-iou",
         help="Class-aware hard NMS IoU threshold in [0,1] for multi-scale TTA; rejected when TTA is not requested.",
-        rich_help_panel="Prediction",
+        rich_help_panel='Inference',
     ),
     device: str = typer.Option(
         "auto", "--device",
@@ -596,32 +596,32 @@ def evaluate_command(
     predictions: Path = typer.Option(
         ..., "--predictions", path_type=Path,
         help="Saved detection prediction product directory for offline evaluation; no checkpoint or spatial source is opened. Keep --out-dir separate from this product.",
-        rich_help_panel="Input data",
+        rich_help_panel='Input and identity',
     ),
     truth_data: Path = typer.Option(
         ..., "--truth-data", path_type=Path,
         help="Truth selection CSV selecting the exact ordered evaluation images. Required column: image (relative path); optional id, annotation_status, confirmed_empty and metadata columns.",
-        rich_help_panel="Input data",
+        rich_help_panel='Input and identity',
     ),
     coco_instances: Path = typer.Option(
         ..., "--coco-instances", path_type=Path,
         help="COCO instance JSON supplying declared bbox truth and named categories for the selected rows.",
-        rich_help_panel="Input data",
+        rich_help_panel='Input and identity',
     ),
     categories: list[str] | None = typer.Option(
         None, "--categories",
         help="Repeatable exact saved category names; when supplied, must match the fitted vocabulary in order. Omitted uses all saved classes.",
-        rich_help_panel="Input data",
+        rich_help_panel='Input and identity',
     ),
     assume_annotations_complete: bool = typer.Option(
         False, "--assume-annotations-complete",
         help="Confirm selected-category annotations are complete for rows without annotation_status. CSV annotation_status=complete is read automatically; explicit partial/unknown rows fail.",
-        rich_help_panel="Input data",
+        rich_help_panel='Input and identity',
     ),
     input_bbox_format: str = typer.Option(
         "xywh", "--input-bbox-format",
         help="COCO box format: xywh (x,y,width,height) | xyxy (corner coordinates) | auto (requires one uniquely valid interpretation across selected boxes; ambiguous boxes fail).",
-        rich_help_panel="Input data",
+        rich_help_panel='Input and identity',
     ),
     score_threshold: float = typer.Option(
         0.5, "--score-threshold",

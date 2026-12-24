@@ -280,6 +280,14 @@ app = typer.Typer(
 @app.callback(invoke_without_command=True)
 def finetune(
     ctx: typer.Context,
+    train_data: Path = typer.Option(
+        ..., "--train-data", help="CSV with 'image' and 'label' columns.",
+        rich_help_panel='Input and identity',
+    ),
+    input_images_dir: Path = typer.Option(
+        ..., "--input-images-dir", help="Root image directory.",
+        rich_help_panel='Input and identity',
+    ),
     checkpoint: str = typer.Option(
         "",
         "--checkpoint",
@@ -288,19 +296,22 @@ def finetune(
             "embedding head; a matching fine-tune head keeps its projector. "
             "See --pseudo-label-from for round 2 initialization."
         ),
-        rich_help_panel="Input, output, and initialization",
+        rich_help_panel='Feature source',
     ),
-    train_data: Path = typer.Option(
-        ..., "--train-data", help="CSV with 'image' and 'label' columns.",
-        rich_help_panel="Input, output, and initialization",
+    feature_layer_preset: str | None = typer.Option(
+        None, "--feature-layer-preset",
+        help="Global CLS source preset: last, last4, or distributed4. Default is none (omitted); omitted resolves to the default final-CLS path (last + per-layer, no patch). Explicitly passing last selects the same default path.",
+        rich_help_panel='Feature source',
     ),
-    input_images_dir: Path = typer.Option(
-        ..., "--input-images-dir", help="Root image directory.",
-        rich_help_panel="Input, output, and initialization",
+    feature_aggregation: str | None = typer.Option(
+        None, "--feature-aggregation",
+        help="CLS aggregation: per-layer (last only), mean, concat, or weighted-sum (multi-source presets; must be explicit).",
+        rich_help_panel='Feature source',
     ),
-    out_dir: Path = typer.Option(
-        Path("runs/finetune"), "--out-dir", help="Output directory.",
-        rich_help_panel="Input, output, and initialization",
+    feature_patch_pool: bool = typer.Option(
+        False, "--feature-patch-pool",
+        help="Append the coverage-weighted final-block patch mean to the CLS vector (selects global CLS readout mode).",
+        rich_help_panel='Feature source',
     ),
     model_name: str = typer.Option(
         "vit_tiny_patch16_224",
@@ -444,30 +455,6 @@ def finetune(
         ),
         rich_help_panel="Pseudo-label round",
     ),
-    augmentation: str | None = typer.Option(
-        None,
-        "--augmentation",
-        autocompletion=finetune_augmentation_choices,
-        help=(
-            "Augmentation profile: none or conservative. Default for a new "
-            "run: none. `conservative` is experimental and not proven superior "
-            "to `none`. Omit to inherit the saved profile on --resume. See "
-            f"{docs_url('training-augmentation')}."
-        ),
-        rich_help_panel="Views and augmentation",
-    ),
-    orientation_policy: str | None = typer.Option(
-        None,
-        "--orientation-policy",
-        autocompletion=orientation_policy_choices,
-        help=(
-            "Orientation policy: invariant or sensitive. Default for a new "
-            "run: sensitive. Affects conservative; a no-op for none. Omit on "
-            "initialization to inherit the checkpoint policy. See "
-            f"{docs_url('training-augmentation')}."
-        ),
-        rich_help_panel="Views and augmentation",
-    ),
     finetune_epochs: int = typer.Option(
         20, "--max-epochs", "--finetune-epochs", help="Total fine-tuning epochs.",
         rich_help_panel="Optimization",
@@ -536,34 +523,42 @@ def finetune(
         ),
         rich_help_panel="Optimization",
     ),
-    feature_layer_preset: str | None = typer.Option(
-        None, "--feature-layer-preset",
-        help="Global CLS source preset: last, last4, or distributed4. Default is none (omitted); omitted resolves to the default final-CLS path (last + per-layer, no patch). Explicitly passing last selects the same default path.",
-        rich_help_panel="Optimization",
+    augmentation: str | None = typer.Option(
+        None,
+        "--augmentation",
+        autocompletion=finetune_augmentation_choices,
+        help=(
+            "Augmentation profile: none or conservative. Default for a new "
+            "run: none. `conservative` is experimental and not proven superior "
+            "to `none`. Omit to inherit the saved profile on --resume. See "
+            f"{docs_url('training-augmentation')}."
+        ),
+        rich_help_panel='Augmentation',
     ),
-    feature_aggregation: str | None = typer.Option(
-        None, "--feature-aggregation",
-        help="CLS aggregation: per-layer (last only), mean, concat, or weighted-sum (multi-source presets; must be explicit).",
-        rich_help_panel="Optimization",
+    orientation_policy: str | None = typer.Option(
+        None,
+        "--orientation-policy",
+        autocompletion=orientation_policy_choices,
+        help=(
+            "Orientation policy: invariant or sensitive. Default for a new "
+            "run: sensitive. Affects conservative; a no-op for none. Omit on "
+            "initialization to inherit the checkpoint policy. See "
+            f"{docs_url('training-augmentation')}."
+        ),
+        rich_help_panel='Augmentation',
     ),
-    feature_patch_pool: bool = typer.Option(
-        False, "--feature-patch-pool",
-        help="Append the coverage-weighted final-block patch mean to the CLS vector (selects global CLS readout mode).",
-        rich_help_panel="Optimization",
+    save_every_epochs: int = typer.Option(
+        10, "--save-every-epochs", help="Save checkpoint every N epochs.",
+        rich_help_panel='Validation and checkpoints',
+    ),
+    keep_last_checkpoints: int = typer.Option(
+        10, "--keep-last-checkpoints", help="Keep only last N checkpoints.",
+        rich_help_panel='Validation and checkpoints',
     ),
     log_every_n_steps: int = typer.Option(
         5, "--log-every-n-steps", help="Log metrics every N iterations.",
         rich_help_panel="Evaluation and reporting",
     ),
-    save_every_epochs: int = typer.Option(
-        10, "--save-every-epochs", help="Save checkpoint every N epochs.",
-        rich_help_panel="Evaluation and reporting",
-    ),
-    keep_last_checkpoints: int = typer.Option(
-        10, "--keep-last-checkpoints", help="Keep only last N checkpoints.",
-        rich_help_panel="Evaluation and reporting",
-    ),
-    # Visualisation / embedding metrics (mirror pretrain)
     visualize_data: Path | None = typer.Option(
         None,
         "--visualize-data",
@@ -573,6 +568,7 @@ def finetune(
         ),
         rich_help_panel="Evaluation and reporting",
     ),
+    # Visualisation / embedding metrics (mirror pretrain)
     extract_size: str = typer.Option(
         "auto",
         "--extract-size",
@@ -628,9 +624,13 @@ def finetune(
     ),
     seed: int = typer.Option(42, "--seed", help="Random seed.",
         rich_help_panel="Runtime and reproducibility",),
+    out_dir: Path = typer.Option(
+        Path("runs/finetune"), "--out-dir", help="Output directory.",
+        rich_help_panel='Output and safety',
+    ),
     overwrite: bool = typer.Option(
         False, "--overwrite", help="Clear an existing non-empty output directory.",
-        rich_help_panel="Recovery and safety",
+        rich_help_panel='Output and safety',
     ),
     resume: str = typer.Option(
         "",
@@ -640,7 +640,7 @@ def finetune(
             "state; saved optimizer settings override the LR and weight-decay "
             "options)."
         ),
-        rich_help_panel="Recovery and safety",
+        rich_help_panel='Output and safety',
     ),
 ) -> None:
     if ctx.invoked_subcommand is not None:

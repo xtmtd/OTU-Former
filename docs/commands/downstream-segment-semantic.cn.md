@@ -29,8 +29,7 @@ otuformer downstream segment semantic evaluate --predictions head-only --truth-d
 
 参数先按共享角色归类，再按 `train`、`predict` 与 `evaluate` 特有的选项归类。
 
-
-### 共享数据输入选项
+### 输入与标识
 
 ### `--coco-instances`
 
@@ -41,6 +40,7 @@ otuformer downstream segment semantic evaluate --predictions head-only --truth-d
 - **适用:** `train`, `evaluate`
 - **类型/默认值/取值:** `Path`；必填。
 - **约束/影响:** `train` 与 `evaluate` 必需；`predict` 不接受该选项。所选类别必须在 COCO 来源中唯一存在，每张所选图像需要完整所选类别监督（显式 `annotation_status=complete` 或 `--assume-annotations-complete`，空行需要 `confirmed_empty=true`），结构与标注错误在输出清理前拒绝。
+
 
 ### `--categories`
 
@@ -60,6 +60,7 @@ otuformer downstream segment semantic evaluate --predictions head-only --truth-d
 - **适用:** all
 - **类型/默认值/取值:** `str`; 默认 `none`: mode-dependent。
 
+
 ### `--assume-annotations-complete`
 
 - **用途:** 确认未显式填写状态的监督行，对所选类别没有漏标。自动读取 CSV `annotation_status=complete`；显式 partial/unknown 状态不会被开关覆盖，监督训练中会失败。regions 评价中显式 partial/unknown 行作为 annotated-only 接受并排除背景；完全无 annotation 的监督行仍需 `confirmed_empty=true`。
@@ -68,6 +69,7 @@ otuformer downstream segment semantic evaluate --predictions head-only --truth-d
 
 - **适用:** `discover`, `train`, `evaluate`, `regions`, `exemplar`
 - **类型/默认值/取值:** `bool`; 默认 `false`。
+
 
 ### `--input-bbox-format`
 
@@ -79,6 +81,7 @@ xywh 为 x,y,width,height；xyxy 为 x0,y0,x1,y1，仍使用原图坐标。
 - **类型/默认值/取值:** `str`; 默认 `xywh`。 取值： `xywh | xyxy | auto`。
 - **约束/影响:** xywh 为 COCO 默认，xyxy 使用角点坐标，auto 从文件自动判断。
 
+
 ### `--group-column`
 
 - **用途:** 指定 specimen/group 元数据列时，每张参与清单都必须有该列且每行非空。train 验证 group disjoint；evaluate 只记录该身份。省略时不能宣称已验证 group 不相交。
@@ -88,7 +91,67 @@ xywh 为 x,y,width,height；xyxy 为 x0,y0,x1,y1，仍使用原图坐标。
 - **适用:** `train`, `evaluate`
 - **类型/默认值/取值:** `str`; 默认 `none`。
 
-### 特征来源（`train`、`predict` 共享）
+
+### `--train-data`
+
+- **用途:** 含 image 列的训练监督 CSV。每图必须满足所选类别完整性声明；void_mask 相对当前 CSV 解析。全 ignore 或无有效 loss 像素的行被排除并记录。
+
+每个所选前景类须有有效训练像素，否则在替换输出前拒绝。
+
+- **适用:** `train`
+- **类型/默认值/取值:** `Path`; 必填。
+
+
+### `--val-data`
+
+- **用途:** 含 image 列的独立验证 CSV；图像 key、文件身份及内容不能与训练重叠。有 group-column 时还必须 group 不相交。所有验证真值像素必须有预测支持才能选 best。
+
+best 用 foreground mIoU 和确定 tie 处理；无可配置 monitor 或自动划分。
+
+- **适用:** `train`
+- **类型/默认值/取值:** `Path`; 必填。
+
+
+### `--head`
+
+- **用途:** semantic train 产出的推理 head.pth。提供匹配的 checkpoint 或 cache；未显式指定的 layer、norm、branch、网络尺寸继承 head，显式冲突拒绝。无需 COCO；不用于 resume。
+
+online/cache 来源可不同，数值特征契约须等价。
+
+- **适用:** `predict`
+- **类型/默认值/取值:** `Path`; 必填。
+
+
+### `--input-data`
+
+- **用途:** 含 image 列的预测选择 CSV；路径规则与原图根目录或缓存索引一致。discover 若省略且存在 truth-data，则只预测 truth 清单；没有 truth 时使用整个来源。predict 省略时使用整个来源。
+
+预测清单可大于 truth 清单，但评价只用明确 truth 行，不静默缩小分母。
+
+- **适用:** `discover`, `predict`, `regions`, `exemplar`
+- **类型/默认值/取值:** `Path`; 默认 `none`。
+
+
+### `--predictions`
+
+- **用途:** 已 finalized 的预测产品根目录。discover/semantic evaluate 在支持时接受 finalized partial 产品；regions 离线评价要求完整 region 预测产品并拒绝 partial 产品。discover 离线模式用它替代 checkpoint/cache，必须另外给 truth-data 与 coco-instances。evaluate 必须提供它。输出目录不得位于输入产品内。
+
+联合 discovery 指向 <run>/predictions，独立 discovery 指向 run 根目录；内容矛盾的编辑产品被拒绝。
+
+- **适用:** `discover`, `evaluate`, `regions`, `exemplar`
+- **类型/默认值/取值:** `discover` 为 `Path`（默认 `none`）；`evaluate` 为 `Path`（必填）。
+
+
+### `--truth-data`
+
+- **用途:** 含 image 列的显式真值清单。discover 提供它就启用联合评价；离线 discover 和 semantic evaluate 必需。完整性声明、COCO 关联及 void 规则与训练一致。
+
+缺少成功预测会产生 incomplete/exit 1，不发布缩小子集聚合。
+
+- **适用:** `discover`, `evaluate`, `regions`, `exemplar`
+- **类型/默认值/取值:** `discover` 为 `Path`（默认 `none`）；`evaluate` 为 `Path`（必填）。
+
+### 特征来源
 
 ### `--checkpoint`
 
@@ -99,6 +162,7 @@ xywh 为 x,y,width,height；xyxy 为 x0,y0,x1,y1，仍使用原图坐标。
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `Path`；默认 `none`（未设置）。
 
+
 ### `--spatial-input`
 
 - **用途:** 已完成并通过完整性验证的 spatial block-grid 产品，与 --checkpoint 互斥。只保存固定整图视图，不支持 attention-k、sliding 或 conservative 增广。数值消费不需要原始 RGB；导出 RGB 时才需要原图。
@@ -107,6 +171,7 @@ xywh 为 x,y,width,height；xyxy 为 x0,y0,x1,y1，仍使用原图坐标。
 
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `Path`; 默认 `none`。
+
 
 ### `--feature-branch`
 
@@ -117,6 +182,7 @@ predict 区分省略和显式设置；显式不匹配会拒绝。
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `teacher`。 取值： `teacher | student`。
 
+
 ### `--feature-layers`
 
 - **用途:** 有序完整 transformer block 路径，如 `blocks.2,blocks.11`。discover 只接受一个 block；semantic train/predict 可为融合选择多层来源。与 `--feature-layer-preset` 互斥。省略时 train 用最后一层，predict 继承拟合身份。
@@ -125,6 +191,7 @@ predict 区分省略和显式设置；显式不匹配会拒绝。
 
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`: discover/train 用最后一层，predict 继承拟合 head。 取值： `one or more complete blocks.N`。
+
 
 ### `--feature-layer-preset`
 
@@ -135,6 +202,7 @@ predict 区分省略和显式设置；显式不匹配会拒绝。
 - **适用:** `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`。 取值： `last | last4 | distributed4`。
 
+
 ### `--feature-aggregation`
 
 - **用途:** 融合聚合方式：`per-layer`、`mean`、`concat` 或 `weighted-sum`。多源 single-stage 默认 `concat`；单源 single-stage 与所有 same-grid/multi-scale 配方要求 `per-layer`。
@@ -143,6 +211,7 @@ predict 区分省略和显式设置；显式不匹配会拒绝。
 
 - **适用:** `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`。 取值： `per-layer | mean | concat | weighted-sum`。
+
 
 ### `--feature-fusion`
 
@@ -153,6 +222,7 @@ predict 区分省略和显式设置；显式不匹配会拒绝。
 - **适用:** `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`（discover/train/predict）或 `single-stage`（regions）。取值：`single-stage | same-grid | multi-scale`。
 
+
 ### `--feature-norm`
 
 - **用途:** 可选 backbone 或 none。backbone 对 block 描述子应用 checkpoint 的 final norm；attention K 不应用 final norm。predict 省略时继承 head 的设置。
@@ -161,6 +231,7 @@ norm 属于拟合数值契约，不是显示选项。
 
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `backbone`。 取值： `backbone | none`。
+
 
 ### `--extract-size`
 
@@ -173,6 +244,7 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `auto`。 取值： `auto | positive patch-compatible integer`。
 
+
 ### `--input-images-dir`
 
 - **用途:** 原图根目录；checkpoint 路径必需。CSV image 按此根目录相对路径解析，不做 basename 回退。缓存只做数值计算时无需原图，RGB 导出必须提供并核验图像 hash。
@@ -182,121 +254,7 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
-### 共享任务与算法选项
-
-### `--connectivity`
-
-- **用途:** 可选 4 或 8。predict 从最终原图 class PNG 提取同类 connected regions，改变 counts 与有分数的 region 列表，不改 PNG。evaluate 省略时沿用产品设置；override 只重算 counts，AP 仍使用保存的 scored regions。
-
-离线重算 count 不创造概率分数；pixel metrics 和 discovery proposal connectivity 独立。
-
-- **适用:** `predict`, `evaluate`, `exemplar`
-- **类型/默认值/取值:** `predict` 为 `int`（默认 `8`）；`evaluate` 为 `int`（默认 `none`）。
-
-### 共享运行时与输出选项
-
-### `--device`
-
-- **用途:** 可选 auto、cpu、cuda、mps；用于冻结 encoder。linear head 和原空间数值评价使用 CPU。纯离线评价不接收 device；缓存数值读取不运行 encoder。
-
-auto 遵循项目 device 策略；选 accelerator 不意味其数值或 replay 已验收。日志分行记录 `encoder_device` 与 `head_device`：linear head 始终在 CPU 训练，使用空间缓存时 encoder 记为 `none (spatial cache)`。
-
-- **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
-- **类型/默认值/取值:** `str`; 默认 `auto`。 取值： `auto | cpu | cuda | mps`。
-
-### `--batch-size`
-
-- **用途:** 正整数。discover 为在线编码批次；train 为每次 optimizer update 的行数且保留末尾不足一批；predict 为准备好的窗口编码批次。固定缓存读取是 lazy per-image。
-
-它不是对象数或窗口上限；训练 batch-size 改变更新轨迹，不可静默复用不兼容恢复状态。
-
-- **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
-- **类型/默认值/取值:** `int`; 默认 `32`。
-
-### `--num-workers`
-
-- **用途:** 非负整数图像/视图加载 worker 数；0 在调用者同步加载。并行加载按请求顺序返回，并保持 seeded RGB 与 geometry 一致；纯离线评价不适用。
-
-worker 只准备视图，模型编码仍在调用者，与数值线程预算独立。
-
-- **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
-- **类型/默认值/取值:** `int`; 默认 `4`。
-
-### `--cpus`
-
-- **用途:** PyTorch/BLAS 和数值后处理的每阶段 CPU 线程预算，<=0 保持库默认。它不是 downstream measure 的图像 worker 进程数，也不等于 num-workers；离线评价仍使用它。
-
-该预算不限制整个进程树，也不把模型工作变成图像 worker 进程。
-
-- **适用:** all
-- **类型/默认值/取值:** `int`; 默认 `8`。
-
-### `--out-dir`
-
-- **用途:** 目录必须与所有输入文件、原图根目录及产品依赖分离。discover 无 truth 时直接发布到此目录；有 truth 时分别写入 predictions/ 与 evaluation/。train 保存 head 和恢复材料，predict 保存预测产品，evaluate 只保存报告。
-
-训练写 head 和恢复状态，预测写产品，离线评价只写报告；独立运行选择新目录。
-
-- **适用:** all
-- **类型/默认值/取值:** `Path`; 必填。
-
-### `--overwrite`
-
-- **用途:** 预检通过后清空已有非空输出目录；不会绕过输入保护。运行失败仍可能留下部分输出。原地 resume 不允许同时传入此标志。
-
-不能绕过输入保护，也不能在输入产品内评价；原地 resume 不能同用。
-
-- **适用:** all
-- **类型/默认值/取值:** `bool`; 默认 `false`。
-- **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
-
-### `--resume`
-
-- **用途:** 训练：从匹配快照路径继续可恢复的语义拟合。预测：在 `--out-dir` 中使用已认证恢复状态继续同一请求。不能与 `--overwrite` 同用，且只允许单个活动写入者。
-
-`segment` 预测从已验证状态续跑；训练从可恢复快照续跑。恢复过程不会把未完成运行报告为完成。
-
-- **适用:** `train`, `predict`
-- **类型/默认值/取值:** `Path`（`train`，默认 `none`）；`bool`（`predict`，默认 `false`）。
-- **约束/影响:** 训练在输出变更前校验快照身份与匹配输入/设置；预测在复用前校验请求/来源/条件身份未变，拒绝变化或外来状态，并只复用已认证完成行。`--resume` 不能与 `--overwrite` 同时使用。
-
-### `train`
-
-### `--train-data`
-
-- **用途:** 含 image 列的训练监督 CSV。每图必须满足所选类别完整性声明；void_mask 相对当前 CSV 解析。全 ignore 或无有效 loss 像素的行被排除并记录。
-
-每个所选前景类须有有效训练像素，否则在替换输出前拒绝。
-
-- **适用:** `train`
-- **类型/默认值/取值:** `Path`; 必填。
-
-### `--val-data`
-
-- **用途:** 含 image 列的独立验证 CSV；图像 key、文件身份及内容不能与训练重叠。有 group-column 时还必须 group 不相交。所有验证真值像素必须有预测支持才能选 best。
-
-best 用 foreground mIoU 和确定 tie 处理；无可配置 monitor 或自动划分。
-
-- **适用:** `train`
-- **类型/默认值/取值:** `Path`; 必填。
-
-### `--learning-rate`
-
-- **用途:** 正的有限 AdamW 基准学习率。constant 直接使用它；warmup-cosine 从 0.1 倍 warmup，原 horizon 衰减到 0.01 倍。优化器只更新线性 head，encoder 保持冻结。
-
-schedule 按实际 optimizer updates 索引，不按原始 CSV 行数。
-
-- **适用:** `train`
-- **类型/默认值/取值:** `float`; 默认 `0.001`。
-
-### `--weight-decay`
-
-- **用途:** 非负有限 AdamW weight decay，只用于 linear head 参数。改变它属于训练数值设置变化，不能不加校验续用不匹配 snapshot。
-
-该设置不启用 encoder 微调或其它正则项。
-
-- **适用:** `train`
-- **类型/默认值/取值:** `float`; 默认 `0.0001`。
+### 模型
 
 ### `--head-arch`
 
@@ -307,6 +265,7 @@ schedule 按实际 optimizer updates 索引，不按原始 CSV 行数。
 - **适用:** `train`
 - **类型/默认值/取值:** `str`; 默认 `decoder`。 取值： `linear | decoder`。
 
+
 ### `--head-upsample`
 
 - **用途:** 子格倍数：每个 token 拆成多少格。patch 尺寸必须能被它整除。4× decoder 在 patch 8 下给出 2 px 单元，这正是该选项的目的；linear head 保持 1。
@@ -315,6 +274,28 @@ schedule 按实际 optimizer updates 索引，不按原始 CSV 行数。
 
 - **适用:** `train`
 - **类型/默认值/取值:** `int`；默认 `none`（decoder 解析为 `4`，线性头固定为 `1`）。取值：`1`、`2`、`4`。
+
+### 优化
+
+### `--learning-rate`
+
+- **用途:** 正的有限 AdamW 基准学习率。constant 直接使用它；warmup-cosine 从 0.1 倍 warmup，原 horizon 衰减到 0.01 倍。优化器只更新线性 head，encoder 保持冻结。
+
+schedule 按实际 optimizer updates 索引，不按原始 CSV 行数。
+
+- **适用:** `train`
+- **类型/默认值/取值:** `float`; 默认 `0.001`。
+
+
+### `--weight-decay`
+
+- **用途:** 非负有限 AdamW weight decay，只用于 linear head 参数。改变它属于训练数值设置变化，不能不加校验续用不匹配 snapshot。
+
+该设置不启用 encoder 微调或其它正则项。
+
+- **适用:** `train`
+- **类型/默认值/取值:** `float`; 默认 `0.0001`。
+
 
 ### `--trainable-blocks`
 
@@ -325,6 +306,7 @@ schedule 按实际 optimizer updates 索引，不按原始 CSV 行数。
 - **适用:** `train`
 - **类型/默认值/取值:** `int`; 默认 `0`。
 
+
 ### `--backbone-learning-rate`
 
 - **用途:** 被解冻 block 的第二个 AdamW 学习率，低于 head 的学习率，因为 148 张图的训练很快过拟合。在 `--trainable-blocks` 为 0 时传入会被拒绝，而不是静默忽略。
@@ -333,6 +315,7 @@ schedule 按实际 optimizer updates 索引，不按原始 CSV 行数。
 
 - **适用:** `train`
 - **类型/默认值/取值:** `float`；默认 `none`（微调块时取 0.1 × `--learning-rate`）。取值：有限正数。
+
 
 ### `--max-epochs`
 
@@ -343,23 +326,6 @@ schedule 按实际 optimizer updates 索引，不按原始 CSV 行数。
 - **适用:** `train`
 - **类型/默认值/取值:** `int`; 默认 `50`。
 
-### `--early-stopping-patience`
-
-- **用途:** 正整数，在 foreground validation mIoU 不再改善这么多个完整 epoch 后停止。省略则禁用；best 选择指标固定，不另设 monitor。停止的最后 epoch 仍保存恢复快照。
-
-不改善计数保存和恢复，resume 不清零。
-
-- **适用:** `train`
-- **类型/默认值/取值:** `int`; 默认 `none`: disabled。
-
-### `--select-by`
-
-- **用途:** 最佳轮次指标：默认用前景验证 mIoU，可改为汇总验证 Boundary IoU。两者都会计算，因此 `logs/epoch_metrics.segment.csv` 与曲线 PDF 始终含 `foreground_boundary_iou`。
-
-该选择属于续训身份，续训沿用它。边界是交付目标时选 Boundary IoU；要与历史 run 可比则保持 mIoU 默认。
-
-- **适用:** `train`
-- **类型/默认值/取值:** `str`; 默认 `miou`。 取值： `miou | boundary-iou`。
 
 ### `--lr-schedule`
 
@@ -371,6 +337,7 @@ schedule 按实际 optimizer updates 索引，不按原始 CSV 行数。
 - **类型/默认值/取值:** `str`; 默认 `constant`。 取值： `constant | warmup-cosine`。
 - **约束/影响:** constant 保持单一学习率；warmup-cosine 先升后余弦衰减。
 
+
 ### `--warmup-epochs`
 
 - **用途:** 非负有限数，可为小数，只适用于 warmup-cosine。warmup 更新数为 floor(U × warmup-epochs)，限制到原始 horizon；constant 下非零值拒绝。
@@ -379,6 +346,7 @@ U 为有效训练行决定的每 epoch 更新数，不是像素或 worker 数。
 
 - **适用:** `train`
 - **类型/默认值/取值:** `float`; 默认 `0.0`。
+
 
 ### `--long-tail`
 
@@ -389,6 +357,7 @@ U 为有效训练行决定的每 epoch 更新数，不是像素或 worker 数。
 - **适用:** `train`
 - **类型/默认值/取值:** `str`; 默认 `none`。 取值： `none | ce`。
 
+
 ### `--boundary-weight`
 
 - **用途:** 在增广视图真值的单格内边界上给交叉熵加权：逐像素权重 `1 + value * band`。Dice、长尾加权与选模指标不变，因为损失仍是逐像素的；带宽为一个输出格，因此 4× decoder 的带宽只有 linear head 的四分之一。
@@ -397,6 +366,8 @@ U 为有效训练行决定的每 epoch 更新数，不是像素或 worker 数。
 
 - **适用:** `train`
 - **类型/默认值/取值:** `float`; 默认 `0`（关闭）。
+
+### 数据增强
 
 ### `--augmentation`
 
@@ -409,6 +380,28 @@ native 的裁剪边长超过图像短轴时截断到画布，不引入 padding�
 - **适用:** `train`
 - **类型/默认值/取值:** `str`; 默认 `none`。 取值： `none | conservative | native`。
 
+### 验证与检查点
+
+### `--early-stopping-patience`
+
+- **用途:** 正整数，在 foreground validation mIoU 不再改善这么多个完整 epoch 后停止。省略则禁用；best 选择指标固定，不另设 monitor。停止的最后 epoch 仍保存恢复快照。
+
+不改善计数保存和恢复，resume 不清零。
+
+- **适用:** `train`
+- **类型/默认值/取值:** `int`; 默认 `none`: disabled。
+
+
+### `--select-by`
+
+- **用途:** 最佳轮次指标：默认用前景验证 mIoU，可改为汇总验证 Boundary IoU。两者都会计算，因此 `logs/epoch_metrics.segment.csv` 与曲线 PDF 始终含 `foreground_boundary_iou`。
+
+该选择属于续训身份，续训沿用它。边界是交付目标时选 Boundary IoU；要与历史 run 可比则保持 mIoU 默认。
+
+- **适用:** `train`
+- **类型/默认值/取值:** `str`; 默认 `miou`。 取值： `miou | boundary-iou`。
+
+
 ### `--save-every-epochs`
 
 - **用途:** 正整数 numbered recovery snapshot 间隔。每个完整 epoch 写 latest；周期、正常终点及 early stop 终点还写 head_epoch_NNNN.pth。head.pth 始终是推理 best head，而非恢复材料。
@@ -418,34 +411,7 @@ native 的裁剪边长超过图像短轴时截断到画布，不引入 padding�
 - **适用:** `train`
 - **类型/默认值/取值:** `int`; 默认 `10`。
 
-### `--seed`
-
-- **用途:** 非负整数随机种子，用于训练排序与逐图增广；discovery 的 dense solver 使用确定的朝向与 tie 规则。相同 seed 不承诺不同数值后端的特征向量逐位一致。
-
-head 用运行 seed 初始化；resume 恢复保存 RNG 状态。
-
-- **适用:** `discover`, `train`, `regions`
-- **类型/默认值/取值:** `int`; 默认 `42`。
-
-### `predict`
-
-### `--head`
-
-- **用途:** semantic train 产出的推理 head.pth。提供匹配的 checkpoint 或 cache；未显式指定的 layer、norm、branch、网络尺寸继承 head，显式冲突拒绝。无需 COCO；不用于 resume。
-
-online/cache 来源可不同，数值特征契约须等价。
-
-- **适用:** `predict`
-- **类型/默认值/取值:** `Path`; 必填。
-
-### `--input-data`
-
-- **用途:** 含 image 列的预测选择 CSV；路径规则与原图根目录或缓存索引一致。discover 若省略且存在 truth-data，则只预测 truth 清单；没有 truth 时使用整个来源。predict 省略时使用整个来源。
-
-预测清单可大于 truth 清单，但评价只用明确 truth 行，不静默缩小分母。
-
-- **适用:** `discover`, `predict`, `regions`, `exemplar`
-- **类型/默认值/取值:** `Path`; 默认 `none`。
+### 推理
 
 ### `--inference-mode`
 
@@ -456,6 +422,7 @@ online/cache 来源可不同，数值特征契约须等价。
 - **适用:** `predict`
 - **类型/默认值/取值:** `str`; 默认 `whole`。 取值： `whole | sliding`。
 
+
 ### `--tile-size`
 
 - **用途:** 正整数原图像素窗口边长，仅 sliding 使用；独立于 head 网络输入尺寸。规划数量超过 4096 时在分配窗口前拒绝，可增大 tile 或降低 overlap。
@@ -464,6 +431,7 @@ online/cache 来源可不同，数值特征契约须等价。
 
 - **适用:** `predict`
 - **类型/默认值/取值:** `int`; 默认 `none`; required for sliding。
+
 
 ### `--tile-overlap`
 
@@ -474,6 +442,7 @@ whole 的默认值不生效；sliding overlap 不控制 region connectivity。
 - **适用:** `predict`
 - **类型/默认值/取值:** `float`; 默认 `0.25`。 取值： `0 <= value < 1`。
 
+
 ### `--tta-scales`
 
 - **用途:** 多尺度 TTA 的额外网络尺寸；始终包含 head 的拟合尺寸，重复值拒绝。顺序固定：逐尺度 logits → 逐尺度 softmax → 在支持该像素的尺度上平均概率 → 可选精化 → argmax → 区域过滤。跨尺度不平均 logits，因为量级不同。
@@ -482,6 +451,7 @@ whole 的默认值不生效；sliding overlap 不控制 region connectivity。
 
 - **适用:** `predict`
 - **类型/默认值/取值:** `int`；默认 `none`（不做测试时增强）。取值：逗号分隔的整数缩放系数。
+
 
 ### `--refine-boundaries`
 
@@ -492,6 +462,7 @@ whole 的默认值不生效；sliding overlap 不控制 region connectivity。
 - **适用:** `predict`
 - **类型/默认值/取值:** `str`; 默认 `guided`。 取值： `none | guided`。
 
+
 ### `--min-region-score`
 
 - **用途:** 丢弃平均类别概率严格低于该值的同类别区域。分数是该区域像素上其所属类别的平均概率，与 `objects.csv` 的 `score` 一致。
@@ -500,6 +471,7 @@ whole 的默认值不生效；sliding overlap 不控制 region connectivity。
 
 - **适用:** `predict`
 - **类型/默认值/取值:** `float`; 默认 `0.5`。 取值： 有限 `0 <= value <= 1`。
+
 
 ### `--min-region-area-fraction`
 
@@ -510,14 +482,6 @@ whole 的默认值不生效；sliding overlap 不控制 region connectivity。
 - **适用:** `predict`
 - **类型/默认值/取值:** `float`; 默认 `0`（关闭）。 取值： 有限 `0 <= value <= 1`。
 
-### `--save-object-crops`
-
-- **用途:** 必须显式传值：`--save-object-crops separate` 为每个 discovery candidate、semantic region 或 region cluster 连通组件独立保存 tight RGBA PNG；`--save-object-crops sheet` 按原图相对位置合并全部 region 并取联合紧边界；`--save-object-crops megacrops --megaregion-distance-px 5` 对每个距离分组分别这样导出。省略或 none 不导出，旧的裸参数写法会报错。所有启用模式均需要原始 RGB；缓存模式必须配 --input-images-dir 并通过图像 hash 校验。
-
-sheet 与 megacrops 保留原图相对位置、RGB 原始像素和 mask 并集透明度，不重新排列、不缩放、不填缝、不加文字。一个 region 保持原裁剪，没有 region 时不生成图片。`group/a.jpg` 的 sheet 为 `crops/group/a.png`，megacrops 为 `crops/group/a-megaregion-0001.png` 等，separate 仍为 `crops/group/a-<object_id>.png`。合并导出条目保留原图偏移，`sheet_bbox_xywh` 表示对象在合并裁剪中的位置；megacrops 还记录 `megaregion_id`。objects.csv 保留原图偏移和共享裁剪路径。
-
-- **适用:** `discover`, `predict`, `regions`, `exemplar`
-- **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | separate | sheet | megacrops`。
 
 ### `--megaregion-distance-px`
 
@@ -530,70 +494,17 @@ sheet 与 megacrops 保留原图相对位置、RGB 原始像素和 mask 并集�
 - **适用:** `discover`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `float`; 默认 `5.0`。取值： 有限非负浮点数，单位为原图像素。帮助与示例中紧跟 `--save-object-crops`；即使 crop 为 none，也控制分组计数。
 
-### `--save-masked-image`
+### 评估与报告
 
-- **用途:** `none` 不保存该导出；`black` 保留原 RGB 背景，将有 support 的预测前景涂成纯黑；`binary` 显示白前景、黑背景，无需原 RGB；`color` 在黑色画布上用确定性类别颜色绘制每个 class 或 region cluster，背景标签 0 保持黑色，且无需原 RGB。无 support 区域以灰色棋盘标记。
+### `--connectivity`
 
-直接指定取值，如 `--save-masked-image color`。检查图不能替代评价必需的 class PNG 与 support；只有 `black` 需要原 RGB 并在缓存模式下核验图像身份，`binary` 与 `color` 仅凭缓存 mask 即可生成。
+- **用途:** 可选 4 或 8。predict 从最终原图 class PNG 提取同类 connected regions，改变 counts 与有分数的 region 列表，不改 PNG。evaluate 省略时沿用产品设置；override 只重算 counts，AP 仍使用保存的 scored regions。
 
-- **适用:** `discover`, `predict`, `regions`, `exemplar`
-- **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | black | binary | color`。
+离线重算 count 不创造概率分数；pixel metrics 和 discovery proposal connectivity 独立。
 
-### `--save-overlay`
+- **适用:** `predict`, `evaluate`, `exemplar`
+- **类型/默认值/取值:** `predict` 为 `int`（默认 `8`）；`evaluate` 为 `int`（默认 `none`）。
 
-- **用途:** `none` 不保存 overlay；`color` 在原 RGB 上绘制类别彩色边界与对象 ID；`color-fill` 额外叠加 alpha 0.45 的半透明类别颜色填充，并绘制轮廓与 ID；`monochrome` 保留原 RGB 背景，绘制黑色边界、白色外线和黑白对象标记。
-
-直接指定取值，如 `--save-overlay color-fill`。所有非 `none` 模式都需要原 RGB；缓存来源必须提供 `--input-images-dir` 且图像字节身份一致。数值计算用 class PNG/support，overlay 不是校准概率。
-
-- **适用:** `discover`, `predict`, `regions`, `exemplar`
-- **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | color | color-fill | monochrome`。
-
-### `--output-bbox-format`
-
-- **用途:** 可选 xywh、xyxy；仅改变 objects.csv 中的 bbox 列。内部区域 RLE、面积及 COCO 相关框保持产品约定，不改变 mask 或模型。
-
-xywh 写起点与宽高；xyxy 写半开源坐标边界。
-
-- **适用:** `discover`, `predict`, `regions`, `exemplar`
-- **类型/默认值/取值:** `str`; 默认 `xywh`。 取值： `xywh | xyxy`。
-
-### `--coco-representation`
-
-- **用途:** 为 semantic predict、discover 预测运行与 regions 提供附加 COCO instances 导出：`merged` | `components` | `both`（默认）。`both` 写出独立 `coco_instances.merged.json` 与 `coco_instances.components.json`；默认文件使用压缩 RLE 掩码并保留任务扩展身份。`--coco-mask-format` 正交控制可选 polygon 兼容文件。
-
-manifest 增加带摘要的 `coco_exports` 路径、哈希与计数；没有该键的历史产物仍可读。离线评价叶显式传值会被拒绝。
-
-- **适用:** `discover`, `predict`, `regions`, `exemplar`
-- **类型/默认值/取值:** `str`; 默认 `both`。取值: `merged | components | both`。
-
-### `--coco-mask-format`
-
-- **用途:** 所选导出的 COCO 掩码编码：`rle`（默认，无损压缩 RLE）、`polygon`（仅兼容 polygon 列表）或 `both`（分开的 RLE 与 polygon 文件）。默认 `rle` 保持现有 `coco_instances.<representation>.json` 不变；polygon 文件为 `coco_instances.<representation>.polygon.json`，manifest 导出键为 `<representation>.polygon`。
-
-polygon 转换在 `[0, width] x [0, height]` 内追踪确定性的整数像素边界闭环，保留任务扩展身份与分数，并验证栅格化对填充后掩码的往返一致性。由于 COCO polygon 列表无法表达孔洞，内部孔洞会被确定性填平：发生填充的 annotation 带 `polygon_fidelity="holes_filled"` 与 `filled_hole_pixels` 扩展，bbox/area 按填充后 polygon 重算；polygon 文件 info 与 manifest 记录 `polygon_fidelity="exact_or_holes_filled"`、`hole_annotation_count` 与 `filled_hole_pixels`。同一 polygon 文件中所有 annotation 始终为 polygon 列表，绝不与 RLE 混合；分开的 RLE 文件保持精确且权威。polygon COCO JSON 不是 LabelMe 原生格式，仍需 COCO→LabelMe 转换。离线评价叶拒绝显式传值。
-
-- **适用:** `discover`, `predict`, `regions`, `exemplar`
-- **类型/默认值/取值:** `str`; 默认 `rle`。取值: `rle | polygon | both`。
-
-### `evaluate`
-
-### `--predictions`
-
-- **用途:** 已 finalized 的预测产品根目录。discover/semantic evaluate 在支持时接受 finalized partial 产品；regions 离线评价要求完整 region 预测产品并拒绝 partial 产品。discover 离线模式用它替代 checkpoint/cache，必须另外给 truth-data 与 coco-instances。evaluate 必须提供它。输出目录不得位于输入产品内。
-
-联合 discovery 指向 <run>/predictions，独立 discovery 指向 run 根目录；内容矛盾的编辑产品被拒绝。
-
-- **适用:** `discover`, `evaluate`, `regions`, `exemplar`
-- **类型/默认值/取值:** `discover` 为 `Path`（默认 `none`）；`evaluate` 为 `Path`（必填）。
-
-### `--truth-data`
-
-- **用途:** 含 image 列的显式真值清单。discover 提供它就启用联合评价；离线 discover 和 semantic evaluate 必需。完整性声明、COCO 关联及 void 规则与训练一致。
-
-缺少成功预测会产生 incomplete/exit 1，不发布缩小子集聚合。
-
-- **适用:** `discover`, `evaluate`, `regions`, `exemplar`
-- **类型/默认值/取值:** `discover` 为 `Path`（默认 `none`）；`evaluate` 为 `Path`（必填）。
 
 ### `--counts-reference`
 
@@ -605,6 +516,7 @@ polygon 转换在 `[0, width] x [0, height]` 内追踪确定性的整数像素�
 - **类型/默认值/取值:** `str`；默认 `none`。
 - **约束/影响:** `--connectivity` 只控制组件划分，不改变匹配或概念 mask。计数声明以语义 `candidate-components` 写入 manifest/报告；任何其他声明都拒绝。
 
+
 ### `--boundary-tolerance-px`
 
 - **用途:** 原图像素单位的正整数边界匹配容差，用于 `boundary_precision`/`recall`/`f1` 与 `per_image_boundaries.csv`；省略时每张图取 max(1, floor(0.0025 × 对角线 + 0.5))。这是严格局部诊断，与 COCO 实例匹配 IoU 阈值无关。
@@ -613,6 +525,151 @@ polygon 转换在 `[0, width] x [0, height]` 内追踪确定性的整数像素�
 
 - **适用:** `discover`, `evaluate`, `exemplar`
 - **类型/默认值/取值:** `int`; 默认 `none`: max(1, floor(0.0025 * hypot(W,H) + 0.5))。
+
+### 运行时与可复现性
+
+### `--device`
+
+- **用途:** 可选 auto、cpu、cuda、mps；用于冻结 encoder。linear head 和原空间数值评价使用 CPU。纯离线评价不接收 device；缓存数值读取不运行 encoder。
+
+auto 遵循项目 device 策略；选 accelerator 不意味其数值或 replay 已验收。日志分行记录 `encoder_device` 与 `head_device`：linear head 始终在 CPU 训练，使用空间缓存时 encoder 记为 `none (spatial cache)`。
+
+- **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
+- **类型/默认值/取值:** `str`; 默认 `auto`。 取值： `auto | cpu | cuda | mps`。
+
+
+### `--batch-size`
+
+- **用途:** 正整数。discover 为在线编码批次；train 为每次 optimizer update 的行数且保留末尾不足一批；predict 为准备好的窗口编码批次。固定缓存读取是 lazy per-image。
+
+它不是对象数或窗口上限；训练 batch-size 改变更新轨迹，不可静默复用不兼容恢复状态。
+
+- **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
+- **类型/默认值/取值:** `int`; 默认 `32`。
+
+
+### `--num-workers`
+
+- **用途:** 非负整数图像/视图加载 worker 数；0 在调用者同步加载。并行加载按请求顺序返回，并保持 seeded RGB 与 geometry 一致；纯离线评价不适用。
+
+worker 只准备视图，模型编码仍在调用者，与数值线程预算独立。
+
+- **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
+- **类型/默认值/取值:** `int`; 默认 `4`。
+
+
+### `--cpus`
+
+- **用途:** PyTorch/BLAS 和数值后处理的每阶段 CPU 线程预算，<=0 保持库默认。它不是 downstream measure 的图像 worker 进程数，也不等于 num-workers；离线评价仍使用它。
+
+该预算不限制整个进程树，也不把模型工作变成图像 worker 进程。
+
+- **适用:** all
+- **类型/默认值/取值:** `int`; 默认 `8`。
+
+
+### `--seed`
+
+- **用途:** 非负整数随机种子，用于训练排序与逐图增广；discovery 的 dense solver 使用确定的朝向与 tie 规则。相同 seed 不承诺不同数值后端的特征向量逐位一致。
+
+head 用运行 seed 初始化；resume 恢复保存 RNG 状态。
+
+- **适用:** `discover`, `train`, `regions`
+- **类型/默认值/取值:** `int`; 默认 `42`。
+
+### 输出与安全
+
+### `--out-dir`
+
+- **用途:** 目录必须与所有输入文件、原图根目录及产品依赖分离。discover 无 truth 时直接发布到此目录；有 truth 时分别写入 predictions/ 与 evaluation/。train 保存 head 和恢复材料，predict 保存预测产品，evaluate 只保存报告。
+
+训练写 head 和恢复状态，预测写产品，离线评价只写报告；独立运行选择新目录。
+
+- **适用:** all
+- **类型/默认值/取值:** `Path`; 必填。
+
+
+### `--overwrite`
+
+- **用途:** 预检通过后清空已有非空输出目录；不会绕过输入保护。运行失败仍可能留下部分输出。原地 resume 不允许同时传入此标志。
+
+不能绕过输入保护，也不能在输入产品内评价；原地 resume 不能同用。
+
+- **适用:** all
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+- **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
+
+
+### `--resume`
+
+- **用途:** 训练：从匹配快照路径继续可恢复的语义拟合。预测：在 `--out-dir` 中使用已认证恢复状态继续同一请求。不能与 `--overwrite` 同用，且只允许单个活动写入者。
+
+`segment` 预测从已验证状态续跑；训练从可恢复快照续跑。恢复过程不会把未完成运行报告为完成。
+
+- **适用:** `train`, `predict`
+- **类型/默认值/取值:** `Path`（`train`，默认 `none`）；`bool`（`predict`，默认 `false`）。
+- **约束/影响:** 训练在输出变更前校验快照身份与匹配输入/设置；预测在复用前校验请求/来源/条件身份未变，拒绝变化或外来状态，并只复用已认证完成行。`--resume` 不能与 `--overwrite` 同时使用。
+
+
+### `--save-object-crops`
+
+- **用途:** 必须显式传值：`--save-object-crops separate` 为每个 discovery candidate、semantic region 或 region cluster 连通组件独立保存 tight RGBA PNG；`--save-object-crops sheet` 按原图相对位置合并全部 region 并取联合紧边界；`--save-object-crops megacrops --megaregion-distance-px 5` 对每个距离分组分别这样导出。省略或 none 不导出，旧的裸参数写法会报错。所有启用模式均需要原始 RGB；缓存模式必须配 --input-images-dir 并通过图像 hash 校验。
+
+sheet 与 megacrops 保留原图相对位置、RGB 原始像素和 mask 并集透明度，不重新排列、不缩放、不填缝、不加文字。一个 region 保持原裁剪，没有 region 时不生成图片。`group/a.jpg` 的 sheet 为 `crops/group/a.png`，megacrops 为 `crops/group/a-megaregion-0001.png` 等，separate 仍为 `crops/group/a-<object_id>.png`。合并导出条目保留原图偏移，`sheet_bbox_xywh` 表示对象在合并裁剪中的位置；megacrops 还记录 `megaregion_id`。objects.csv 保留原图偏移和共享裁剪路径。
+
+- **适用:** `discover`, `predict`, `regions`, `exemplar`
+- **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | separate | sheet | megacrops`。
+
+
+### `--save-masked-image`
+
+- **用途:** `none` 不保存该导出；`black` 保留原 RGB 背景，将有 support 的预测前景涂成纯黑；`binary` 显示白前景、黑背景，无需原 RGB；`color` 在黑色画布上用确定性类别颜色绘制每个 class 或 region cluster，背景标签 0 保持黑色，且无需原 RGB。无 support 区域以灰色棋盘标记。
+
+直接指定取值，如 `--save-masked-image color`。检查图不能替代评价必需的 class PNG 与 support；只有 `black` 需要原 RGB 并在缓存模式下核验图像身份，`binary` 与 `color` 仅凭缓存 mask 即可生成。
+
+- **适用:** `discover`, `predict`, `regions`, `exemplar`
+- **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | black | binary | color`。
+
+
+### `--save-overlay`
+
+- **用途:** `none` 不保存 overlay；`color` 在原 RGB 上绘制类别彩色边界与对象 ID；`color-fill` 额外叠加 alpha 0.45 的半透明类别颜色填充，并绘制轮廓与 ID；`monochrome` 保留原 RGB 背景，绘制黑色边界、白色外线和黑白对象标记。
+
+直接指定取值，如 `--save-overlay color-fill`。所有非 `none` 模式都需要原 RGB；缓存来源必须提供 `--input-images-dir` 且图像字节身份一致。数值计算用 class PNG/support，overlay 不是校准概率。
+
+- **适用:** `discover`, `predict`, `regions`, `exemplar`
+- **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | color | color-fill | monochrome`。
+
+
+### `--output-bbox-format`
+
+- **用途:** 可选 xywh、xyxy；仅改变 objects.csv 中的 bbox 列。内部区域 RLE、面积及 COCO 相关框保持产品约定，不改变 mask 或模型。
+
+xywh 写起点与宽高；xyxy 写半开源坐标边界。
+
+- **适用:** `discover`, `predict`, `regions`, `exemplar`
+- **类型/默认值/取值:** `str`; 默认 `xywh`。 取值： `xywh | xyxy`。
+
+
+### `--coco-representation`
+
+- **用途:** 为 semantic predict、discover 预测运行与 regions 提供附加 COCO instances 导出：`merged` | `components` | `both`（默认）。`both` 写出独立 `coco_instances.merged.json` 与 `coco_instances.components.json`；默认文件使用压缩 RLE 掩码并保留任务扩展身份。`--coco-mask-format` 正交控制可选 polygon 兼容文件。
+
+manifest 增加带摘要的 `coco_exports` 路径、哈希与计数；没有该键的历史产物仍可读。离线评价叶显式传值会被拒绝。
+
+- **适用:** `discover`, `predict`, `regions`, `exemplar`
+- **类型/默认值/取值:** `str`; 默认 `both`。取值: `merged | components | both`。
+
+
+### `--coco-mask-format`
+
+- **用途:** 所选导出的 COCO 掩码编码：`rle`（默认，无损压缩 RLE）、`polygon`（仅兼容 polygon 列表）或 `both`（分开的 RLE 与 polygon 文件）。默认 `rle` 保持现有 `coco_instances.<representation>.json` 不变；polygon 文件为 `coco_instances.<representation>.polygon.json`，manifest 导出键为 `<representation>.polygon`。
+
+polygon 转换在 `[0, width] x [0, height]` 内追踪确定性的整数像素边界闭环，保留任务扩展身份与分数，并验证栅格化对填充后掩码的往返一致性。由于 COCO polygon 列表无法表达孔洞，内部孔洞会被确定性填平：发生填充的 annotation 带 `polygon_fidelity="holes_filled"` 与 `filled_hole_pixels` 扩展，bbox/area 按填充后 polygon 重算；polygon 文件 info 与 manifest 记录 `polygon_fidelity="exact_or_holes_filled"`、`hole_annotation_count` 与 `filled_hole_pixels`。同一 polygon 文件中所有 annotation 始终为 polygon 列表，绝不与 RLE 混合；分开的 RLE 文件保持精确且权威。polygon COCO JSON 不是 LabelMe 原生格式，仍需 COCO→LabelMe 转换。离线评价叶拒绝显式传值。
+
+- **适用:** `discover`, `predict`, `regions`, `exemplar`
+- **类型/默认值/取值:** `str`; 默认 `rle`。取值: `rle | polygon | both`。
+
 
 ## 输入
 

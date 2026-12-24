@@ -93,220 +93,10 @@ otuformer extract \
 
 ## Parameters
 
-#### Input and output
 
-### `--input-images-dir`
 
-- **Purpose:** Image directory or parent directory. Required for embedding and spatial image extraction; optional in spatial artifact read mode, where it only supplies images for report overlays.
 
-- **Type / default / values:** `Path`; default `none`.
 
-### `--output-kind`
-
-- **Purpose:** Product to write: 'embedding' keeps the existing vector output; 'spatial' writes complete backbone-block feature grids with geometry and diagnostics. No option switches it implicitly.
-
-- **Type / default / values:** `str`; default `embedding`. Values: embedding / spatial.
-
-### `--out-dir`
-
-- **Purpose:** Output directory.
-
-- **Type / default / values:** `Path`; default `runs/extract`.
-
-### `--input-data`
-
-- **Purpose:** CSV with a required 'image' column plus optional 'label' and any other metadata. Supplying it selects the shared, strictly validated data path; it is the selector, the metadata source, and the metrics/UMAP label source. In attention-pool mode it must include labels when cached pooling weights are missing. `image` values are text identities, never numbers: a bare `0001` stays `0001` and must not be read as an integer.
-- **Aliases:** `--label-csv`
-
-- **Type / default / values:** `Path`; default `none`.
-
-### `--coco-instances`
-
-- **Purpose:** COCO instance annotations (boxes, polygons, RLE).
-
-- **Type / default / values:** `Path`; default `none`.
-
-### `--coco-keypoints`
-
-- **Purpose:** COCO keypoint annotations.
-
-- **Type / default / values:** `Path`; default `none`.
-
-### `--coco-panoptic`
-
-- **Purpose:** COCO panoptic JSON. Requires --panoptic-masks-dir.
-
-- **Type / default / values:** `Path`; default `none`.
-
-### `--panoptic-masks-dir`
-
-- **Purpose:** Root for panoptic segment-ID PNGs, resolved from each annotation's file_name as written. Requires --coco-panoptic.
-
-- **Type / default / values:** `Path`; default `none`.
-
-#### Model and feature source
-
-### `--checkpoint`
-
-- **Purpose:** Pretrain/finetune checkpoint. Image extraction requires a checkpoint or ONNX; spatial read needs neither.
-
-- **Type / default / values:** `Path`; default `none`.
-
-### `--spatial-input`
-
-- **Purpose:** Existing completed spatial product to read. Requires `--output-kind spatial`; no model or images are needed for numeric diagnostics, and the source product is never modified.
-
-- **Type / default / values:** `Path`; default `none`.
-
-### `--feature-layers`
-
-- **Purpose:** Complete backbone blocks, in request order. Omitted means the last complete block. Spatial writes one grid per requested block. Explicit checkpoint embedding selects complete-block CLS features (token zero, before prefix removal, never a projector) and combines them with `--feature-aggregation` and the normalization orders. Multi-layer per-layer embedding writes one table per block under `layers/<block>/embeddings.csv`; single, concat and mean output keep `embeddings.csv`. Omitted feature options keep the legacy embedding path unchanged.
-
-- **Type / default / values:** `str`; default `none` (last complete block when a feature option is explicit).
-
-### `--feature-aggregation`
-
-- **Purpose:** How selected layers become outputs. per-layer keeps one output per complete block; concat joins the channel vectors in request order; mean averages them. concat and mean need at least two distinct resolved blocks, so a single layer uses per-layer. Spatial and feature-aware export use the same choice.
-
-- **Type / default / values:** `str`; default `per-layer`. Values: per-layer / concat / mean.
-
-### `--feature-norm`
-
-- **Purpose:** Apply the backbone's final norm to each selected block ('backbone') or keep the raw block output ('none'). Applies to spatial grids and explicit complete-block CLS features, following `--feature-norm-order`.
-
-- **Type / default / values:** `str`; default `backbone`. Values: backbone / none.
-
-### `--feature-norm-order`
-
-- **Purpose:** Where the backbone final norm applies. per-layer normalizes each source before aggregation; after-aggregation normalizes the mean output and is only valid with `--feature-aggregation mean`, because concat changes the fixed norm width. Explicitly supplying it while `--feature-norm none` is rejected.
-
-- **Type / default / values:** `str`; default `per-layer`. Values: per-layer / after-aggregation.
-
-### `--feature-l2-normalize`
-
-- **Purpose:** L2-normalize each channel vector (epsilon 1e-12), independently of the backbone norm and of CAM heatmap min-max scaling. The enabled flag does not make the final vector unit length: per-layer L2 followed by a mean is not normalized again.
-
-- **Type / default / values:** `bool`; default `false`.
-
-### `--feature-l2-normalize-order`
-
-- **Purpose:** Where L2 applies. per-layer normalizes each source before aggregation; after-aggregation normalizes the concat or mean output. Explicitly supplying it while `--feature-l2-normalize` is disabled is rejected.
-
-- **Type / default / values:** `str`; default `per-layer`. Values: per-layer / after-aggregation.
-
-### `--readout-artifact`
-
-- **Purpose:** Immutable otuformer.global-readout artifact. Requires --checkpoint and image input; writes fused_readout.csv. For fused CLS extraction it also accepts an ONNX graph with a paired sidecar, validates artifact contract/context against the consumed encoder, and writes `output_kind="fused-readout"` provenance. Rejects feature-table or spatial modes and classifier-logit claims. The first supported representation is a named CLS preset plus optional final-block patch pooling; multi-layer patch selection is not included.
-
-- **Type / default / values:** `Path`; default `none`.
-
-### `--dump-model-structure`
-
-- **Purpose:** Checkpoint structure discovery: write module paths and block eligibility to model_layers.txt. With images it continues extraction; with no image or data input it stops after the report (CPU, no inference). Rejected for ONNX/read. Spatial and embedding-CLS eligibility are listed separately. The selected embedding layer is recorded in effective provenance for CSV/COCO runs.
-
-- **Type / default / values:** `bool`; default `false`.
-
-### `--model-name`
-
-- **Purpose:** timm backbone name
-
-- **Type / default / values:** `str`; default `vit_tiny_patch16_224`.
-
-### `--feature-branch`
-
-- **Purpose:** Checkpoint branch to read: teacher (default) or student. Omit to keep the teacher branch, which gives better embeddings for downstream analysis (DINO/iBOT convention). No effect on finetune checkpoints.
-
-- **Type / default / values:** `str`; default `teacher`. Values: `teacher`, `student`.
-
-### `--onnx-path`
-
-- **Purpose:** Exported ONNX graph. Embedding: CLS graph output, legacy checkpoint override, or a fixed CLS feature graph that an explicit feature request must match exactly. Spatial: fixed multi-layer contract; cannot combine with checkpoint/model-name/feature-branch/dump overrides. Not used in spatial read. Structure export is rejected; graph feature overrides must exactly match.
-
-- **Type / default / values:** `Path`; default `none`.
-
-#### Spatial output and diagnostics
-
-### `--spatial-layout`
-
-- **Purpose:** Spatial extraction only. 'per-image' writes one uncompressed NPZ per sample; 'sharded' writes bounded NPY shards. Both share one reader.
-
-- **Type / default / values:** `str`; default `per-image`. Values: per-image / sharded.
-
-### `--spatial-eval`
-
-- **Purpose:** Spatial only: evaluate frozen same-image cross-view correspondence (spatial-geometry-v1). Image mode saves paired views; read mode reuses the saved plan without model inference. A product without paired views cannot be evaluated by inventing missing views.
-
-- **Type / default / values:** `bool`; default `false`.
-
-### `--spatial-eval-sample-size`
-
-- **Purpose:** Spatial evaluation only. Maximum number of deterministically selected images for correspondence. Rejected in read mode; use --input-data there.
-
-- **Type / default / values:** `int`; default `100`.
-
-### `--spatial-pca-map`
-
-- **Purpose:** Spatial only. Per-image, per-selected-layer PCA RGB map of that image's patch features; each component is scaled independently to [0,1].
-
-- **Type / default / values:** `bool`; default `false`.
-
-### `--spatial-query-csv`
-
-- **Purpose:** Spatial only. Coordinate CSV with image,x,y rows (at most one per selected image, integer original-image pixel indices: (0,0) is the center of the upper-left pixel). Requests a query-patch cosine similarity map per image and layer.
-
-- **Type / default / values:** `Path`; default `none`.
-
-### `--spatial-attention-map`
-
-- **Purpose:** Spatial only. CLS-to-patch attention map averaged over heads for each selected layer. Available for checkpoint extraction; ONNX graphs and stored-product reads report it unavailable, and no substitute signal is rendered.
-
-- **Type / default / values:** `bool`; default `false`.
-
-### `--spatial-map-space`
-
-- **Purpose:** Spatial only. Coordinate frame of rendered maps: source renders on the original image canvas through the recorded geometry (outside the view support stays transparent), view renders the preprocessed square view, both writes each figure twice.
-
-- **Type / default / values:** `str`; default `source`. Values: source / view / both.
-
-### `--spatial-masks`
-
-- **Purpose:** Spatial only. Overlay or filter rendered maps with stored COCO annotation masks (union of all valid instances unless categories are selected). Requires an annotation source.
-
-- **Type / default / values:** `bool`; default `false`.
-
-### `--spatial-mask-geometry`
-
-- **Purpose:** Spatial mask source: segmentation (polygon/RLE, default) or bbox. Bbox is never used as a fallback for missing or invalid segmentation.
-
-- **Type / default / values:** `str`; default `segmentation`. Values: segmentation / bbox.
-
-### `--spatial-mask-categories`
-
-- **Purpose:** Optional comma-separated category ids or names; annotations are filtered before the union mask is built.
-
-- **Type / default / values:** `str`; default `none`.
-
-### `--spatial-mask-display`
-
-- **Purpose:** Spatial mask display: overlay outlines the mapped support, filter neutralizes unsupported patches. Neither changes feature values.
-
-- **Type / default / values:** `str`; default `overlay`. Values: overlay / filter.
-
-#### Preprocessing and geometry
-
-### `--extract-size`
-
-- **Purpose:** Resize/crop size for extraction. 'auto' uses the checkpoint's recorded training size. Common examples: 224, 384, 448 (e.g. 518 for patch-14 models). An explicit non-native size for `--output-kind spatial` now adapts the checkpoint's absolute positional lattice once (bicubic, float32) and records the native/target grids and policy in the feature contract; native/auto output and fixed ONNX graphs are unchanged, and unaligned or unverified layouts are still refused.
-
-- **Type / default / values:** `str`; default `auto`. Values: auto, or an integer (common: 224 / 384 / 448; 518 patch-14 only).
-
-### `--eval-transform`
-
-- **Purpose:** Evaluation preprocessing protocol: center-crop (Resize + CenterCrop) or whole-specimen-pad (aspect-preserving square padding). Default: center-crop for embedding output, whole-specimen-pad for spatial output; an explicit value wins in both modes.
-
-- **Type / default / values:** `str`; default `center-crop` for embedding output, `whole-specimen-pad` for spatial output. Values: center-crop / whole-specimen-pad.
-
-#### Embedding output
 
 **Multi-layer embedding outputs.** With explicit feature options a checkpoint
 embedding run publishes one table per output representation. A single output,
@@ -319,6 +109,143 @@ statistics) and one shared image-row mapping. Diagnostics repeat per table, so L
 layers cost roughly L times the single-table work; `--disable-umap` applies to
 each table independently.
 
+### Input and identity
+
+### `--input-images-dir`
+
+- **Purpose:** Image directory or parent directory. Required for embedding and spatial image extraction; optional in spatial artifact read mode, where it only supplies images for report overlays.
+
+- **Type / default / values:** `Path`; default `none`.
+
+
+### `--input-data`
+
+- **Purpose:** CSV with a required 'image' column plus optional 'label' and any other metadata. Supplying it selects the shared, strictly validated data path; it is the selector, the metadata source, and the metrics/UMAP label source. In attention-pool mode it must include labels when cached pooling weights are missing. `image` values are text identities, never numbers: a bare `0001` stays `0001` and must not be read as an integer.
+- **Aliases:** `--label-csv`
+
+- **Type / default / values:** `Path`; default `none`.
+
+
+### `--coco-instances`
+
+- **Purpose:** COCO instance annotations (boxes, polygons, RLE).
+
+- **Type / default / values:** `Path`; default `none`.
+
+
+### `--coco-keypoints`
+
+- **Purpose:** COCO keypoint annotations.
+
+- **Type / default / values:** `Path`; default `none`.
+
+
+### `--coco-panoptic`
+
+- **Purpose:** COCO panoptic JSON. Requires --panoptic-masks-dir.
+
+- **Type / default / values:** `Path`; default `none`.
+
+
+### `--panoptic-masks-dir`
+
+- **Purpose:** Root for panoptic segment-ID PNGs, resolved from each annotation's file_name as written. Requires --coco-panoptic.
+
+- **Type / default / values:** `Path`; default `none`.
+
+### Feature source
+
+### `--checkpoint`
+
+- **Purpose:** Pretrain/finetune checkpoint. Image extraction requires a checkpoint or ONNX; spatial read needs neither.
+
+- **Type / default / values:** `Path`; default `none`.
+
+
+### `--spatial-input`
+
+- **Purpose:** Existing completed spatial product to read. Requires `--output-kind spatial`; no model or images are needed for numeric diagnostics, and the source product is never modified.
+
+- **Type / default / values:** `Path`; default `none`.
+
+
+### `--feature-layers`
+
+- **Purpose:** Complete backbone blocks, in request order. Omitted means the last complete block. Spatial writes one grid per requested block. Explicit checkpoint embedding selects complete-block CLS features (token zero, before prefix removal, never a projector) and combines them with `--feature-aggregation` and the normalization orders. Multi-layer per-layer embedding writes one table per block under `layers/<block>/embeddings.csv`; single, concat and mean output keep `embeddings.csv`. Omitted feature options keep the legacy embedding path unchanged.
+
+- **Type / default / values:** `str`; default `none` (last complete block when a feature option is explicit).
+
+
+### `--feature-aggregation`
+
+- **Purpose:** How selected layers become outputs. per-layer keeps one output per complete block; concat joins the channel vectors in request order; mean averages them. concat and mean need at least two distinct resolved blocks, so a single layer uses per-layer. Spatial and feature-aware export use the same choice.
+
+- **Type / default / values:** `str`; default `per-layer`. Values: per-layer / concat / mean.
+
+
+### `--feature-norm`
+
+- **Purpose:** Apply the backbone's final norm to each selected block ('backbone') or keep the raw block output ('none'). Applies to spatial grids and explicit complete-block CLS features, following `--feature-norm-order`.
+
+- **Type / default / values:** `str`; default `backbone`. Values: backbone / none.
+
+
+### `--feature-norm-order`
+
+- **Purpose:** Where the backbone final norm applies. per-layer normalizes each source before aggregation; after-aggregation normalizes the mean output and is only valid with `--feature-aggregation mean`, because concat changes the fixed norm width. Explicitly supplying it while `--feature-norm none` is rejected.
+
+- **Type / default / values:** `str`; default `per-layer`. Values: per-layer / after-aggregation.
+
+
+### `--feature-l2-normalize`
+
+- **Purpose:** L2-normalize each channel vector (epsilon 1e-12), independently of the backbone norm and of CAM heatmap min-max scaling. The enabled flag does not make the final vector unit length: per-layer L2 followed by a mean is not normalized again.
+
+- **Type / default / values:** `bool`; default `false`.
+
+
+### `--feature-l2-normalize-order`
+
+- **Purpose:** Where L2 applies. per-layer normalizes each source before aggregation; after-aggregation normalizes the concat or mean output. Explicitly supplying it while `--feature-l2-normalize` is disabled is rejected.
+
+- **Type / default / values:** `str`; default `per-layer`. Values: per-layer / after-aggregation.
+
+
+### `--readout-artifact`
+
+- **Purpose:** Immutable otuformer.global-readout artifact. Requires --checkpoint and image input; writes fused_readout.csv. For fused CLS extraction it also accepts an ONNX graph with a paired sidecar, validates artifact contract/context against the consumed encoder, and writes `output_kind="fused-readout"` provenance. Rejects feature-table or spatial modes and classifier-logit claims. The first supported representation is a named CLS preset plus optional final-block patch pooling; multi-layer patch selection is not included.
+
+- **Type / default / values:** `Path`; default `none`.
+
+
+### `--feature-branch`
+
+- **Purpose:** Checkpoint branch to read: teacher (default) or student. Omit to keep the teacher branch, which gives better embeddings for downstream analysis (DINO/iBOT convention). No effect on finetune checkpoints.
+
+- **Type / default / values:** `str`; default `teacher`. Values: `teacher`, `student`.
+
+
+### `--onnx-path`
+
+- **Purpose:** Exported ONNX graph. Embedding: CLS graph output, legacy checkpoint override, or a fixed CLS feature graph that an explicit feature request must match exactly. Spatial: fixed multi-layer contract; cannot combine with checkpoint/model-name/feature-branch/dump overrides. Not used in spatial read. Structure export is rejected; graph feature overrides must exactly match.
+
+- **Type / default / values:** `Path`; default `none`.
+
+
+### `--extract-size`
+
+- **Purpose:** Resize/crop size for extraction. 'auto' uses the checkpoint's recorded training size. Common examples: 224, 384, 448 (e.g. 518 for patch-14 models). An explicit non-native size for `--output-kind spatial` now adapts the checkpoint's absolute positional lattice once (bicubic, float32) and records the native/target grids and policy in the feature contract; native/auto output and fixed ONNX graphs are unchanged, and unaligned or unverified layouts are still refused.
+
+- **Type / default / values:** `str`; default `auto`. Values: auto, or an integer (common: 224 / 384 / 448; 518 patch-14 only).
+
+
+### `--eval-transform`
+
+- **Purpose:** Evaluation preprocessing protocol: center-crop (Resize + CenterCrop) or whole-specimen-pad (aspect-preserving square padding). Default: center-crop for embedding output, whole-specimen-pad for spatial output; an explicit value wins in both modes.
+
+- **Type / default / values:** `str`; default `center-crop` for embedding output, `whole-specimen-pad` for spatial output. Values: center-crop / whole-specimen-pad.
+
+
 ### `--use-projector-output`
 
 - **Purpose:** Use SSL projector output for SSL checkpoints, or the ArcFace embedding for fine-tune checkpoints; useful for fine-tuned-class retrieval and closed-set clustering.
@@ -327,11 +254,13 @@ For a DINO SSL checkpoint this option returns the normalized D-dimensional bottl
 
 - **Type / default / values:** `bool`; default `false`.
 
+
 ### `--token-mode`
 
 - **Purpose:** Embedding token mode. cls=raw CLS token (the comparison baseline for unseen classes, cross-dataset transfer, and general morphology); patch-topk=top-K patch tokens + PCA; attention-pool=learned query pooling over patch tokens.
 
 - **Type / default / values:** `str`; default `cls`. Values: cls / patch-topk / attention-pool.
+
 
 ### `--topk-patches`
 
@@ -339,11 +268,13 @@ For a DINO SSL checkpoint this option returns the normalized D-dimensional bottl
 
 - **Type / default / values:** `int`; default `20`.
 
+
 ### `--attention-pooling-type`
 
 - **Purpose:** Attention pooling type: lightweight uses one attention query per class over patch tokens and needs the fewest labelled rows; multihead runs several attention heads for more capacity and needs more rows; gated learns a gate between pooled patch evidence and the CLS token.
 
 - **Type / default / values:** `str`; default `lightweight`. Values: lightweight / multihead / gated.
+
 
 ### `--attention-pooling-epochs`
 
@@ -351,7 +282,92 @@ For a DINO SSL checkpoint this option returns the normalized D-dimensional bottl
 
 - **Type / default / values:** `int`; default `20`.
 
-#### Embedding evaluation and visualization
+### Model
+
+### `--model-name`
+
+- **Purpose:** timm backbone name
+
+- **Type / default / values:** `str`; default `vit_tiny_patch16_224`.
+
+### Evaluation and reporting
+
+### `--spatial-layout`
+
+- **Purpose:** Spatial extraction only. 'per-image' writes one uncompressed NPZ per sample; 'sharded' writes bounded NPY shards. Both share one reader.
+
+- **Type / default / values:** `str`; default `per-image`. Values: per-image / sharded.
+
+
+### `--spatial-eval`
+
+- **Purpose:** Spatial only: evaluate frozen same-image cross-view correspondence (spatial-geometry-v1). Image mode saves paired views; read mode reuses the saved plan without model inference. A product without paired views cannot be evaluated by inventing missing views.
+
+- **Type / default / values:** `bool`; default `false`.
+
+
+### `--spatial-eval-sample-size`
+
+- **Purpose:** Spatial evaluation only. Maximum number of deterministically selected images for correspondence. Rejected in read mode; use --input-data there.
+
+- **Type / default / values:** `int`; default `100`.
+
+
+### `--spatial-pca-map`
+
+- **Purpose:** Spatial only. Per-image, per-selected-layer PCA RGB map of that image's patch features; each component is scaled independently to [0,1].
+
+- **Type / default / values:** `bool`; default `false`.
+
+
+### `--spatial-query-csv`
+
+- **Purpose:** Spatial only. Coordinate CSV with image,x,y rows (at most one per selected image, integer original-image pixel indices: (0,0) is the center of the upper-left pixel). Requests a query-patch cosine similarity map per image and layer.
+
+- **Type / default / values:** `Path`; default `none`.
+
+
+### `--spatial-attention-map`
+
+- **Purpose:** Spatial only. CLS-to-patch attention map averaged over heads for each selected layer. Available for checkpoint extraction; ONNX graphs and stored-product reads report it unavailable, and no substitute signal is rendered.
+
+- **Type / default / values:** `bool`; default `false`.
+
+
+### `--spatial-map-space`
+
+- **Purpose:** Spatial only. Coordinate frame of rendered maps: source renders on the original image canvas through the recorded geometry (outside the view support stays transparent), view renders the preprocessed square view, both writes each figure twice.
+
+- **Type / default / values:** `str`; default `source`. Values: source / view / both.
+
+
+### `--spatial-masks`
+
+- **Purpose:** Spatial only. Overlay or filter rendered maps with stored COCO annotation masks (union of all valid instances unless categories are selected). Requires an annotation source.
+
+- **Type / default / values:** `bool`; default `false`.
+
+
+### `--spatial-mask-geometry`
+
+- **Purpose:** Spatial mask source: segmentation (polygon/RLE, default) or bbox. Bbox is never used as a fallback for missing or invalid segmentation.
+
+- **Type / default / values:** `str`; default `segmentation`. Values: segmentation / bbox.
+
+
+### `--spatial-mask-categories`
+
+- **Purpose:** Optional comma-separated category ids or names; annotations are filtered before the union mask is built.
+
+- **Type / default / values:** `str`; default `none`.
+
+
+### `--spatial-mask-display`
+
+- **Purpose:** Spatial mask display: overlay outlines the mapped support, filter neutralizes unsupported patches. Neither changes feature values.
+
+- **Type / default / values:** `str`; default `overlay`. Values: overlay / filter.
+
 
 ### `--metrics-sample-size`
 
@@ -359,11 +375,13 @@ For a DINO SSL checkpoint this option returns the normalized D-dimensional bottl
 
 - **Type / default / values:** `int`; default `10000`.
 
+
 ### `--umap-n-neighbors`
 
 - **Purpose:** UMAP n_neighbors.
 
 - **Type / default / values:** `int`; default `15`.
+
 
 ### `--umap-min-dist`
 
@@ -371,11 +389,13 @@ For a DINO SSL checkpoint this option returns the normalized D-dimensional bottl
 
 - **Type / default / values:** `float`; default `0.1`.
 
+
 ### `--umap-metric`
 
 - **Purpose:** Distance metric for UMAP projection. Common choices: cosine, euclidean.
 
 - **Type / default / values:** `str`; default `cosine`. Values: cosine / euclidean.
+
 
 ### `--visualize-class-number`
 
@@ -383,11 +403,13 @@ For a DINO SSL checkpoint this option returns the normalized D-dimensional bottl
 
 - **Type / default / values:** `int`; default `20`.
 
+
 ### `--disable-umap`
 
 - **Purpose:** Skip UMAP generation even when --input-data is provided.
 
 - **Type / default / values:** `bool`; default `false`.
+
 
 ### `--similarity-max-images`
 
@@ -395,11 +417,13 @@ For a DINO SSL checkpoint this option returns the normalized D-dimensional bottl
 
 - **Type / default / values:** `int`; default `0`.
 
+
 ### `--similarity-heatmap-order`
 
 - **Purpose:** Embedding only; requires a positive --similarity-max-images. Heatmap display order: input (embeddings.csv row order) or hierarchical (average-linkage cosine distance). Display only; the matrix values and stored order are unchanged.
 
 - **Type / default / values:** `str`; default `input`. Values: input / hierarchical.
+
 
 ### `--similarity-heatmap-max-images`
 
@@ -407,7 +431,7 @@ For a DINO SSL checkpoint this option returns the normalized D-dimensional bottl
 
 - **Type / default / values:** `int`; default `200`.
 
-#### Runtime and reproducibility
+### Runtime and reproducibility
 
 ### `--batch-size`
 
@@ -415,11 +439,13 @@ For a DINO SSL checkpoint this option returns the normalized D-dimensional bottl
 
 - **Type / default / values:** `int`; default `32`.
 
+
 ### `--num-workers`
 
 - **Purpose:** DataLoader workers.
 
 - **Type / default / values:** `int`; default `4`.
+
 
 ### `--cpus`
 
@@ -427,11 +453,13 @@ For a DINO SSL checkpoint this option returns the normalized D-dimensional bottl
 
 - **Type / default / values:** `int`; default `8`.
 
+
 ### `--device`
 
 - **Purpose:** Device: auto / cpu / cuda / mps.
 
 - **Type / default / values:** `str`; default `auto`. Values: auto / cpu / cuda / mps.
+
 
 ### `--seed`
 
@@ -439,7 +467,28 @@ For a DINO SSL checkpoint this option returns the normalized D-dimensional bottl
 
 - **Type / default / values:** `int`; default `42`.
 
-#### Safety
+### Output and safety
+
+### `--output-kind`
+
+- **Purpose:** Product to write: 'embedding' keeps the existing vector output; 'spatial' writes complete backbone-block feature grids with geometry and diagnostics. No option switches it implicitly.
+
+- **Type / default / values:** `str`; default `embedding`. Values: embedding / spatial.
+
+
+### `--out-dir`
+
+- **Purpose:** Output directory.
+
+- **Type / default / values:** `Path`; default `runs/extract`.
+
+
+### `--dump-model-structure`
+
+- **Purpose:** Checkpoint structure discovery: write module paths and block eligibility to model_layers.txt. With images it continues extraction; with no image or data input it stops after the report (CPU, no inference). Rejected for ONNX/read. Spatial and embedding-CLS eligibility are listed separately. The selected embedding layer is recorded in effective provenance for CSV/COCO runs.
+
+- **Type / default / values:** `bool`; default `false`.
+
 
 ### `--overwrite`
 
@@ -472,6 +521,7 @@ continuing on a path that is no longer the checked one.
 
 - **Type / default / values:** `bool`; default `false`.
 - **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
+
 
 ## Inputs
 

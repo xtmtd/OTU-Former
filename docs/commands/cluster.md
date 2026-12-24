@@ -46,13 +46,14 @@ otuformer cluster \
 
 ## Parameters
 
-#### Input and identity
+### Input and identity
 
 ### `--embeddings`
 
 - **Purpose:** Embeddings CSV.
 
 - **Type / default / values:** `Path`; required.
+
 
 ### `--label-csv`
 
@@ -61,7 +62,7 @@ otuformer cluster \
 
 - **Type / default / values:** `Path`; default `none`.
 
-#### Clustering
+### Clustering
 
 ### `--distance`
 
@@ -70,11 +71,13 @@ otuformer cluster \
 - **Type / default / values:** `str`; default `cosine`. Values: cosine / euclidean.
 - **Constraints / effects:** cosine compares direction and is scale-insensitive; euclidean compares absolute position.
 
+
 ### `--prefix`
 
 - **Purpose:** Cluster prefix used in partition table labels.
 
 - **Type / default / values:** `str`; default `OTU`.
+
 
 ### `--pca-whitening`
 
@@ -82,11 +85,13 @@ otuformer cluster \
 
 - **Type / default / values:** `str`; default `false`. Values: true / false.
 
+
 ### `--pca-components`
 
 - **Purpose:** PCA components.
 
 - **Type / default / values:** `int`; default `256`.
+
 
 ### `--local-scaling`
 
@@ -94,11 +99,13 @@ otuformer cluster \
 
 - **Type / default / values:** `str`; default `false`. Values: true / false.
 
+
 ### `--local-k`
 
 - **Purpose:** Fixed k for local scaling (0=auto).
 
 - **Type / default / values:** `int`; default `0`.
+
 
 ### `--local-k-strategy`
 
@@ -106,11 +113,13 @@ otuformer cluster \
 
 - **Type / default / values:** `str`; default `adaptive`. Values: `adaptive`, `sqrt`, `log`, `fixed`.
 
+
 ### `--cutoff-min`
 
 - **Purpose:** Minimum cutoff.
 
 - **Type / default / values:** `float`; default `0.05`.
+
 
 ### `--cutoff-max`
 
@@ -118,11 +127,13 @@ otuformer cluster \
 
 - **Type / default / values:** `float`; default `1.0`.
 
+
 ### `--cutoff-step`
 
 - **Purpose:** Cutoff step for linear scan when --custom-cutoffs is not provided.
 
 - **Type / default / values:** `float`; default `0.05`.
+
 
 ### `--custom-cutoffs`
 
@@ -130,13 +141,14 @@ otuformer cluster \
 
 - **Type / default / values:** `str`; default `none`.
 
-#### Support estimation
+### Support estimation
 
 ### `--support-mode`
 
 - **Purpose:** Support estimation mode: subsample (without replacement) or bootstrap (with replacement).
 
 - **Type / default / values:** `str`; default `subsample`. Values: `subsample`, `bootstrap`.
+
 
 ### `--support-replicates`
 
@@ -145,11 +157,13 @@ otuformer cluster \
 
 - **Type / default / values:** `int`; default `0`.
 
+
 ### `--subsample-ratio`
 
 - **Purpose:** Feature fraction for subsample mode (ignored in bootstrap mode).
 
 - **Type / default / values:** `float`; default `0.8`.
+
 
 ### `--support-display-cutoff`
 
@@ -157,11 +171,13 @@ otuformer cluster \
 
 - **Type / default / values:** `float`; default `50.0`.
 
+
 ### `--max-distance-pairs`
 
 - **Purpose:** Max pairs to store.
 
 - **Type / default / values:** `int`; default `1000000`.
+
 
 ### `--metrics-sample-size`
 
@@ -169,13 +185,14 @@ otuformer cluster \
 
 - **Type / default / values:** `int`; default `10000`.
 
-#### Runtime and reproducibility
+### Runtime and reproducibility
 
 ### `--cpus`
 
 - **Purpose:** Thread-pool workers for support estimation; 1 runs serially.
 
 - **Type / default / values:** `int`; default `8`.
+
 
 ### `--seed`
 
@@ -184,7 +201,7 @@ otuformer cluster \
 
 - **Type / default / values:** `int`; default `42`.
 
-#### Output and safety
+### Output and safety
 
 ### `--out-dir`
 
@@ -192,11 +209,13 @@ otuformer cluster \
 
 - **Type / default / values:** `Path`; default `runs/cluster`.
 
+
 ### `--save-bootstrap-trees`
 
 - **Purpose:** Save all bootstrap replicate trees to UPGMA/bootstrap_trees.nwk (true/false).
 
 - **Type / default / values:** `str`; default `false`. Values: true / false.
+
 
 ### `--save-distances`
 
@@ -204,12 +223,14 @@ otuformer cluster \
 
 - **Type / default / values:** `str`; default `false`. Values: true / false.
 
+
 ### `--overwrite`
 
 - **Purpose:** Clear an existing non-empty output directory.
 
 - **Type / default / values:** `bool`; default `false`.
 - **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
+
 
 ## Inputs
 

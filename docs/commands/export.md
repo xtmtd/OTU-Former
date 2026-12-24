@@ -30,7 +30,7 @@ otuformer export \
 
 ## Parameters
 
-#### Input and identity
+### Feature source
 
 ### `--checkpoint`
 
@@ -38,15 +38,6 @@ otuformer export \
 
 - **Type / default / values:** `Path`; required.
 
-#### Input and output
-
-### `--output-kind`
-
-- **Purpose:** Graph product: 'embedding' keeps the existing encoder+projector graph with one 'embedding' output; 'spatial' exports one named output per selected complete backbone block plus a fixed feature contract.
-
-- **Type / default / values:** `str`; default `embedding`. Values: embedding / spatial.
-
-#### Model and feature source
 
 ### `--feature-layers`
 
@@ -54,11 +45,13 @@ otuformer export \
 
 - **Type / default / values:** `str`; default `none` (last complete block when a feature option is explicit).
 
+
 ### `--feature-aggregation`
 
 - **Purpose:** How selected layers become graph outputs. per-layer keeps one output per block; concat joins channel vectors in request order; mean averages them. concat and mean need at least two distinct blocks.
 
 - **Type / default / values:** `str`; default `per-layer`. Values: per-layer / concat / mean.
+
 
 ### `--feature-norm`
 
@@ -66,11 +59,13 @@ otuformer export \
 
 - **Type / default / values:** `str`; default `backbone`. Values: backbone / none.
 
+
 ### `--feature-norm-order`
 
 - **Purpose:** Where the backbone final norm applies. per-layer normalizes each source before aggregation; after-aggregation normalizes the mean output and is only valid with --feature-aggregation mean.
 
 - **Type / default / values:** `str`; default `per-layer`. Values: per-layer / after-aggregation.
+
 
 ### `--feature-l2-normalize`
 
@@ -78,11 +73,13 @@ otuformer export \
 
 - **Type / default / values:** `bool`; default `false`.
 
+
 ### `--feature-l2-normalize-order`
 
 - **Purpose:** Where L2 applies. per-layer normalizes each source before aggregation; after-aggregation normalizes the concat or mean output.
 
 - **Type / default / values:** `str`; default `per-layer`. Values: per-layer / after-aggregation.
+
 
 ### `--readout-artifact`
 
@@ -90,11 +87,13 @@ otuformer export \
 
 - **Type / default / values:** `Path`; default `none`.
 
+
 ### `--feature-branch`
 
 - **Purpose:** Checkpoint branch to read: teacher (default) or student. Spatial export only: export the student weights; the graph records the weight source it actually used. Rejected for embedding export, whose graph has always exported the teacher/default weights.
 
 - **Type / default / values:** `str`; default `teacher`. Values: `teacher`, `student`.
+
 
 ### `--imgsz`
 
@@ -102,11 +101,7 @@ otuformer export \
 
 - **Type / default / values:** `str`; default `auto`. Values: auto, or an integer (common: 224 / 384 / 448; 518 patch-14 only).
 
-### `--opset`
-
-- **Purpose:** ONNX opset version.
-
-- **Type / default / values:** `int`; default `18`. Values: integer.
+### Model
 
 ### `--model-name`
 
@@ -114,7 +109,21 @@ otuformer export \
 
 - **Type / default / values:** `str`; default `vit_tiny_patch16_224`.
 
-#### Output and safety
+### Output and safety
+
+### `--output-kind`
+
+- **Purpose:** Graph product: 'embedding' keeps the existing encoder+projector graph with one 'embedding' output; 'spatial' exports one named output per selected complete backbone block plus a fixed feature contract.
+
+- **Type / default / values:** `str`; default `embedding`. Values: embedding / spatial.
+
+
+### `--opset`
+
+- **Purpose:** ONNX opset version.
+
+- **Type / default / values:** `int`; default `18`. Values: integer.
+
 
 ### `--out-dir`
 
@@ -122,12 +131,14 @@ otuformer export \
 
 - **Type / default / values:** `Path`; default `runs/export`.
 
+
 ### `--overwrite`
 
 - **Purpose:** Clear an existing non-empty output directory.
 
 - **Type / default / values:** `bool`; default `false`.
 - **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
+
 
 ## Inputs
 

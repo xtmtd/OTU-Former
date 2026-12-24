@@ -27,7 +27,7 @@ def measure_command(
         help="Root of the original images. Required with --coco-instances; "
         "unavailable with --mask-dir, where figures draw on the mask itself.",
         path_type=Path,
-        rich_help_panel="Input",
+        rich_help_panel='Input and identity',
     ),
     coco_instances: Path | None = typer.Option(
         None,
@@ -35,14 +35,14 @@ def measure_command(
         help="COCO instance annotations. Exactly one of this and --mask-dir. "
         "Every selected annotation needs a decodable segmentation mask.",
         path_type=Path,
-        rich_help_panel="Input",
+        rich_help_panel='Input and identity',
     ),
     categories: list[str] | None = typer.Option(
         None,
         "--categories",
         help="Repeatable exact COCO category name. Default: every category. "
         "Image coverage always keeps the full selected image denominator.",
-        rich_help_panel="Input",
+        rich_help_panel='Input and identity',
     ),
     mask_dir: Path | None = typer.Option(
         None,
@@ -50,7 +50,7 @@ def measure_command(
         help="Directory of existing PNG masks, scanned recursively. Exactly one of "
         "this and --coco-instances.",
         path_type=Path,
-        rich_help_panel="Input",
+        rich_help_panel='Input and identity',
     ),
     mask_kind: str = typer.Option(
         "alpha",
@@ -59,7 +59,7 @@ def measure_command(
         "exports), binary (0/1 or 0/255 grayscale), or labels (integer ids). "
         "Mask mode only.",
         case_sensitive=False,
-        rich_help_panel="Input",
+        rich_help_panel='Input and identity',
     ),
     section_step_px: float = typer.Option(
         1.0,

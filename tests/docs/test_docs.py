@@ -956,23 +956,83 @@ def test_spatial_fusion_documentation_contracts() -> None:
     assert "per-layer" in en and "per-layer" in cn
 
 
+def _parameter_group_headings(text: str, *, language: str) -> list[str]:
+    heading = "Parameters" if language == "en" else "参数"
+    body = section_text(text, heading)
+    return [
+        line[4:].strip()
+        for line in body.splitlines()
+        if line.startswith("### ") and not line.startswith("### `--")
+    ]
+
+
+def test_manual_parameter_groups_are_canonical_and_bilingual():
+    translations = {
+        "输入与标识": "Input and identity",
+        "特征来源": "Feature source",
+        "模型": "Model",
+        "优化": "Optimization",
+        "数据增强": "Augmentation",
+        "验证与检查点": "Validation and checkpoints",
+        "推理": "Inference",
+        "排序": "Ranking",
+        "拒识": "Rejection",
+        "校准": "Calibration",
+        "评估与报告": "Evaluation and reporting",
+        "运行时与可复现性": "Runtime and reproducibility",
+        "输出与安全": "Output and safety",
+        "聚类": "Clustering",
+        "支持度估计": "Support estimation",
+        "多样性指标": "Diversity metrics",
+        "截面与过滤": "Sections and filtering",
+        "坐标轴与校准": "Axes and calibration",
+        "骨架": "Skeleton",
+        "CAM 生成": "CAM generation",
+        "发现": "Discovery",
+        "区域发现": "Region discovery",
+        "前景": "Foreground",
+        "区域生成": "Region generation",
+        "示例": "Exemplar",
+        "CLS 目标": "CLS objective",
+        "关系目标": "Relational targets",
+        "DINO 目标": "DINO targets",
+        "共享正则": "Shared regularization",
+        "图像块目标": "Patch objectives",
+        "度量目标": "Metric objective",
+        "伪标签轮次": "Pseudo-label round",
+    }
+    legacy = {
+        "Input", "Input data", "Input and output", "Input, output, and initialization",
+        "Model and feature source", "Export contract", "Annotation display", "Safety",
+        "Recovery and safety", "Views and augmentation", "Optimization and teacher",
+        "Preprocessing and geometry", "Embedding output",
+        "Embedding evaluation and visualization", "Spatial output and diagnostics",
+    }
+    en_allowed = set(translations.values())
+    for name in sorted(english_doc_names() - REFERENCE_DOCS):
+        en_text = (COMMAND_DOCS / f"{name}.md").read_text(encoding="utf-8")
+        cn_text = (COMMAND_DOCS / f"{name}.cn.md").read_text(encoding="utf-8")
+        en_groups = _parameter_group_headings(en_text, language="en")
+        cn_groups = _parameter_group_headings(cn_text, language="cn")
+        assert len(en_groups) == len(set(en_groups)), name
+        assert len(cn_groups) == len(set(cn_groups)), name
+        assert [translations.get(item, item) for item in cn_groups] == en_groups, name
+        assert set(en_groups) <= en_allowed, name
+        assert not (set(en_groups) & legacy), name
+
+
 def test_detection_manual_uses_functional_groups_and_five_field_parameter_records():
     import re
 
     expected_groups = (
         (
-            "Input options, shared where they apply",
-            "Feature source, shared by `train`, `predict`",
-            "Task and algorithm options, shared where they apply",
-            "Runtime and output options, shared where they apply",
-            "`train`", "`predict`", "`evaluate`",
+            "Input and identity", "Feature source", "Model", "Optimization",
+            "Augmentation", "Validation and checkpoints", "Inference",
+            "Evaluation and reporting", "Runtime and reproducibility", "Output and safety",
         ),
         (
-            "共享数据输入选项",
-            "特征来源（`train`、`predict` 共享）",
-            "共享任务与算法选项",
-            "共享运行时与输出选项",
-            "`train`", "`predict`", "`evaluate`",
+            "输入与标识", "特征来源", "模型", "优化", "数据增强", "验证与检查点",
+            "推理", "评估与报告", "运行时与可复现性", "输出与安全",
         ),
     )
     required = {
@@ -1013,18 +1073,13 @@ def test_segment_semantic_manual_groups_shared_and_leaf_specific_options():
 
     expected = (
         (
-            "Input options, shared where they apply",
-            "Feature source, shared by `train`, `predict`",
-            "Task and algorithm options, shared where they apply",
-            "Runtime and output options, shared where they apply",
-            "`train`", "`predict`", "`evaluate`",
+            "Input and identity", "Feature source", "Model", "Optimization",
+            "Augmentation", "Validation and checkpoints", "Inference",
+            "Evaluation and reporting", "Runtime and reproducibility", "Output and safety",
         ),
         (
-            "共享数据输入选项",
-            "特征来源（`train`、`predict` 共享）",
-            "共享任务与算法选项",
-            "共享运行时与输出选项",
-            "`train`", "`predict`", "`evaluate`",
+            "输入与标识", "特征来源", "模型", "优化", "数据增强", "验证与检查点",
+            "推理", "评估与报告", "运行时与可复现性", "输出与安全",
         ),
     )
     for suffix, groups in ((".md", expected[0]), (".cn.md", expected[1])):

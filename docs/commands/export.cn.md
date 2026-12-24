@@ -30,7 +30,7 @@ otuformer export \
 
 ## 参数
 
-#### 输入与标识
+### 特征来源
 
 ### `--checkpoint`
 
@@ -38,15 +38,6 @@ otuformer export \
 
 - **类型/默认值/取值:** `Path`; 必填。
 
-#### 输入与输出
-
-### `--output-kind`
-
-- **用途:** 图产物类型：`embedding` 保持既有的 encoder+projector 图与单个 `embedding` 输出；`spatial` 为每个选定的完整 backbone 块导出一个具名输出，并附固定特征契约。
-
-- **类型/默认值/取值:** `str`; 默认 `embedding` · 取值： embedding / spatial。
-
-#### 模型与特征来源
 
 ### `--feature-layers`
 
@@ -54,11 +45,13 @@ otuformer export \
 
 - **类型/默认值/取值:** `str`; 默认 `none`（显式特征选项时取最后一个完整块）。
 
+
 ### `--feature-aggregation`
 
 - **用途:** 选定层如何变成图输出。per-layer 每个块一份输出；concat 按请求顺序拼接通道向量；mean 取算术平均。concat／mean 需要至少两个不同的块。
 
 - **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / concat / mean。
+
 
 ### `--feature-norm`
 
@@ -66,11 +59,13 @@ otuformer export \
 
 - **类型/默认值/取值:** `str`; 默认 `backbone` · 取值： backbone / none。
 
+
 ### `--feature-norm-order`
 
 - **用途:** backbone 最终归一化的位置。per-layer 在聚合前逐源归一化；after-aggregation 只对 mean 输出归一化，且必须配合 `--feature-aggregation mean`。
 
 - **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / after-aggregation。
+
 
 ### `--feature-l2-normalize`
 
@@ -78,11 +73,13 @@ otuformer export \
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 
+
 ### `--feature-l2-normalize-order`
 
 - **用途:** L2 的位置。per-layer 在聚合前逐源归一化；after-aggregation 对 concat 或 mean 输出归一化。
 
 - **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / after-aggregation。
+
 
 ### `--readout-artifact`
 
@@ -90,11 +87,13 @@ otuformer export \
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
+
 ### `--feature-branch`
 
 - **用途:** 读取的检查点分支：teacher（默认）或 student。仅空间导出：导出学生权重；图中记录实际使用的权重来源。嵌入导出拒绝学生分支，因为该图一直导出教师/默认权重。
 
 - **类型/默认值/取值:** `str`；默认 `teacher`。取值：`teacher`、`student`。
+
 
 ### `--imgsz`
 
@@ -102,11 +101,7 @@ otuformer export \
 
 - **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto，或整数（常用：224 / 384 / 448；518 仅适用于 patch-14）。
 
-### `--opset`
-
-- **用途:** ONNX opset 版本。
-
-- **类型/默认值/取值:** `int`; 默认 `18` · 取值： 整数。
+### 模型
 
 ### `--model-name`
 
@@ -114,7 +109,21 @@ otuformer export \
 
 - **类型/默认值/取值:** `str`; 默认 `vit_tiny_patch16_224`。
 
-#### 输出与安全
+### 输出与安全
+
+### `--output-kind`
+
+- **用途:** 图产物类型：`embedding` 保持既有的 encoder+projector 图与单个 `embedding` 输出；`spatial` 为每个选定的完整 backbone 块导出一个具名输出，并附固定特征契约。
+
+- **类型/默认值/取值:** `str`; 默认 `embedding` · 取值： embedding / spatial。
+
+
+### `--opset`
+
+- **用途:** ONNX opset 版本。
+
+- **类型/默认值/取值:** `int`; 默认 `18` · 取值： 整数。
+
 
 ### `--out-dir`
 
@@ -122,12 +131,14 @@ otuformer export \
 
 - **类型/默认值/取值:** `Path`; 默认 `runs/export`。
 
+
 ### `--overwrite`
 
 - **用途:** 清空已存在的非空输出目录。
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 - **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
+
 
 ## 输入
 

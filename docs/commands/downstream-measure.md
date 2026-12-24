@@ -79,7 +79,7 @@ otuformer downstream measure \
 
 ## Parameters
 
-#### Input
+### Input and identity
 
 ### `--input-images-dir`
 
@@ -89,6 +89,7 @@ background for figures.
 
 - **Type / default / values:** `Path`; default `none`.
 
+
 ### `--coco-instances`
 
 - **Purpose:** COCO instance annotation file. Every selected annotation must carry a decodable
@@ -96,6 +97,7 @@ segmentation mask; declared `area` and `bbox` remain source metadata and never
 become measured truth.
 
 - **Type / default / values:** `Path`; default `none`.
+
 
 ### `--categories`
 
@@ -105,12 +107,14 @@ input error.
 
 - **Type / default / values:** `str`; repeatable; default `none` (omitted selects every source category).
 
+
 ### `--mask-dir`
 
 - **Purpose:** Directory of existing PNG masks, scanned recursively. JPEG, palette, RGB, soft
 alpha and ambiguous layouts are rejected instead of being guessed.
 
 - **Type / default / values:** `Path`; default `none`.
+
 
 ### `--mask-kind`
 
@@ -123,7 +127,7 @@ with `--coco-instances`.
 
 - **Type / default / values:** `str`; default `alpha`.
 
-#### Sections and filtering
+### Sections and filtering
 
 ### `--section-step-px`
 
@@ -132,6 +136,7 @@ cost runtime and table size; coarser steps can miss a narrow raw peak and reduce
 local filter references.
 
 - **Type / default / values:** `float`; default `1.0`.
+
 
 ### `--section-interval-policy`
 
@@ -148,6 +153,7 @@ geometric convention, not body-interval or anatomical-region detection.
 
 - **Type / default / values:** `str`; default `longest`.
 
+
 ### `--section-cross-axis-policy`
 
 - **Purpose:** `none` (default) skips all dual-axis queries and reports support as disabled; original geometry, independent tail screening and six plots remain available. Explicit `diagnose` classifies original foreground pixel centres by longest-interval support in both axes, without changing original measurements. `either` also measures a derived mask retaining only centres selected by both axes; `both` retains centres selected by at least one axis. Derived `aN_joint_*` fields never replace original geometry, axes, skeleton or raw/continuity statistics. Both directions use the same original mask once; there is no iterative cleaning or anatomical body identification.
@@ -156,11 +162,13 @@ geometric convention, not body-interval or anatomical-region detection.
 
 - **Type / default / values:** `str`; default `none`.
 
+
 ### `--filter-low-valley-ratio`
 
 - **Purpose:** Optional low-tail screening threshold, finite in `(0,1)`; disabled by default. Smaller ratios demand deeper density valleys. This control is independent of high-tail and continuity screening. KDE uses Scott bandwidth plus a 1.25-bandwidth check; candidates are the union of proposals, and exclusions require their stable, spatially eligible intersection. Natural taper can still trigger candidates.
 
 - **Type / default / values:** `float`; default `none`.
+
 
 ### `--filter-high-valley-ratio`
 
@@ -178,6 +186,7 @@ Each profile source fits its own pre-screen finite values. High-tail/retained fr
 
 - **Type / default / values:** `float`; default `none`.
 
+
 ### `--section-filter`
 
 - **Purpose:** `continuity` applies the downward-blind, upward-only short-excursion heuristic
@@ -185,6 +194,7 @@ to the policy-selected section length; `none` keeps raw sections only. Raw
 evidence is preserved either way.
 
 - **Type / default / values:** `str`; default `continuity`.
+
 
 ### `--filter-window-fraction`
 
@@ -194,6 +204,7 @@ profile edges and sampled empty sections.
 
 - **Type / default / values:** `float`; default `0.10`.
 
+
 ### `--filter-mad-multiplier`
 
 - **Purpose:** Upward threshold in scaled median absolute deviations. A section is a candidate
@@ -201,6 +212,7 @@ when its selected section length exceeds the including-sample local median by mo
 `max(multiplier * 1.4826 * MAD, 2 px)`.
 
 - **Type / default / values:** `float`; default `3.0`.
+
 
 ### `--filter-max-excursion-fraction`
 
@@ -210,7 +222,7 @@ anatomical length of any appendage.
 
 - **Type / default / values:** `float`; default `0.05`.
 
-#### Axes and calibration
+### Axes and calibration
 
 ### `--axes-file`
 
@@ -223,12 +235,14 @@ still advance along the normal. Blank keeps the automatic PCA direction.
 
 - **Type / default / values:** `Path`; default `none`.
 
+
 ### `--pixel-size-um`
 
 - **Purpose:** Isotropic micrometres per pixel for the current input resolution. Lengths are
 multiplied by the scale and areas by its square; angles and ratios are unchanged.
 
 - **Type / default / values:** `float`; default `none`, which leaves objects uncalibrated.
+
 
 ### `--calibration-file`
 
@@ -237,7 +251,7 @@ multiplied by the scale and areas by its square; angles and ratios are unchanged
 
 - **Type / default / values:** `Path`; default `none`.
 
-#### Skeleton
+### Skeleton
 
 ### `--skeleton-length`
 
@@ -252,6 +266,7 @@ endpoint pair at all.
 
 - **Type / default / values:** `bool`; default `false`
 
+
 ### `--skeleton-prune-length-px`
 
 - **Purpose:** Short spine-like spurs (a few pixels at a leg tip or a ragged edge) can divert the
@@ -263,7 +278,7 @@ effect stays auditable. Supplying it implies `--skeleton-length`.
 
 - **Type / default / values:** `float`; default `none`, which prunes nothing.
 
-#### Runtime and reproducibility
+### Runtime and reproducibility
 
 ### `--cpus`
 
@@ -272,7 +287,7 @@ serially in the calling process.
 
 - **Type / default / values:** `int`; default `8`.
 
-#### Output and safety
+### Output and safety
 
 ### `--visualize`
 
@@ -287,6 +302,7 @@ Write six figures per measured object: overlay, two position profiles, two histo
 
 - **Type / default / values:** `bool`; default `false`
 
+
 ### `--save-sections`
 
 - **Purpose:** Write `sections.csv`, `section_intervals.jsonl`, `joint_sections.csv`, `joint_intervals.jsonl`, `joint_support.jsonl` and `tail_runs.jsonl`. They are the largest outputs
@@ -296,12 +312,14 @@ on them.
 
 - **Type / default / values:** `bool`; default `false`
 
+
 ### `--out-dir`
 
 - **Purpose:** New run directory. It may not equal, contain or sit inside any input directory,
 including through a symlink.
 
 - **Type / default / values:** `Path`; required.
+
 
 ### `--overwrite`
 
@@ -310,6 +328,7 @@ failures leave partial output in place.
 
 - **Type / default / values:** `bool`; default `false`
 - **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
+
 
 ## Inputs
 

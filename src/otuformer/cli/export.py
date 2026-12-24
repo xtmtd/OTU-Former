@@ -35,17 +35,7 @@ app = typer.Typer(
 @app.callback(invoke_without_command=True)
 def export(
     ctx: typer.Context,
-    checkpoint: Path = typer.Option(..., "--checkpoint", help="Checkpoint path.", rich_help_panel="Input and identity"),
-    output_kind: str = typer.Option(
-        "embedding",
-        "--output-kind",
-        help=(
-            "Graph product: 'embedding' keeps the existing encoder+projector graph "
-            "with one 'embedding' output; 'spatial' exports one named output per "
-            "selected complete backbone block plus a fixed feature contract."
-        ),
-        rich_help_panel="Input and output",
-    ),
+    checkpoint: Path = typer.Option(..., "--checkpoint", help="Checkpoint path.", rich_help_panel='Feature source'),
     feature_layers: str | None = typer.Option(
         None,
         "--feature-layers",
@@ -57,7 +47,7 @@ def export(
             "legacy encoder+projector graph unless another feature option is "
             "explicit, in which case the last block is used."
         ),
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     feature_norm: str = typer.Option(
         "backbone",
@@ -67,7 +57,7 @@ def export(
             "or export the raw block output ('none'). Applies to spatial grids and "
             "explicit complete-block CLS feature graphs."
         ),
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     feature_l2_normalize: bool = typer.Option(
         False,
@@ -76,7 +66,7 @@ def export(
             "L2-normalize each token or CLS vector after the backbone norm and "
             "export that representation."
         ),
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     feature_aggregation: str = typer.Option(
         "per-layer",
@@ -86,7 +76,7 @@ def export(
             "per block; concat joins channel vectors in request order; mean "
             "averages them. concat and mean need at least two distinct blocks."
         ),
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     feature_norm_order: str = typer.Option(
         "per-layer",
@@ -96,7 +86,7 @@ def export(
             "source before aggregation; after-aggregation normalizes the mean "
             "output and is only valid with --feature-aggregation mean."
         ),
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     feature_l2_normalize_order: str = typer.Option(
         "per-layer",
@@ -105,7 +95,7 @@ def export(
             "Where L2 applies. per-layer normalizes each source before "
             "aggregation; after-aggregation normalizes the concat or mean output."
         ),
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     feature_branch: str = typer.Option(
         "teacher",
@@ -113,12 +103,12 @@ def export(
         help=(
             "Checkpoint branch to read: teacher (default) or student."
         ),
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     readout_artifact: Path | None = typer.Option(
         None, "--readout-artifact",
         help="Immutable otuformer.global-readout artifact selecting a CLS readout ONNX export.",
-        path_type=Path, rich_help_panel="Model and feature source",
+        path_type=Path, rich_help_panel='Feature source',
     ),
     imgsz: str = typer.Option(
         "auto",
@@ -128,9 +118,8 @@ def export(
             "recorded training size. "
             f"{SIZE_EXAMPLES}"
         ),
-        rich_help_panel="Export contract",
+        rich_help_panel='Feature source',
     ),
-    opset: int = typer.Option(18, "--opset", help="ONNX opset version.", rich_help_panel="Export contract"),
     model_name: str = typer.Option(
         "vit_tiny_patch16_224",
         "--model-name",
@@ -138,8 +127,19 @@ def export(
             "Fallback timm backbone for checkpoints that record no model name "
             "(ref-script fine-tune checkpoints store neither config nor args)."
         ),
-        rich_help_panel="Export contract",
+        rich_help_panel='Model',
     ),
+    output_kind: str = typer.Option(
+        "embedding",
+        "--output-kind",
+        help=(
+            "Graph product: 'embedding' keeps the existing encoder+projector graph "
+            "with one 'embedding' output; 'spatial' exports one named output per "
+            "selected complete backbone block plus a fixed feature contract."
+        ),
+        rich_help_panel='Output and safety',
+    ),
+    opset: int = typer.Option(18, "--opset", help="ONNX opset version.", rich_help_panel='Output and safety'),
     out_dir: Path = typer.Option(
         Path("runs/export"), "--out-dir", help="Output directory.",
         rich_help_panel="Output and safety",

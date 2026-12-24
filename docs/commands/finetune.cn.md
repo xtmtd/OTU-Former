@@ -65,13 +65,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 ## 参数
 
-#### 输入、输出与初始化
-
-### `--checkpoint`
-
-- **用途:** 未设置 --resume 时使用的初始化检查点。SSL 预训练检查点会安装全新的嵌入头；头部匹配的微调检查点保留其已训练的投影头。 预训练检查点路径（通常为 `runs/pretrain/SSL_latest.pth`）；在 `--pseudo-label-from` 模式（仅用于定位已记录的 SSL 文件）与 `--resume` 下均可省略
-
-- **类型/默认值/取值:** `str`; 默认 `none`。
+### 输入与标识
 
 ### `--train-data`
 
@@ -79,19 +73,43 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **类型/默认值/取值:** `Path`; 必填。
 
+
 ### `--input-images-dir`
 
 - **用途:** 图像根目录。
 
 - **类型/默认值/取值:** `Path`; 必填。
 
-### `--out-dir`
+### 特征来源
 
-- **用途:** 输出目录。
+### `--checkpoint`
 
-- **类型/默认值/取值:** `Path`; 默认 `runs/finetune`。
+- **用途:** 未设置 --resume 时使用的初始化检查点。SSL 预训练检查点会安装全新的嵌入头；头部匹配的微调检查点保留其已训练的投影头。 预训练检查点路径（通常为 `runs/pretrain/SSL_latest.pth`）；在 `--pseudo-label-from` 模式（仅用于定位已记录的 SSL 文件）与 `--resume` 下均可省略
 
-#### 模型
+- **类型/默认值/取值:** `str`; 默认 `none`。
+
+
+### `--feature-layer-preset`
+
+- **用途:** 全局 CLS 来源预设：`last`、`last4` 或 `distributed4`。默认值为 `none`（省略）；省略时会解析为默认最终 CLS 路径（`last` + `per-layer`，无 patch）。显式传入 `last` 选择同一个默认路径。多源预设选择全局 CLS readout 模式，并要求 checkpoint 加图像输入。
+
+- **类型/默认值/取值:** `str`; 默认 `none` · 取值： last / last4 / distributed4。
+
+
+### `--feature-aggregation`
+
+- **用途:** CLS 聚合方式：`per-layer`（仅 last）、`mean`、`concat` 或 `weighted-sum`。多源预设必须显式给出聚合；`weighted-sum` 增加一个拟合 readout AdamW 组，其学习率跟随 metric-head 学习率（省略时跟随 backbone 学习率），并沿用相同权重衰减、更新节奏、标量调度与 CB-DRW 重加权规则。
+
+- **类型/默认值/取值:** `str`; 默认 `none` · 取值： per-layer / mean / concat / weighted-sum。
+
+
+### `--feature-patch-pool`
+
+- **用途:** 将按覆盖率加权的最后完整块 patch 均值追加到 CLS 向量，并选择全局 CLS readout 模式。增强与评估视图均使用精确支撑，且不应用 L2。metric-head 输入是融合向量，与原始 CLS 和 metric embedding 区分；不对阈值兼容性或实验效果作任何承诺。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+### 模型
 
 ### `--model-name`
 
@@ -99,13 +117,100 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **类型/默认值/取值:** `str`; 默认 `vit_tiny_patch16_224`。
 
+
 ### `--metric-embed-dim`
 
 - **用途:** 微调嵌入维度（度量嵌入头的输出，而非原始 CLS 维度）。默认：检查点记录的度量维度，否则为预训练投影头维度。 微调嵌入维度（度量嵌入头输出，非原始 CLS）。显式传值会重建该头；对历史 `ProjectionHead` 检查点会报错，其宽度由预训练投影器固定
 
 - **类型/默认值/取值:** `int`; 默认 `none`。
 
-#### Optimization
+### 度量目标
+
+### `--loss`
+
+- **用途:** 度量损失：arcface 在类原型上加入角度间隔，是类别分离良好时的默认选择；supcon 在正负对上做监督对比学习，适合类别重叠；subcenter-arcface 每类保留多个中心，适合类内方差大；subcenter-arcface-compact 使用紧凑中心集，在类别很多时降低内存。未知名称在准备输出前即失败。--resume 时省略表示继承；显式冲突会失败。
+
+- **类型/默认值/取值:** `str`; 默认 `arcface` · 取值： arcface / supcon / subcenter-arcface / subcenter-arcface-compact。
+
+
+### `--subcenters`
+
+- **用途:** --loss subcenter-arcface 或 subcenter-arcface-compact 的每类中心数（K）：2 到 8 的整数。arcface 与 supcon 会拒绝该 flag。
+
+- **类型/默认值/取值:** `int`; 默认 `2`。
+
+
+### `--compact-weight`
+
+- **用途:** --loss subcenter-arcface-compact 的同类别中心距离 hinge 权重（上限固定为 0.5）。其他损失模式会拒绝该项。
+
+- **类型/默认值/取值:** `float`; 默认 `0.1`。
+
+
+### `--supcon-temperature`
+
+- **用途:** --loss supcon 的温度；必须 > 0。其他损失模式会拒绝该项。
+
+- **类型/默认值/取值:** `float`; 默认 `0.07`。
+
+
+### `--long-tail`
+
+- **用途:** 长尾策略：none（默认）或 cb-drw（对 ArcFace 族交叉熵项使用 Class-Balanced Deferred Reweighting）。--loss supcon 时会被拒绝，且伪标签各轮之间必须一致。 长尾策略：`none` 或 `cb-drw`（仅 ArcFace 家族；beta 0.99、cap 3.0、50% 起 10% 斜坡）
+
+- **类型/默认值/取值:** `str`; 默认 `none` · 取值： none / cb-drw。
+
+### 伪标签轮次
+
+### `--pseudo-label-from`
+
+- **用途:** 已完成 finetune#1 的 ArcFace 族检查点，用于生成一轮自动的已知类别伪标签。finetune#2 仍从同一个原始 SSL 检查点初始化；在该模式下 --checkpoint 只用于在该 SSL 文件移动后定位它。省略的实验类参数继承 finetune#1 的解析值而非新运行默认值；显式冲突会报错。
+
+- **类型/默认值/取值:** `str`; 默认 `none`。
+
+
+### `--pseudo-similarity-floor`
+
+- **用途:** 未校准的胜出前三均值原始 CLS 余弦类别分数下限，取值 [-1, 1]。这不是概率。越高拒绝越多；越低接受越多。[默认: 0.75]
+
+- **类型/默认值/取值:** `float`; 默认 `0.75`。
+
+
+### `--pseudo-min-gap`
+
+- **用途:** 胜出分数与次高分数之差的下限，取值 [0, 2]。越高越会拒绝模糊候选；越低接受越多。[默认: 0.10]
+
+- **类型/默认值/取值:** `float`; 默认 `0.1`。
+
+
+### `--pseudo-neighbors`
+
+- **用途:** 非对称、排除自身类别的 mutual-kNN 检查的邻居数 k。越小通常越局部、越严格；越大通常越宽泛、越宽松（取决于数据）。[默认: 15]
+
+- **类型/默认值/取值:** `int`; 默认 `15`。
+
+
+### `--pseudo-cap-multiplier`
+
+- **用途:** 每类伪标签安全上限乘数：在 floor/gap/mutual-kNN 规则之后，每类最多接受 min(乘数 * 专家种子数, 绝对上限) 行。必须 >= 1。[默认: 3]
+
+- **类型/默认值/取值:** `int`; 默认 `3`。
+
+
+### `--pseudo-absolute-cap`
+
+- **用途:** 乘数之后应用的每类伪标签绝对上限。必须 >= 1。[默认: 50]
+
+- **类型/默认值/取值:** `int`; 默认 `50`。
+
+
+### `--trace-batch-ids`
+
+- **用途:** 选择写入 logs/batch_ids.finetune.jsonl，记录每个训练批次的图像 ID 顺序。文件可能很大；不会读取形态学信息。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+### 优化
 
 ### `--max-epochs`
 
@@ -114,12 +219,14 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **类型/默认值/取值:** `int`; 默认 `20`。
 
+
 ### `--backbone-learning-rate`
 
 - **用途:** 微调骨干网络的学习率。
 - **兼容别名:** `--finetune-lr`
 
 - **类型/默认值/取值:** `float`; 默认 `0.0001`。
+
 
 ### `--head-learning-rate`
 
@@ -128,11 +235,13 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **类型/默认值/取值:** `float`; 默认 `none`。
 
+
 ### `--weight-decay`
 
 - **用途:** 微调的 AdamW 权重衰减；使用旧脚本设置时传 0.05。 微调使用的 AdamW weight decay；默认 `1e-4` 是保守的监督训练选择，传 `0.05` 可复现旧脚本设置
 
 - **类型/默认值/取值:** `float`; 默认 `0.0001`。
+
 
 ### `--lr-schedule`
 
@@ -142,6 +251,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **约束/影响:** 显式切换会失败。计划更新数是 epoch 数乘每 epoch 更新数，backbone/head 与零权重衰减 prototype 的比例固定。更新只按真实优化步骤计数：SupCon 跳过的 batch 不消耗学习率进度，继承的 SSL iteration 也不是学习率进度。扩大 epoch 目标会追加区段，既不改变已有区段也不会重放 warmup。
 
+
 ### `--warmup-epochs`
 
 - **用途:** `--lr-schedule warmup-cosine` 的 warmup 长度（epoch），允许有限小数。与 `constant` 同时给出会被拒绝。
@@ -150,11 +260,13 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **约束/影响:** 离散核按 `warmup_epochs x 每 epoch 更新数` 向下取整，因此 `0` 表示没有 warmup 的 cosine 衰减；续跑保持已保存的 warmup。
 
+
 ### `--freeze-ratio`
 
 - **用途:** 已弃用：被冻结的骨干网络块比例（0.0=不冻结，1.0=全部），按 `floor(块数 x 比例)` 计算。请优先使用 `--trainable-blocks`；同时给出两者会报错。--resume 时必须与已保存值一致，且只有它能恢复未记录块数的检查点。
 
 - **类型/默认值/取值:** `float`; 默认 `0.7`。
+
 
 ### `--trainable-blocks`
 
@@ -162,101 +274,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **类型/默认值/取值:** `int`; 默认 `4`。
 
-### `--feature-layer-preset`
-
-- **用途:** 全局 CLS 来源预设：`last`、`last4` 或 `distributed4`。默认值为 `none`（省略）；省略时会解析为默认最终 CLS 路径（`last` + `per-layer`，无 patch）。显式传入 `last` 选择同一个默认路径。多源预设选择全局 CLS readout 模式，并要求 checkpoint 加图像输入。
-
-- **类型/默认值/取值:** `str`; 默认 `none` · 取值： last / last4 / distributed4。
-
-### `--feature-aggregation`
-
-- **用途:** CLS 聚合方式：`per-layer`（仅 last）、`mean`、`concat` 或 `weighted-sum`。多源预设必须显式给出聚合；`weighted-sum` 增加一个拟合 readout AdamW 组，其学习率跟随 metric-head 学习率（省略时跟随 backbone 学习率），并沿用相同权重衰减、更新节奏、标量调度与 CB-DRW 重加权规则。
-
-- **类型/默认值/取值:** `str`; 默认 `none` · 取值： per-layer / mean / concat / weighted-sum。
-
-### `--feature-patch-pool`
-
-- **用途:** 将按覆盖率加权的最后完整块 patch 均值追加到 CLS 向量，并选择全局 CLS readout 模式。增强与评估视图均使用精确支撑，且不应用 L2。metric-head 输入是融合向量，与原始 CLS 和 metric embedding 区分；不对阈值兼容性或实验效果作任何承诺。
-
-- **类型/默认值/取值:** `bool`; 默认 `false`。
-
-#### Metric objective
-
-### `--loss`
-
-- **用途:** 度量损失：arcface 在类原型上加入角度间隔，是类别分离良好时的默认选择；supcon 在正负对上做监督对比学习，适合类别重叠；subcenter-arcface 每类保留多个中心，适合类内方差大；subcenter-arcface-compact 使用紧凑中心集，在类别很多时降低内存。未知名称在准备输出前即失败。--resume 时省略表示继承；显式冲突会失败。
-
-- **类型/默认值/取值:** `str`; 默认 `arcface` · 取值： arcface / supcon / subcenter-arcface / subcenter-arcface-compact。
-
-### `--subcenters`
-
-- **用途:** --loss subcenter-arcface 或 subcenter-arcface-compact 的每类中心数（K）：2 到 8 的整数。arcface 与 supcon 会拒绝该 flag。
-
-- **类型/默认值/取值:** `int`; 默认 `2`。
-
-### `--compact-weight`
-
-- **用途:** --loss subcenter-arcface-compact 的同类别中心距离 hinge 权重（上限固定为 0.5）。其他损失模式会拒绝该项。
-
-- **类型/默认值/取值:** `float`; 默认 `0.1`。
-
-### `--supcon-temperature`
-
-- **用途:** --loss supcon 的温度；必须 > 0。其他损失模式会拒绝该项。
-
-- **类型/默认值/取值:** `float`; 默认 `0.07`。
-
-### `--long-tail`
-
-- **用途:** 长尾策略：none（默认）或 cb-drw（对 ArcFace 族交叉熵项使用 Class-Balanced Deferred Reweighting）。--loss supcon 时会被拒绝，且伪标签各轮之间必须一致。 长尾策略：`none` 或 `cb-drw`（仅 ArcFace 家族；beta 0.99、cap 3.0、50% 起 10% 斜坡）
-
-- **类型/默认值/取值:** `str`; 默认 `none` · 取值： none / cb-drw。
-
-#### Pseudo-label round
-
-### `--pseudo-label-from`
-
-- **用途:** 已完成 finetune#1 的 ArcFace 族检查点，用于生成一轮自动的已知类别伪标签。finetune#2 仍从同一个原始 SSL 检查点初始化；在该模式下 --checkpoint 只用于在该 SSL 文件移动后定位它。省略的实验类参数继承 finetune#1 的解析值而非新运行默认值；显式冲突会报错。
-
-- **类型/默认值/取值:** `str`; 默认 `none`。
-
-### `--pseudo-similarity-floor`
-
-- **用途:** 未校准的胜出前三均值原始 CLS 余弦类别分数下限，取值 [-1, 1]。这不是概率。越高拒绝越多；越低接受越多。[默认: 0.75]
-
-- **类型/默认值/取值:** `float`; 默认 `0.75`。
-
-### `--pseudo-min-gap`
-
-- **用途:** 胜出分数与次高分数之差的下限，取值 [0, 2]。越高越会拒绝模糊候选；越低接受越多。[默认: 0.10]
-
-- **类型/默认值/取值:** `float`; 默认 `0.1`。
-
-### `--pseudo-neighbors`
-
-- **用途:** 非对称、排除自身类别的 mutual-kNN 检查的邻居数 k。越小通常越局部、越严格；越大通常越宽泛、越宽松（取决于数据）。[默认: 15]
-
-- **类型/默认值/取值:** `int`; 默认 `15`。
-
-### `--pseudo-cap-multiplier`
-
-- **用途:** 每类伪标签安全上限乘数：在 floor/gap/mutual-kNN 规则之后，每类最多接受 min(乘数 * 专家种子数, 绝对上限) 行。必须 >= 1。[默认: 3]
-
-- **类型/默认值/取值:** `int`; 默认 `3`。
-
-### `--pseudo-absolute-cap`
-
-- **用途:** 乘数之后应用的每类伪标签绝对上限。必须 >= 1。[默认: 50]
-
-- **类型/默认值/取值:** `int`; 默认 `50`。
-
-### `--trace-batch-ids`
-
-- **用途:** 选择写入 logs/batch_ids.finetune.jsonl，记录每个训练批次的图像 ID 顺序。文件可能很大；不会读取形态学信息。
-
-- **类型/默认值/取值:** `bool`; 默认 `false`。
-
-#### Views and augmentation
+### 数据增强
 
 ### `--augmentation`
 
@@ -264,19 +282,14 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **类型/默认值/取值:** `str`; 默认 `none` · 取值： none / conservative。
 
+
 ### `--orientation-policy`
 
 - **用途:** 方向策略：invariant 或 sensitive。新运行默认 sensitive。影响 conservative；对 none 不生效。初始化时省略则继承检查点的策略。 方向策略：`sensitive`（新运行默认）或 `invariant`；仅影响 `conservative`。`--checkpoint` 初始化时省略则继承预训练 checkpoint 的策略；`--resume` 时省略则继承已保存策略
 
 - **类型/默认值/取值:** `str`; 默认 `none` · 取值： invariant / sensitive。
 
-#### Evaluation and reporting
-
-### `--log-every-n-steps`
-
-- **用途:** 每 N 次迭代记录一次指标。
-
-- **类型/默认值/取值:** `int`; 默认 `5`。
+### 验证与检查点
 
 ### `--save-every-epochs`
 
@@ -284,11 +297,21 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **类型/默认值/取值:** `int`; 默认 `10`。
 
+
 ### `--keep-last-checkpoints`
 
 - **用途:** 仅保留最后 N 个检查点。
 
 - **类型/默认值/取值:** `int`; 默认 `10`。
+
+### 评估与报告
+
+### `--log-every-n-steps`
+
+- **用途:** 每 N 次迭代记录一次指标。
+
+- **类型/默认值/取值:** `int`; 默认 `5`。
+
 
 ### `--visualize-data`
 
@@ -296,11 +319,13 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
+
 ### `--extract-size`
 
 - **用途:** 周期性指标与 UMAP 嵌入提取的图像尺寸。'auto' 使用模型的 img_size。常见取值：224、384、448（例如 patch-14 模型用 518）。
 
 - **类型/默认值/取值:** `str`; 默认 `auto`。
+
 
 ### `--metrics-sample-size`
 
@@ -312,11 +337,13 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **类型/默认值/取值:** `int`; 默认 `10000`。
 
+
 ### `--umap-n-neighbors`
 
 - **用途:** UMAP n_neighbors。
 
 - **类型/默认值/取值:** `int`; 默认 `15`。
+
 
 ### `--umap-min-dist`
 
@@ -324,11 +351,13 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **类型/默认值/取值:** `float`; 默认 `0.1`。
 
+
 ### `--umap-metric`
 
 - **用途:** UMAP 投影的距离度量。常见选择：cosine、euclidean。
 
 - **类型/默认值/取值:** `str`; 默认 `cosine` · 取值： cosine / euclidean。
+
 
 ### `--visualize-class-number`
 
@@ -336,13 +365,14 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **类型/默认值/取值:** `int`; 默认 `20`。
 
+
 ### `--disable-embedding-metrics`
 
 - **用途:** 微调期间关闭周期性嵌入指标与 UMAP 生成，以减少运行时开销。
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 
-#### 运行时与可复现性
+### 运行时与可复现性
 
 ### `--batch-size`
 
@@ -350,17 +380,20 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **类型/默认值/取值:** `int`; 默认 `32`。
 
+
 ### `--num-workers`
 
 - **用途:** 训练 DataLoader 的工作线程数。周期性评估与 UMAP 提取是串行的，忽略该值；评估图像在主进程中打开。
 
 - **类型/默认值/取值:** `int`; 默认 `4`。
 
+
 ### `--cpus`
 
 - **用途:** PyTorch/MKL 使用的 CPU 线程数。
 
 - **类型/默认值/取值:** `int`; 默认 `8`。
+
 
 ### `--device`
 
@@ -370,13 +403,21 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto / cpu / cuda / mps。
 
+
 ### `--seed`
 
 - **用途:** 随机种子。
 
 - **类型/默认值/取值:** `int`; 默认 `42`。
 
-#### Recovery and safety
+### 输出与安全
+
+### `--out-dir`
+
+- **用途:** 输出目录。
+
+- **类型/默认值/取值:** `Path`; 默认 `runs/finetune`。
+
 
 ### `--resume`
 
@@ -385,12 +426,14 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 - **类型/默认值/取值:** `str`; 默认 `none`。
 - **约束/影响:** 当快照身份、必需输入或不可变的拟合设置不一致时会拒绝恢复；允许提高 epoch 目标、修改保存间隔，或分支到新的输出目录。
 
+
 ### `--overwrite`
 
 - **用途:** 清空已存在的非空输出目录。
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 - **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
+
 
 ## 输入
 

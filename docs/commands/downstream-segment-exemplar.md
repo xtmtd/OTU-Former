@@ -58,6 +58,7 @@ An explicit prediction selection may be larger than the truth list. Evaluation s
 - **Applies to:** `discover`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `Path`; default `none`
 
+
 ### `--predictions`
 
 - **Purpose:** Finalized prediction product directory for offline evaluation. Discover and semantic evaluation accept a finalized partial product where supported; regions offline evaluation requires a complete region prediction product and rejects partial products. No model is loaded; output must be separate from this product.
@@ -66,6 +67,7 @@ For joint discovery use <run>/predictions; for standalone discovery use the run 
 
 - **Applies to:** `discover`, `evaluate`, `regions`, `exemplar`
 - **Type / default / values:** `Path` in `discover` (default `none`); `Path` in `evaluate` (required).
+
 
 ### `--reference-data`
 
@@ -78,6 +80,7 @@ For joint discovery use <run>/predictions; for standalone discovery use the run 
 - **Type / default / values:** `Path`; default `none`.
 - **Constraints / effects:** `--categories` names the single concept when provided; when omitted, a unique category from `--coco-instances` is inferred and required if multiple categories exist. CSV raw bytes/path/source kind and canonical manifest digest join the request/resume binding before preflight; changed CSV bytes or path reject reuse. Reference/target/calibration overlap includes CSV image paths even when `id` aliases them.
 
+
 ### `--reference-manifest`
 
 - **Purpose:** Advanced frozen `otuformer.exemplar.references.v1` JSON manifest for machine workflows and reproducible multi-condition experiments; mutually exclusive with `--reference-data`, required online only when no CSV is supplied, and rejected for offline evaluation.
@@ -87,6 +90,7 @@ Old annotation manifests without `foreground_source` remain valid with annotatio
 - **Applies to:** `exemplar`
 - **Type / default / values:** `Path`; default `none`.
 - **Constraints / effects:** Strict schema/path validation applies: relative paths normalize without symlink/escape, image dimensions must match, and calibration condition sets are complete and ordered. For manifest `auto`, a unique matching condition must exist; old manifests default to annotation, ambiguous manifests require explicit `--foreground-source`.
+
 
 ### `--foreground-source`
 
@@ -98,6 +102,7 @@ Old annotation manifests without `foreground_source` remain valid with annotatio
 - **Type / default / values:** `str`; default `auto`. Values: `auto | annotation | alpha | full-image`.
 - **Constraints / effects:** `--support-type` is valid only with `foreground_source=annotation`. Explicit `alpha`/`full-image` require empty CSV support columns and reject supplied support data; alpha requires an RGBA image with non-empty foreground (invalid alpha follows the multi-reference removal rule); full-image has no geometry-invalid support. For annotation with no inline support, `--coco-instances` resolves mask by default when segmentation is present or box when only bbox exists; explicit `--support-type mask|box` remains available (point is CSV-only).
 
+
 ### `--coco-instances`
 
 - **Purpose:** COCO instances JSON with two roles: resolves reference annotation mask/box supports for `--reference-data --foreground-source annotation` when inline support is empty, and supplies target truth masks with `--truth-data`. It appears in Input data before task/evaluation options.
@@ -108,6 +113,50 @@ Reference lookup matches exact normalized relative CSV `image` keys to COCO `ima
 - **Type / default / values:** `Path`; default `none`.
 - **Constraints / effects:** Required with `--truth-data` for paired evaluation; permitted without truth only when resolving reference annotation supports. Reference/target/calibration role overlap still rejects. COCO structural errors reject before output activation.
 
+
+### `--truth-data`
+
+- **Purpose:** Explicit truth CSV with an image column and complete selected-category annotations. For discovery this enables joint evaluation or selects offline evaluation rows.
+
+A truth row without a successful prediction produces incomplete coverage and exit 1, not a reduced-subset aggregate.
+
+- **Applies to:** `discover`, `evaluate`, `regions`, `exemplar`
+- **Type / default / values:** `Path` in `discover` (default `none`); `Path` in `evaluate` (required).
+
+
+### `--categories`
+
+- **Purpose:** Exact concept category name for `--reference-data`. When provided, it must contain exactly one name; when omitted, a unique category in `--coco-instances` is inferred automatically and multiple COCO categories require this option.
+
+For exemplar evaluation, `--categories` selects the report class and must match the exemplar product concept when supplied; record names in saved class/provenance order without renumbering.
+
+- **Applies to:** `exemplar`
+- **Type / default / values:** `str`; repeatable; default `none`. Omitted: inferred from a single COCO category for `--reference-data` (or all saved classes for offline evaluation).
+- **Constraints / effects:** Unknown names fail before output cleanup; multiple names reject for `--reference-data` concept binding. Selected names are recorded in manifest/provenance; no encoder work is reduced by selecting a subset.
+
+
+### `--assume-annotations-complete`
+
+- **Purpose:** Confirm no selected-category annotations are missing in supervised rows without an explicit status. CSV `annotation_status=complete` is read automatically; explicit partial/unknown status fails supervised training rather than being overridden. In regions evaluation, explicit partial/unknown rows are accepted as annotated-only with background excluded; empty supervised rows still need `confirmed_empty=true`.
+
+The reader automatically validates image/annotation presence, shape and categories, but cannot infer whether a visible object was missed by an annotator. This flag declares completeness rather than filling missing labels. Training needs completeness for both train and validation; pure prediction does not.
+
+- **Applies to:** `discover`, `train`, `evaluate`, `regions`, `exemplar`
+- **Type / default / values:** `bool`; default `false`.
+
+
+### `--input-bbox-format`
+
+- **Purpose:** Input COCO box convention: xywh | xyxy | auto. auto requires one uniquely valid interpretation across selected boxes; ambiguous boxes are rejected.
+
+For xywh, values are x, y, width, height; for xyxy they are x0, y0, x1, y1. Converted boxes remain tied to original-image geometry.
+
+- **Applies to:** `discover`, `train`, `evaluate`, `regions`, `exemplar`
+- **Type / default / values:** `str`; default `xywh` Values: `xywh | xyxy | auto`.
+- **Constraints / effects:** xywh is the COCO default, xyxy uses corner coordinates, auto detects from the file.
+
+### Feature source
+
 ### `--checkpoint`
 
 - **Purpose:** OTU-Former SSL checkpoint. Requires --input-images-dir and excludes --spatial-input; offline evaluation takes no model.
@@ -116,6 +165,7 @@ Use the SSL teacher/student branch requested below. Pure offline evaluation neit
 
 - **Applies to:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `Path`; default `none` (unset).
+
 
 ### `--spatial-input`
 
@@ -126,6 +176,7 @@ The verified numerical contract must match layer, norm, branch, geometry and pos
 - **Applies to:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `Path`; default `none`
 
+
 ### `--feature-branch`
 
 - **Purpose:** Checkpoint branch: teacher (EMA teacher) | student. A cache must match; predict inherits the fitted head setting when omitted.
@@ -134,6 +185,7 @@ For prediction an omitted parser default is resolved from the fitted head; expli
 
 - **Applies to:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `str`; default `teacher` Values: `teacher | student`.
+
 
 ### `--feature-layers`
 
@@ -144,6 +196,7 @@ Layer numbering follows the selected architecture. Explicit paths record `source
 - **Applies to:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `str`; default `none`: last complete block for discover/train; predict inherits fitted head. Values: `one or more complete blocks.N`.
 
+
 ### `--feature-layer-preset`
 
 - **Purpose:** Named ordered selection for semantic train and predict: `last`, `last4` or `distributed4`, resolved against actual backbone depth. Mutually exclusive with `--feature-layers`.
@@ -152,6 +205,7 @@ Omitted training canonicalizes to `last`; prediction and resume inherit the fitt
 
 - **Applies to:** `train`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `str`; default `none`. Values: `last | last4 | distributed4`.
+
 
 ### `--feature-norm`
 
@@ -162,6 +216,7 @@ The norm is part of the fitted numerical feature contract, not a display prefere
 - **Applies to:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `str`; default `backbone` Values: `backbone | none`.
 
+
 ### `--feature-aggregation`
 
 - **Purpose:** Fusion aggregation: `per-layer`, `mean`, `concat` or `weighted-sum`. Multiple-source single-stage fusion defaults to `concat`; single-source single-stage and all same-grid/multi-scale recipes require `per-layer`.
@@ -171,6 +226,7 @@ Prediction and resume inherit the fitted recipe; explicit incompatible combinati
 - **Applies to:** `train`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `str`; default `none`. Values: `per-layer | mean | concat | weighted-sum`.
 
+
 ### `--feature-fusion`
 
 - **Purpose:** Spatial fusion route: `single-stage` (default), `same-grid` or `multi-scale` (bounded scales from 4 to 0.5). This is a fusion option, not a head architecture option.
@@ -179,6 +235,7 @@ Prediction and resume inherit the fitted recipe; explicit conflicts fail. `same-
 
 - **Applies to:** `train`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `str`; default `none` for discover/train/predict and default `single-stage` for regions. Values: `single-stage | same-grid | multi-scale`.
+
 
 ### `--extract-size`
 
@@ -191,6 +248,7 @@ For example, fitting at 448 with native-224 weights records position resampling;
 - **Applies to:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `str`; default `auto` Values: `auto | positive patch-compatible integer`.
 
+
 ### `--input-images-dir`
 
 - **Purpose:** Root image directory. Required with --checkpoint. CSV image paths are root-relative without basename fallback; with a cache, originals are used only for requested RGB exports.
@@ -200,6 +258,7 @@ Do not place output inside this root, even if the selected CSV uses only some im
 - **Applies to:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `Path`; default `none`
 
+
 ### `--basis-artifact`
 
 - **Purpose:** Compatible `otuformer.exemplar.positional-basis.v1` NPZ for spatial-input debiased inference only; checkpoint debiased inference constructs the basis itself and raw inference rejects basis options.
@@ -208,45 +267,7 @@ Do not place output inside this root, even if the selected CSV uses only some im
 
 - **Type / default / values:** `Path`; default `none`.
 
-### `--truth-data`
-
-- **Purpose:** Explicit truth CSV with an image column and complete selected-category annotations. For discovery this enables joint evaluation or selects offline evaluation rows.
-
-A truth row without a successful prediction produces incomplete coverage and exit 1, not a reduced-subset aggregate.
-
-- **Applies to:** `discover`, `evaluate`, `regions`, `exemplar`
-- **Type / default / values:** `Path` in `discover` (default `none`); `Path` in `evaluate` (required).
-
-### `--categories`
-
-- **Purpose:** Exact concept category name for `--reference-data`. When provided, it must contain exactly one name; when omitted, a unique category in `--coco-instances` is inferred automatically and multiple COCO categories require this option.
-
-For exemplar evaluation, `--categories` selects the report class and must match the exemplar product concept when supplied; record names in saved class/provenance order without renumbering.
-
-- **Applies to:** `exemplar`
-- **Type / default / values:** `str`; repeatable; default `none`. Omitted: inferred from a single COCO category for `--reference-data` (or all saved classes for offline evaluation).
-- **Constraints / effects:** Unknown names fail before output cleanup; multiple names reject for `--reference-data` concept binding. Selected names are recorded in manifest/provenance; no encoder work is reduced by selecting a subset.
-
-### `--assume-annotations-complete`
-
-- **Purpose:** Confirm no selected-category annotations are missing in supervised rows without an explicit status. CSV `annotation_status=complete` is read automatically; explicit partial/unknown status fails supervised training rather than being overridden. In regions evaluation, explicit partial/unknown rows are accepted as annotated-only with background excluded; empty supervised rows still need `confirmed_empty=true`.
-
-The reader automatically validates image/annotation presence, shape and categories, but cannot infer whether a visible object was missed by an annotator. This flag declares completeness rather than filling missing labels. Training needs completeness for both train and validation; pure prediction does not.
-
-- **Applies to:** `discover`, `train`, `evaluate`, `regions`, `exemplar`
-- **Type / default / values:** `bool`; default `false`.
-
-### `--input-bbox-format`
-
-- **Purpose:** Input COCO box convention: xywh | xyxy | auto. auto requires one uniquely valid interpretation across selected boxes; ambiguous boxes are rejected.
-
-For xywh, values are x, y, width, height; for xyxy they are x0, y0, x1, y1. Converted boxes remain tied to original-image geometry.
-
-- **Applies to:** `discover`, `train`, `evaluate`, `regions`, `exemplar`
-- **Type / default / values:** `str`; default `xywh` Values: `xywh | xyxy | auto`.
-- **Constraints / effects:** xywh is the COCO default, xyxy uses corner coordinates, auto detects from the file.
-
-### Task and algorithm
+### Exemplar
 
 ### `--support-type`
 
@@ -258,6 +279,7 @@ With CSV annotation data, omission is allowed only when exactly one support fami
 - **Type / default / values:** `str`; default `none`. Values: `mask | box | point`.
 - **Constraints / effects:** Mask rasterization uses the released INSID3 resize/fallback path; box/point geometry follows clipping/rounding and invalid-reference removal rules; point is seed-only and COCO keypoints are unsupported. The selected kind is recorded in the condition/provenance and never silently coerced to another kind.
 
+
 ### `--reference-mode`
 
 - **Purpose:** `multi-shot` uses the declared ordered reference set as one prompt; `one-shot` runs each manifest reference separately and reports reference-level distribution.
@@ -265,6 +287,7 @@ With CSV annotation data, omission is allowed only when exactly one support fami
 - **Applies to:** `exemplar`
 
 - **Type / default / values:** `str`; default `multi-shot`. Values: `one-shot | multi-shot`.
+
 
 ### `--fusion-mode`
 
@@ -274,6 +297,7 @@ With CSV annotation data, omission is allowed only when exactly one support fami
 
 - **Type / default / values:** `str`; default `prototype`. Values: `prototype | score`.
 
+
 ### `--feature-view`
 
 - **Purpose:** `raw` uses raw channel-normalized spatial features; `debiased` projects off an estimated positional basis and calibrates one shared rank for the declared scope.
@@ -281,6 +305,7 @@ With CSV annotation data, omission is allowed only when exactly one support fami
 - **Applies to:** `exemplar`
 
 - **Type / default / values:** `str`; default `raw`. Values: `raw | debiased`.
+
 
 ### `--calibration-data`
 
@@ -290,6 +315,7 @@ With CSV annotation data, omission is allowed only when exactly one support fami
 
 - **Type / default / values:** `Path`; default `none`.
 
+
 ### `--calibration-coco-instances`
 
 - **Purpose:** COCO instances truth for `--calibration-data`; both calibration options must be supplied together and resolve the manifest concept and dataset.
@@ -297,6 +323,20 @@ With CSV annotation data, omission is allowed only when exactly one support fami
 - **Applies to:** `exemplar`
 
 - **Type / default / values:** `Path`; default `none`.
+
+
+### `--megaregion-distance-px`
+
+- **Purpose:** Merge regions across classes if their nearest foreground pixel centres are within the threshold (inclusive), transitively: A near B and B near C forms one group even if A is far from C. A distance of 2 can bridge a one-background-pixel straight gap; 0 only joins overlapping masks. Numerical masks, RLEs, alpha, scores and original counts remain unchanged. Groups may join nearby specimens through intermediate fragments and are not guaranteed insect counts.
+
+Prediction/evaluation `per_image.csv` adds `megaregion_count` and `megaregion_distance_px` next to region/candidate counts. regions JSON records the distance and each group's ID, object IDs and source bbox. Evaluation uses the saved distance (legacy products default to 5.0) and its resolved connectivity; count-reference metrics retain region/candidate counts. Metric CSVs group attributes as identity/coverage, pixel overlap, foreground errors, boundary/distance, counts/empty cases. Names and existing values stay unchanged; confusion axes retain class order.
+
+Candidate overlaps are preserved. Semantic parts are cropped as regions, without treating their sum as a specimen count. Crop mode is recorded in provenance and does not change numerical masks, RLEs, scores or counts. Sheets are inspection exports, not source-coordinate masks or measurement inputs.
+
+- **Applies to:** `discover`, `predict`, `regions`, `exemplar`
+- **Type / default / values:** `float`; default `5.0` Values: finite nonnegative float in original-image pixels. This option follows `--save-object-crops` in help/examples but also controls counting when crop export is none. Values: values:** finite nonnegative float in original-image pixels. This option follows `--save-object-crops` in help/examples but also controls counting when crop export is none.
+
+### Evaluation and reporting
 
 ### `--boundary-tolerance-px`
 
@@ -307,6 +347,7 @@ The automatic tolerance varies by image diagonal. A supplied value fixes the sam
 - **Applies to:** `discover`, `evaluate`, `exemplar`
 - **Type / default / values:** `int`; default `none`: max(1, floor(0.0025 * hypot(W,H) + 0.5)).
 
+
 ### `--connectivity`
 
 - **Purpose:** Same-class region connectivity: 4 | 8. Predict uses it when extracting counts and scored regions from the final class PNG. Evaluate inherits the saved setting unless overridden; an override recomputes counts only, while AP still uses the saved scored regions. Neither mode changes class PNGs or pixel metrics.
@@ -315,6 +356,7 @@ Offline count recomputation cannot invent probability scores. Pixel metrics and 
 
 - **Applies to:** `predict`, `evaluate`, `exemplar`
 - **Type / default / values:** `int` in `predict` (default `8`); `int` in `evaluate` (default `none`).
+
 
 ### `--counts-reference`
 
@@ -326,7 +368,7 @@ Online inference with `--counts-reference` automatically enables persisted candi
 - **Type / default / values:** `str`; default `none`.
 - **Constraints / effects:** `--connectivity` controls component partitioning without changing matching or the concept mask. Counts declaration is persisted in manifests/reports with semantics `candidate-components`; any other declaration is rejected.
 
-### Device and parallelism
+### Runtime and reproducibility
 
 ### `--device`
 
@@ -337,6 +379,7 @@ auto follows the project device-selection policy. Choosing an accelerator does n
 - **Applies to:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `str`; default `auto` Values: `auto | cpu | cuda | mps`.
 
+
 ### `--batch-size`
 
 - **Purpose:** Positive checkpoint encoding batch size. Training uses rows per optimizer update and retains the last incomplete batch; predict batches prepared windows.
@@ -346,6 +389,7 @@ It is not an object count or a sliding-window limit. Changing training batch siz
 - **Applies to:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `int`; default `32`
 
+
 ### `--num-workers`
 
 - **Purpose:** Image/view loader workers (nonnegative); 0 loads synchronously on the caller. Results retain request order; inactive for cached numeric reads and pure offline evaluation.
@@ -354,6 +398,7 @@ Workers prepare image views; model encoding stays on the caller. Separate from t
 
 - **Applies to:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `int`; default `4`
+
 
 ### `--cpus`
 
@@ -375,6 +420,7 @@ Choose a new run directory. Prediction writes `manifest.json`, `predictions.json
 - **Applies to:** all
 - **Type / default / values:** `Path`; required.
 
+
 ### `--overwrite`
 
 - **Purpose:** Clear an existing non-empty output directory after preflight. Inputs are protected; execution failures leave partial output.
@@ -384,6 +430,7 @@ Does not bypass input protection or permit evaluation inside its input product. 
 - **Applies to:** all
 - **Type / default / values:** `bool`; default `false`.
 - **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
+
 
 ### `--resume`
 
@@ -395,6 +442,7 @@ Does not bypass input protection or permit evaluation inside its input product. 
 - **Type / default / values:** `bool`; default `false`.
 - **Constraints / effects:** Validates unchanged request/source/condition identity before reuse, rejects changed or foreign state before output activation, and only reuses authenticated completed rows. `--resume` is incompatible with `--overwrite`.
 
+
 ### `--save-object-crops`
 
 - **Purpose:** Pass an explicit value: `--save-object-crops separate` saves one tight RGBA PNG per discovery candidate, semantic region, or region cluster component; `--save-object-crops sheet` restores all regions to their original relative positions and crops the collective tight bounding box; `--save-object-crops megacrops --megaregion-distance-px 5` does this separately for each spatial distance group. Omission or `none` disables exports. The former bare flag is rejected. All enabled modes require original RGB; cached sources need --input-images-dir and matching image hashes.
@@ -404,16 +452,6 @@ Sheet and megacrops preserve source positions, native RGB and union alpha; they 
 - **Applies to:** `discover`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `str`; default `none`. Values: `none | separate | sheet | megacrops`.
 
-### `--megaregion-distance-px`
-
-- **Purpose:** Merge regions across classes if their nearest foreground pixel centres are within the threshold (inclusive), transitively: A near B and B near C forms one group even if A is far from C. A distance of 2 can bridge a one-background-pixel straight gap; 0 only joins overlapping masks. Numerical masks, RLEs, alpha, scores and original counts remain unchanged. Groups may join nearby specimens through intermediate fragments and are not guaranteed insect counts.
-
-Prediction/evaluation `per_image.csv` adds `megaregion_count` and `megaregion_distance_px` next to region/candidate counts. regions JSON records the distance and each group's ID, object IDs and source bbox. Evaluation uses the saved distance (legacy products default to 5.0) and its resolved connectivity; count-reference metrics retain region/candidate counts. Metric CSVs group attributes as identity/coverage, pixel overlap, foreground errors, boundary/distance, counts/empty cases. Names and existing values stay unchanged; confusion axes retain class order.
-
-Candidate overlaps are preserved. Semantic parts are cropped as regions, without treating their sum as a specimen count. Crop mode is recorded in provenance and does not change numerical masks, RLEs, scores or counts. Sheets are inspection exports, not source-coordinate masks or measurement inputs.
-
-- **Applies to:** `discover`, `predict`, `regions`, `exemplar`
-- **Type / default / values:** `float`; default `5.0` Values: finite nonnegative float in original-image pixels. This option follows `--save-object-crops` in help/examples but also controls counting when crop export is none. Values: values:** finite nonnegative float in original-image pixels. This option follows `--save-object-crops` in help/examples but also controls counting when crop export is none.
 
 ### `--save-masked-image`
 
@@ -424,6 +462,7 @@ Pass the value directly, for example `--save-masked-image color`. This display d
 - **Applies to:** `discover`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `str`; default `none`. Values: `none | black | binary | color`.
 
+
 ### `--save-overlay`
 
 - **Purpose:** `none` saves no overlay. `color` draws class-colored boundaries and object IDs on original RGB. `color-fill` additionally blends each class or cluster with a translucent class-colored fill (alpha 0.45) plus contours and IDs on the original RGB. `monochrome` draws black boundaries with a white outer line and black/white ID labels on the same RGB background.
@@ -432,6 +471,7 @@ Pass the value directly, for example `--save-overlay color-fill`. All non-`none`
 
 - **Applies to:** `discover`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `str`; default `none`. Values: `none | color | color-fill | monochrome`.
+
 
 ### `--save-support`
 
@@ -442,6 +482,7 @@ Pass the value directly, for example `--save-support png`. Offline evaluation re
 - **Applies to:** `exemplar`
 - **Type / default / values:** `str`; default `none`. Values: `none | png`.
 
+
 ### `--output-bbox-format`
 
 - **Purpose:** Object CSV box columns: xywh | xyxy. Only the CSV representation changes; stored region RLE and COCO boxes keep the product convention.
@@ -450,6 +491,7 @@ xywh writes origin and extent; xyxy writes half-open source-coordinate corners.
 
 - **Applies to:** `discover`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `str`; default `xywh` Values: `xywh | xyxy`.
+
 
 ### `--coco-representation`
 
@@ -460,6 +502,7 @@ The manifest gains authenticated `coco_exports` paths, hashes and counts; histor
 - **Applies to:** `discover`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `str`; default `both`. Values: `merged | components | both`.
 
+
 ### `--coco-mask-format`
 
 - **Purpose:** COCO mask encoding for selected exports: `rle` (default, lossless compressed RLE), `polygon` (compatibility polygon lists only), or `both` (separate RLE and polygon files). Default `rle` writes the existing `coco_instances.<representation>.json` files unchanged; polygon files use `coco_instances.<representation>.polygon.json` and manifest export keys `<representation>.polygon`.
@@ -468,6 +511,7 @@ Polygon conversion traces deterministic pixel-edge closed rings at integer coord
 
 - **Applies to:** `discover`, `predict`, `regions`, `exemplar`
 - **Type / default / values:** `str`; default `rle`. Values: `rle | polygon | both`.
+
 
 ### `--export-components`
 
@@ -478,6 +522,7 @@ Components are candidate regions, not instances. Online `--counts-reference` aut
 - **Applies to:** `exemplar`
 - **Type / default / values:** `bool`; default `false`.
 - **Constraints / effects:** Uses `--connectivity` (`4` or `8`) for partitioning and shared export options for COCO/crop views; exported component scores/ranks are within-export ordering, not probabilities.
+
 
 ### `--save-basis`
 

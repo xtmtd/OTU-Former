@@ -33,7 +33,7 @@ otuformer annotate \
 
 ## 参数
 
-#### 输入与标识
+### 输入与标识
 
 ### `--raw-assignments`
 
@@ -41,11 +41,13 @@ otuformer annotate \
 
 - **类型/默认值/取值:** `Path`; 必填。
 
+
 ### `--corrections`
 
 - **用途:** 校正 CSV。推荐从原始分配文件开始编辑。最少需要 id（或 image）与 cluster 列。
 
 - **类型/默认值/取值:** `Path`; 必填。
+
 
 ### `--embeddings`
 
@@ -53,7 +55,7 @@ otuformer annotate \
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
-#### 注释显示
+### 评估与报告
 
 ### `--support-display-cutoff`
 
@@ -61,11 +63,13 @@ otuformer annotate \
 
 - **类型/默认值/取值:** `float`; 默认 `50.0`。
 
+
 ### `--figure-width`
 
 - **用途:** 带标注 UPGMA PDF 的可选宽度（英寸）。高度仍由末端数量决定。
 
 - **类型/默认值/取值:** `float`; 默认 `none`。
+
 
 ### `--annotate-bar-width`
 
@@ -73,11 +77,13 @@ otuformer annotate \
 
 - **类型/默认值/取值:** `float`; 默认 `0.08`。
 
+
 ### `--show-annotation-bar`
 
 - **用途:** 在带标注的 UPGMA PDF 中显示修正后的 OTU 标注条。
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
+
 
 ### `--show-partitioning-bars`
 
@@ -85,7 +91,7 @@ otuformer annotate \
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 
-#### 输出与安全
+### 输出与安全
 
 ### `--out-dir`
 
@@ -93,12 +99,14 @@ otuformer annotate \
 
 - **类型/默认值/取值:** `Path`; 默认 `runs/annotate`。
 
+
 ### `--overwrite`
 
 - **用途:** 清空已存在的非空输出目录。
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 - **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
+
 
 ## 输入
 

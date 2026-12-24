@@ -33,7 +33,7 @@ otuformer annotate \
 
 ## Parameters
 
-#### Input and identity
+### Input and identity
 
 ### `--raw-assignments`
 
@@ -41,11 +41,13 @@ otuformer annotate \
 
 - **Type / default / values:** `Path`; required.
 
+
 ### `--corrections`
 
 - **Purpose:** Corrections CSV. Recommended: edit from raw assignments. Minimum required columns: id (or image), cluster.
 
 - **Type / default / values:** `Path`; required.
+
 
 ### `--embeddings`
 
@@ -53,7 +55,7 @@ otuformer annotate \
 
 - **Type / default / values:** `Path`; default `none`.
 
-#### Annotation display
+### Evaluation and reporting
 
 ### `--support-display-cutoff`
 
@@ -61,11 +63,13 @@ otuformer annotate \
 
 - **Type / default / values:** `float`; default `50.0`.
 
+
 ### `--figure-width`
 
 - **Purpose:** Optional width (inches) for annotated UPGMA PDF. Height is still driven by tip count.
 
 - **Type / default / values:** `float`; default `none`.
+
 
 ### `--annotate-bar-width`
 
@@ -73,11 +77,13 @@ otuformer annotate \
 
 - **Type / default / values:** `float`; default `0.08`.
 
+
 ### `--show-annotation-bar`
 
 - **Purpose:** Show corrected OTU annotation bars in annotated UPGMA PDF.
 
 - **Type / default / values:** `bool`; default `false`.
+
 
 ### `--show-partitioning-bars`
 
@@ -85,7 +91,7 @@ otuformer annotate \
 
 - **Type / default / values:** `bool`; default `false`.
 
-#### Output and safety
+### Output and safety
 
 ### `--out-dir`
 
@@ -93,12 +99,14 @@ otuformer annotate \
 
 - **Type / default / values:** `Path`; default `runs/annotate`.
 
+
 ### `--overwrite`
 
 - **Purpose:** Clear an existing non-empty output directory.
 
 - **Type / default / values:** `bool`; default `false`.
 - **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
+
 
 ## Inputs
 

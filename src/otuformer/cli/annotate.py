@@ -64,7 +64,7 @@ def annotate(
         help=(
             "Only display bootstrap support labels >= this value in annotated UPGMA PDF."
         ),
-        rich_help_panel="Annotation display",
+        rich_help_panel='Evaluation and reporting',
     ),
     figure_width: float | None = typer.Option(
         None,
@@ -73,25 +73,25 @@ def annotate(
             "Optional width (inches) for annotated UPGMA PDF. "
             "Height is still driven by tip count."
         ),
-        rich_help_panel="Annotation display",
+        rich_help_panel='Evaluation and reporting',
     ),
     annotate_bar_width: float = typer.Option(
         0.08,
         "--annotate-bar-width",
         help="Relative width of corrected OTU color bars in annotated UPGMA PDF.",
-        rich_help_panel="Annotation display",
+        rich_help_panel='Evaluation and reporting',
     ),
     show_annotation_bar: bool = typer.Option(
         False,
         "--show-annotation-bar",
         help="Show corrected OTU annotation bars in annotated UPGMA PDF.",
-        rich_help_panel="Annotation display",
+        rich_help_panel='Evaluation and reporting',
     ),
     show_partitioning_bars: bool = typer.Option(
         False,
         "--show-partitioning-bars",
         help="Show partitioning bars in annotated UPGMA PDF.",
-        rich_help_panel="Annotation display",
+        rich_help_panel='Evaluation and reporting',
     ),
     out_dir: Path = typer.Option(
         Path("runs/annotate"), "--out-dir", help="Output directory.",

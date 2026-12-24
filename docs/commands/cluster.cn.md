@@ -46,13 +46,14 @@ otuformer cluster \
 
 ## 参数
 
-#### 输入与标识
+### 输入与标识
 
 ### `--embeddings`
 
 - **用途:** 嵌入 CSV。
 
 - **类型/默认值/取值:** `Path`; 必填。
+
 
 ### `--label-csv`
 
@@ -61,7 +62,7 @@ otuformer cluster \
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
-#### 聚类
+### 聚类
 
 ### `--distance`
 
@@ -70,11 +71,13 @@ otuformer cluster \
 - **类型/默认值/取值:** `str`; 默认 `cosine` · 取值： cosine / euclidean。
 - **约束/影响:** cosine 比较方向且与尺度无关；euclidean 比较绝对位置。
 
+
 ### `--prefix`
 
 - **用途:** 用于分区表标签的 cluster 前缀。
 
 - **类型/默认值/取值:** `str`; 默认 `OTU`。
+
 
 ### `--pca-whitening`
 
@@ -82,11 +85,13 @@ otuformer cluster \
 
 - **类型/默认值/取值:** `str`; 默认 `false` · 取值： true / false。
 
+
 ### `--pca-components`
 
 - **用途:** PCA 主成分数。
 
 - **类型/默认值/取值:** `int`; 默认 `256`。
+
 
 ### `--local-scaling`
 
@@ -94,11 +99,13 @@ otuformer cluster \
 
 - **类型/默认值/取值:** `str`; 默认 `false` · 取值： true / false。
 
+
 ### `--local-k`
 
 - **用途:** 局部缩放的固定 k（0=自动）。
 
 - **类型/默认值/取值:** `int`; 默认 `0`。
+
 
 ### `--local-k-strategy`
 
@@ -106,11 +113,13 @@ otuformer cluster \
 
 - **类型/默认值/取值:** `str`; 默认 `adaptive` · 取值： adaptive / sqrt / log / fixed. 取值：`adaptive`, `sqrt`, `log`, `fixed`。
 
+
 ### `--cutoff-min`
 
 - **用途:** 最小 cutoff。
 
 - **类型/默认值/取值:** `float`; 默认 `0.05`。
+
 
 ### `--cutoff-max`
 
@@ -118,11 +127,13 @@ otuformer cluster \
 
 - **类型/默认值/取值:** `float`; 默认 `1.0`。
 
+
 ### `--cutoff-step`
 
 - **用途:** 未提供 --custom-cutoffs 时线性扫描的 cutoff 步长。
 
 - **类型/默认值/取值:** `float`; 默认 `0.05`。
+
 
 ### `--custom-cutoffs`
 
@@ -130,13 +141,14 @@ otuformer cluster \
 
 - **类型/默认值/取值:** `str`; 默认 `none`。
 
-#### 支持度估计
+### 支持度估计
 
 ### `--support-mode`
 
 - **用途:** 支持度估计模式：subsample（不放回）或 bootstrap（放回）。
 
 - **类型/默认值/取值:** `str`; 默认 `subsample` · 取值： subsample / bootstrap. 取值：`subsample`, `bootstrap`。
+
 
 ### `--support-replicates`
 
@@ -145,11 +157,13 @@ otuformer cluster \
 
 - **类型/默认值/取值:** `int`; 默认 `0`。
 
+
 ### `--subsample-ratio`
 
 - **用途:** subsample 模式的特征比例（bootstrap 模式下忽略）。
 
 - **类型/默认值/取值:** `float`; 默认 `0.8`。
+
 
 ### `--support-display-cutoff`
 
@@ -157,11 +171,13 @@ otuformer cluster \
 
 - **类型/默认值/取值:** `float`; 默认 `50.0`。
 
+
 ### `--max-distance-pairs`
 
 - **用途:** 最多存储的距离对数。
 
 - **类型/默认值/取值:** `int`; 默认 `1000000`。
+
 
 ### `--metrics-sample-size`
 
@@ -169,13 +185,14 @@ otuformer cluster \
 
 - **类型/默认值/取值:** `int`; 默认 `10000`。
 
-#### 运行时与可复现性
+### 运行时与可复现性
 
 ### `--cpus`
 
 - **用途:** 用于支持估计的线程池工作线程数；1 表示串行。
 
 - **类型/默认值/取值:** `int`; 默认 `8`。
+
 
 ### `--seed`
 
@@ -184,7 +201,7 @@ otuformer cluster \
 
 - **类型/默认值/取值:** `int`; 默认 `42`。
 
-#### 输出与安全
+### 输出与安全
 
 ### `--out-dir`
 
@@ -192,11 +209,13 @@ otuformer cluster \
 
 - **类型/默认值/取值:** `Path`; 默认 `runs/cluster`。
 
+
 ### `--save-bootstrap-trees`
 
 - **用途:** 将所有自举复制树保存到 UPGMA/bootstrap_trees.nwk（true/false）。
 
 - **类型/默认值/取值:** `str`; 默认 `false` · 取值： true / false。
+
 
 ### `--save-distances`
 
@@ -204,12 +223,14 @@ otuformer cluster \
 
 - **类型/默认值/取值:** `str`; 默认 `false` · 取值： true / false。
 
+
 ### `--overwrite`
 
 - **用途:** 清空已存在的非空输出目录。
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 - **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
+
 
 ## 输入
 

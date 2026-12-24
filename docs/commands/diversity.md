@@ -44,7 +44,7 @@ otuformer diversity \
 
 ## Parameters
 
-#### Input and identity
+### Input and identity
 
 ### `--assignments`
 
@@ -52,11 +52,13 @@ otuformer diversity \
 
 - **Type / default / values:** `Path`; default `none`.
 
+
 ### `--otu-table-csv`
 
 - **Purpose:** OTU table CSV (sample column + OTU ID headers).
 
 - **Type / default / values:** `Path`; default `none`.
+
 
 ### `--otu-table-has-header`
 
@@ -64,11 +66,13 @@ otuformer diversity \
 
 - **Type / default / values:** `bool`; default `false`.
 
+
 ### `--embeddings`
 
 - **Purpose:** embeddings.csv from the extract step. When provided with --phylo, an OTU-centroid NJ tree is built automatically for Faith's PD. Recommended over --tree.
 
 - **Type / default / values:** `Path`; default `none`.
+
 
 ### `--tree`
 
@@ -76,7 +80,7 @@ otuformer diversity \
 
 - **Type / default / values:** `Path`; default `none`.
 
-#### Diversity metrics
+### Diversity metrics
 
 ### `--min-abundance`
 
@@ -84,13 +88,14 @@ otuformer diversity \
 
 - **Type / default / values:** `str`; default `0,2,5`.
 
+
 ### `--phylo`
 
 - **Purpose:** Compute phylogenetic diversity (Faith's PD). Provide --embeddings (recommended, NJ tree built from OTU centroids) or --tree (legacy UPGMA Newick).
 
 - **Type / default / values:** `bool`; default `false`.
 
-#### Support estimation
+### Support estimation
 
 ### `--support-replicates`
 
@@ -99,12 +104,14 @@ otuformer diversity \
 
 - **Type / default / values:** `int`; default `0`.
 
+
 ### `--support-mode`
 
 - **Purpose:** Bootstrap mode: 'subsample' (default) or 'bootstrap'.
 - **Aliases:** `--nj-bootstrap-mode`
 
 - **Type / default / values:** `str`; default `subsample`. Values: subsample / bootstrap.
+
 
 ### `--subsample-ratio`
 
@@ -113,7 +120,7 @@ otuformer diversity \
 
 - **Type / default / values:** `float`; default `0.8`.
 
-#### Runtime and reproducibility
+### Runtime and reproducibility
 
 ### `--cpus`
 
@@ -121,7 +128,7 @@ otuformer diversity \
 
 - **Type / default / values:** `int`; default `8`.
 
-#### Output and safety
+### Output and safety
 
 ### `--out-dir`
 
@@ -129,11 +136,13 @@ otuformer diversity \
 
 - **Type / default / values:** `Path`; default `runs/diversity`.
 
+
 ### `--save-nj-tree`
 
 - **Purpose:** Save the OTU-centroid NJ Newick to <out-dir>/NJ_OTU.nwk.
 
 - **Type / default / values:** `bool`; default `false`.
+
 
 ### `--save-nj-centroids`
 
@@ -141,12 +150,14 @@ otuformer diversity \
 
 - **Type / default / values:** `bool`; default `false`.
 
+
 ### `--overwrite`
 
 - **Purpose:** Clear an existing non-empty output directory.
 
 - **Type / default / values:** `bool`; default `false`.
 - **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
+
 
 ## Inputs
 

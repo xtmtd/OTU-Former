@@ -40,13 +40,7 @@ otuformer cam \
 
 ## 参数
 
-#### 输入与标识
-
-### `--checkpoint`
-
-- **用途:** OTU-Former 检查点路径（.ckpt 或 .pth）。
-
-- **类型/默认值/取值:** `Path`; 必填。
+### 输入与标识
 
 ### `--input-images-dir`
 
@@ -55,6 +49,7 @@ otuformer cam \
 
 - **类型/默认值/取值:** `Path`; 必填。
 
+
 ### `--input-data`
 
 - **用途:** 含 'image' 与 'label' 列的可选 CSV。省略时使用 --input-images-dir 下的全部图像。
@@ -62,43 +57,14 @@ otuformer cam \
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
-#### CAM 生成
+### 特征来源
 
-### `--cam-method`
+### `--checkpoint`
 
-- **用途:** CAM 算法：gradcam、gradcampp、layercam、scorecam、eigencam、ablationcam。
+- **用途:** OTU-Former 检查点路径（.ckpt 或 .pth）。
 
-- **类型/默认值/取值:** `str`; 默认 `gradcam` · 取值： gradcam / gradcampp / layercam / scorecam / eigencam / ablationcam。
+- **类型/默认值/取值:** `Path`; 必填。
 
-### `--arch`
-
-- **用途:** 强制架构类型（cnn、vit；未指定时根据模型名自动检测）。
-
-- **类型/默认值/取值:** `str`; 默认 `none` · 取值： cnn / vit（省略时自动检测）。
-
-### `--target-layer-name`
-
-- **用途:** CAM 使用的具体模型层（省略时自动选择）。
-
-- **类型/默认值/取值:** `str`; 默认 `none`。
-
-### `--image-weight`
-
-- **用途:** CAM 叠加图中原图的混合权重（0-1）。
-
-- **类型/默认值/取值:** `float`; 默认 `0.5`。
-
-### `--max-images`
-
-- **用途:** 最多处理的图像数量（None = 全部）。
-
-- **类型/默认值/取值:** `int`; 默认 `none`。
-
-### `--cam-batch-size`
-
-- **用途:** CAM 推理的批量大小。
-
-- **类型/默认值/取值:** `int`; 默认 `32`。
 
 ### `--eval-transform`
 
@@ -106,11 +72,14 @@ otuformer cam \
 
 - **类型/默认值/取值:** `str`; 默认 `center-crop` · 取值： center-crop / whole-specimen-pad。
 
-### `--num-workers`
+### 模型
 
-- **用途:** dataloader 工作进程数（保留）。
+### `--arch`
 
-- **类型/默认值/取值:** `int`; 默认 `4`。
+- **用途:** 强制架构类型（cnn、vit；未指定时根据模型名自动检测）。
+
+- **类型/默认值/取值:** `str`; 默认 `none` · 取值： cnn / vit（省略时自动检测）。
+
 
 ### `--model-name`
 
@@ -118,7 +87,50 @@ otuformer cam \
 
 - **类型/默认值/取值:** `str`; 默认 `vit_tiny_patch16_224`。
 
-#### 运行时与可复现性
+### CAM 生成
+
+### `--cam-method`
+
+- **用途:** CAM 算法：gradcam、gradcampp、layercam、scorecam、eigencam、ablationcam。
+
+- **类型/默认值/取值:** `str`; 默认 `gradcam` · 取值： gradcam / gradcampp / layercam / scorecam / eigencam / ablationcam。
+
+
+### `--target-layer-name`
+
+- **用途:** CAM 使用的具体模型层（省略时自动选择）。
+
+- **类型/默认值/取值:** `str`; 默认 `none`。
+
+
+### `--image-weight`
+
+- **用途:** CAM 叠加图中原图的混合权重（0-1）。
+
+- **类型/默认值/取值:** `float`; 默认 `0.5`。
+
+
+### `--max-images`
+
+- **用途:** 最多处理的图像数量（None = 全部）。
+
+- **类型/默认值/取值:** `int`; 默认 `none`。
+
+
+### `--cam-batch-size`
+
+- **用途:** CAM 推理的批量大小。
+
+- **类型/默认值/取值:** `int`; 默认 `32`。
+
+### 运行时与可复现性
+
+### `--num-workers`
+
+- **用途:** dataloader 工作进程数（保留）。
+
+- **类型/默认值/取值:** `int`; 默认 `4`。
+
 
 ### `--device`
 
@@ -126,7 +138,7 @@ otuformer cam \
 
 - **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto / cpu / cuda / mps。
 
-#### 输出与安全
+### 输出与安全
 
 ### `--out-dir`
 
@@ -134,11 +146,13 @@ otuformer cam \
 
 - **类型/默认值/取值:** `Path`; 默认 `runs/cam`。
 
+
 ### `--fig-format`
 
 - **用途:** CAM 图输出格式：png、jpg、pdf。
 
 - **类型/默认值/取值:** `str`; 默认 `png` · 取值： png / jpg / pdf。
+
 
 ### `--save-npy`
 
@@ -146,11 +160,13 @@ otuformer cam \
 
 - **类型/默认值/取值:** `str`; 默认 `none` · 取值： none / raw / normalized。
 
+
 ### `--dump-model-structure`
 
 - **用途:** 将模型层名写入 out-dir/model_layers.txt，供 --target-layer-name 参考。
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
+
 
 ### `--overwrite`
 
@@ -158,6 +174,7 @@ otuformer cam \
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 - **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
+
 
 ## 输入
 

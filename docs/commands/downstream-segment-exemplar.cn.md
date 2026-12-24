@@ -47,7 +47,7 @@ Exemplar 匹配是冻结特征推理，不是训练检测器或实例分割器�
 
 ## 参数
 
-### 数据输入与身份
+### 输入与标识
 
 ### `--input-data`
 
@@ -58,6 +58,7 @@ Exemplar 匹配是冻结特征推理，不是训练检测器或实例分割器�
 - **适用:** `discover`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
+
 ### `--predictions`
 
 - **用途:** 已 finalized 的预测产品根目录。discover/semantic evaluate 在支持时接受 finalized partial 产品；regions 离线评价要求完整 region 预测产品并拒绝 partial 产品。discover 离线模式用它替代 checkpoint/cache，必须另外给 truth-data 与 coco-instances。evaluate 必须提供它。输出目录不得位于输入产品内。
@@ -66,6 +67,7 @@ Exemplar 匹配是冻结特征推理，不是训练检测器或实例分割器�
 
 - **适用:** `discover`, `evaluate`, `regions`, `exemplar`
 - **类型/默认值/取值:** `discover` 为 `Path`（默认 `none`）；`evaluate` 为 `Path`（必填）。
+
 
 ### `--reference-data`
 
@@ -78,6 +80,7 @@ Exemplar 匹配是冻结特征推理，不是训练检测器或实例分割器�
 - **类型/默认值/取值:** `Path`；默认 `none`。
 - **约束/影响:** 提供 `--categories` 时它是唯一 concept；省略时从 `--coco-instances` 的唯一类别推断，若存在多个类别则必须提供。CSV 原始字节/路径/来源类型和规范化 manifest 摘要都会在 preflight 前进入请求/恢复绑定；CSV 字节或路径改变会拒绝复用。即使 `id` 是别名，参考/目标/校准重叠检查也包含 CSV 图片路径。
 
+
 ### `--reference-manifest`
 
 - **用途:** 高级的冻结 `otuformer.exemplar.references.v1` JSON manifest，用于机器流程和可复现多条件实验；与 `--reference-data` 互斥，只有不提供 CSV 的在线推理才必需，离线评价拒绝。
@@ -87,6 +90,7 @@ Exemplar 匹配是冻结特征推理，不是训练检测器或实例分割器�
 - **适用:** `exemplar`
 - **类型/默认值/取值:** `Path`；默认 `none`。
 - **约束/影响:** 严格校验 schema/路径：相对路径规范化且禁止符号链接/越界，图片尺寸必须匹配，校准条件集合必须完整有序。manifest 的 `auto` 必须存在唯一匹配条件；旧 manifest 默认 annotation，有歧义时必须显式 `--foreground-source`。
+
 
 ### `--foreground-source`
 
@@ -98,6 +102,7 @@ Exemplar 匹配是冻结特征推理，不是训练检测器或实例分割器�
 - **类型/默认值/取值:** `str`；默认 `auto`。取值：`auto | annotation | alpha | full-image`。
 - **约束/影响:** `--support-type` 只允许用于 `foreground_source=annotation`。显式 `alpha`/`full-image` 要求 CSV support 列全空并拒绝任何 support 数据；alpha 需要非空 RGBA 前景（无效 alpha 遵循多参考移除规则）；full-image 没有几何无效 support。annotation 且无行内 support 时，`--coco-instances` 会在存在 segmentation 时默认解析 mask，否则解析 box；仍可显式传 `--support-type mask|box`（point 仅 CSV）。
 
+
 ### `--coco-instances`
 
 - **用途:** COCO instances JSON，具有两种角色：当行内 support 为空时为 `--reference-data --foreground-source annotation` 解析参考 mask/box 注释，以及配合 `--truth-data` 提供目标真值 mask。它位于 Input data 面板，排在任务/评价选项之前。
@@ -108,6 +113,50 @@ Exemplar 匹配是冻结特征推理，不是训练检测器或实例分割器�
 - **类型/默认值/取值:** `Path`；默认 `none`。
 - **约束/影响:** 配对评价时必须与 `--truth-data` 一起提供；没有 truth 时只允许用于解析参考 annotation support。参考/目标/校准角色重叠仍拒绝。COCO 结构错误在输出激活前拒绝。
 
+
+### `--truth-data`
+
+- **用途:** 含 image 列的显式真值清单。discover 提供它就启用联合评价；离线 discover 和 semantic evaluate 必需。完整性声明、COCO 关联及 void 规则与训练一致。
+
+缺少成功预测会产生 incomplete/exit 1，不发布缩小子集聚合。
+
+- **适用:** `discover`, `evaluate`, `regions`, `exemplar`
+- **类型/默认值/取值:** `discover` 为 `Path`（默认 `none`）；`evaluate` 为 `Path`（必填）。
+
+
+### `--categories`
+
+- **用途:** `--reference-data` 的精确 concept 类别名。提供时必须恰好包含一个名称；省略时会自动从 `--coco-instances` 的唯一类别推断，COCO 存在多个类别时必须提供该参数。
+
+Exemplar 评价中 `--categories` 选择报告类别；提供时必须匹配 exemplar 产品 concept；名称按保存的 class/provenance 顺序记录且不重编号。
+
+- **适用:** `exemplar`
+- **类型/默认值/取值:** `str`；可重复；默认 `none`。省略：`--reference-data` 从唯一 COCO 类别推断（离线评价则使用全部已保存类别）。
+- **约束/影响:** 未知名称在清理输出前拒绝；`--reference-data` concept 绑定不接受多个名称。所选名称写入 manifest/provenance；选择子集不会减少 encoder 计算。
+
+
+### `--assume-annotations-complete`
+
+- **用途:** 确认未显式填写状态的监督行，对所选类别没有漏标。自动读取 CSV `annotation_status=complete`；显式 partial/unknown 状态不会被开关覆盖，监督训练中会失败。regions 评价中显式 partial/unknown 行作为 annotated-only 接受并排除背景；完全无 annotation 的监督行仍需 `confirmed_empty=true`。
+
+程序自动核验图像/标注是否存在、尺寸与类别是否匹配，但无法判断可见对象是否漏标。此开关是完整性声明，不会补标签；train 和 val 均需满足，纯预测不需要。
+
+- **适用:** `discover`, `train`, `evaluate`, `regions`, `exemplar`
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+
+### `--input-bbox-format`
+
+- **用途:** 可选 xywh、xyxy、auto，声明 COCO 输入 bbox 的解释。auto 只有在所选框能唯一确定解释时才成功；歧义拒绝，不默猜。输入格式不改变输出 CSV 的格式选项。
+
+xywh 为 x,y,width,height；xyxy 为 x0,y0,x1,y1，仍使用原图坐标。
+
+- **适用:** `discover`, `train`, `evaluate`, `regions`, `exemplar`
+- **类型/默认值/取值:** `str`; 默认 `xywh`。 取值： `xywh | xyxy | auto`。
+- **约束/影响:** xywh 为 COCO 默认，xyxy 使用角点坐标，auto 从文件自动判断。
+
+### 特征来源
+
 ### `--checkpoint`
 
 - **用途:** OTU-Former SSL checkpoint，与 --spatial-input 二选一；必须提供 --input-images-dir。联合评价复用本次预测，不再运行一次模型；纯离线评价不接收模型。
@@ -116,6 +165,7 @@ Exemplar 匹配是冻结特征推理，不是训练检测器或实例分割器�
 
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `Path`；默认 `none`（未设置）。
+
 
 ### `--spatial-input`
 
@@ -126,6 +176,7 @@ Exemplar 匹配是冻结特征推理，不是训练检测器或实例分割器�
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
+
 ### `--feature-branch`
 
 - **用途:** 可选 teacher（EMA teacher）或 student；缓存中的分支必须匹配。predict 未显式指定时继承 head 的设置；显式值必须匹配。
@@ -134,6 +185,7 @@ predict 区分省略和显式设置；显式不匹配会拒绝。
 
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `teacher`。 取值： `teacher | student`。
+
 
 ### `--feature-layers`
 
@@ -144,6 +196,7 @@ predict 区分省略和显式设置；显式不匹配会拒绝。
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`: discover/train 用最后一层，predict 继承拟合 head。 取值： `one or more complete blocks.N`。
 
+
 ### `--feature-layer-preset`
 
 - **用途:** semantic train/predict 的命名有序选择：`last`、`last4` 或 `distributed4`，按实际 backbone 深度解析。与 `--feature-layers` 互斥。
@@ -152,6 +205,7 @@ predict 区分省略和显式设置；显式不匹配会拒绝。
 
 - **适用:** `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`。 取值： `last | last4 | distributed4`。
+
 
 ### `--feature-norm`
 
@@ -162,6 +216,7 @@ norm 属于拟合数值契约，不是显示选项。
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `backbone`。 取值： `backbone | none`。
 
+
 ### `--feature-aggregation`
 
 - **用途:** 融合聚合方式：`per-layer`、`mean`、`concat` 或 `weighted-sum`。多源 single-stage 默认 `concat`；单源 single-stage 与所有 same-grid/multi-scale 配方要求 `per-layer`。
@@ -171,6 +226,7 @@ norm 属于拟合数值契约，不是显示选项。
 - **适用:** `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`。 取值： `per-layer | mean | concat | weighted-sum`。
 
+
 ### `--feature-fusion`
 
 - **用途:** 空间融合路线：`single-stage`（默认）、`same-grid` 或 `multi-scale`（尺度限定在 4 到 0.5）。它是融合选项，不是 head 架构选项。
@@ -179,6 +235,7 @@ norm 属于拟合数值契约，不是显示选项。
 
 - **适用:** `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`（discover/train/predict）或 `single-stage`（regions）。取值：`single-stage | same-grid | multi-scale`。
+
 
 ### `--extract-size`
 
@@ -191,6 +248,7 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `auto`。 取值： `auto | positive patch-compatible integer`。
 
+
 ### `--input-images-dir`
 
 - **用途:** 原图根目录；checkpoint 路径必需。CSV image 按此根目录相对路径解析，不做 basename 回退。缓存只做数值计算时无需原图，RGB 导出必须提供并核验图像 hash。
@@ -200,6 +258,7 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
+
 ### `--basis-artifact`
 
 - **目的：** 仅用于空间输入去偏推理的兼容 `otuformer.exemplar.positional-basis.v1` NPZ；检查点去偏推理自行构建基，原始推理拒绝基相关选项。
@@ -208,45 +267,7 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 
 - **类型/默认值/取值:** `Path`；默认 `none`。
 
-### `--truth-data`
-
-- **用途:** 含 image 列的显式真值清单。discover 提供它就启用联合评价；离线 discover 和 semantic evaluate 必需。完整性声明、COCO 关联及 void 规则与训练一致。
-
-缺少成功预测会产生 incomplete/exit 1，不发布缩小子集聚合。
-
-- **适用:** `discover`, `evaluate`, `regions`, `exemplar`
-- **类型/默认值/取值:** `discover` 为 `Path`（默认 `none`）；`evaluate` 为 `Path`（必填）。
-
-### `--categories`
-
-- **用途:** `--reference-data` 的精确 concept 类别名。提供时必须恰好包含一个名称；省略时会自动从 `--coco-instances` 的唯一类别推断，COCO 存在多个类别时必须提供该参数。
-
-Exemplar 评价中 `--categories` 选择报告类别；提供时必须匹配 exemplar 产品 concept；名称按保存的 class/provenance 顺序记录且不重编号。
-
-- **适用:** `exemplar`
-- **类型/默认值/取值:** `str`；可重复；默认 `none`。省略：`--reference-data` 从唯一 COCO 类别推断（离线评价则使用全部已保存类别）。
-- **约束/影响:** 未知名称在清理输出前拒绝；`--reference-data` concept 绑定不接受多个名称。所选名称写入 manifest/provenance；选择子集不会减少 encoder 计算。
-
-### `--assume-annotations-complete`
-
-- **用途:** 确认未显式填写状态的监督行，对所选类别没有漏标。自动读取 CSV `annotation_status=complete`；显式 partial/unknown 状态不会被开关覆盖，监督训练中会失败。regions 评价中显式 partial/unknown 行作为 annotated-only 接受并排除背景；完全无 annotation 的监督行仍需 `confirmed_empty=true`。
-
-程序自动核验图像/标注是否存在、尺寸与类别是否匹配，但无法判断可见对象是否漏标。此开关是完整性声明，不会补标签；train 和 val 均需满足，纯预测不需要。
-
-- **适用:** `discover`, `train`, `evaluate`, `regions`, `exemplar`
-- **类型/默认值/取值:** `bool`; 默认 `false`。
-
-### `--input-bbox-format`
-
-- **用途:** 可选 xywh、xyxy、auto，声明 COCO 输入 bbox 的解释。auto 只有在所选框能唯一确定解释时才成功；歧义拒绝，不默猜。输入格式不改变输出 CSV 的格式选项。
-
-xywh 为 x,y,width,height；xyxy 为 x0,y0,x1,y1，仍使用原图坐标。
-
-- **适用:** `discover`, `train`, `evaluate`, `regions`, `exemplar`
-- **类型/默认值/取值:** `str`; 默认 `xywh`。 取值： `xywh | xyxy | auto`。
-- **约束/影响:** xywh 为 COCO 默认，xyxy 使用角点坐标，auto 从文件自动判断。
-
-### 任务配置与算法
+### 示例
 
 ### `--support-type`
 
@@ -258,6 +279,7 @@ CSV annotation 数据可在只存在一个 support 列族时省略此参数；�
 - **类型/默认值/取值:** `str`；默认 `none`。取值：`mask | box | point`。
 - **约束/影响:** Mask 栅格化遵循已发布的 INSID3 resize/fallback 路径；box/point 几何遵循裁剪/取整与无效参考移除规则；point 只是种子且不支持 COCO keypoints。选中的类型写入条件/provenance，绝不静默转换成其他类型。
 
+
 ### `--reference-mode`
 
 - **目的：** `multi-shot` 使用声明的有序参考集合作为单个提示；`one-shot` 分别运行每个清单参考并报告参考级分布。
@@ -265,6 +287,7 @@ CSV annotation 数据可在只存在一个 support 列族时省略此参数；�
 - **适用于：** `exemplar`。
 
 - **类型/默认值/取值:** `str`；默认 `multi-shot`。取值：`one-shot | multi-shot`。
+
 
 ### `--fusion-mode`
 
@@ -274,6 +297,7 @@ CSV annotation 数据可在只存在一个 support 列族时省略此参数；�
 
 - **类型/默认值/取值:** `str`；默认 `prototype`。取值：`prototype | score`。
 
+
 ### `--feature-view`
 
 - **目的：** `raw` 使用原始通道归一化空间特征；`debiased` 投影到估计位置基的正交补并按声明范围校准单一共享秩。
@@ -281,6 +305,7 @@ CSV annotation 数据可在只存在一个 support 列族时省略此参数；�
 - **适用于：** `exemplar`。
 
 - **类型/默认值/取值:** `str`；默认 `raw`。取值：`raw | debiased`。
+
 
 ### `--calibration-data`
 
@@ -290,6 +315,7 @@ CSV annotation 数据可在只存在一个 support 列族时省略此参数；�
 
 - **类型/默认值/取值:** `Path`；默认 `none`。
 
+
 ### `--calibration-coco-instances`
 
 - **目的：** `--calibration-data` 的 COCO 实例真值；两个校准选项必须同时提供，并解析清单的类别概念和数据集。
@@ -298,111 +324,6 @@ CSV annotation 数据可在只存在一个 support 列族时省略此参数；�
 
 - **类型/默认值/取值:** `Path`；默认 `none`。
 
-### `--boundary-tolerance-px`
-
-- **用途:** 原图像素单位的正整数边界匹配容差，用于 `boundary_precision`/`recall`/`f1` 与 `per_image_boundaries.csv`；省略时每张图取 max(1, floor(0.0025 × 对角线 + 0.5))。这是严格局部诊断，与 COCO 实例匹配 IoU 阈值无关。
-
-自动值随每图对角线变化；显式值为所有图固定相同像素距离。该容差与 Boundary IoU 无关，后者固定使用自身 2% 对角线的带宽（见指标说明）。
-
-- **适用:** `discover`, `evaluate`, `exemplar`
-- **类型/默认值/取值:** `int`; 默认 `none`: max(1, floor(0.0025 * hypot(W,H) + 0.5))。
-
-### `--connectivity`
-
-- **用途:** 可选 4 或 8。predict 从最终原图 class PNG 提取同类 connected regions，改变 counts 与有分数的 region 列表，不改 PNG。evaluate 省略时沿用产品设置；override 只重算 counts，AP 仍使用保存的 scored regions。
-
-离线重算 count 不创造概率分数；pixel metrics 和 discovery proposal connectivity 独立。
-
-- **适用:** `predict`, `evaluate`, `exemplar`
-- **类型/默认值/取值:** `predict` 为 `int`（默认 `8`）；`evaluate` 为 `int`（默认 `none`）。
-
-### `--counts-reference`
-
-- **用途:** 真值 CSV 的计数列，仅用于 candidate-component 计数比较；语义内部固定为 `candidate-components`（没有单独语义选项），比较保留的已导出 candidate components，不得比较目标图片数、合并 concept mask 或未经验证的真值实例数。
-
-在线推理提供 `--counts-reference` 会自动启用持久化 candidate-component 导出并需要配对真值数据。离线 `--predictions` 评价不能修改输入产品：除非已有产品 manifest 声明 component 导出且所有行校验通过，否则在输出激活前拒绝；真值数据必须包含该计数列。
-
-- **适用:** `discover`, `evaluate`, `exemplar`
-- **类型/默认值/取值:** `str`；默认 `none`。
-- **约束/影响:** `--connectivity` 只控制组件划分，不改变匹配或概念 mask。计数声明以语义 `candidate-components` 写入 manifest/报告；任何其他声明都拒绝。
-
-### 设备选择与并行
-
-### `--device`
-
-- **用途:** 可选 auto、cpu、cuda、mps；用于冻结 encoder。linear head 和原空间数值评价使用 CPU。纯离线评价不接收 device；缓存数值读取不运行 encoder。
-
-auto 遵循项目 device 策略；选 accelerator 不意味其数值或 replay 已验收。日志分行记录 `encoder_device` 与 `head_device`：linear head 始终在 CPU 训练，使用空间缓存时 encoder 记为 `none (spatial cache)`。
-
-- **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
-- **类型/默认值/取值:** `str`; 默认 `auto`。 取值： `auto | cpu | cuda | mps`。
-
-### `--batch-size`
-
-- **用途:** 正整数。discover 为在线编码批次；train 为每次 optimizer update 的行数且保留末尾不足一批；predict 为准备好的窗口编码批次。固定缓存读取是 lazy per-image。
-
-它不是对象数或窗口上限；训练 batch-size 改变更新轨迹，不可静默复用不兼容恢复状态。
-
-- **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
-- **类型/默认值/取值:** `int`; 默认 `32`。
-
-### `--num-workers`
-
-- **用途:** 非负整数图像/视图加载 worker 数；0 在调用者同步加载。并行加载按请求顺序返回，并保持 seeded RGB 与 geometry 一致；纯离线评价不适用。
-
-worker 只准备视图，模型编码仍在调用者，与数值线程预算独立。
-
-- **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
-- **类型/默认值/取值:** `int`; 默认 `4`。
-
-### `--cpus`
-
-- **用途:** PyTorch/BLAS 和数值后处理的每阶段 CPU 线程预算，<=0 保持库默认。它不是 downstream measure 的图像 worker 进程数，也不等于 num-workers；离线评价仍使用它。
-
-该预算不限制整个进程树，也不把模型工作变成图像 worker 进程。
-
-- **适用:** all
-- **类型/默认值/取值:** `int`; 默认 `8`。
-
-### 结果输出与安全
-
-### `--out-dir`
-
-- **用途:** 目录必须与所有输入文件、原图根目录及产品依赖分离。exemplar 直接把产物根目录、表格与 payload 目录发布到此目录，有配对 truth 时在其下写入 evaluation/ 报告；离线评价要求独立目录。
-
-exemplar 预测写入 `manifest.json`、`predictions.jsonl`、`per_image.csv`、`objects.csv` 及顶层 payload 目录；离线评价只写报告。
-
-- **适用:** all
-- **类型/默认值/取值:** `Path`; 必填。
-
-### `--overwrite`
-
-- **用途:** 预检通过后清空已有非空输出目录；不会绕过输入保护。运行失败仍可能留下部分输出。原地 resume 不允许同时传入此标志。
-
-不能绕过输入保护，也不能在输入产品内评价；原地 resume 不能同用。
-
-- **适用:** all
-- **类型/默认值/取值:** `bool`; 默认 `false`。
-- **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
-
-### `--resume`
-
-- **用途:** 在 `--out-dir` 中利用已认证恢复状态继续同一请求；与 `--overwrite` 不兼容，且只允许一个写者。
-
-`segment` 预测/评价从已校验状态恢复；训练从可恢复快照恢复。恢复绝不把未完成运行报告为 complete。
-
-- **适用:** `exemplar`
-- **类型/默认值/取值:** `bool`；默认 `false`。
-- **约束/影响:** 复用前校验请求/来源/条件身份不变，在输出激活前拒绝改变或外来状态，并只复用已认证的完成行。`--resume` 与 `--overwrite` 不兼容。
-
-### `--save-object-crops`
-
-- **用途:** 必须显式传值：`--save-object-crops separate` 为每个 discovery candidate、semantic region 或 region cluster 连通组件独立保存 tight RGBA PNG；`--save-object-crops sheet` 按原图相对位置合并全部 region 并取联合紧边界；`--save-object-crops megacrops --megaregion-distance-px 5` 对每个距离分组分别这样导出。省略或 none 不导出，旧的裸参数写法会报错。所有启用模式均需要原始 RGB；缓存模式必须配 --input-images-dir 并通过图像 hash 校验。
-
-sheet 与 megacrops 保留原图相对位置、RGB 原始像素和 mask 并集透明度，不重新排列、不缩放、不填缝、不加文字。一个 region 保持原裁剪，没有 region 时不生成图片。`group/a.jpg` 的 sheet 为 `crops/group/a.png`，megacrops 为 `crops/group/a-megaregion-0001.png` 等，separate 仍为 `crops/group/a-<object_id>.png`。合并导出条目保留原图偏移，`sheet_bbox_xywh` 表示对象在合并裁剪中的位置；megacrops 还记录 `megaregion_id`。objects.csv 保留原图偏移和共享裁剪路径；行 `exports` 与 `per_image.csv` 记录 `crop_count` 和精确的 mask-border `megaregion_count`，即使关闭组件持久化也包含临时裁剪组件。
-
-- **适用:** `discover`, `predict`, `regions`, `exemplar`
-- **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | separate | sheet | megacrops`。
 
 ### `--megaregion-distance-px`
 
@@ -415,6 +336,123 @@ sheet 与 megacrops 保留原图相对位置、RGB 原始像素和 mask 并集�
 - **适用:** `discover`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `float`; 默认 `5.0`。取值： 有限非负浮点数，单位为原图像素。帮助与示例中紧跟 `--save-object-crops`；即使 crop 为 none，也控制分组计数。
 
+### 评估与报告
+
+### `--boundary-tolerance-px`
+
+- **用途:** 原图像素单位的正整数边界匹配容差，用于 `boundary_precision`/`recall`/`f1` 与 `per_image_boundaries.csv`；省略时每张图取 max(1, floor(0.0025 × 对角线 + 0.5))。这是严格局部诊断，与 COCO 实例匹配 IoU 阈值无关。
+
+自动值随每图对角线变化；显式值为所有图固定相同像素距离。该容差与 Boundary IoU 无关，后者固定使用自身 2% 对角线的带宽（见指标说明）。
+
+- **适用:** `discover`, `evaluate`, `exemplar`
+- **类型/默认值/取值:** `int`; 默认 `none`: max(1, floor(0.0025 * hypot(W,H) + 0.5))。
+
+
+### `--connectivity`
+
+- **用途:** 可选 4 或 8。predict 从最终原图 class PNG 提取同类 connected regions，改变 counts 与有分数的 region 列表，不改 PNG。evaluate 省略时沿用产品设置；override 只重算 counts，AP 仍使用保存的 scored regions。
+
+离线重算 count 不创造概率分数；pixel metrics 和 discovery proposal connectivity 独立。
+
+- **适用:** `predict`, `evaluate`, `exemplar`
+- **类型/默认值/取值:** `predict` 为 `int`（默认 `8`）；`evaluate` 为 `int`（默认 `none`）。
+
+
+### `--counts-reference`
+
+- **用途:** 真值 CSV 的计数列，仅用于 candidate-component 计数比较；语义内部固定为 `candidate-components`（没有单独语义选项），比较保留的已导出 candidate components，不得比较目标图片数、合并 concept mask 或未经验证的真值实例数。
+
+在线推理提供 `--counts-reference` 会自动启用持久化 candidate-component 导出并需要配对真值数据。离线 `--predictions` 评价不能修改输入产品：除非已有产品 manifest 声明 component 导出且所有行校验通过，否则在输出激活前拒绝；真值数据必须包含该计数列。
+
+- **适用:** `discover`, `evaluate`, `exemplar`
+- **类型/默认值/取值:** `str`；默认 `none`。
+- **约束/影响:** `--connectivity` 只控制组件划分，不改变匹配或概念 mask。计数声明以语义 `candidate-components` 写入 manifest/报告；任何其他声明都拒绝。
+
+### 运行时与可复现性
+
+### `--device`
+
+- **用途:** 可选 auto、cpu、cuda、mps；用于冻结 encoder。linear head 和原空间数值评价使用 CPU。纯离线评价不接收 device；缓存数值读取不运行 encoder。
+
+auto 遵循项目 device 策略；选 accelerator 不意味其数值或 replay 已验收。日志分行记录 `encoder_device` 与 `head_device`：linear head 始终在 CPU 训练，使用空间缓存时 encoder 记为 `none (spatial cache)`。
+
+- **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
+- **类型/默认值/取值:** `str`; 默认 `auto`。 取值： `auto | cpu | cuda | mps`。
+
+
+### `--batch-size`
+
+- **用途:** 正整数。discover 为在线编码批次；train 为每次 optimizer update 的行数且保留末尾不足一批；predict 为准备好的窗口编码批次。固定缓存读取是 lazy per-image。
+
+它不是对象数或窗口上限；训练 batch-size 改变更新轨迹，不可静默复用不兼容恢复状态。
+
+- **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
+- **类型/默认值/取值:** `int`; 默认 `32`。
+
+
+### `--num-workers`
+
+- **用途:** 非负整数图像/视图加载 worker 数；0 在调用者同步加载。并行加载按请求顺序返回，并保持 seeded RGB 与 geometry 一致；纯离线评价不适用。
+
+worker 只准备视图，模型编码仍在调用者，与数值线程预算独立。
+
+- **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
+- **类型/默认值/取值:** `int`; 默认 `4`。
+
+
+### `--cpus`
+
+- **用途:** PyTorch/BLAS 和数值后处理的每阶段 CPU 线程预算，<=0 保持库默认。它不是 downstream measure 的图像 worker 进程数，也不等于 num-workers；离线评价仍使用它。
+
+该预算不限制整个进程树，也不把模型工作变成图像 worker 进程。
+
+- **适用:** all
+- **类型/默认值/取值:** `int`; 默认 `8`。
+
+### 输出与安全
+
+### `--out-dir`
+
+- **用途:** 目录必须与所有输入文件、原图根目录及产品依赖分离。exemplar 直接把产物根目录、表格与 payload 目录发布到此目录，有配对 truth 时在其下写入 evaluation/ 报告；离线评价要求独立目录。
+
+exemplar 预测写入 `manifest.json`、`predictions.jsonl`、`per_image.csv`、`objects.csv` 及顶层 payload 目录；离线评价只写报告。
+
+- **适用:** all
+- **类型/默认值/取值:** `Path`; 必填。
+
+
+### `--overwrite`
+
+- **用途:** 预检通过后清空已有非空输出目录；不会绕过输入保护。运行失败仍可能留下部分输出。原地 resume 不允许同时传入此标志。
+
+不能绕过输入保护，也不能在输入产品内评价；原地 resume 不能同用。
+
+- **适用:** all
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+- **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
+
+
+### `--resume`
+
+- **用途:** 在 `--out-dir` 中利用已认证恢复状态继续同一请求；与 `--overwrite` 不兼容，且只允许一个写者。
+
+`segment` 预测/评价从已校验状态恢复；训练从可恢复快照恢复。恢复绝不把未完成运行报告为 complete。
+
+- **适用:** `exemplar`
+- **类型/默认值/取值:** `bool`；默认 `false`。
+- **约束/影响:** 复用前校验请求/来源/条件身份不变，在输出激活前拒绝改变或外来状态，并只复用已认证的完成行。`--resume` 与 `--overwrite` 不兼容。
+
+
+### `--save-object-crops`
+
+- **用途:** 必须显式传值：`--save-object-crops separate` 为每个 discovery candidate、semantic region 或 region cluster 连通组件独立保存 tight RGBA PNG；`--save-object-crops sheet` 按原图相对位置合并全部 region 并取联合紧边界；`--save-object-crops megacrops --megaregion-distance-px 5` 对每个距离分组分别这样导出。省略或 none 不导出，旧的裸参数写法会报错。所有启用模式均需要原始 RGB；缓存模式必须配 --input-images-dir 并通过图像 hash 校验。
+
+sheet 与 megacrops 保留原图相对位置、RGB 原始像素和 mask 并集透明度，不重新排列、不缩放、不填缝、不加文字。一个 region 保持原裁剪，没有 region 时不生成图片。`group/a.jpg` 的 sheet 为 `crops/group/a.png`，megacrops 为 `crops/group/a-megaregion-0001.png` 等，separate 仍为 `crops/group/a-<object_id>.png`。合并导出条目保留原图偏移，`sheet_bbox_xywh` 表示对象在合并裁剪中的位置；megacrops 还记录 `megaregion_id`。objects.csv 保留原图偏移和共享裁剪路径；行 `exports` 与 `per_image.csv` 记录 `crop_count` 和精确的 mask-border `megaregion_count`，即使关闭组件持久化也包含临时裁剪组件。
+
+- **适用:** `discover`, `predict`, `regions`, `exemplar`
+- **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | separate | sheet | megacrops`。
+
+
 ### `--save-masked-image`
 
 - **用途:** `none` 不保存该导出；`black` 保留原 RGB 背景，将有 support 的预测前景涂成纯黑；`binary` 显示白前景、黑背景，无需原 RGB；`color` 在黑色画布上用确定性类别颜色绘制每个 class 或 region cluster，背景标签 0 保持黑色，且无需原 RGB。无 support 区域以灰色棋盘标记。
@@ -423,6 +461,7 @@ sheet 与 megacrops 保留原图相对位置、RGB 原始像素和 mask 并集�
 
 - **适用:** `discover`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | black | binary | color`。
+
 
 ### `--save-overlay`
 
@@ -433,6 +472,7 @@ sheet 与 megacrops 保留原图相对位置、RGB 原始像素和 mask 并集�
 - **适用:** `discover`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | color | color-fill | monochrome`。
 
+
 ### `--save-support`
 
 - **用途:** `none` 不保存 support PNG。`png` 在对应 label 旁保存 0/255 全画布 support 图：`labels/<stem>.support.png`。support 覆盖语义始终编码在 `predictions.jsonl`、`per_image.csv` 和产物元数据中（`support_kind=full_canvas`）；`none` 产物中省略文件按全画布 support 处理，声明 `png` 的 manifest 要求每行都有通过校验的 support PNG，而 flat `none` 产物禁止 support PNG 路径。`none` 避免写出默认全白图，也不改变评价覆盖。
@@ -441,6 +481,7 @@ sheet 与 megacrops 保留原图相对位置、RGB 原始像素和 mask 并集�
 
 - **适用:** `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | png`。
+
 
 ### `--output-bbox-format`
 
@@ -451,6 +492,7 @@ xywh 写起点与宽高；xyxy 写半开源坐标边界。
 - **适用:** `discover`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `xywh`。 取值： `xywh | xyxy`。
 
+
 ### `--coco-representation`
 
 - **用途:** 为 semantic predict、discover 预测运行与 regions 提供附加 COCO instances 导出：`merged` | `components` | `both`（默认）。`both` 写出独立 `coco_instances.merged.json` 与 `coco_instances.components.json`；默认文件使用压缩 RLE 掩码并保留任务扩展身份。`--coco-mask-format` 正交控制可选 polygon 兼容文件。
@@ -459,6 +501,7 @@ manifest 增加带摘要的 `coco_exports` 路径、哈希与计数；没有该�
 
 - **适用:** `discover`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `both`。取值: `merged | components | both`。
+
 
 ### `--coco-mask-format`
 
@@ -469,6 +512,7 @@ polygon 转换在 `[0, width] x [0, height]` 内追踪确定性的整数像素�
 - **适用:** `discover`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `rle`。取值: `rle | polygon | both`。
 
+
 ### `--export-components`
 
 - **用途:** 将最终合并 mask 派生的连通候选组件持久化到行 components、`per_image.csv`、`objects.csv`、`regions/<stem>.json` 和组件 COCO 导出中，作为附加视图；不改变 INSID3 匹配、分数或主 mask。
@@ -478,6 +522,7 @@ polygon 转换在 `[0, width] x [0, height]` 内追踪确定性的整数像素�
 - **适用:** `exemplar`
 - **类型/默认值/取值:** `bool`；默认 `false`。
 - **约束/影响:** 使用 `--connectivity`（`4` 或 `8`）划分组件，并使用共享导出选项生成 COCO/裁剪视图；导出组件的分数/排名只是单次导出内排序，不是概率。
+
 
 ### `--save-basis`
 

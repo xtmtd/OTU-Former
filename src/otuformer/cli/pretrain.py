@@ -147,15 +147,31 @@ def pretrain(
             "Optional CSV with an 'image' column (paths relative to --input-images-dir). "
             "If omitted, all images under --input-images-dir are used recursively."
         ),
-        rich_help_panel="Input and output",
+        rich_help_panel='Input and identity',
     ),
     input_images_dir: Path = typer.Option(
         ..., "--input-images-dir", help="Root image directory.",
-        rich_help_panel="Input and output",
+        rich_help_panel='Input and identity',
     ),
-    out_dir: Path = typer.Option(
-        Path("runs/pretrain"), "--out-dir", help="Output directory.",
-        rich_help_panel="Input and output",
+    init_checkpoint: str = typer.Option(
+        "",
+        "--init-checkpoint",
+        help=(
+            "Start a NEW run from a recognized OTU SSL checkpoint, transferring "
+            "only the selected backbone branch. Mutually exclusive with --resume; "
+            "heads, optimizer, schedules and history all start fresh, and the "
+            "source file is hashed but never modified."
+        ),
+        rich_help_panel='Feature source',
+    ),
+    init_source: str = typer.Option(
+        "teacher",
+        "--init-source",
+        help=(
+            "Branch to transfer from --init-checkpoint: teacher (EMA) or student. "
+            "The selected branch must exist; the other is never substituted."
+        ),
+        rich_help_panel='Feature source',
     ),
     model_name: str = typer.Option(
         "vit_tiny_patch16_224",
@@ -199,6 +215,10 @@ def pretrain(
             "switching methods is rejected."
         ),
         rich_help_panel="CLS objective",
+    ),
+    lambda_local: float = typer.Option(
+        1.5, "--lambda-local", help="Weight for local-crop SSL loss term.",
+        rich_help_panel='CLS objective',
     ),
     relational_teacher_views: str | None = typer.Option(
         None,
@@ -399,66 +419,9 @@ def pretrain(
         ),
         rich_help_panel="Patch objectives",
     ),
-    augmentation: str | None = typer.Option(
-        None,
-        "--augmentation",
-        autocompletion=pretrain_augmentation_choices,
-        help=(
-            "Augmentation profile: global-barcode, color-robust, or legacy. "
-            "Default for a new run: global-barcode. Omit to inherit the saved "
-            "profile on --resume. color-robust may suppress diagnostic color, "
-            "pattern, or metallic sheen; legacy reproduces 0.2.1 and keeps its "
-            f"historical transforms. See {docs_url('training-augmentation')}."
-        ),
-        rich_help_panel="Views and augmentation",
-    ),
-    orientation_policy: str | None = typer.Option(
-        None,
-        "--orientation-policy",
-        autocompletion=orientation_policy_choices,
-        help=(
-            "Orientation policy for every global and local view: invariant or "
-            "sensitive. Default for a new run: sensitive. Omit to inherit the "
-            f"saved policy on --resume. See {docs_url('training-augmentation')}."
-        ),
-        rich_help_panel="Views and augmentation",
-    ),
-    global_crop_size: str = typer.Option(
-        "auto",
-        "--global-crop-size",
-        help=(
-            "Global crop resolution. 'auto' resolves to the backbone's native "
-            "input size on a new run, or the checkpoint's recorded size on "
-            f"--resume. {SIZE_EXAMPLES}"
-        ),
-        rich_help_panel="Views and augmentation",
-    ),
-    local_crop_size: int | None = typer.Option(
-        None,
-        "--local-crop-size",
-        help=(
-            "Local crop resolution. Omit to use 96 for a new run or inherit "
-            "the checkpoint value on --resume. Must be divisible by the "
-            "backbone patch size (e.g. 98 or 112 for patch-14 models)."
-        ),
-        rich_help_panel="Views and augmentation",
-    ),
-    local_crops: int | None = typer.Option(
-        None,
-        "--local-crops",
-        help=(
-            "Number of local crops. Omit to use 6 for a new run or inherit "
-            "the checkpoint value on --resume."
-        ),
-        rich_help_panel="Views and augmentation",
-    ),
-    lambda_local: float = typer.Option(
-        1.5, "--lambda-local", help="Weight for local-crop SSL loss term.",
-        rich_help_panel="Views and augmentation",
-    ),
     max_epochs: int = typer.Option(
         50, "--max-epochs", help="Total SSL pretraining epochs.",
-        rich_help_panel="Optimization and teacher",
+        rich_help_panel='Optimization',
     ),
     lr: float = typer.Option(
         5e-4,
@@ -468,11 +431,11 @@ def pretrain(
             "Base student learning rate; --lr-schedule builds the per-update "
             "trajectory from it."
         ),
-        rich_help_panel="Optimization and teacher",
+        rich_help_panel='Optimization',
     ),
     weight_decay: float = typer.Option(
         0.05, "--weight-decay", help="AdamW weight decay coefficient.",
-        rich_help_panel="Optimization and teacher",
+        rich_help_panel='Optimization',
     ),
     no_norm_bias_weight_decay: bool = typer.Option(
         False,
@@ -485,7 +448,7 @@ def pretrain(
             "--resume; a different requested --weight-decay is not applied, and "
             "a changed policy is rejected."
         ),
-        rich_help_panel="Optimization and teacher",
+        rich_help_panel='Optimization',
     ),
     warmup_epochs: float = typer.Option(
         3.0,
@@ -496,7 +459,7 @@ def pretrain(
             "updates per epoch), so a very small value may warm up for zero "
             "updates. Rejected with --lr-schedule constant."
         ),
-        rich_help_panel="Optimization and teacher",
+        rich_help_panel='Optimization',
     ),
     lr_schedule: str = typer.Option(
         "warmup-cosine",
@@ -508,19 +471,19 @@ def pretrain(
             "student LR changes; momentum and teacher-temperature schedules are "
             "unchanged. A resumed run keeps its saved mode."
         ),
-        rich_help_panel="Optimization and teacher",
+        rich_help_panel='Optimization',
     ),
     teacher_momentum: float = typer.Option(
         0.995, "--teacher-momentum", help="Initial EMA momentum.",
-        rich_help_panel="Optimization and teacher",
+        rich_help_panel='Optimization',
     ),
     teacher_momentum_end: float = typer.Option(
         0.999, "--teacher-momentum-end", help="Final EMA momentum.",
-        rich_help_panel="Optimization and teacher",
+        rich_help_panel='Optimization',
     ),
     student_temp: float = typer.Option(
         0.1, "--student-temp", help="Student temperature.",
-        rich_help_panel="Optimization and teacher",
+        rich_help_panel='Optimization',
     ),
     teacher_temp_start: float | None = typer.Option(
         None,
@@ -530,7 +493,7 @@ def pretrain(
             "Omit to inherit the saved value on --resume. Shared by the global "
             "and local relational losses and by ibot target sharpening."
         ),
-        rich_help_panel="Optimization and teacher",
+        rich_help_panel='Optimization',
     ),
     teacher_temp_end: float | None = typer.Option(
         None,
@@ -539,7 +502,7 @@ def pretrain(
             "Final teacher temperature. Effective default for a new run: 0.11. "
             "Omit to inherit the saved value on --resume."
         ),
-        rich_help_panel="Optimization and teacher",
+        rich_help_panel='Optimization',
     ),
     teacher_temp_warmup_ratio: float = typer.Option(
         0.7,
@@ -549,18 +512,71 @@ def pretrain(
             "from start to end, in the closed range [0, 1]. 0 disables the ramp "
             "and 1 leaves no plateau. Omit to inherit the saved value on --resume."
         ),
-        rich_help_panel="Optimization and teacher",
+        rich_help_panel='Optimization',
     ),
-    log_every_n_steps: int = typer.Option(
-        5, "--log-every-n-steps", help="Log metrics every N iterations.",
-        rich_help_panel="Evaluation and reporting",
+    augmentation: str | None = typer.Option(
+        None,
+        "--augmentation",
+        autocompletion=pretrain_augmentation_choices,
+        help=(
+            "Augmentation profile: global-barcode, color-robust, or legacy. "
+            "Default for a new run: global-barcode. Omit to inherit the saved "
+            "profile on --resume. color-robust may suppress diagnostic color, "
+            "pattern, or metallic sheen; legacy reproduces 0.2.1 and keeps its "
+            f"historical transforms. See {docs_url('training-augmentation')}."
+        ),
+        rich_help_panel='Augmentation',
+    ),
+    orientation_policy: str | None = typer.Option(
+        None,
+        "--orientation-policy",
+        autocompletion=orientation_policy_choices,
+        help=(
+            "Orientation policy for every global and local view: invariant or "
+            "sensitive. Default for a new run: sensitive. Omit to inherit the "
+            f"saved policy on --resume. See {docs_url('training-augmentation')}."
+        ),
+        rich_help_panel='Augmentation',
+    ),
+    global_crop_size: str = typer.Option(
+        "auto",
+        "--global-crop-size",
+        help=(
+            "Global crop resolution. 'auto' resolves to the backbone's native "
+            "input size on a new run, or the checkpoint's recorded size on "
+            f"--resume. {SIZE_EXAMPLES}"
+        ),
+        rich_help_panel='Augmentation',
+    ),
+    local_crop_size: int | None = typer.Option(
+        None,
+        "--local-crop-size",
+        help=(
+            "Local crop resolution. Omit to use 96 for a new run or inherit "
+            "the checkpoint value on --resume. Must be divisible by the "
+            "backbone patch size (e.g. 98 or 112 for patch-14 models)."
+        ),
+        rich_help_panel='Augmentation',
+    ),
+    local_crops: int | None = typer.Option(
+        None,
+        "--local-crops",
+        help=(
+            "Number of local crops. Omit to use 6 for a new run or inherit "
+            "the checkpoint value on --resume."
+        ),
+        rich_help_panel='Augmentation',
     ),
     save_every_epochs: int = typer.Option(
         10, "--save-every-epochs", help="Save checkpoint every N epochs.",
-        rich_help_panel="Evaluation and reporting",
+        rich_help_panel='Validation and checkpoints',
     ),
     keep_last_checkpoints: int = typer.Option(
         10, "--keep-last-checkpoints", help="Keep only last N checkpoints.",
+        rich_help_panel='Validation and checkpoints',
+    ),
+    log_every_n_steps: int = typer.Option(
+        5, "--log-every-n-steps", help="Log metrics every N iterations.",
         rich_help_panel="Evaluation and reporting",
     ),
     visualize_data: Path | None = typer.Option(
@@ -629,25 +645,9 @@ def pretrain(
     ),
     seed: int = typer.Option(42, "--seed", help="Random seed.",
         rich_help_panel="Runtime and reproducibility",),
-    init_checkpoint: str = typer.Option(
-        "",
-        "--init-checkpoint",
-        help=(
-            "Start a NEW run from a recognized OTU SSL checkpoint, transferring "
-            "only the selected backbone branch. Mutually exclusive with --resume; "
-            "heads, optimizer, schedules and history all start fresh, and the "
-            "source file is hashed but never modified."
-        ),
-        rich_help_panel="Recovery and safety",
-    ),
-    init_source: str = typer.Option(
-        "teacher",
-        "--init-source",
-        help=(
-            "Branch to transfer from --init-checkpoint: teacher (EMA) or student. "
-            "The selected branch must exist; the other is never substituted."
-        ),
-        rich_help_panel="Recovery and safety",
+    out_dir: Path = typer.Option(
+        Path("runs/pretrain"), "--out-dir", help="Output directory.",
+        rich_help_panel='Output and safety',
     ),
     overwrite: bool = typer.Option(
         False, "--overwrite", help=(
@@ -655,7 +655,7 @@ def pretrain(
             "Execution failures leave partial output in place; it cannot be "
             "combined with --resume."
         ),
-        rich_help_panel="Recovery and safety",
+        rich_help_panel='Output and safety',
     ),
     resume: str = typer.Option(
         "",
@@ -666,7 +666,7 @@ def pretrain(
             "changed or missing snapshot is rejected instead of partially "
             "restored, and omitted settings inherit the saved values."
         ),
-        rich_help_panel="Recovery and safety",
+        rich_help_panel='Output and safety',
     ),
 ) -> None:
     if ctx.invoked_subcommand is not None:

@@ -44,7 +44,7 @@ otuformer pretrain \
 
 ## 参数
 
-#### 输入与输出
+### 输入与标识
 
 ### `--train-data`
 
@@ -52,19 +52,29 @@ otuformer pretrain \
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
+
 ### `--input-images-dir`
 
 - **用途:** 图像根目录。
 
 - **类型/默认值/取值:** `Path`; 必填。
 
-### `--out-dir`
+### 特征来源
 
-- **用途:** 输出目录。
+### `--init-checkpoint`
 
-- **类型/默认值/取值:** `Path`; 默认 `runs/pretrain`。
+- **用途:** 从已识别的 OTU SSL 检查点启动**新**运行，只迁移选定的 backbone 分支。与 --resume 互斥；head、优化器、调度和历史全部重新开始，源文件只做哈希、绝不修改。
 
-#### 模型
+- **类型/默认值/取值:** `str`; 默认 `none`（省略）。
+
+
+### `--init-source`
+
+- **用途:** 从 --init-checkpoint 迁移的分支：teacher（EMA）或 student。选定分支必须存在，绝不替换为另一分支。所选分支、文件摘要与来源身份记录在 `config.pretrain_initialization` 中，后续续训无需重新打开源文件。
+
+- **类型/默认值/取值:** `str`; 默认 `teacher` · 取值： teacher / student。
+
+### 模型
 
 ### `--model-name`
 
@@ -72,11 +82,13 @@ otuformer pretrain \
 
 - **类型/默认值/取值:** `str`; 默认 `vit_tiny_patch16_224`。
 
+
 ### `--register-tokens`
 
 - **用途:** 适用于单一 CLS 的 timm VisionTransformer 的 register token：'none'（默认）、'0' 或 '4'。'none' 保持骨干网络自身架构（普通 ViT 没有 register，原生 register 模型保持其自身数量），并在保存的 args 中记为 null。显式 '0' 与 'none' 不同：在无 CLS 的骨干网络上会被拒绝。在原生 register 骨干网络上显式取值也会被拒绝。
 
 - **类型/默认值/取值:** `str`; 默认 `none` · 取值： none / 0 / 4。
+
 
 ### `--out-dim`
 
@@ -88,7 +100,7 @@ DINO 原型层仅用于训练：`--use-projector-output` 返回归一化后的 D
 
 - **类型/默认值/取值:** `int`; 默认 `256`。
 
-#### CLS objective
+### CLS 目标
 
 ### `--ssl-method`
 
@@ -96,168 +108,6 @@ DINO 原型层仅用于训练：`--use-projector-output` 返回归一化后的 D
 
 - **类型/默认值/取值:** `str`; 默认 `relational` · 取值： relational / dino。
 
-#### DINO targets
-
-### `--dino-prototypes`
-
-- **用途:** `--ssl-method dino` 的原型字典大小 K，与 `--ibot-prototypes`（默认 512）相互独立。两者都可调，都不从图像、物种或 OTU 数量推断：原型索引不是 OTU、不是解剖部位、也不是物种。K 远大于 batch 也是合法的，但分配内存随 K x 2B 增长、原型存储随 K x D 增长，没有自动内存预算。
-
-K 远大于 2B 也是合法的，但分配内存随 K x 2B 增长、原型存储随 K x D 增长，没有自动内存预算。原型索引不是物种、不是解剖部位、也不是 OTU。在 relational 下显式使用会被拒绝（包括显式给出默认值），省略的取值在那里不产生任何作用。
-
-- **类型/默认值/取值:** `int`; 默认 `64` · 取值： 大于等于 2 的整数。
-
-### `--dino-centering`
-
-- **用途:** DINO 教师目标机制。`ema` 从教师 logits 中减去一个指数滑动平均中心。`sinkhorn-knopp` 则把两个教师全局裁剪放在一起、用固定的三次迭代做分配平衡，并且不保留 EMA CLS 中心。两者是互斥替代，不是叠加操作，该选项也从不改变独立的 iBOT patch 目标。
-
-Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量或同质批次提供的分配证据有限：完全相同的均匀预测也可能看起来“平衡”。该选项从不改变独立的 iBOT patch 目标。
-
-- **类型/默认值/取值:** `str`; 默认 `ema` · 取值： ema / sinkhorn-knopp。
-
-#### Shared regularization
-
-### `--koleo-weight`
-
-- **用途:** 可选的 KoLeo 正则项权重，作用于每个全局裁剪归一化后的骨干 CLS 特征，两个裁剪的损失相加。`0` 表示禁用并跳过全部近邻搜索，没有单独的开关。任何大于 0 的取值都会启用一个实验性项：它让默认提取所用的 CLS 空间更分散，但同时也会排斥同种个体与近重复样本；批量小于 2 时会被跳过；重复记录或重合向量可能贡献很大的单裁剪正值 `-log(1e-8*sqrt(H)+1e-8)`，从而主导求和后的梯度（以及裁剪后的步长）。建议先评估默认的 `ema`/无 KoLeo 基线，再逐项改变。
-
-该正则项同时适用于两种预训练方法，与 `--ssl-method`、`--patch-loss` 无关，也不是微调特性；一旦其取值大于 0，整轮运行的 `patch_loss_fraction_of_total` 列都会作废，因为带符号的贡献不具备通常意义上的正损失占比。检查点把权重与三个 epsilon 常量作为一个四键组合记录：relational 在权重为 0 时四个键全部不写（缺失即其规范的“禁用”编码，旧版读取器仍可打开该文件），权重为正时四个键一起写入；DINO 在任何权重下都记录四个键。续跑一个不带该组合的 relational 检查点无法启用 KoLeo，请新开一轮。
-
-- **类型/默认值/取值:** `float`; 默认 `0.0` · 取值： 大于等于 0 的有限值。
-
-#### Optimization and teacher
-
-### `--max-epochs`
-
-- **用途:** SSL 预训练总 epoch 数。
-
-- **类型/默认值/取值:** `int`; 默认 `50`。
-
-### `--learning-rate`
-
-- **用途:** 学生网络基础学习率；`--lr-schedule` 以它为起点构建逐次更新的轨迹。
-- **兼容别名:** `--lr`
-
-- **类型/默认值/取值:** `float`; 默认 `0.0005`。
-
-### `--weight-decay`### `--weight-decay`
-
-- **用途:** AdamW 权重衰减系数。
-
-- **类型/默认值/取值:** `float`; 默认 `0.05`。
-
-### `--no-norm-bias-weight-decay`
-
-- **用途:** 让 bias 与归一化层的 affine 参数不做权重衰减。省略该选项即保持历史行为：对所有可训练参数统一套用 `--weight-decay`。两种 SSL 方法均适用，并且仍然只做一次联合梯度裁剪。续跑时省略会继承已保存的策略；请求的其他 `--weight-decay` 不会生效，改变开关策略本身会被拒绝。
-
-参与豁免的归一化模块包括 LayerNorm、GroupNorm、BatchNorm、InstanceNorm 以及可用时的 RMSNorm。token、通用 scale 与 DINO 的 prototype 方向仍保留衰减；系数、LR/EMA 调度与裁剪阈值均不变。
-
-- **类型/默认值/取值:** `bool`; 默认 `false`。
-
-### `--warmup-epochs`
-
-- **用途:** cosine 衰减前的 warmup 长度（epoch），允许有限小数，仅 warmup-cosine 使用。按 floor(warmup_epochs x 每 epoch 更新数) 换算，因此极小的值可能预热 0 次更新。与 `--lr-schedule constant` 同时给出会被拒绝。
-
-- **类型/默认值/取值:** `float`; 默认 `3`。
-
-- **约束/影响:** 换算结果以计划更新总数为上限；续跑按已保存的 warmup 更新数重放，不重新计算。动量与 teacher 温度调度不受影响。
-
-### `--lr-schedule`
-
-- **用途:** 学习率调度：warmup-cosine（默认）或 constant。warmup-cosine 保留历史的 0.1x 线性 warmup 与离散 cosine 衰减到 0.01x；constant 全程保持 `--learning-rate`。只改变学生学习率；动量和 teacher 温度调度不变。续跑保持已保存的模式。
-
-- **类型/默认值/取值:** `str`; 默认 `warmup-cosine` · 取值： warmup-cosine / constant。
-
-- **约束/影响:** 显式切换调度，或未知／矛盾的已保存调度元数据，都会在写出任何输出之前失败。
-
-#### Views and augmentation
-
-### `--augmentation`
-
-- **用途:** 数据增强配置：global-barcode、color-robust 或 legacy。新运行默认 global-barcode。省略则在 --resume 时继承已保存的配置。color-robust 可能抑制诊断性体色、色斑或金属光泽；legacy 复现 0.2.1 并保留其历史变换。
-
-- **类型/默认值/取值:** `str`; 默认 `none` · 取值： global-barcode / color-robust / legacy。
-
-### `--orientation-policy`
-
-- **用途:** 每个全局与局部视图的方向策略：invariant 或 sensitive。新运行默认 sensitive。省略则在 --resume 时继承已保存的策略。 所有全局与局部视图的方向策略（对 `legacy` 无变换效果）：`sensitive`（新运行默认；旋转 `[-15°, 15°]`，不做水平翻转）或 `invariant`（可选加入的宽角度旋转与翻转）；`--resume` 时省略则继承已保存策略
-
-- **类型/默认值/取值:** `str`; 默认 `none` · 取值： invariant / sensitive。
-
-### `--global-crop-size`
-
-- **用途:** 全局裁剪分辨率。'auto' 在新运行时解析为骨干网络的原始输入尺寸，在 --resume 时解析为检查点记录尺寸。常见取值：224、384、448（例如 patch-14 模型用 518）。
-
-- **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto，或整数（常用：224 / 384 / 448；518 仅适用于 patch-14）。
-
-### `--local-crop-size`
-
-- **用途:** 局部裁剪分辨率。省略时新运行使用 96，--resume 时继承检查点数值。必须能被骨干网络的 patch 尺寸整除（例如 patch-14 模型用 98 或 112）。
-
-- **类型/默认值/取值:** `int`; 默认 `none` · 取值： 能被 patch 尺寸整除的整数。
-
-### `--local-crops`
-
-- **用途:** 局部裁剪数量。省略时新运行使用 6，--resume 时继承检查点数值。
-
-- **类型/默认值/取值:** `int`; 默认 `none`。
-
-#### Patch objectives
-
-### `--coordinate-weight`
-
-- **用途:** 跨视角 Coordinate 一致性项的权重（0 表示关闭）。必须有限且非负，整个运行期间固定。正值启用密集目标：在映射后的视角位置之间加入普通的未掩码 patch 到 patch 的 `1 - cos` 项，并启用几何交接。它叠加在 `--patch-loss` 之上，绝不替换。由于配方身份包含该权重，`--resume` 时修改权重会被拒绝。请按梯度压力而非损失量级来校准——详见"说明"中的"如何为密集目标选择权重"。
-
-- **类型/默认值/取值:** `float`; 默认 `0.0`。
-
-### `--dense-query-points`
-
-- **用途:** 每张图像、每个有序视角对的对应点查询上限。有效 patch 中心少于该上限的视角会全部使用且不消耗抽样随机数，因此这是上限而非固定数量。当 `--coordinate-weight` 或 `--ranking-weight` 任一为正时适用，包括仅启用 ranking 的运行；两个权重都为零时显式提供该值会被拒绝。
-
-- **类型/默认值/取值:** `int`; 默认 `49` · 取值： 1。49。
-
-### `--ranking-weight`
-
-- **用途:** NeCo 式近邻排序项的权重。0（默认）关闭该项且不导入任何可选包。正值启用排序目标，它叠加在已选的 --patch-loss 之上（绝不替换），并需要已验证的 'ranking' extra。排序器、其源码摘要与参考数量都会记入检查点，因此若已安装实现不再匹配，续训会失败。它实测的梯度压力远大于损失比值所暗示的量级；详见"说明"中的"如何为密集目标选择权重"。
-
-- **类型/默认值/取值:** `float`; 默认 `0.0`。
-
-### `--ranking-reference-points`
-
-- **用途:** 排序目标每个样本的参考列表长度（2..49）。属于保存配方身份的一部分，修改需要新运行。有效池小于该值的样本使用整个池且不消耗抽样随机数；池少于两个条目时该样本的排序不可用，但不影响 Coordinate。
-
-- **类型/默认值/取值:** `int`; 默认 `16` · 取值： 2。49。
-
-### `--patch-loss`
-
-- **用途:** 块级目标。'none'；'consistency'（默认；选取可见的同位置 patch 做归一化余弦回归，即掩码位置一致性，绝不做输入掩码）；'masked-feature'（对由 `--patch-target-preset` 选择的教师块 patch 目标做真正的连续掩码特征预测，默认最后四个块）；'ibot'（实验性的原型分布预测）。CLS 蒸馏目标由 `--ssl-method` 独立选择，但两者共享编码器和教师温度（iBOT 使用该温度）。
-
-- **类型/默认值/取值:** `str`; 默认 `consistency` · 取值： none / consistency / masked-feature / ibot。
-
-### `--patch-target-preset`
-
-- **用途:** `masked-feature` 与 `ibot` 的有序教师块来源：`last`（最后一个完整块）、`last4`（末尾四个块）、`distributed4`（在 `D` 块骨干上取一层序号 `(k*D+3)//4`（`k = 1..4`）的四个块，例如深度 12 时为 `blocks.2, blocks.5, blocks.8, blocks.11`）。省略时 `masked-feature` 默认 `last4`、`ibot` 默认 `last`。`masked-feature` 与 `ibot` 接受同一组预设：`last` 为单一来源，不做均值也不请求中间层捕获。对 `none` 与 `consistency` 不适用。`last4` 与 `distributed4` 需要至少四个块的骨干。`--resume` 时省略该选项即继承已保存的选择：旧记录中 `masked-feature`（`patch_target_layers: 4`）按 `last4` 解释、`ibot` 按 `last` 解释，此时请求其他预设会报冲突，而不是改掉配方。解析后的预设及其有序块路径会写入检查点配置。历史字段 `patch_target_layers` 仅在四末尾块配方（masked-feature + `last4`）时写 `4`，其他选择（含 `distributed4` 与 `last`）一律为 `null`，不会指代本次未使用的来源。
-
-- **类型/默认值/取值:** `str`; 默认 unset（按目标方式解析） · 取值： last / last4 / distributed4。
-
-### `--masking-strategy`
-
-- **用途:** 掩码几何，仅用于 masked-feature/ibot。'random' 独立采样 patch 位置；'blockwise' 合并有界矩形区域；'hybrid' 取一半 blockwise、一半随机位置。对 none/consistency 不适用；具体几何限制见本文档。
-
-- **类型/默认值/取值:** `str`; 默认 `random` · 取值： random / blockwise / hybrid。
-
-### `--mask-ratio`
-
-- **用途:** 'auto' 或 (0, 1) 内的浮点数。所选块级目标使用的 patch 位置比例。新运行会把 'auto' 解析为 0.30（v0.6.x 默认 0.50）。consistency 用它作为可见同位置比例，masked-feature/ibot 用它作为被掩码的学生输入比例。 `auto` 或 (0, 1) 内的浮点数。新运行 `auto` 解析为 0.30（v0.6.x 为 0.50）；旧检查点续训保留其记录值（缺失时为 0.50）
-
-- **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto，或 (0, 1) 内的浮点数。
-
-### `--ibot-prototypes`
-
-- **用途:** 实验性 ibot 模式的原型字典大小：任意 >= 2 的整数，默认 512。字典越大越适合更大的数据集（例如 4096 或 16384）；取 2 的幂只是习惯而非要求。对其他块级模式不适用。
-
-- **类型/默认值/取值:** `int`; 默认 `512`。
-
-#### Views and augmentation
 
 ### `--lambda-local`
 
@@ -265,53 +115,7 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 - **类型/默认值/取值:** `float`; 默认 `1.5`。
 
-#### Patch objectives
-
-### `--lambda-mask`
-
-- **用途:** 块级损失项的权重。ibot 的交叉熵与余弦块级损失量级不同，因此使用 --patch-loss ibot 时通常要调低（例如 0.25-0.5）。
-
-- **类型/默认值/取值:** `float`; 默认 `1.0`。
-
-#### Optimization and teacher
-
-### `--teacher-momentum`
-
-- **用途:** 初始 EMA 动量。
-
-- **类型/默认值/取值:** `float`; 默认 `0.995`。
-
-### `--teacher-momentum-end`
-
-- **用途:** 最终 EMA 动量。
-
-- **类型/默认值/取值:** `float`; 默认 `0.999`。
-
-### `--student-temp`
-
-- **用途:** 学生温度。
-
-- **类型/默认值/取值:** `float`; 默认 `0.1`。
-
-### `--teacher-temp-start`
-
-- **用途:** 初始教师温度。新跑的有效默认值为 0.08；`--resume` 时省略表示沿用检查点记录的值。该温度由全局关系损失、局部关系损失以及 ibot 目标锐化共享。
-
-- **类型/默认值/取值:** `float`; 默认 `none`（`null`）；新跑的有效默认值 `0.08`。
-
-### `--teacher-temp-end`
-
-- **用途:** 最终教师温度。新跑的有效默认值为 0.11；`--resume` 时省略表示沿用检查点记录的值。
-
-- **类型/默认值/取值:** `float`; 默认 `none`（`null`）；新跑的有效默认值 `0.11`。
-
-### `--teacher-temp-warmup-ratio`
-
-- **用途:** 教师温度从起始值爬到结束值所占的计划步数比例，闭区间 [0, 1]。取 0 表示完全不做爬升，取 1 表示没有平台期。`--resume` 时省略表示沿用检查点记录的值。
-
-- **类型/默认值/取值:** `float`; 默认 `0.7`。
-
-#### Relational targets
+### 关系目标
 
 ### `--relational-teacher-views`
 
@@ -319,17 +123,20 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 - **类型/默认值/取值:** `str`; 默认 `none`（`null`）；新跑的有效默认值 `weak`。
 
+
 ### `--relational-center-source`
 
 - **用途:** 更新运行中 CLS 中心所使用的教师特征人群：`weak` 或 `ordinary`。`--resume` 时省略表示沿用检查点记录的值；新跑默认取教师视图来源，而 `ordinary` 教师视图只允许 `ordinary` 中心。
 
 - **类型/默认值/取值:** `str`; 默认 `none`（`null`）；新跑的有效默认值为教师视图来源。
 
+
 ### `--relational-pairing`
 
 - **用途:** 关系损失中求平均的全局学生/教师视图配对方式：`cross`（A 对 B、B 对 A）或 `full`（四组全取）。新跑的有效默认值为 `cross`。用于替代已移除的 disable-cross-view-loss 开关。
 
 - **类型/默认值/取值:** `str`; 默认 `none`（`null`）；新跑的有效默认值 `cross`。
+
 
 ### `--relational-queue-size`
 
@@ -341,13 +148,235 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 - **类型/默认值/取值:** `int`; 默认 `none`（`null`）；新跑的有效默认值 `0`（关闭）。
 
-#### Evaluation and reporting
+### DINO 目标
 
-### `--log-every-n-steps`
+### `--dino-prototypes`
 
-- **用途:** 每 N 次迭代记录一次指标。
+- **用途:** `--ssl-method dino` 的原型字典大小 K，与 `--ibot-prototypes`（默认 512）相互独立。两者都可调，都不从图像、物种或 OTU 数量推断：原型索引不是 OTU、不是解剖部位、也不是物种。K 远大于 batch 也是合法的，但分配内存随 K x 2B 增长、原型存储随 K x D 增长，没有自动内存预算。
 
-- **类型/默认值/取值:** `int`; 默认 `5`。
+K 远大于 2B 也是合法的，但分配内存随 K x 2B 增长、原型存储随 K x D 增长，没有自动内存预算。原型索引不是物种、不是解剖部位、也不是 OTU。在 relational 下显式使用会被拒绝（包括显式给出默认值），省略的取值在那里不产生任何作用。
+
+- **类型/默认值/取值:** `int`; 默认 `64` · 取值： 大于等于 2 的整数。
+
+
+### `--dino-centering`
+
+- **用途:** DINO 教师目标机制。`ema` 从教师 logits 中减去一个指数滑动平均中心。`sinkhorn-knopp` 则把两个教师全局裁剪放在一起、用固定的三次迭代做分配平衡，并且不保留 EMA CLS 中心。两者是互斥替代，不是叠加操作，该选项也从不改变独立的 iBOT patch 目标。
+
+Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量或同质批次提供的分配证据有限：完全相同的均匀预测也可能看起来“平衡”。该选项从不改变独立的 iBOT patch 目标。
+
+- **类型/默认值/取值:** `str`; 默认 `ema` · 取值： ema / sinkhorn-knopp。
+
+### 共享正则
+
+### `--koleo-weight`
+
+- **用途:** 可选的 KoLeo 正则项权重，作用于每个全局裁剪归一化后的骨干 CLS 特征，两个裁剪的损失相加。`0` 表示禁用并跳过全部近邻搜索，没有单独的开关。任何大于 0 的取值都会启用一个实验性项：它让默认提取所用的 CLS 空间更分散，但同时也会排斥同种个体与近重复样本；批量小于 2 时会被跳过；重复记录或重合向量可能贡献很大的单裁剪正值 `-log(1e-8*sqrt(H)+1e-8)`，从而主导求和后的梯度（以及裁剪后的步长）。建议先评估默认的 `ema`/无 KoLeo 基线，再逐项改变。
+
+该正则项同时适用于两种预训练方法，与 `--ssl-method`、`--patch-loss` 无关，也不是微调特性；一旦其取值大于 0，整轮运行的 `patch_loss_fraction_of_total` 列都会作废，因为带符号的贡献不具备通常意义上的正损失占比。检查点把权重与三个 epsilon 常量作为一个四键组合记录：relational 在权重为 0 时四个键全部不写（缺失即其规范的“禁用”编码，旧版读取器仍可打开该文件），权重为正时四个键一起写入；DINO 在任何权重下都记录四个键。续跑一个不带该组合的 relational 检查点无法启用 KoLeo，请新开一轮。
+
+- **类型/默认值/取值:** `float`; 默认 `0.0` · 取值： 大于等于 0 的有限值。
+
+### 图像块目标
+
+### `--coordinate-weight`
+
+- **用途:** 跨视角 Coordinate 一致性项的权重（0 表示关闭）。必须有限且非负，整个运行期间固定。正值启用密集目标：在映射后的视角位置之间加入普通的未掩码 patch 到 patch 的 `1 - cos` 项，并启用几何交接。它叠加在 `--patch-loss` 之上，绝不替换。由于配方身份包含该权重，`--resume` 时修改权重会被拒绝。请按梯度压力而非损失量级来校准——详见"说明"中的"如何为密集目标选择权重"。
+
+- **类型/默认值/取值:** `float`; 默认 `0.0`。
+
+
+### `--dense-query-points`
+
+- **用途:** 每张图像、每个有序视角对的对应点查询上限。有效 patch 中心少于该上限的视角会全部使用且不消耗抽样随机数，因此这是上限而非固定数量。当 `--coordinate-weight` 或 `--ranking-weight` 任一为正时适用，包括仅启用 ranking 的运行；两个权重都为零时显式提供该值会被拒绝。
+
+- **类型/默认值/取值:** `int`; 默认 `49` · 取值： 1。49。
+
+
+### `--ranking-weight`
+
+- **用途:** NeCo 式近邻排序项的权重。0（默认）关闭该项且不导入任何可选包。正值启用排序目标，它叠加在已选的 --patch-loss 之上（绝不替换），并需要已验证的 'ranking' extra。排序器、其源码摘要与参考数量都会记入检查点，因此若已安装实现不再匹配，续训会失败。它实测的梯度压力远大于损失比值所暗示的量级；详见"说明"中的"如何为密集目标选择权重"。
+
+- **类型/默认值/取值:** `float`; 默认 `0.0`。
+
+
+### `--ranking-reference-points`
+
+- **用途:** 排序目标每个样本的参考列表长度（2..49）。属于保存配方身份的一部分，修改需要新运行。有效池小于该值的样本使用整个池且不消耗抽样随机数；池少于两个条目时该样本的排序不可用，但不影响 Coordinate。
+
+- **类型/默认值/取值:** `int`; 默认 `16` · 取值： 2。49。
+
+
+### `--patch-loss`
+
+- **用途:** 块级目标。'none'；'consistency'（默认；选取可见的同位置 patch 做归一化余弦回归，即掩码位置一致性，绝不做输入掩码）；'masked-feature'（对由 `--patch-target-preset` 选择的教师块 patch 目标做真正的连续掩码特征预测，默认最后四个块）；'ibot'（实验性的原型分布预测）。CLS 蒸馏目标由 `--ssl-method` 独立选择，但两者共享编码器和教师温度（iBOT 使用该温度）。
+
+- **类型/默认值/取值:** `str`; 默认 `consistency` · 取值： none / consistency / masked-feature / ibot。
+
+
+### `--patch-target-preset`
+
+- **用途:** `masked-feature` 与 `ibot` 的有序教师块来源：`last`（最后一个完整块）、`last4`（末尾四个块）、`distributed4`（在 `D` 块骨干上取一层序号 `(k*D+3)//4`（`k = 1..4`）的四个块，例如深度 12 时为 `blocks.2, blocks.5, blocks.8, blocks.11`）。省略时 `masked-feature` 默认 `last4`、`ibot` 默认 `last`。`masked-feature` 与 `ibot` 接受同一组预设：`last` 为单一来源，不做均值也不请求中间层捕获。对 `none` 与 `consistency` 不适用。`last4` 与 `distributed4` 需要至少四个块的骨干。`--resume` 时省略该选项即继承已保存的选择：旧记录中 `masked-feature`（`patch_target_layers: 4`）按 `last4` 解释、`ibot` 按 `last` 解释，此时请求其他预设会报冲突，而不是改掉配方。解析后的预设及其有序块路径会写入检查点配置。历史字段 `patch_target_layers` 仅在四末尾块配方（masked-feature + `last4`）时写 `4`，其他选择（含 `distributed4` 与 `last`）一律为 `null`，不会指代本次未使用的来源。
+
+- **类型/默认值/取值:** `str`; 默认 unset（按目标方式解析） · 取值： last / last4 / distributed4。
+
+
+### `--masking-strategy`
+
+- **用途:** 掩码几何，仅用于 masked-feature/ibot。'random' 独立采样 patch 位置；'blockwise' 合并有界矩形区域；'hybrid' 取一半 blockwise、一半随机位置。对 none/consistency 不适用；具体几何限制见本文档。
+
+- **类型/默认值/取值:** `str`; 默认 `random` · 取值： random / blockwise / hybrid。
+
+
+### `--mask-ratio`
+
+- **用途:** 'auto' 或 (0, 1) 内的浮点数。所选块级目标使用的 patch 位置比例。新运行会把 'auto' 解析为 0.30（v0.6.x 默认 0.50）。consistency 用它作为可见同位置比例，masked-feature/ibot 用它作为被掩码的学生输入比例。 `auto` 或 (0, 1) 内的浮点数。新运行 `auto` 解析为 0.30（v0.6.x 为 0.50）；旧检查点续训保留其记录值（缺失时为 0.50）
+
+- **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto，或 (0, 1) 内的浮点数。
+
+
+### `--ibot-prototypes`
+
+- **用途:** 实验性 ibot 模式的原型字典大小：任意 >= 2 的整数，默认 512。字典越大越适合更大的数据集（例如 4096 或 16384）；取 2 的幂只是习惯而非要求。对其他块级模式不适用。
+
+- **类型/默认值/取值:** `int`; 默认 `512`。
+
+
+### `--lambda-mask`
+
+- **用途:** 块级损失项的权重。ibot 的交叉熵与余弦块级损失量级不同，因此使用 --patch-loss ibot 时通常要调低（例如 0.25-0.5）。
+
+- **类型/默认值/取值:** `float`; 默认 `1.0`。
+
+### 优化
+
+### `--max-epochs`
+
+- **用途:** SSL 预训练总 epoch 数。
+
+- **类型/默认值/取值:** `int`; 默认 `50`。
+
+
+### `--learning-rate`
+
+- **用途:** 学生网络基础学习率；`--lr-schedule` 以它为起点构建逐次更新的轨迹。
+- **兼容别名:** `--lr`
+
+- **类型/默认值/取值:** `float`; 默认 `0.0005`。
+
+
+### `--weight-decay`### `--weight-decay`
+
+- **用途:** AdamW 权重衰减系数。
+
+- **类型/默认值/取值:** `float`; 默认 `0.05`。
+
+
+### `--no-norm-bias-weight-decay`
+
+- **用途:** 让 bias 与归一化层的 affine 参数不做权重衰减。省略该选项即保持历史行为：对所有可训练参数统一套用 `--weight-decay`。两种 SSL 方法均适用，并且仍然只做一次联合梯度裁剪。续跑时省略会继承已保存的策略；请求的其他 `--weight-decay` 不会生效，改变开关策略本身会被拒绝。
+
+参与豁免的归一化模块包括 LayerNorm、GroupNorm、BatchNorm、InstanceNorm 以及可用时的 RMSNorm。token、通用 scale 与 DINO 的 prototype 方向仍保留衰减；系数、LR/EMA 调度与裁剪阈值均不变。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+
+### `--warmup-epochs`
+
+- **用途:** cosine 衰减前的 warmup 长度（epoch），允许有限小数，仅 warmup-cosine 使用。按 floor(warmup_epochs x 每 epoch 更新数) 换算，因此极小的值可能预热 0 次更新。与 `--lr-schedule constant` 同时给出会被拒绝。
+
+- **类型/默认值/取值:** `float`; 默认 `3`。
+
+- **约束/影响:** 换算结果以计划更新总数为上限；续跑按已保存的 warmup 更新数重放，不重新计算。动量与 teacher 温度调度不受影响。
+
+
+### `--lr-schedule`
+
+- **用途:** 学习率调度：warmup-cosine（默认）或 constant。warmup-cosine 保留历史的 0.1x 线性 warmup 与离散 cosine 衰减到 0.01x；constant 全程保持 `--learning-rate`。只改变学生学习率；动量和 teacher 温度调度不变。续跑保持已保存的模式。
+
+- **类型/默认值/取值:** `str`; 默认 `warmup-cosine` · 取值： warmup-cosine / constant。
+
+- **约束/影响:** 显式切换调度，或未知／矛盾的已保存调度元数据，都会在写出任何输出之前失败。
+
+
+### `--teacher-momentum`
+
+- **用途:** 初始 EMA 动量。
+
+- **类型/默认值/取值:** `float`; 默认 `0.995`。
+
+
+### `--teacher-momentum-end`
+
+- **用途:** 最终 EMA 动量。
+
+- **类型/默认值/取值:** `float`; 默认 `0.999`。
+
+
+### `--student-temp`
+
+- **用途:** 学生温度。
+
+- **类型/默认值/取值:** `float`; 默认 `0.1`。
+
+
+### `--teacher-temp-start`
+
+- **用途:** 初始教师温度。新跑的有效默认值为 0.08；`--resume` 时省略表示沿用检查点记录的值。该温度由全局关系损失、局部关系损失以及 ibot 目标锐化共享。
+
+- **类型/默认值/取值:** `float`; 默认 `none`（`null`）；新跑的有效默认值 `0.08`。
+
+
+### `--teacher-temp-end`
+
+- **用途:** 最终教师温度。新跑的有效默认值为 0.11；`--resume` 时省略表示沿用检查点记录的值。
+
+- **类型/默认值/取值:** `float`; 默认 `none`（`null`）；新跑的有效默认值 `0.11`。
+
+
+### `--teacher-temp-warmup-ratio`
+
+- **用途:** 教师温度从起始值爬到结束值所占的计划步数比例，闭区间 [0, 1]。取 0 表示完全不做爬升，取 1 表示没有平台期。`--resume` 时省略表示沿用检查点记录的值。
+
+- **类型/默认值/取值:** `float`; 默认 `0.7`。
+
+### 数据增强
+
+### `--augmentation`
+
+- **用途:** 数据增强配置：global-barcode、color-robust 或 legacy。新运行默认 global-barcode。省略则在 --resume 时继承已保存的配置。color-robust 可能抑制诊断性体色、色斑或金属光泽；legacy 复现 0.2.1 并保留其历史变换。
+
+- **类型/默认值/取值:** `str`; 默认 `none` · 取值： global-barcode / color-robust / legacy。
+
+
+### `--orientation-policy`
+
+- **用途:** 每个全局与局部视图的方向策略：invariant 或 sensitive。新运行默认 sensitive。省略则在 --resume 时继承已保存的策略。 所有全局与局部视图的方向策略（对 `legacy` 无变换效果）：`sensitive`（新运行默认；旋转 `[-15°, 15°]`，不做水平翻转）或 `invariant`（可选加入的宽角度旋转与翻转）；`--resume` 时省略则继承已保存策略
+
+- **类型/默认值/取值:** `str`; 默认 `none` · 取值： invariant / sensitive。
+
+
+### `--global-crop-size`
+
+- **用途:** 全局裁剪分辨率。'auto' 在新运行时解析为骨干网络的原始输入尺寸，在 --resume 时解析为检查点记录尺寸。常见取值：224、384、448（例如 patch-14 模型用 518）。
+
+- **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto，或整数（常用：224 / 384 / 448；518 仅适用于 patch-14）。
+
+
+### `--local-crop-size`
+
+- **用途:** 局部裁剪分辨率。省略时新运行使用 96，--resume 时继承检查点数值。必须能被骨干网络的 patch 尺寸整除（例如 patch-14 模型用 98 或 112）。
+
+- **类型/默认值/取值:** `int`; 默认 `none` · 取值： 能被 patch 尺寸整除的整数。
+
+
+### `--local-crops`
+
+- **用途:** 局部裁剪数量。省略时新运行使用 6，--resume 时继承检查点数值。
+
+- **类型/默认值/取值:** `int`; 默认 `none`。
+
+### 验证与检查点
 
 ### `--save-every-epochs`
 
@@ -355,11 +384,21 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 - **类型/默认值/取值:** `int`; 默认 `10`。
 
+
 ### `--keep-last-checkpoints`
 
 - **用途:** 仅保留最后 N 个检查点。
 
 - **类型/默认值/取值:** `int`; 默认 `10`。
+
+### 评估与报告
+
+### `--log-every-n-steps`
+
+- **用途:** 每 N 次迭代记录一次指标。
+
+- **类型/默认值/取值:** `int`; 默认 `5`。
+
 
 ### `--visualize-data`
 
@@ -367,11 +406,13 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
+
 ### `--extract-size`
 
 - **用途:** 周期性指标与 UMAP 嵌入提取的图像尺寸。'auto' 使用模型的 img_size。常见取值：224、384、448（例如 patch-14 模型用 518）。
 
 - **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto，或整数（常用：224 / 384 / 448；518 仅适用于 patch-14）。
+
 
 ### `--metrics-sample-size`
 
@@ -383,11 +424,13 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 - **类型/默认值/取值:** `int`; 默认 `10000`。
 
+
 ### `--umap-n-neighbors`
 
 - **用途:** UMAP n_neighbors。
 
 - **类型/默认值/取值:** `int`; 默认 `15`。
+
 
 ### `--umap-min-dist`
 
@@ -395,11 +438,13 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 - **类型/默认值/取值:** `float`; 默认 `0.1`。
 
+
 ### `--umap-metric`
 
 - **用途:** UMAP 投影的距离度量。常见选择：cosine、euclidean。
 
 - **类型/默认值/取值:** `str`; 默认 `cosine` · 取值： cosine / euclidean。
+
 
 ### `--visualize-class-number`
 
@@ -407,13 +452,14 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 - **类型/默认值/取值:** `int`; 默认 `20`。
 
+
 ### `--disable-embedding-metrics`
 
 - **用途:** 预训练期间关闭周期性嵌入指标与 UMAP 生成，以减少运行时开销。
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 
-#### 运行时与可复现性
+### 运行时与可复现性
 
 ### `--batch-size`
 
@@ -421,17 +467,20 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 - **类型/默认值/取值:** `int`; 默认 `32`。
 
+
 ### `--num-workers`
 
 - **用途:** 训练 DataLoader 的工作线程数。周期性评估与 UMAP 提取是串行的，忽略该值；评估图像在主进程中打开。
 
 - **类型/默认值/取值:** `int`; 默认 `4`。
 
+
 ### `--cpus`
 
 - **用途:** PyTorch/MKL 使用的 CPU 线程数。
 
 - **类型/默认值/取值:** `int`; 默认 `8`。
+
 
 ### `--device`
 
@@ -441,25 +490,21 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 - **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto / cpu / cuda / mps。
 
+
 ### `--seed`
 
 - **用途:** 随机种子。
 
 - **类型/默认值/取值:** `int`; 默认 `42`。
 
-#### Recovery and safety
+### 输出与安全
 
-### `--init-checkpoint`
+### `--out-dir`
 
-- **用途:** 从已识别的 OTU SSL 检查点启动**新**运行，只迁移选定的 backbone 分支。与 --resume 互斥；head、优化器、调度和历史全部重新开始，源文件只做哈希、绝不修改。
+- **用途:** 输出目录。
 
-- **类型/默认值/取值:** `str`; 默认 `none`（省略）。
+- **类型/默认值/取值:** `Path`; 默认 `runs/pretrain`。
 
-### `--init-source`
-
-- **用途:** 从 --init-checkpoint 迁移的分支：teacher（EMA）或 student。选定分支必须存在，绝不替换为另一分支。所选分支、文件摘要与来源身份记录在 `config.pretrain_initialization` 中，后续续训无需重新打开源文件。
-
-- **类型/默认值/取值:** `str`; 默认 `teacher` · 取值： teacher / student。
 
 ### `--resume`
 
@@ -468,12 +513,14 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 - **类型/默认值/取值:** `str`; 默认 `none`。
 - **约束/影响:** 当快照身份、必需输入或不可变的拟合设置不一致时会拒绝恢复；允许提高 epoch 目标、修改保存间隔，或分支到新的输出目录。
 
+
 ### `--overwrite`
 
 - **用途:** 预检后清空已存在的非空输出目录。执行失败会保留部分输出；不能与 --resume 同时使用。
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 - **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
+
 
 ## 输入
 

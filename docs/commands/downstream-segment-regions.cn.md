@@ -21,7 +21,7 @@ otuformer downstream segment regions --predictions regions-fit --truth-data test
 
 ## 参数
 
-### 数据输入与身份
+### 输入与标识
 
 ### `--input-data`
 
@@ -31,6 +31,7 @@ otuformer downstream segment regions --predictions regions-fit --truth-data test
 
 - **适用:** `discover`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `Path`; 默认 `none`。
+
 
 ### `--reference-data`
 
@@ -43,6 +44,7 @@ otuformer downstream segment regions --predictions regions-fit --truth-data test
 - **类型/默认值/取值:** `Path`；默认 `none`。
 - **约束/影响:** `--categories` 必须恰好给出一个 concept。CSV 原始字节/路径/来源类型和规范化 manifest 摘要都会在 preflight 前进入请求/恢复绑定；CSV 字节或路径改变会拒绝复用。即使 `id` 是别名，参考/目标/校准重叠检查也包含 CSV 图片路径。
 
+
 ### `--n-reference`
 
 - **用途:** 跨图拟合要采样的参考图像绝对数量，可少于请求但不超过可用行；请求与实际数量、seed、选择 key、图像摘要和前景身份记录于 `prototypes.npz` 元数据与 provenance。
@@ -51,6 +53,7 @@ otuformer downstream segment regions --predictions regions-fit --truth-data test
 
 - **适用:** `regions`
 - **类型/默认值/取值:** `int`; 默认 `6000`：正整数。
+
 
 ### `--prototypes`
 
@@ -61,6 +64,7 @@ otuformer downstream segment regions --predictions regions-fit --truth-data test
 - **适用:** `regions`
 - **类型/默认值/取值:** `Path`; 默认 `none`
 
+
 ### `--predictions`
 
 - **用途:** 已 finalized 的预测产品根目录。discover/semantic evaluate 在支持时接受 finalized partial 产品；regions 离线评价要求完整 region 预测产品并拒绝 partial 产品。discover 离线模式用它替代 checkpoint/cache，必须另外给 truth-data 与 coco-instances。evaluate 必须提供它。输出目录不得位于输入产品内。
@@ -69,6 +73,8 @@ otuformer downstream segment regions --predictions regions-fit --truth-data test
 
 - **适用:** `discover`, `evaluate`, `regions`, `exemplar`
 - **类型/默认值/取值:** `discover` 为 `Path`（默认 `none`）；`evaluate` 为 `Path`（必填）。
+
+### 特征来源
 
 ### `--checkpoint`
 
@@ -79,6 +85,7 @@ otuformer downstream segment regions --predictions regions-fit --truth-data test
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `Path`；默认 `none`（未设置）。
 
+
 ### `--spatial-input`
 
 - **用途:** 已完成并通过完整性验证的 spatial block-grid 产品，与 --checkpoint 互斥。只保存固定整图视图，不支持 attention-k、sliding 或 conservative 增广。数值消费不需要原始 RGB；导出 RGB 时才需要原图。
@@ -87,6 +94,7 @@ otuformer downstream segment regions --predictions regions-fit --truth-data test
 
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `Path`; 默认 `none`。
+
 
 ### `--feature-branch`
 
@@ -97,6 +105,7 @@ predict 区分省略和显式设置；显式不匹配会拒绝。
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `teacher`。 取值： `teacher | student`。
 
+
 ### `--feature-layers`
 
 - **用途:** 有序完整 transformer block 路径，如 `blocks.2,blocks.11`。discover 只接受一个 block；semantic train/predict 可为融合选择多层来源。与 `--feature-layer-preset` 互斥。省略时 train 用最后一层，predict 继承拟合身份。
@@ -105,6 +114,7 @@ predict 区分省略和显式设置；显式不匹配会拒绝。
 
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`: discover/train 用最后一层，predict 继承拟合 head。 取值： `one or more complete blocks.N`。
+
 
 ### `--feature-layer-preset`
 
@@ -115,6 +125,7 @@ predict 区分省略和显式设置；显式不匹配会拒绝。
 - **适用:** `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`。 取值： `last | last4 | distributed4`。
 
+
 ### `--feature-norm`
 
 - **用途:** 可选 backbone 或 none。backbone 对 block 描述子应用 checkpoint 的 final norm；attention K 不应用 final norm。predict 省略时继承 head 的设置。
@@ -123,6 +134,7 @@ norm 属于拟合数值契约，不是显示选项。
 
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `backbone`。 取值： `backbone | none`。
+
 
 ### `--feature-aggregation`
 
@@ -133,6 +145,7 @@ norm 属于拟合数值契约，不是显示选项。
 - **适用:** `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`。 取值： `per-layer | mean | concat | weighted-sum`。
 
+
 ### `--feature-fusion`
 
 - **用途:** 空间融合路线：`single-stage`（默认）、`same-grid` 或 `multi-scale`（尺度限定在 4 到 0.5）。它是融合选项，不是 head 架构选项。
@@ -141,6 +154,7 @@ norm 属于拟合数值契约，不是显示选项。
 
 - **适用:** `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`（discover/train/predict）或 `single-stage`（regions）。取值：`single-stage | same-grid | multi-scale`。
+
 
 ### `--extract-size`
 
@@ -153,6 +167,7 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `auto`。 取值： `auto | positive patch-compatible integer`。
 
+
 ### `--input-images-dir`
 
 - **用途:** 原图根目录；checkpoint 路径必需。CSV image 按此根目录相对路径解析，不做 basename 回退。缓存只做数值计算时无需原图，RGB 导出必须提供并核验图像 hash。
@@ -162,7 +177,7 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
-### 任务配置与算法
+### 区域发现
 
 ### `--method`
 
@@ -173,6 +188,7 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 - **适用:** `regions`
 - **类型/默认值/取值:** `str`; 默认 `patch`。取值: `patch | part-dino`。
 
+
 ### `--k`
 
 - **用途:** 发现的 cluster 数；固定的便捷默认值，可覆盖但绝不从真值推断。
@@ -181,6 +197,8 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 
 - **适用:** `regions`
 - **类型/默认值/取值:** `int`; 默认 `8`：正整数。
+
+### 前景
 
 ### `--foreground-source`
 
@@ -192,6 +210,7 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 - **类型/默认值/取值:** `str`；默认 `alpha`。取值：`alpha | coco_truth | full_image | full-image`。
 - **约束/影响:** `--support-type` 只允许用于 `foreground_source=annotation`。显式 `alpha`/`full-image` 要求 CSV support 列全空并拒绝任何 support 数据；alpha 需要非空 RGBA 前景（无效 alpha 遵循多参考移除规则）；full-image 没有几何无效 support。annotation 且无行内 support 进行 COCO 解析时必须显式给出 `--support-type mask|box`（point 仅 CSV）和 `--coco-instances`。
 
+
 ### `--coco-foreground`
 
 - **用途:** 为 `--foreground-source coco_truth` 提供原坐标前景掩码的 COCO instances JSON。所选类别名过滤非 crowd 实例并集；crowd 与 ignore 区域永不成为前景。
@@ -200,6 +219,7 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 
 - **适用:** `regions`
 - **类型/默认值/取值:** `Path`; 默认 `none`
+
 
 ### `--foreground-categories`
 
@@ -210,6 +230,8 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 - **适用:** `regions`
 - **类型/默认值/取值:** `str`; 可重复; 默认 `none`：全部有名字类别。
 
+### 区域生成
+
 ### `--region-resolution`
 
 - **用途:** 仅用于 Part-DINO（patch 聚类会记录该参数，但始终按 model-view 坐标投影 patch）。Part-DINO 风格区域的工作分辨率：`model-view` 使用记录的模型视图 trace view；`original` 使用原始画布。original 分辨率默认使用 `--ramp-width 5`、`--watershed-min-distance 2` 与 `--min-region-area 10`，除非显式提供像素参数。
@@ -218,6 +240,7 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 
 - **适用:** `regions`
 - **类型/默认值/取值:** `str`; 默认 `model-view`。取值: `model-view | original`。
+
 
 ### `--ramp-width`
 
@@ -228,6 +251,7 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 - **适用:** `regions`
 - **类型/默认值/取值:** `int`; 默认 `5`：正整数。
 
+
 ### `--watershed-min-distance`
 
 - **用途:** 仅用于 Part-DINO（patch 聚类中不生效）。工作像素中确定性前景 watershed 种子的最小 Chebyshev 间距（参考默认 2），并采用参考的边界排除与平坦盆地处理。
@@ -236,6 +260,7 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 
 - **适用:** `regions`
 - **类型/默认值/取值:** `int`; 默认 `2`：非负整数。
+
 
 ### `--min-region-area`
 
@@ -246,6 +271,20 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 - **适用:** `regions`
 - **类型/默认值/取值:** `int`; 默认 `10`：非负整数。
 
+
+### `--megaregion-distance-px`
+
+- **用途:** 按最近前景像素中心的欧氏距离跨类别融合，包含阈值边界，并允许传递合并：A 接近 B、B 接近 C 时三者归为一组。距离 2 可跨过直线上的一个背景像素；0 仅合并重叠 mask。不改数值 mask、RLE、透明度、分数或原始计数。碎片链可能将相邻虫子合并，因此不保证等于真实虫子数。
+
+预测/评估 `per_image.csv` 在 region/candidate 计数旁新增 `megaregion_count` 和 `megaregion_distance_px`。regions JSON 记录阈值及每组 ID、成员对象 ID、原图 bbox。评估使用产物保存的距离（旧产物默认 5.0）及评估所用 connectivity，现有 count-reference 指标继续使用 region/candidate 数。指标 CSV 按身份/覆盖、像素重叠、前景错误、边界/距离、计数/空图归类；已有指标名与数值不变，混淆矩阵仍按类别顺序。
+
+保留候选重叠；semantic 部位按 region 裁剪，不以总数解释 specimen 数。模式记录在 provenance 中，不改变数值 mask、RLE、分数或计数。拼图仅用于查看，不能当作原图坐标掩膜或测量输入。
+
+- **适用:** `discover`, `predict`, `regions`, `exemplar`
+- **类型/默认值/取值:** `float`; 默认 `5.0`。取值： 有限非负浮点数，单位为原图像素。帮助与示例中紧跟 `--save-object-crops`；即使 crop 为 none，也控制分组计数。
+
+### 评估与报告
+
 ### `--truth-data`
 
 - **用途:** 含 image 列的显式真值清单。discover 提供它就启用联合评价；离线 discover 和 semantic evaluate 必需。完整性声明、COCO 关联及 void 规则与训练一致。
@@ -254,6 +293,7 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 
 - **适用:** `discover`, `evaluate`, `regions`, `exemplar`
 - **类型/默认值/取值:** `discover` 为 `Path`（默认 `none`）；`evaluate` 为 `Path`（必填）。
+
 
 ### `--coco-instances`
 
@@ -264,6 +304,7 @@ native-224 权重在 448 拟合记录 position resampling，预测须复现。
 - **适用:** `discover`, `train`, `evaluate`, `regions`, `exemplar`
 - **类型/默认值/取值:** `Path`；默认 `none`。
 - **约束/影响:** 配对评价时必须与 `--truth-data` 一起提供；没有 truth 时只允许用于解析参考 annotation support。参考/目标/校准角色重叠仍拒绝。COCO 结构错误在输出激活前拒绝。
+
 
 ### `--categories`
 
@@ -283,6 +324,7 @@ otuformer downstream segment semantic evaluate --predictions head-only --truth-d
 - **适用:** all
 - **类型/默认值/取值:** `str`; 默认 `none`: mode-dependent。
 
+
 ### `--assume-annotations-complete`
 
 - **用途:** 确认未显式填写状态的监督行，对所选类别没有漏标。自动读取 CSV `annotation_status=complete`；显式 partial/unknown 状态不会被开关覆盖，监督训练中会失败。regions 评价中显式 partial/unknown 行作为 annotated-only 接受并排除背景；完全无 annotation 的监督行仍需 `confirmed_empty=true`。
@@ -291,6 +333,7 @@ otuformer downstream segment semantic evaluate --predictions head-only --truth-d
 
 - **适用:** `discover`, `train`, `evaluate`, `regions`, `exemplar`
 - **类型/默认值/取值:** `bool`; 默认 `false`。
+
 
 ### `--input-bbox-format`
 
@@ -302,7 +345,7 @@ xywh 为 x,y,width,height；xyxy 为 x0,y0,x1,y1，仍使用原图坐标。
 - **类型/默认值/取值:** `str`; 默认 `xywh`。 取值： `xywh | xyxy | auto`。
 - **约束/影响:** xywh 为 COCO 默认，xyxy 使用角点坐标，auto 从文件自动判断。
 
-### 设备选择与并行
+### 运行时与可复现性
 
 ### `--seed`
 
@@ -313,6 +356,7 @@ head 用运行 seed 初始化；resume 恢复保存 RNG 状态。
 - **适用:** `discover`, `train`, `regions`
 - **类型/默认值/取值:** `int`; 默认 `42`。
 
+
 ### `--device`
 
 - **用途:** 可选 auto、cpu、cuda、mps；用于冻结 encoder。linear head 和原空间数值评价使用 CPU。纯离线评价不接收 device；缓存数值读取不运行 encoder。
@@ -321,6 +365,7 @@ auto 遵循项目 device 策略；选 accelerator 不意味其数值或 replay �
 
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `auto`。 取值： `auto | cpu | cuda | mps`。
+
 
 ### `--batch-size`
 
@@ -331,6 +376,7 @@ auto 遵循项目 device 策略；选 accelerator 不意味其数值或 replay �
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `int`; 默认 `32`。
 
+
 ### `--num-workers`
 
 - **用途:** 非负整数图像/视图加载 worker 数；0 在调用者同步加载。并行加载按请求顺序返回，并保持 seeded RGB 与 geometry 一致；纯离线评价不适用。
@@ -339,6 +385,7 @@ worker 只准备视图，模型编码仍在调用者，与数值线程预算独�
 
 - **适用:** `discover`, `train`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `int`; 默认 `4`。
+
 
 ### `--cpus`
 
@@ -349,7 +396,7 @@ worker 只准备视图，模型编码仍在调用者，与数值线程预算独�
 - **适用:** all
 - **类型/默认值/取值:** `int`; 默认 `8`。
 
-### 结果输出与安全
+### 输出与安全
 
 ### `--out-dir`
 
@@ -359,6 +406,7 @@ worker 只准备视图，模型编码仍在调用者，与数值线程预算独�
 
 - **适用:** all
 - **类型/默认值/取值:** `Path`; 必填。
+
 
 ### `--overwrite`
 
@@ -370,6 +418,7 @@ worker 只准备视图，模型编码仍在调用者，与数值线程预算独�
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 - **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
 
+
 ### `--resume`
 
 - **用途:** 在 `--out-dir` 中利用已认证恢复状态继续同一请求；与 `--overwrite` 不兼容，且只允许一个写者。
@@ -380,6 +429,7 @@ worker 只准备视图，模型编码仍在调用者，与数值线程预算独�
 - **类型/默认值/取值:** `bool`；默认 `false`。
 - **约束/影响:** 复用前校验请求/来源/条件身份不变，在输出激活前拒绝改变或外来状态，并只复用已认证的完成行。`--resume` 与 `--overwrite` 不兼容。
 
+
 ### `--save-object-crops`
 
 - **用途:** 必须显式传值：`--save-object-crops separate` 为每个 discovery candidate、semantic region 或 region cluster 连通组件独立保存 tight RGBA PNG；`--save-object-crops sheet` 按原图相对位置合并全部 region 并取联合紧边界；`--save-object-crops megacrops --megaregion-distance-px 5` 对每个距离分组分别这样导出。省略或 none 不导出，旧的裸参数写法会报错。所有启用模式均需要原始 RGB；缓存模式必须配 --input-images-dir 并通过图像 hash 校验。
@@ -389,16 +439,6 @@ sheet 与 megacrops 保留原图相对位置、RGB 原始像素和 mask 并集�
 - **适用:** `discover`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | separate | sheet | megacrops`。
 
-### `--megaregion-distance-px`
-
-- **用途:** 按最近前景像素中心的欧氏距离跨类别融合，包含阈值边界，并允许传递合并：A 接近 B、B 接近 C 时三者归为一组。距离 2 可跨过直线上的一个背景像素；0 仅合并重叠 mask。不改数值 mask、RLE、透明度、分数或原始计数。碎片链可能将相邻虫子合并，因此不保证等于真实虫子数。
-
-预测/评估 `per_image.csv` 在 region/candidate 计数旁新增 `megaregion_count` 和 `megaregion_distance_px`。regions JSON 记录阈值及每组 ID、成员对象 ID、原图 bbox。评估使用产物保存的距离（旧产物默认 5.0）及评估所用 connectivity，现有 count-reference 指标继续使用 region/candidate 数。指标 CSV 按身份/覆盖、像素重叠、前景错误、边界/距离、计数/空图归类；已有指标名与数值不变，混淆矩阵仍按类别顺序。
-
-保留候选重叠；semantic 部位按 region 裁剪，不以总数解释 specimen 数。模式记录在 provenance 中，不改变数值 mask、RLE、分数或计数。拼图仅用于查看，不能当作原图坐标掩膜或测量输入。
-
-- **适用:** `discover`, `predict`, `regions`, `exemplar`
-- **类型/默认值/取值:** `float`; 默认 `5.0`。取值： 有限非负浮点数，单位为原图像素。帮助与示例中紧跟 `--save-object-crops`；即使 crop 为 none，也控制分组计数。
 
 ### `--save-masked-image`
 
@@ -409,6 +449,7 @@ sheet 与 megacrops 保留原图相对位置、RGB 原始像素和 mask 并集�
 - **适用:** `discover`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | black | binary | color`。
 
+
 ### `--save-overlay`
 
 - **用途:** `none` 不保存 overlay；`color` 在原 RGB 上绘制类别彩色边界与对象 ID；`color-fill` 额外叠加 alpha 0.45 的半透明类别颜色填充，并绘制轮廓与 ID；`monochrome` 保留原 RGB 背景，绘制黑色边界、白色外线和黑白对象标记。
@@ -417,6 +458,7 @@ sheet 与 megacrops 保留原图相对位置、RGB 原始像素和 mask 并集�
 
 - **适用:** `discover`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `none`。取值： `none | color | color-fill | monochrome`。
+
 
 ### `--output-bbox-format`
 
@@ -427,6 +469,7 @@ xywh 写起点与宽高；xyxy 写半开源坐标边界。
 - **适用:** `discover`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `xywh`。 取值： `xywh | xyxy`。
 
+
 ### `--coco-representation`
 
 - **用途:** 为 semantic predict、discover 预测运行与 regions 提供附加 COCO instances 导出：`merged` | `components` | `both`（默认）。`both` 写出独立 `coco_instances.merged.json` 与 `coco_instances.components.json`；默认文件使用压缩 RLE 掩码并保留任务扩展身份。`--coco-mask-format` 正交控制可选 polygon 兼容文件。
@@ -436,6 +479,7 @@ manifest 增加带摘要的 `coco_exports` 路径、哈希与计数；没有该�
 - **适用:** `discover`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `both`。取值: `merged | components | both`。
 
+
 ### `--coco-mask-format`
 
 - **用途:** 所选导出的 COCO 掩码编码：`rle`（默认，无损压缩 RLE）、`polygon`（仅兼容 polygon 列表）或 `both`（分开的 RLE 与 polygon 文件）。默认 `rle` 保持现有 `coco_instances.<representation>.json` 不变；polygon 文件为 `coco_instances.<representation>.polygon.json`，manifest 导出键为 `<representation>.polygon`。
@@ -444,6 +488,7 @@ polygon 转换在 `[0, width] x [0, height]` 内追踪确定性的整数像素�
 
 - **适用:** `discover`, `predict`, `regions`, `exemplar`
 - **类型/默认值/取值:** `str`; 默认 `rle`。取值: `rle | polygon | both`。
+
 
 ## 输入
 

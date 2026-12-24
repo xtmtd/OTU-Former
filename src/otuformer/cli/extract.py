@@ -369,7 +369,7 @@ def extract(
             "spatial image extraction; optional in spatial artifact read mode, "
             "where it only supplies images for report overlays."
         ),
-        rich_help_panel="Input and output",
+        rich_help_panel='Input and identity',
     ),
     label_csv: Path | None = typer.Option(
         None,
@@ -382,19 +382,19 @@ def extract(
             "source. In attention-pool mode it must include labels when cached "
             "pooling weights are missing."
         ),
-        rich_help_panel="Input and output",
+        rich_help_panel='Input and identity',
     ),
     coco_instances: Path | None = typer.Option(
         None,
         "--coco-instances",
         help="COCO instance annotations (boxes, polygons, RLE).",
-        rich_help_panel="Input and output",
+        rich_help_panel='Input and identity',
     ),
     coco_keypoints: Path | None = typer.Option(
         None,
         "--coco-keypoints",
         help="COCO keypoint annotations.",
-        rich_help_panel="Input and output",
+        rich_help_panel='Input and identity',
     ),
     coco_panoptic: Path | None = typer.Option(
         None,
@@ -402,7 +402,7 @@ def extract(
         help=(
             "COCO panoptic JSON. Requires --panoptic-masks-dir."
         ),
-        rich_help_panel="Input and output",
+        rich_help_panel='Input and identity',
     ),
     panoptic_masks_dir: Path | None = typer.Option(
         None,
@@ -411,27 +411,13 @@ def extract(
             "Root for panoptic segment-ID PNGs, resolved from each annotation's "
             "file_name as written. Requires --coco-panoptic."
         ),
-        rich_help_panel="Input and output",
-    ),
-    out_dir: Path = typer.Option(
-        Path("runs/extract"), "--out-dir", help="Output directory.",
-        rich_help_panel="Input and output",
-    ),
-    output_kind: str = typer.Option(
-        "embedding",
-        "--output-kind",
-        help=(
-            "Product to write: 'embedding' keeps the existing vector output; "
-            "'spatial' writes complete backbone-block feature grids with "
-            "geometry and diagnostics. No option switches it implicitly."
-        ),
-        rich_help_panel="Input and output",
+        rich_help_panel='Input and identity',
     ),
     checkpoint: Path | None = typer.Option(
         None,
         "--checkpoint",
         help="Pretrain/finetune checkpoint. Image extraction requires a checkpoint or ONNX; spatial read needs neither.",
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     onnx_path: Path | None = typer.Option(
         None,
@@ -439,11 +425,7 @@ def extract(
         help=(
             'Exported ONNX graph. Embedding: CLS graph output, legacy checkpoint override, or a fixed CLS feature graph that an explicit feature request must match exactly. Spatial: fixed multi-layer contract; cannot combine with checkpoint/model-name/feature-branch/dump overrides. Not used in spatial read.'
         ),
-        rich_help_panel="Model and feature source",
-    ),
-    model_name: str = typer.Option(
-        "vit_tiny_patch16_224", "--model-name", help="timm backbone.",
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     feature_branch: str = typer.Option(
         "teacher",
@@ -451,7 +433,7 @@ def extract(
         help=(
             "Checkpoint branch to read: teacher (default) or student."
         ),
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     feature_layers: str | None = typer.Option(
         None,
@@ -467,7 +449,7 @@ def extract(
             "embeddings.csv. Omitted feature options keep the legacy embedding "
             "path unchanged."
         ),
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     feature_aggregation: str = typer.Option(
         "per-layer",
@@ -479,7 +461,7 @@ def extract(
             "resolved blocks, so a single layer uses per-layer. Spatial and "
             "feature-aware export use the same choice."
         ),
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     feature_norm: str = typer.Option(
         "backbone",
@@ -489,7 +471,7 @@ def extract(
             "or keep the raw block output ('none'). Applies to spatial grids and "
             "explicit complete-block CLS features, following --feature-norm-order."
         ),
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     feature_norm_order: str = typer.Option(
         "per-layer",
@@ -501,7 +483,7 @@ def extract(
             "concat changes the fixed norm width. Explicitly supplying it while "
             "--feature-norm none is rejected."
         ),
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     feature_l2_normalize: bool = typer.Option(
         False,
@@ -512,7 +494,7 @@ def extract(
             "flag does not make the final vector unit length: per-layer L2 "
             "followed by a mean is not normalized again."
         ),
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     feature_l2_normalize_order: str = typer.Option(
         "per-layer",
@@ -523,7 +505,7 @@ def extract(
             "Explicitly supplying it while --feature-l2-normalize is disabled is "
             "rejected."
         ),
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     spatial_input: Path | None = typer.Option(
         None,
@@ -533,18 +515,7 @@ def extract(
             "--output-kind spatial; no model or images are needed for numeric "
             "diagnostics, and the source product is never modified."
         ),
-        rich_help_panel="Model and feature source",
-    ),
-    dump_model_structure: bool = typer.Option(
-        False,
-        "--dump-model-structure",
-        help=(
-            "Checkpoint structure discovery: write module paths and block eligibility "
-            "to model_layers.txt. With images it continues extraction; with no image "
-            "or data input it stops after the report (CPU, no inference). Rejected "
-            "for ONNX/read."
-        ),
-        rich_help_panel="Model and feature source",
+        rich_help_panel='Feature source',
     ),
     readout_artifact: Path | None = typer.Option(
         None, "--readout-artifact",
@@ -559,7 +530,7 @@ def extract(
             "recorded training size. "
             f"{SIZE_EXAMPLES}"
         ),
-        rich_help_panel="Preprocessing and geometry",
+        rich_help_panel='Feature source',
     ),
     eval_transform: str = typer.Option(
         "center-crop",
@@ -573,7 +544,7 @@ def extract(
         # The conditional default is stated above; the bare parser default would
         # read as if it applied to spatial output too.
         show_default=False,
-        rich_help_panel="Preprocessing and geometry",
+        rich_help_panel='Feature source',
     ),
     token_mode: str = typer.Option(
         "cls",
@@ -584,13 +555,13 @@ def extract(
             "patch-topk=top-K patch tokens + PCA; attention-pool=learned query pooling "
             "over patch tokens."
         ),
-        rich_help_panel="Embedding output",
+        rich_help_panel='Feature source',
     ),
     topk_patches: int = typer.Option(
         20,
         "--topk-patches",
         help="Top-K patch tokens for patch-topk mode (common: 10/20/30).",
-        rich_help_panel="Embedding output",
+        rich_help_panel='Feature source',
     ),
     use_projector_output: bool = typer.Option(
         False,
@@ -600,7 +571,7 @@ def extract(
             "for fine-tune checkpoints; useful for fine-tuned-class retrieval and "
             "closed-set clustering."
         ),
-        rich_help_panel="Embedding output",
+        rich_help_panel='Feature source',
     ),
     attention_pooling_type: str = typer.Option(
         "lightweight",
@@ -612,7 +583,7 @@ def extract(
             "more rows; gated learns a gate between pooled patch evidence and "
             "the CLS token."
         ),
-        rich_help_panel="Embedding output",
+        rich_help_panel='Feature source',
     ),
     attention_pooling_epochs: int = typer.Option(
         20,
@@ -620,38 +591,42 @@ def extract(
         help=(
             "Epochs to finetune attention query when no cached pooling checkpoint is found."
         ),
-        rich_help_panel="Embedding output",
+        rich_help_panel='Feature source',
+    ),
+    model_name: str = typer.Option(
+        "vit_tiny_patch16_224", "--model-name", help="timm backbone.",
+        rich_help_panel='Model',
     ),
     metrics_sample_size: int = typer.Option(
         10000,
         "--metrics-sample-size",
         help="Max samples for metrics and UMAP evaluation (<=0 means no cap).",
-        rich_help_panel="Embedding evaluation and visualization",
+        rich_help_panel='Evaluation and reporting',
     ),
     umap_n_neighbors: int = typer.Option(
         15, "--umap-n-neighbors", help="UMAP n_neighbors.",
-        rich_help_panel="Embedding evaluation and visualization",
+        rich_help_panel='Evaluation and reporting',
     ),
     umap_min_dist: float = typer.Option(0.1, "--umap-min-dist", help="UMAP min_dist.",
-        rich_help_panel="Embedding evaluation and visualization",
+        rich_help_panel='Evaluation and reporting',
     ),
     umap_metric: str = typer.Option(
         "cosine",
         "--umap-metric",
         help="Distance metric for UMAP projection. Common choices: cosine, euclidean.",
-        rich_help_panel="Embedding evaluation and visualization",
+        rich_help_panel='Evaluation and reporting',
     ),
     visualize_class_number: int = typer.Option(
         20,
         "--visualize-class-number",
         help="Max classes to show in UMAP plot.",
-        rich_help_panel="Embedding evaluation and visualization",
+        rich_help_panel='Evaluation and reporting',
     ),
     disable_umap: bool = typer.Option(
         False,
         "--disable-umap",
         help="Skip UMAP generation even when --input-data is provided.",
-        rich_help_panel="Embedding evaluation and visualization",
+        rich_help_panel='Evaluation and reporting',
     ),
     similarity_max_images: int = typer.Option(
         DEFAULT_MAX_SIMILARITY_IMAGES,
@@ -662,7 +637,7 @@ def extract(
             "count, checked before allocation. Above the bound both products are "
             "unavailable and embeddings.csv is kept."
         ),
-        rich_help_panel="Embedding evaluation and visualization",
+        rich_help_panel='Evaluation and reporting',
     ),
     similarity_heatmap_order: str = typer.Option(
         "input",
@@ -673,7 +648,7 @@ def extract(
             "(average-linkage cosine distance). Display only; the matrix values and "
             "stored order are unchanged."
         ),
-        rich_help_panel="Embedding evaluation and visualization",
+        rich_help_panel='Evaluation and reporting',
     ),
     similarity_heatmap_max_images: int = typer.Option(
         DEFAULT_HEATMAP_MAX_IMAGES,
@@ -683,7 +658,7 @@ def extract(
             "heatmap above this selected image count; the complete matrix is still "
             "written. No subset is ever displayed."
         ),
-        rich_help_panel="Embedding evaluation and visualization",
+        rich_help_panel='Evaluation and reporting',
     ),
     spatial_layout: str = typer.Option(
         "per-image",
@@ -692,7 +667,7 @@ def extract(
             "Spatial extraction only. 'per-image' writes one uncompressed NPZ per "
             "sample; 'sharded' writes bounded NPY shards. Both share one reader."
         ),
-        rich_help_panel="Spatial output and diagnostics",
+        rich_help_panel='Evaluation and reporting',
     ),
     spatial_eval: bool = typer.Option(
         False,
@@ -702,7 +677,7 @@ def extract(
             "(spatial-geometry-v1). Image mode saves paired views; read mode reuses "
             "the saved plan without model inference."
         ),
-        rich_help_panel="Spatial output and diagnostics",
+        rich_help_panel='Evaluation and reporting',
     ),
     spatial_eval_sample_size: int = typer.Option(
         100,
@@ -711,7 +686,7 @@ def extract(
             "Spatial evaluation only. Maximum number of deterministically selected "
             "images for correspondence. Rejected in read mode; use --input-data there."
         ),
-        rich_help_panel="Spatial output and diagnostics",
+        rich_help_panel='Evaluation and reporting',
     ),
     spatial_pca_map: bool = typer.Option(
         False,
@@ -720,7 +695,7 @@ def extract(
             "Spatial only. Per-image, per-selected-layer PCA RGB map of that image's "
             "patch features; each component is scaled independently to [0,1]."
         ),
-        rich_help_panel="Spatial output and diagnostics",
+        rich_help_panel='Evaluation and reporting',
     ),
     spatial_query_csv: Path | None = typer.Option(
         None,
@@ -730,7 +705,7 @@ def extract(
             "selected image, integer original-image pixel indices: (0,0) is the center of the upper-left pixel). Requests a "
             "query-patch cosine similarity map per image and layer."
         ),
-        rich_help_panel="Spatial output and diagnostics",
+        rich_help_panel='Evaluation and reporting',
     ),
     spatial_attention_map: bool = typer.Option(
         False,
@@ -741,7 +716,7 @@ def extract(
             "stored-product reads report it unavailable, and no substitute signal "
             "is rendered."
         ),
-        rich_help_panel="Spatial output and diagnostics",
+        rich_help_panel='Evaluation and reporting',
     ),
     spatial_map_space: str = typer.Option(
         "source",
@@ -752,7 +727,7 @@ def extract(
             "view support stays transparent), view renders the preprocessed "
             "square view, both writes each figure twice."
         ),
-        rich_help_panel="Spatial output and diagnostics",
+        rich_help_panel='Evaluation and reporting',
     ),
     spatial_masks: bool = typer.Option(
         False,
@@ -762,7 +737,7 @@ def extract(
             "annotation masks (union of all valid instances unless categories are "
             "selected). Requires an annotation source."
         ),
-        rich_help_panel="Spatial output and diagnostics",
+        rich_help_panel='Evaluation and reporting',
     ),
     spatial_mask_geometry: str = typer.Option(
         "segmentation",
@@ -771,7 +746,7 @@ def extract(
             "Spatial mask source: segmentation (polygon/RLE, default) or bbox. "
             "Bbox is never used as a fallback for missing or invalid segmentation."
         ),
-        rich_help_panel="Spatial output and diagnostics",
+        rich_help_panel='Evaluation and reporting',
     ),
     spatial_mask_categories: str | None = typer.Option(
         None,
@@ -780,7 +755,7 @@ def extract(
             "Optional comma-separated category ids or names; annotations are "
             "filtered before the union mask is built."
         ),
-        rich_help_panel="Spatial output and diagnostics",
+        rich_help_panel='Evaluation and reporting',
     ),
     spatial_mask_display: str = typer.Option(
         "overlay",
@@ -789,7 +764,7 @@ def extract(
             "Spatial mask display: overlay outlines the mapped support, filter "
             "neutralizes unsupported patches. Neither changes feature values."
         ),
-        rich_help_panel="Spatial output and diagnostics",
+        rich_help_panel='Evaluation and reporting',
     ),
     batch_size: int = typer.Option(32, "--batch-size", help="Batch size.",
         rich_help_panel="Runtime and reproducibility",
@@ -815,9 +790,34 @@ def extract(
     seed: int = typer.Option(42, "--seed", help="Random seed.",
         rich_help_panel="Runtime and reproducibility",
     ),
+    out_dir: Path = typer.Option(
+        Path("runs/extract"), "--out-dir", help="Output directory.",
+        rich_help_panel='Output and safety',
+    ),
+    output_kind: str = typer.Option(
+        "embedding",
+        "--output-kind",
+        help=(
+            "Product to write: 'embedding' keeps the existing vector output; "
+            "'spatial' writes complete backbone-block feature grids with "
+            "geometry and diagnostics. No option switches it implicitly."
+        ),
+        rich_help_panel='Output and safety',
+    ),
+    dump_model_structure: bool = typer.Option(
+        False,
+        "--dump-model-structure",
+        help=(
+            "Checkpoint structure discovery: write module paths and block eligibility "
+            "to model_layers.txt. With images it continues extraction; with no image "
+            "or data input it stops after the report (CPU, no inference). Rejected "
+            "for ONNX/read."
+        ),
+        rich_help_panel='Output and safety',
+    ),
     overwrite: bool = typer.Option(
         False, "--overwrite", help="Clear an existing non-empty output directory.",
-        rich_help_panel="Safety",
+        rich_help_panel='Output and safety',
     ),
 ) -> None:
     if ctx.invoked_subcommand is not None:

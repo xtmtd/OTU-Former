@@ -65,13 +65,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 ## Parameters
 
-#### Input, output, and initialization
-
-### `--checkpoint`
-
-- **Purpose:** Initialization when not using --resume: SSL installs a fresh embedding head; a matching fine-tune head keeps its projector. See --pseudo-label-from for round 2 initialization. Pretrained checkpoint path (typically `runs/pretrain/SSL_latest.pth`); optional in `--pseudo-label-from` mode (where it only relocates the recorded SSL file) and on `--resume`
-
-- **Type / default / values:** `str`; default `none`.
+### Input and identity
 
 ### `--train-data`
 
@@ -79,19 +73,43 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **Type / default / values:** `Path`; required.
 
+
 ### `--input-images-dir`
 
 - **Purpose:** Root image directory.
 
 - **Type / default / values:** `Path`; required.
 
-### `--out-dir`
+### Feature source
 
-- **Purpose:** Output directory.
+### `--checkpoint`
 
-- **Type / default / values:** `Path`; default `runs/finetune`.
+- **Purpose:** Initialization when not using --resume: SSL installs a fresh embedding head; a matching fine-tune head keeps its projector. See --pseudo-label-from for round 2 initialization. Pretrained checkpoint path (typically `runs/pretrain/SSL_latest.pth`); optional in `--pseudo-label-from` mode (where it only relocates the recorded SSL file) and on `--resume`
 
-#### Model
+- **Type / default / values:** `str`; default `none`.
+
+
+### `--feature-layer-preset`
+
+- **Purpose:** Global CLS source preset: last, last4, or distributed4. Default is none (omitted); omitted resolves to the default final-CLS path (last + per-layer, no patch). Explicitly passing last selects the same default path. Multi-source presets select global CLS readout mode and require checkpoint-plus-images input.
+
+- **Type / default / values:** `str`; default `none`. Values: last / last4 / distributed4.
+
+
+### `--feature-aggregation`
+
+- **Purpose:** CLS aggregation: per-layer (last only), mean, concat, or weighted-sum (multi-source presets; must be explicit). Multi-source presets require an explicit aggregation; `weighted-sum` adds a fitted readout AdamW group whose LR follows the metric-head LR (or backbone LR when omitted) and uses the same weight decay, update cadence, scalar schedule and CB-DRW reweighting rules.
+
+- **Type / default / values:** `str`; default `none`. Values: per-layer / mean / concat / weighted-sum.
+
+
+### `--feature-patch-pool`
+
+- **Purpose:** Append the coverage-weighted final-block patch mean to the CLS vector (selects global CLS readout mode). Uses exact per-view support for augmentation and evaluation; no L2 is applied. Metric-head input is the fused vector, distinct from raw CLS and metric embeddings; no claim of threshold compatibility or experimental efficacy is made.
+
+- **Type / default / values:** `bool`; default `false`.
+
+### Model
 
 ### `--model-name`
 
@@ -99,13 +117,100 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **Type / default / values:** `str`; default `vit_tiny_patch16_224`.
 
+
 ### `--metric-embed-dim`
 
 - **Purpose:** Fine-tune embedding dimension (the metric-embedding head output, not the raw CLS dimension). Default: the checkpoint's recorded metric dimension, else the pretrained projector dimension. Fine-tune embedding dimension (metric-embedding head output, not raw CLS). An explicit value resizes the head; it is rejected for a historical `ProjectionHead` checkpoint, whose width is fixed by the pretrained projector
 
 - **Type / default / values:** `int`; default `none`.
 
-#### Optimization
+### Metric objective
+
+### `--loss`
+
+- **Purpose:** Metric loss: arcface adds an angular margin over class prototypes and is the default for well-separated classes; supcon is supervised contrastive learning over positive/negative pairs, useful when classes overlap; subcenter-arcface keeps several centers per class for high intra-class variance; subcenter-arcface-compact uses a compact center set to cut memory when classes are numerous. Unknown names fail before output setup. On --resume, omit to inherit; explicit conflicts fail.
+
+- **Type / default / values:** `str`; default `arcface`. Values: arcface / supcon / subcenter-arcface / subcenter-arcface-compact.
+
+
+### `--subcenters`
+
+- **Purpose:** Centers per class (K) for --loss subcenter-arcface or subcenter-arcface-compact: an integer from 2 to 8. arcface and supcon reject this flag.
+
+- **Type / default / values:** `int`; default `2`.
+
+
+### `--compact-weight`
+
+- **Purpose:** Same-class center-distance hinge weight for --loss subcenter-arcface-compact (cap is fixed at 0.5). Rejected for other loss modes.
+
+- **Type / default / values:** `float`; default `0.1`.
+
+
+### `--supcon-temperature`
+
+- **Purpose:** Temperature for --loss supcon; must be > 0. Rejected for other loss modes.
+
+- **Type / default / values:** `float`; default `0.07`.
+
+
+### `--long-tail`
+
+- **Purpose:** Long-tail strategy: none (default) or cb-drw (Class-Balanced Deferred Reweighting over the ArcFace-family cross-entropy term). Rejected for --loss supcon, and must match between pseudo rounds. Long-tail strategy: `none` or `cb-drw` (ArcFace-family only; fixed beta 0.99, cap 3.0, deferred 50%/10%)
+
+- **Type / default / values:** `str`; default `none`. Values: none / cb-drw.
+
+### Pseudo-label round
+
+### `--pseudo-label-from`
+
+- **Purpose:** Completed finetune#1 ArcFace-family checkpoint used to generate one automatic known-class pseudo-label round. Finetune#2 still initializes from the same original SSL checkpoint; in that mode --checkpoint only locates that SSL file if it moved. Omitted experiment options inherit finetune#1 resolved values instead of the new-run defaults; explicit conflicts fail.
+
+- **Type / default / values:** `str`; default `none`.
+
+
+### `--pseudo-similarity-floor`
+
+- **Purpose:** Uncalibrated winning top-three-mean raw-CLS cosine class score floor in [-1, 1]. This is not a probability. Higher rejects more; lower accepts more. [default: 0.75]
+
+- **Type / default / values:** `float`; default `0.75`.
+
+
+### `--pseudo-min-gap`
+
+- **Purpose:** Minimum winning-score minus runner-up-score gap in [0, 2]. Higher rejects more ambiguous candidates; lower accepts more. [default: 0.10]
+
+- **Type / default / values:** `float`; default `0.1`.
+
+
+### `--pseudo-neighbors`
+
+- **Purpose:** Neighbor count k for the asymmetric own-class-excluded mutual-kNN check. Smaller is usually more local and stricter; larger is usually broader and more permissive (data-dependent). [default: 15]
+
+- **Type / default / values:** `int`; default `15`.
+
+
+### `--pseudo-cap-multiplier`
+
+- **Purpose:** Per-class pseudo-label safety cap multiplier: a class accepts at most min(multiplier * expert_seed_count, absolute_cap) rows after the floor/gap/mutual-kNN rules. Must be >= 1. [default: 3]
+
+- **Type / default / values:** `int`; default `3`.
+
+
+### `--pseudo-absolute-cap`
+
+- **Purpose:** Absolute per-class pseudo-label cap, applied after the multiplier. Must be >= 1. [default: 50]
+
+- **Type / default / values:** `int`; default `50`.
+
+
+### `--trace-batch-ids`
+
+- **Purpose:** Opt in to logs/batch_ids.finetune.jsonl, recording the ordered image IDs of every training batch. Can be large; morphology is never read.
+
+- **Type / default / values:** `bool`; default `false`.
+
+### Optimization
 
 ### `--max-epochs`
 
@@ -114,12 +219,14 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **Type / default / values:** `int`; default `20`.
 
+
 ### `--backbone-learning-rate`
 
 - **Purpose:** Learning rate for the fine-tuned backbone.
 - **Aliases:** `--finetune-lr`
 
 - **Type / default / values:** `float`; default `0.0001`.
+
 
 ### `--head-learning-rate`
 
@@ -128,11 +235,13 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **Type / default / values:** `float`; default `none`.
 
+
 ### `--weight-decay`
 
 - **Purpose:** AdamW weight decay for fine-tuning; pass 0.05 for the legacy script's setting. Fine-tune AdamW weight decay; default `1e-4` is a conservative supervised choice, while `0.05` reproduces the legacy script's setting
 
 - **Type / default / values:** `float`; default `0.0001`.
+
 
 ### `--lr-schedule`
 
@@ -142,6 +251,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **Constraints / effects:** An explicit switch fails. Planned updates are epochs x loader updates, and the backbone/head and zero-decay prototype ratios stay fixed. Updates are counted per actual optimizer step: batches skipped by SupCon do not consume LR progress, and an inherited SSL iteration is not LR progress. An extended epoch target appends a segment without altering prior segments or replaying warmup.
 
+
 ### `--warmup-epochs`
 
 - **Purpose:** Warmup length in epochs for --lr-schedule warmup-cosine; finite and fractional. Rejected with constant.
@@ -150,11 +260,13 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **Constraints / effects:** The discrete kernel floors `warmup_epochs x updates_per_epoch` updates, so `0` is cosine decay without warmup; a resume keeps the saved warmup.
 
+
 ### `--freeze-ratio`
 
 - **Purpose:** Deprecated: fraction of backbone blocks to freeze (0.0=none, 1.0=all). Prefer --trainable-blocks; passing both is an error. Must match the saved value on --resume. It freezes `floor(blocks x ratio)` blocks and is the only way to resume a checkpoint that recorded no block count.
 
 - **Type / default / values:** `float`; default `0.7`.
+
 
 ### `--trainable-blocks`
 
@@ -162,101 +274,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **Type / default / values:** `int`; default `4`.
 
-### `--feature-layer-preset`
-
-- **Purpose:** Global CLS source preset: last, last4, or distributed4. Default is none (omitted); omitted resolves to the default final-CLS path (last + per-layer, no patch). Explicitly passing last selects the same default path. Multi-source presets select global CLS readout mode and require checkpoint-plus-images input.
-
-- **Type / default / values:** `str`; default `none`. Values: last / last4 / distributed4.
-
-### `--feature-aggregation`
-
-- **Purpose:** CLS aggregation: per-layer (last only), mean, concat, or weighted-sum (multi-source presets; must be explicit). Multi-source presets require an explicit aggregation; `weighted-sum` adds a fitted readout AdamW group whose LR follows the metric-head LR (or backbone LR when omitted) and uses the same weight decay, update cadence, scalar schedule and CB-DRW reweighting rules.
-
-- **Type / default / values:** `str`; default `none`. Values: per-layer / mean / concat / weighted-sum.
-
-### `--feature-patch-pool`
-
-- **Purpose:** Append the coverage-weighted final-block patch mean to the CLS vector (selects global CLS readout mode). Uses exact per-view support for augmentation and evaluation; no L2 is applied. Metric-head input is the fused vector, distinct from raw CLS and metric embeddings; no claim of threshold compatibility or experimental efficacy is made.
-
-- **Type / default / values:** `bool`; default `false`.
-
-#### Metric objective
-
-### `--loss`
-
-- **Purpose:** Metric loss: arcface adds an angular margin over class prototypes and is the default for well-separated classes; supcon is supervised contrastive learning over positive/negative pairs, useful when classes overlap; subcenter-arcface keeps several centers per class for high intra-class variance; subcenter-arcface-compact uses a compact center set to cut memory when classes are numerous. Unknown names fail before output setup. On --resume, omit to inherit; explicit conflicts fail.
-
-- **Type / default / values:** `str`; default `arcface`. Values: arcface / supcon / subcenter-arcface / subcenter-arcface-compact.
-
-### `--subcenters`
-
-- **Purpose:** Centers per class (K) for --loss subcenter-arcface or subcenter-arcface-compact: an integer from 2 to 8. arcface and supcon reject this flag.
-
-- **Type / default / values:** `int`; default `2`.
-
-### `--compact-weight`
-
-- **Purpose:** Same-class center-distance hinge weight for --loss subcenter-arcface-compact (cap is fixed at 0.5). Rejected for other loss modes.
-
-- **Type / default / values:** `float`; default `0.1`.
-
-### `--supcon-temperature`
-
-- **Purpose:** Temperature for --loss supcon; must be > 0. Rejected for other loss modes.
-
-- **Type / default / values:** `float`; default `0.07`.
-
-### `--long-tail`
-
-- **Purpose:** Long-tail strategy: none (default) or cb-drw (Class-Balanced Deferred Reweighting over the ArcFace-family cross-entropy term). Rejected for --loss supcon, and must match between pseudo rounds. Long-tail strategy: `none` or `cb-drw` (ArcFace-family only; fixed beta 0.99, cap 3.0, deferred 50%/10%)
-
-- **Type / default / values:** `str`; default `none`. Values: none / cb-drw.
-
-#### Pseudo-label round
-
-### `--pseudo-label-from`
-
-- **Purpose:** Completed finetune#1 ArcFace-family checkpoint used to generate one automatic known-class pseudo-label round. Finetune#2 still initializes from the same original SSL checkpoint; in that mode --checkpoint only locates that SSL file if it moved. Omitted experiment options inherit finetune#1 resolved values instead of the new-run defaults; explicit conflicts fail.
-
-- **Type / default / values:** `str`; default `none`.
-
-### `--pseudo-similarity-floor`
-
-- **Purpose:** Uncalibrated winning top-three-mean raw-CLS cosine class score floor in [-1, 1]. This is not a probability. Higher rejects more; lower accepts more. [default: 0.75]
-
-- **Type / default / values:** `float`; default `0.75`.
-
-### `--pseudo-min-gap`
-
-- **Purpose:** Minimum winning-score minus runner-up-score gap in [0, 2]. Higher rejects more ambiguous candidates; lower accepts more. [default: 0.10]
-
-- **Type / default / values:** `float`; default `0.1`.
-
-### `--pseudo-neighbors`
-
-- **Purpose:** Neighbor count k for the asymmetric own-class-excluded mutual-kNN check. Smaller is usually more local and stricter; larger is usually broader and more permissive (data-dependent). [default: 15]
-
-- **Type / default / values:** `int`; default `15`.
-
-### `--pseudo-cap-multiplier`
-
-- **Purpose:** Per-class pseudo-label safety cap multiplier: a class accepts at most min(multiplier * expert_seed_count, absolute_cap) rows after the floor/gap/mutual-kNN rules. Must be >= 1. [default: 3]
-
-- **Type / default / values:** `int`; default `3`.
-
-### `--pseudo-absolute-cap`
-
-- **Purpose:** Absolute per-class pseudo-label cap, applied after the multiplier. Must be >= 1. [default: 50]
-
-- **Type / default / values:** `int`; default `50`.
-
-### `--trace-batch-ids`
-
-- **Purpose:** Opt in to logs/batch_ids.finetune.jsonl, recording the ordered image IDs of every training batch. Can be large; morphology is never read.
-
-- **Type / default / values:** `bool`; default `false`.
-
-#### Views and augmentation
+### Augmentation
 
 ### `--augmentation`
 
@@ -264,19 +282,14 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **Type / default / values:** `str`; default `none`. Values: none / conservative.
 
+
 ### `--orientation-policy`
 
 - **Purpose:** Orientation policy: invariant or sensitive. Default for a new run: sensitive. Affects conservative; a no-op for none. Omit on initialization to inherit the checkpoint policy. Orientation policy: `sensitive` (new-run default) or `invariant`; affects `conservative` only. Omit on `--checkpoint` initialization to inherit the pretraining checkpoint's saved policy; omit on `--resume` to inherit the saved policy
 
 - **Type / default / values:** `str`; default `none`. Values: invariant / sensitive.
 
-#### Evaluation and reporting
-
-### `--log-every-n-steps`
-
-- **Purpose:** Log metrics every N iterations.
-
-- **Type / default / values:** `int`; default `5`.
+### Validation and checkpoints
 
 ### `--save-every-epochs`
 
@@ -284,11 +297,21 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **Type / default / values:** `int`; default `10`.
 
+
 ### `--keep-last-checkpoints`
 
 - **Purpose:** Keep only last N checkpoints.
 
 - **Type / default / values:** `int`; default `10`.
+
+### Evaluation and reporting
+
+### `--log-every-n-steps`
+
+- **Purpose:** Log metrics every N iterations.
+
+- **Type / default / values:** `int`; default `5`.
+
 
 ### `--visualize-data`
 
@@ -296,11 +319,13 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - **Type / default / values:** `Path`; default `none`.
 
+
 ### `--extract-size`
 
 - **Purpose:** Image size for periodic metrics/UMAP embedding extraction. 'auto' uses the model's img_size. Common examples: 224, 384, 448 (e.g. 518 for patch-14 models).
 
 - **Type / default / values:** `str`; default `auto`.
+
 
 ### `--metrics-sample-size`
 
@@ -323,11 +348,13 @@ separate explicit switch that omits the logger and bypasses manifest work.
 
 - **Type / default / values:** `int`; default `10000`.
 
+
 ### `--umap-n-neighbors`
 
 - **Purpose:** UMAP n_neighbors.
 
 - **Type / default / values:** `int`; default `15`.
+
 
 ### `--umap-min-dist`
 
@@ -335,11 +362,13 @@ separate explicit switch that omits the logger and bypasses manifest work.
 
 - **Type / default / values:** `float`; default `0.1`.
 
+
 ### `--umap-metric`
 
 - **Purpose:** Distance metric for UMAP projection. Common choices: cosine, euclidean.
 
 - **Type / default / values:** `str`; default `cosine`. Values: cosine / euclidean.
+
 
 ### `--visualize-class-number`
 
@@ -347,19 +376,21 @@ separate explicit switch that omits the logger and bypasses manifest work.
 
 - **Type / default / values:** `int`; default `20`.
 
+
 ### `--disable-embedding-metrics`
 
 - **Purpose:** Disable periodic embedding metrics + UMAP generation during fine-tuning to reduce runtime overhead.
 
 - **Type / default / values:** `bool`; default `false`.
 
-#### Runtime and reproducibility
+### Runtime and reproducibility
 
 ### `--batch-size`
 
 - **Purpose:** Batch size.
 
 - **Type / default / values:** `int`; default `32`.
+
 
 ### `--num-workers`
 
@@ -368,11 +399,13 @@ and ignore this value; the evaluation images are opened in the main process.
 
 - **Type / default / values:** `int`; default `4`.
 
+
 ### `--cpus`
 
 - **Purpose:** CPU threads for PyTorch/MKL.
 
 - **Type / default / values:** `int`; default `8`.
+
 
 ### `--device`
 
@@ -382,13 +415,21 @@ On Apple GPUs some antialiased resampling backward kernels are unimplemented in 
 
 - **Type / default / values:** `str`; default `auto`. Values: auto / cpu / cuda / mps.
 
+
 ### `--seed`
 
 - **Purpose:** Random seed.
 
 - **Type / default / values:** `int`; default `42`.
 
-#### Recovery and safety
+### Output and safety
+
+### `--out-dir`
+
+- **Purpose:** Output directory.
+
+- **Type / default / values:** `Path`; default `runs/finetune`.
+
 
 ### `--resume`
 
@@ -397,12 +438,14 @@ On Apple GPUs some antialiased resampling backward kernels are unimplemented in 
 - **Type / default / values:** `str`; default `none`.
 - **Constraints / effects:** Recovery is rejected when the snapshot identity, the required inputs or the immutable fit settings do not match; a larger epoch target, a changed save interval, or branching into a new output directory remain allowed.
 
+
 ### `--overwrite`
 
 - **Purpose:** Clear an existing non-empty output directory.
 
 - **Type / default / values:** `bool`; default `false`.
 - **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
+
 
 ## Inputs
 

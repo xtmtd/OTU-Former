@@ -76,10 +76,6 @@ def _validate_cam_options(
 @app.callback(invoke_without_command=True)
 def cam(
     ctx: typer.Context,
-    checkpoint: Path = typer.Option(
-        ..., "--checkpoint", help="Path to the OTU-Former checkpoint (.ckpt or .pth).",
-        rich_help_panel="Input and identity",
-    ),
     images_dir: Path = typer.Option(
         ...,
         "--input-images-dir",
@@ -94,16 +90,40 @@ def cam(
         help="Optional CSV with 'image' and 'label' columns. If omitted, all images in --input-images-dir are used.",
         rich_help_panel="Input and identity",
     ),
-    cam_method: str = typer.Option(
-        "gradcam",
-        "--cam-method",
-        help="CAM algorithm: gradcam, gradcampp, layercam, scorecam, eigencam, ablationcam",
-        rich_help_panel="CAM generation",
+    checkpoint: Path = typer.Option(
+        ..., "--checkpoint", help="Path to the OTU-Former checkpoint (.ckpt or .pth).",
+        rich_help_panel='Feature source',
+    ),
+    eval_transform: str = typer.Option(
+        "center-crop",
+        "--eval-transform",
+        help=(
+            "Evaluation preprocessing protocol: center-crop (Resize + CenterCrop; "
+            "heatmap confined to the model's field of view) or whole-specimen-pad "
+            "(aspect-preserving square padding; heatmap covers the whole specimen). "
+            "Default: center-crop."
+        ),
+        rich_help_panel='Feature source',
     ),
     arch: str | None = typer.Option(
         None,
         "--arch",
         help="Force architecture type (cnn, vit; auto-detected from model name if not set).",
+        rich_help_panel='Model',
+    ),
+    model_name: str = typer.Option(
+        "vit_tiny_patch16_224",
+        "--model-name",
+        help=(
+            "Fallback timm backbone for checkpoints that record no model name "
+            "(ref-script fine-tune checkpoints store neither config nor args)."
+        ),
+        rich_help_panel='Model',
+    ),
+    cam_method: str = typer.Option(
+        "gradcam",
+        "--cam-method",
+        help="CAM algorithm: gradcam, gradcampp, layercam, scorecam, eigencam, ablationcam",
         rich_help_panel="CAM generation",
     ),
     target_layer_name: str | None = typer.Option(
@@ -130,31 +150,11 @@ def cam(
         help="Batch size for CAM inference.",
         rich_help_panel="CAM generation",
     ),
-    eval_transform: str = typer.Option(
-        "center-crop",
-        "--eval-transform",
-        help=(
-            "Evaluation preprocessing protocol: center-crop (Resize + CenterCrop; "
-            "heatmap confined to the model's field of view) or whole-specimen-pad "
-            "(aspect-preserving square padding; heatmap covers the whole specimen). "
-            "Default: center-crop."
-        ),
-        rich_help_panel="CAM generation",
-    ),
     num_workers: int = typer.Option(
         4,
         "--num-workers",
         help="Number of dataloader worker processes (reserved).",
-        rich_help_panel="CAM generation",
-    ),
-    model_name: str = typer.Option(
-        "vit_tiny_patch16_224",
-        "--model-name",
-        help=(
-            "Fallback timm backbone for checkpoints that record no model name "
-            "(ref-script fine-tune checkpoints store neither config nor args)."
-        ),
-        rich_help_panel="CAM generation",
+        rich_help_panel='Runtime and reproducibility',
     ),
     device: str = typer.Option(
         "auto",

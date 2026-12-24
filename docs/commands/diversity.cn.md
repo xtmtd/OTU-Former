@@ -44,7 +44,7 @@ otuformer diversity \
 
 ## 参数
 
-#### 输入与标识
+### 输入与标识
 
 ### `--assignments`
 
@@ -52,11 +52,13 @@ otuformer diversity \
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
+
 ### `--otu-table-csv`
 
 - **用途:** OTU 表 CSV（样本列 + OTU ID 表头）。
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
+
 
 ### `--otu-table-has-header`
 
@@ -64,11 +66,13 @@ otuformer diversity \
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 
+
 ### `--embeddings`
 
 - **用途:** 来自 extract 步骤的 embeddings.csv。与 --phylo 一起提供时，会自动构建 OTU 质心 NJ 树用于 Faith's PD。比 --tree 更推荐。
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
+
 
 ### `--tree`
 
@@ -76,7 +80,7 @@ otuformer diversity \
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
-#### 多样性指标
+### 多样性指标
 
 ### `--min-abundance`
 
@@ -84,13 +88,14 @@ otuformer diversity \
 
 - **类型/默认值/取值:** `str`; 默认 `0,2,5`。
 
+
 ### `--phylo`
 
 - **用途:** 计算系统发育多样性（Faith's PD）。提供 --embeddings（推荐，由 OTU 质心构建 NJ 树）或 --tree（旧 UPGMA Newick）。
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 
-#### 支持度估计
+### 支持度估计
 
 ### `--support-replicates`
 
@@ -99,12 +104,14 @@ otuformer diversity \
 
 - **类型/默认值/取值:** `int`; 默认 `0`。
 
+
 ### `--support-mode`
 
 - **用途:** 自助法模式：'subsample'（默认）或 'bootstrap'。
 - **兼容别名:** `--nj-bootstrap-mode`
 
 - **类型/默认值/取值:** `str`; 默认 `subsample` · 取值： subsample / bootstrap。
+
 
 ### `--subsample-ratio`
 
@@ -113,7 +120,7 @@ otuformer diversity \
 
 - **类型/默认值/取值:** `float`; 默认 `0.8`。
 
-#### 运行时与可复现性
+### 运行时与可复现性
 
 ### `--cpus`
 
@@ -121,7 +128,7 @@ otuformer diversity \
 
 - **类型/默认值/取值:** `int`; 默认 `8`。
 
-#### 输出与安全
+### 输出与安全
 
 ### `--out-dir`
 
@@ -129,11 +136,13 @@ otuformer diversity \
 
 - **类型/默认值/取值:** `Path`; 默认 `runs/diversity`。
 
+
 ### `--save-nj-tree`
 
 - **用途:** 将 OTU 质心 NJ Newick 保存到 <out-dir>/NJ_OTU.nwk。
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
+
 
 ### `--save-nj-centroids`
 
@@ -141,12 +150,14 @@ otuformer diversity \
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 
+
 ### `--overwrite`
 
 - **用途:** 清空已存在的非空输出目录。
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 - **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
+
 
 ## 输入
 

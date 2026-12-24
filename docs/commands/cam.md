@@ -40,13 +40,7 @@ otuformer cam \
 
 ## Parameters
 
-#### Input and identity
-
-### `--checkpoint`
-
-- **Purpose:** Path to the OTU-Former checkpoint (.ckpt or .pth).
-
-- **Type / default / values:** `Path`; required.
+### Input and identity
 
 ### `--input-images-dir`
 
@@ -55,6 +49,7 @@ otuformer cam \
 
 - **Type / default / values:** `Path`; required.
 
+
 ### `--input-data`
 
 - **Purpose:** Optional CSV with 'image' and 'label' columns. If omitted, all images in --input-images-dir are used. `image` values are text identities: a bare `0001` stays `0001`.
@@ -62,43 +57,14 @@ otuformer cam \
 
 - **Type / default / values:** `Path`; default `none`.
 
-#### CAM generation
+### Feature source
 
-### `--cam-method`
+### `--checkpoint`
 
-- **Purpose:** CAM algorithm: gradcam, gradcampp, layercam, scorecam, eigencam, ablationcam
+- **Purpose:** Path to the OTU-Former checkpoint (.ckpt or .pth).
 
-- **Type / default / values:** `str`; default `gradcam`. Values: gradcam / gradcampp / layercam / scorecam / eigencam / ablationcam.
+- **Type / default / values:** `Path`; required.
 
-### `--arch`
-
-- **Purpose:** Force architecture type (cnn, vit; auto-detected from model name if not set).
-
-- **Type / default / values:** `str`; default `none`. Values: cnn / vit (auto-detected when omitted).
-
-### `--target-layer-name`
-
-- **Purpose:** Specific model layer for CAM (auto-selected when omitted).
-
-- **Type / default / values:** `str`; default `none`.
-
-### `--image-weight`
-
-- **Purpose:** Blend weight of original image in CAM overlay (0-1).
-
-- **Type / default / values:** `float`; default `0.5`.
-
-### `--max-images`
-
-- **Purpose:** Maximum number of images to process (None = all).
-
-- **Type / default / values:** `int`; default `none`.
-
-### `--cam-batch-size`
-
-- **Purpose:** Batch size for CAM inference.
-
-- **Type / default / values:** `int`; default `32`.
 
 ### `--eval-transform`
 
@@ -106,11 +72,14 @@ otuformer cam \
 
 - **Type / default / values:** `str`; default `center-crop`. Values: center-crop / whole-specimen-pad.
 
-### `--num-workers`
+### Model
 
-- **Purpose:** Number of dataloader worker processes (reserved).
+### `--arch`
 
-- **Type / default / values:** `int`; default `4`.
+- **Purpose:** Force architecture type (cnn, vit; auto-detected from model name if not set).
+
+- **Type / default / values:** `str`; default `none`. Values: cnn / vit (auto-detected when omitted).
+
 
 ### `--model-name`
 
@@ -118,7 +87,50 @@ otuformer cam \
 
 - **Type / default / values:** `str`; default `vit_tiny_patch16_224`.
 
-#### Runtime and reproducibility
+### CAM generation
+
+### `--cam-method`
+
+- **Purpose:** CAM algorithm: gradcam, gradcampp, layercam, scorecam, eigencam, ablationcam
+
+- **Type / default / values:** `str`; default `gradcam`. Values: gradcam / gradcampp / layercam / scorecam / eigencam / ablationcam.
+
+
+### `--target-layer-name`
+
+- **Purpose:** Specific model layer for CAM (auto-selected when omitted).
+
+- **Type / default / values:** `str`; default `none`.
+
+
+### `--image-weight`
+
+- **Purpose:** Blend weight of original image in CAM overlay (0-1).
+
+- **Type / default / values:** `float`; default `0.5`.
+
+
+### `--max-images`
+
+- **Purpose:** Maximum number of images to process (None = all).
+
+- **Type / default / values:** `int`; default `none`.
+
+
+### `--cam-batch-size`
+
+- **Purpose:** Batch size for CAM inference.
+
+- **Type / default / values:** `int`; default `32`.
+
+### Runtime and reproducibility
+
+### `--num-workers`
+
+- **Purpose:** Number of dataloader worker processes (reserved).
+
+- **Type / default / values:** `int`; default `4`.
+
 
 ### `--device`
 
@@ -126,7 +138,7 @@ otuformer cam \
 
 - **Type / default / values:** `str`; default `auto`. Values: auto / cpu / cuda / mps.
 
-#### Output and safety
+### Output and safety
 
 ### `--out-dir`
 
@@ -134,11 +146,13 @@ otuformer cam \
 
 - **Type / default / values:** `Path`; default `runs/cam`.
 
+
 ### `--fig-format`
 
 - **Purpose:** Output format for CAM figures: png, jpg, pdf.
 
 - **Type / default / values:** `str`; default `png`. Values: png / jpg / pdf.
+
 
 ### `--save-npy`
 
@@ -146,11 +160,13 @@ otuformer cam \
 
 - **Type / default / values:** `str`; default `none`. Values: none / raw / normalized.
 
+
 ### `--dump-model-structure`
 
 - **Purpose:** Write model layer names to out-dir/model_layers.txt for --target-layer-name reference.
 
 - **Type / default / values:** `bool`; default `false`.
+
 
 ### `--overwrite`
 
@@ -158,6 +174,7 @@ otuformer cam \
 
 - **Type / default / values:** `bool`; default `false`.
 - **Constraints / effects:** Preflight runs before any deletion; execution failures leave partial output in place.
+
 
 ## Inputs
 

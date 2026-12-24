@@ -886,7 +886,8 @@ def test_card_covers_schema_once_and_argv_preserves_omission() -> None:
         {"input_images_dir": "i", "out_dir": "runs/a", "max_epochs": 50},
         executable=["otuformer"],
     )
-    assert same_as_default[-2:] == ["--max-epochs", "50"]
+    assert "--max-epochs" in same_as_default
+    assert same_as_default[same_as_default.index("--max-epochs") + 1] == "50"
 
     # finetune resume marks omitted experiment settings as inherited, not confirmed
     validation = module.validate_parameters(
@@ -2088,7 +2089,7 @@ def test_extract_help_places_new_options_in_their_panels() -> None:
         "--similarity-heatmap-order",
         "--similarity-heatmap-max",
     ):
-        assert flag in sections["Embedding evaluation and visualization"], flag
+        assert flag in sections["Evaluation and reporting"], flag
     for flag in (
         "--spatial-pca-map",
         "--spatial-query-csv",
@@ -2098,10 +2099,10 @@ def test_extract_help_places_new_options_in_their_panels() -> None:
         "--spatial-mask-categories",
         "--spatial-mask-display",
     ):
-        assert flag in sections["Spatial output and diagnostics"], flag
+        assert flag in sections["Evaluation and reporting"], flag
     runtime = sections["Runtime and reproducibility"]
     assert "--cpus" in runtime and "default: 8" in runtime
-    assert "--cpus" not in sections["Spatial output and diagnostics"]
+    assert "--cpus" not in sections["Evaluation and reporting"]
 
 
 def test_attention_help_states_its_feature_source_scope() -> None:
