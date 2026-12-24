@@ -1082,3 +1082,52 @@ def test_detection_curve_cadence_and_history_docs_consistency():
     ):
         for phrase in retired:
             assert phrase not in text, f"{name} still has retired cadence: {phrase}"
+
+
+def test_detection_performance_tracks_and_backend_acceptance_docs():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    design = (root / "docs/superpowers/specs/2026-12-22-downstream-detection-design.md").read_text()
+    plan = (root / "docs/superpowers/plans/2026-12-22-downstream-detection.md").read_text()
+    for phrase in (
+        "Scoped performance optimization tracks and per-backend acceptance",
+        "Device-synchronization-free decode and postprocessing",
+        "True batched inference and overlapped/pre-fetched preprocessing pipeline",
+        "No architecture changes are permitted inside these tracks",
+        "Transfer only bounded final candidate/results data to host",
+        "Performance acceptance is normative per backend",
+        "MPS measurements must not be extrapolated to CUDA or CPU",
+        "CPU:** correctness, parity, regression and benchmark runs are required",
+        "CUDA:** runs conditionally when a compatible GPU/CUDA/torch runtime is available",
+        "MPS:** runs on the documented Apple development hardware where available",
+        "Unknown/unavailable backends",
+        "report latency and throughput separately",
+        "Timing must be sync-correct",
+        "stage breakdown",
+        "output parity/quality evidence",
+        "host RSS and device peak allocated/reserved",
+        "MPS-to-CPU transfer",
+        "never substitute CPU or MPS results as CUDA evidence",
+    ):
+        assert phrase in design, phrase
+    for phrase in (
+        "Post-acceptance performance optimization and backend validation plan (2026-12-24)",
+        "Do not implement source, modify artifacts/CLI behavior or commit/push under this documentation update",
+        "P1 — Device-synchronization-free decode and postprocessing",
+        "P2 — True batched inference plus overlapped/pre-fetched preprocessing pipeline",
+        "B1 — Per-backend benchmark and acceptance matrix",
+        "must not be extrapolated across CPU, CUDA and MPS",
+        "CPU always on documented CPU hardware",
+        "run CUDA conditionally when available",
+        "run MPS on documented Apple development hardware where available",
+        "never silently skipped",
+        "sync-correct timing",
+        "latency (per-image and end-to-end) and throughput (images/s) separately",
+        "host RSS plus device peak allocated/reserved memory",
+        "synthetic Q300/C1 decoder probe",
+        "not a CUDA estimate or end-to-end gain",
+        "CUDA scalar reads also synchronize and must be independently measured",
+        "narrow docs regression assertions",
+    ):
+        assert phrase in plan, phrase

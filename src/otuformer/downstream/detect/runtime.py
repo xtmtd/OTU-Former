@@ -1245,8 +1245,10 @@ def _assert_scale_contract(base_contract: Mapping[str, Any], scale_contract: Map
 def _predict_settings(
     values: Mapping[str, Any], fusion_recipe: Any, plan: Any, categories: Any,
     category_indices: tuple[int, ...] | None, *, fusion: Any = None,
+    scale_plans: tuple[Any, ...] | None = None,
+    scale_sources: tuple[Any, ...] | None = None,
 ) -> dict[str, Any]:
-    return {
+    settings = {
         "fusion_recipe": fusion_recipe,
         "level_plan": plan,
         "fusion": fusion,
@@ -1259,7 +1261,14 @@ def _predict_settings(
         "detection_token_budget": values.get("detection_token_budget"),
         "tta_scales": tuple(values["tta_scales"]),
         "num_workers": int(values["num_workers"]),
+        "batch_size": int(values["batch_size"]),
+        "prefetch": True,
     }
+    if scale_plans is not None:
+        settings["scale_plans"] = tuple(scale_plans)
+    if scale_sources is not None:
+        settings["scale_sources"] = tuple(scale_sources)
+    return settings
 
 
 def _load_rgb_for_row(row: Any):
@@ -1280,15 +1289,9 @@ def run_detect_predict(
     explicit_options: frozenset[str] = frozenset(),
     command_line: str | None = None,
 ) -> dict[str, Any]:
-    import torch
-
     from .artifacts import DetectionProductWriter
-    from .model import DetectionBatch
     from .model_io import load_detection_head
-    from .prediction import (
-        decode_detections, merge_detection_scales, preflight_tta_scales, predict_detection,
-    )
-    from .features import prepare_detection_features
+    from .prediction import iter_predict_detection_batch, preflight_tta_scales
     from .recovery import open_detection_predictions
     from ...utils.progress import progress
     from ...vision.spatial_source import prepare_spatial_source
@@ -1475,63 +1478,40 @@ def run_detect_predict(
                 existing_predictions = {
                     key: entry[0] for key, entry in writer._numeric.items()
                 }
+            scale_sources_tuple = tuple(scale_source for scale_source, _ in scale_entries)
+            predict_settings = _predict_settings(
+                values, fusion_recipe, plan, categories, category_indices,
+                fusion=fusion,
+                scale_plans=(
+                    (plan, *(scale_plan for _, scale_plan in scale_entries))
+                    if scale_entries else None
+                ),
+                scale_sources=scale_sources_tuple if scale_entries else None,
+            )
+            pending_rows = tuple(
+                row for row in rows if existing_predictions.get(row.image_key) is None
+            )
+            pending_iterator = (
+                iter_predict_detection_batch(
+                    model, source, pending_rows, settings=predict_settings,
+                )
+                if pending_rows else iter(())
+            )
             failures: dict[str, str] = {}
             for row in progress(rows, desc="Detect predict", unit="image"):
                 try:
                     prediction = existing_predictions.get(row.image_key)
                     if prediction is None:
-                        if scale_entries:
-                            scale_predictions = []
-                            # Base scale prediction with fitted base plan.
-                            levels = prepare_detection_features(
-                                source, (row,), recipe=fusion_recipe, plan=plan,
-                                requires_grad=False, fusion=fusion,
-                                num_workers=int(values["num_workers"]),
-                                device=torch.device(device),
-                            )
-                            with torch.no_grad():
-                                output = model(DetectionBatch(rows=(row,), levels=(levels[0],), targets=None))
-                            scale_predictions.append(decode_detections(
-                                output.one_to_one[-1], row, levels[0][0].trace,
-                                min_score=values["min_score"], max_detections=None,
-                                scale_index=0, category_indices=None,
-                            ))
-                            for scale_index, (scale_source, scale_plan) in enumerate(scale_entries, start=1):
-                                scale_levels = prepare_detection_features(
-                                    scale_source, (row,), recipe=fusion_recipe,
-                                    plan=scale_plan, requires_grad=False, fusion=fusion,
-                                    num_workers=int(values["num_workers"]),
-                                    device=torch.device(device),
-                                )
-                                trace = scale_levels[0][0].trace
-                                expected = (
-                                    int(values["tta_scales"][scale_index - 1]),
-                                    int(values["tta_scales"][scale_index - 1]),
-                                )
-                                if tuple(int(v) for v in trace.view_wh) != expected:
-                                    raise ValueError("TTA source view size differs from requested scale")
-                                with torch.no_grad():
-                                    output = model(DetectionBatch(
-                                        rows=(row,), levels=(scale_levels[0],), targets=None,
-                                    ))
-                                scale_predictions.append(decode_detections(
-                                    output.one_to_one[-1], row, trace,
-                                    min_score=values["min_score"], max_detections=None,
-                                    scale_index=scale_index, category_indices=None,
-                                ))
-                            prediction = merge_detection_scales(
-                                tuple(scale_predictions), nms_iou=values["nms_iou"],
-                                max_detections=values["max_detections"],
-                                category_indices=category_indices,
-                            )
-                        else:
-                            prediction = predict_detection(
-                                model, source, row,
-                                settings=_predict_settings(
-                                    values, fusion_recipe, plan, categories, category_indices,
-                                    fusion=fusion,
-                                ),
-                            )
+                        try:
+                            prediction, pending_error = next(pending_iterator)
+                        except StopIteration as error:
+                            raise RuntimeError(
+                                "batched prediction lost a row result"
+                            ) from error
+                        if pending_error is not None:
+                            raise pending_error
+                        if prediction is None:
+                            raise RuntimeError("prediction produced no result")
                     writer.write_numeric(prediction)
                     if (
                         values["save_overlay"] != "none"

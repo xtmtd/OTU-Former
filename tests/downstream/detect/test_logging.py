@@ -130,6 +130,8 @@ def test_predict_resume_reuses_healthy_numeric_without_inference(monkeypatch, tr
         raise AssertionError("healthy numeric resume must not run inference")
 
     monkeypatch.setattr(prediction, "predict_detection", forbidden)
+    monkeypatch.setattr(prediction, "predict_detection_batch", forbidden)
+    monkeypatch.setattr(prediction, "iter_predict_detection_batch", forbidden)
     monkeypatch.setattr(features, "prepare_detection_features", forbidden)
     args = predict_args(data, fit / "head.pth", product, extra=[
         "--save-overlay", "color", "--output-bbox-format", "xyxy", "--resume",
@@ -235,3 +237,27 @@ def test_train_curve_failure_keeps_pair_and_resume_regenerates(tmp_path, monkeyp
     ])
     assert result.exit_code == 0, result.output
     assert (fit / "logs" / "training_curves_detect.pdf").read_bytes().startswith(b"%PDF")
+
+
+def test_predict_runtime_uses_batched_prediction_with_configured_batch_size(
+    monkeypatch, trained, tmp_path,
+):
+    data, fit, _product = trained
+    import otuformer.downstream.detect.prediction as prediction
+
+    calls = []
+    original = prediction.iter_predict_detection_batch
+
+    def spy(model, source, rows, *, settings):
+        calls.append(([row.image_key for row in rows], settings["batch_size"]))
+        return original(model, source, rows, settings=settings)
+
+    monkeypatch.setattr(prediction, "iter_predict_detection_batch", spy)
+    out = tmp_path / "batched"
+    result = invoke(predict_args(
+        data, fit / "head.pth", out,
+        extra=["--batch-size", "2", "--num-workers", "0"],
+    ))
+    assert result.exit_code == 0, result.output
+    assert calls and calls[0][0] == ["c.png", "e.png"]
+    assert calls[0][1] == 2

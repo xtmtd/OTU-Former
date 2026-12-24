@@ -98,6 +98,9 @@ def prepare_detection_features(
     device: torch.device | None = None,
     grid_cache: MutableMapping[str, Any] | None = None,
     cache_batch_size: int = 8,
+    feature_batch_size: int = 1,
+    prepared_views: Sequence[Any] | None = None,
+    prepared_grids: Sequence[Any] | None = None,
 ) -> tuple[tuple[SpatialLevel, ...], ...]:
     """Read one row, run shared fusion once and return selected pooled levels."""
     if not isinstance(recipe, SpatialFusionRecipe):
@@ -121,6 +124,14 @@ def prepare_detection_features(
         or cache_batch_size <= 0
     ):
         raise ValueError("cache_batch_size must be a positive integer")
+    if (
+        isinstance(feature_batch_size, bool)
+        or not isinstance(feature_batch_size, int)
+        or feature_batch_size <= 0
+    ):
+        raise ValueError("feature_batch_size must be a positive integer")
+    if prepared_views is not None and prepared_grids is not None:
+        raise ValueError("pass only one of prepared_views or prepared_grids")
     if augmentation != "none":
         if not bool(getattr(source, "online", False)):
             raise ValueError("augmented feature preparation requires an online source")
@@ -137,14 +148,41 @@ def prepare_detection_features(
     if fusion.executed_prefix < plan.executed_prefix:
         raise ValueError("fusion executed prefix is shorter than the level plan")
     row_list = tuple(rows)
-    prepared_grids: list[Any] = []
+    grids: list[Any] = []
     cache_enabled = (
         grid_cache is not None
         and bool(getattr(source, "online", False))
         and not requires_grad
         and augmentation == "none"
     )
-    if cache_enabled:
+    if prepared_views is not None:
+        if not bool(getattr(source, "online", False)) or requires_grad or augmentation != "none":
+            raise ValueError("prepared_views are only valid for frozen unaugmented online inference")
+        if grid_cache is not None:
+            raise ValueError("prepared_views cannot be combined with grid_cache")
+        views_list = list(prepared_views)
+        if len(views_list) != len(row_list):
+            raise ValueError("spatial source must yield exactly one view per row")
+        for start in range(0, len(views_list), feature_batch_size):
+            chunk_views = views_list[start : start + feature_batch_size]
+            chunk_grids = list(source.encode_views(
+                chunk_views, feature_source="block-grid", requires_grad=False,
+            ))
+            if len(chunk_grids) != len(chunk_views):
+                raise ValueError("spatial source must yield exactly one grid per row")
+            grids.extend(chunk_grids)
+    elif prepared_grids is not None:
+        if requires_grad or augmentation != "none":
+            raise ValueError("prepared_grids are only valid for frozen unaugmented inference")
+        grids = list(prepared_grids)
+        if len(grids) != len(row_list):
+            raise ValueError("spatial source must yield exactly one grid per row")
+        if any(
+            getattr(grid, "image_key", None) != row.image_key
+            for grid, row in zip(grids, row_list)
+        ):
+            raise ValueError("prepared_grids keys differ from detection rows")
+    elif cache_enabled:
         assert grid_cache is not None
         contract = getattr(source, "contract", None)
         contract_payload = (
@@ -169,8 +207,8 @@ def prepare_detection_features(
             })
             for row in row_list
         ]
-        prepared_grids = [grid_cache.get(key) for key in keys]
-        missing = [index for index, grid in enumerate(prepared_grids) if grid is None]
+        grids = [grid_cache.get(key) for key in keys]
+        missing = [index for index, grid in enumerate(grids) if grid is None]
         if missing:
             missing_rows = tuple(row_list[index] for index in missing)
             requests = [SpatialViewRequest(row=row, augmentation="none") for row in missing_rows]
@@ -180,13 +218,13 @@ def prepare_detection_features(
             for start in range(0, len(views), cache_batch_size):
                 stop = min(len(views), start + cache_batch_size)
                 chunk_views = views[start:stop]
-                grids = list(source.encode_views(
+                encoded_chunk = list(source.encode_views(
                     chunk_views, feature_source="block-grid", requires_grad=False,
                 ))
-                if len(grids) != len(chunk_views):
+                if len(encoded_chunk) != len(chunk_views):
                     raise ValueError("spatial source must yield exactly one grid per row")
-                for index, grid in zip(missing[start:stop], grids):
-                    prepared_grids[index] = grid
+                for index, grid in zip(missing[start:stop], encoded_chunk):
+                    grids[index] = grid
                     grid_cache[keys[index]] = grid
     elif bool(getattr(source, "online", False)) and (
         requires_grad or augmentation != "none"
@@ -214,23 +252,22 @@ def prepare_detection_features(
         if len(views) != len(row_list):
             raise ValueError("spatial source must yield exactly one view per row")
         for view in views:
-            grids = list(source.encode_views(
+            encoded = list(source.encode_views(
                 [view], feature_source="block-grid",
                 requires_grad=bool(requires_grad),
             ))
-            if len(grids) != 1:
+            if len(encoded) != 1:
                 raise ValueError("spatial source must yield exactly one grid per row")
-            prepared_grids.append(grids[0])
+            grids.append(encoded[0])
     else:
         grids = list(source.iter_grids(
             row_list, feature_source="block-grid",
-            batch_size=1, num_workers=num_workers,
+            batch_size=feature_batch_size, num_workers=num_workers,
         ))
         if len(grids) != len(row_list):
             raise ValueError("spatial source must yield exactly one grid per row")
-        prepared_grids = grids
     output: list[tuple[SpatialLevel, ...]] = []
-    for row, grid in zip(row_list, prepared_grids):
+    for row, grid in zip(row_list, grids):
         layer_tensors = (
             tuple(grid.layer_descriptors)
             if grid.layer_descriptors is not None

@@ -157,17 +157,17 @@ Options are grouped by shared role first, then by the leaf-specific options for 
 
 ### `--batch-size`
 
-- **Purpose:** Batch size for online spatial encoding/training and recorded prediction provenance.
+- **Purpose:** Batch size for online spatial encoding/training and batched prediction inference.
 - **Applies to:** `train`, `predict`
 - **Type / default / values:** `int`; default `4`.
-- **Constraints / effects:** Must be positive. `train` uses it for head updates and online feature preparation; combined one-to-many and CDN queries (when enabled) make memory scale with batch size, so lower it if the device runs out of memory. `predict` records it for provenance and processes images serially.
+- **Constraints / effects:** Must be positive. `train` uses it for head updates and online feature preparation; combined one-to-many and CDN queries (when enabled) make memory scale with batch size, so lower it if the device runs out of memory. `predict` executes true image batches for source encoding/fusion, model forward and decode with bounded one-batch prefetch across preprocessing; lower it if device memory is insufficient. Request order, per-row failure isolation, resume, logs and artifacts remain unchanged.
 
 ### `--num-workers`
 
 - **Purpose:** DataLoader workers for online image loading and preparation.
 - **Applies to:** `train`, `predict`
 - **Type / default / values:** `int`; default `4`.
-- **Constraints / effects:** Must be nonnegative; `0` loads on the caller. Cached spatial inputs need no image-preparation workers.
+- **Constraints / effects:** Must be nonnegative; `0` loads on the caller. `predict` uses workers for image preparation overlapped with the current batch under a bounded prefetch depth; cached spatial inputs need no image-preparation workers.
 
 ### `--cpus`
 
