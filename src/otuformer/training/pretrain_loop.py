@@ -26,6 +26,7 @@ from otuformer.constants import (
 )
 import argparse
 import json
+import time
 from otuformer.training.dataset import collate_pretrain_geometry
 from otuformer.training.dense_recipe import (
     CONFIG_KEY,
@@ -145,6 +146,13 @@ from .reporting import (
     _relational_queue_metrics,
     prepare_evaluation_manifest,
     protected_evaluation_inputs,
+)
+from .epoch_reporting import (
+    EpochLossAccumulator,
+    EpochSummary,
+    format_epoch_summary,
+    format_training_end,
+    format_training_start,
 )
 from .runtime import (
     _capture_rng_state,
@@ -1035,10 +1043,8 @@ def run_pretrain(
         dense_enabled=dense_settings is not None and dense_settings.enabled,
     )
     compute_embedding_metrics = bool(getattr(args, "compute_embedding_metrics", True))
-    epoch_logger = (
-        EnhancedMetricsLogger(logs_dir / "metrics.pretrain.csv", mode="pretrain")
-        if compute_embedding_metrics
-        else None
+    epoch_logger = EnhancedMetricsLogger(
+        logs_dir / "metrics.pretrain.csv", mode="pretrain"
     )
     # One evaluation snapshot per invocation, taken after the tee is active and
     # before any save can decode images. A manifest that cannot be prepared
@@ -1181,6 +1187,16 @@ def run_pretrain(
         print(
             f"[Info] Resume from {resume_path} at epoch {start_epoch}, iteration {global_step}"
         )
+    accepted_updates: int | None = None if resume_ckpt is not None else 0
+    if resume_ckpt is not None and "accepted_updates" in resume_ckpt:
+        saved_updates = resume_ckpt["accepted_updates"]
+        if (
+            isinstance(saved_updates, bool)
+            or not isinstance(saved_updates, int)
+            or saved_updates < 0
+        ):
+            raise ValueError("accepted_updates must be a non-negative integer")
+        accepted_updates = saved_updates
     queue: RelationalQueue | None = None
     if preparation.active:
         data = preparation.data
@@ -1280,6 +1296,26 @@ def run_pretrain(
             "resume best-effort."
         )
 
+    if start_epoch < int(args.max_epochs):
+        print(format_training_start(
+            "Pretrain",
+            resuming=resume_ckpt is not None,
+            start_epoch=start_epoch + 1,
+            total_epochs=int(args.max_epochs),
+            optimizer_update=accepted_updates,
+            schedule=str(getattr(args, "lr_schedule", "warmup-cosine")),
+            warmup_epochs=float(getattr(args, "warmup_epochs", 3.0)),
+            validation_every=(
+                int(args.save_every_epochs)
+                if compute_embedding_metrics and not manifest_unavailable
+                else None
+            ),
+            monitor=None,
+            direction=None,
+            selection="final_latest",
+            stopping_policy="horizon",
+            patience_epochs=None,
+        ))
     for epoch in range(start_epoch, args.max_epochs):
         # Restore the resumed RNG exactly once. Restoring every epoch would
         # restart every non-saving epoch from the last checkpoint's state and
@@ -1287,6 +1323,8 @@ def run_pretrain(
         if pending_rng_restore is not None:
             _restore_rng_state(pending_rng_restore)
             pending_rng_restore = None
+        epoch_started = time.monotonic()
+        epoch_loss = EpochLossAccumulator()
         cosine_sim = 0.0
         student.train()
         pbar = progress(loader, desc=f"Epoch {epoch + 1}/{args.max_epochs}")
@@ -1816,6 +1854,9 @@ def run_pretrain(
                     f"iteration {global_step}; refusing to advance the EMA, FIFO or "
                     "save a checkpoint. Check the optimizer coefficients."
                 )
+            if accepted_updates is not None:
+                accepted_updates += 1
+            epoch_loss.add(total_loss)
 
             m = float(momentum_schedule[iter_idx])
             update_teacher(student, teacher, m)
@@ -2161,6 +2202,8 @@ def run_pretrain(
                     completed_steps=int(global_step),
                     ranking=ranking_objective,
                 )
+            if accepted_updates is not None:
+                ckpt["accepted_updates"] = accepted_updates
             ckpt_path = out_dir / f"SSL_epoch_{epoch + 1:04d}.pth"
             save_checkpoint(ckpt, ckpt_path)
             shutil.copy(str(ckpt_path), out_dir / "SSL_latest.pth")
@@ -2174,11 +2217,53 @@ def run_pretrain(
                         old_ckpt.unlink(missing_ok=True)
                         print(f"[Info] Deleted old checkpoint {old_ckpt.name}")
 
-        # Console/log epoch marker: progress bars are terminal-only, so a
-        # redirected run still shows training position.
-        print(f"[Info] Epoch {epoch + 1}/{args.max_epochs} complete", flush=True)
+        elapsed_seconds = time.monotonic() - epoch_started
+        epoch_mean_loss = epoch_loss.mean()
+        lr_groups = {
+            f"group_{index}": float(group["lr"])
+            for index, group in enumerate(optimizer.param_groups)
+        }
+        epoch_fields = {
+            "total_epochs": int(args.max_epochs),
+            "optimizer_update": accepted_updates,
+            "train_loss": epoch_mean_loss,
+            "elapsed_seconds": elapsed_seconds,
+            "lr_group_0": lr_groups.get("group_0"),
+            "lr_group_1": lr_groups.get("group_1"),
+        }
+        if epoch_logger is not None:
+            epoch_logger.log(
+                epoch=epoch + 1, split="training_epoch", metrics=epoch_fields
+            )
+        summary = EpochSummary(
+            task="Pretrain",
+            epoch=epoch + 1,
+            total_epochs=int(args.max_epochs),
+            optimizer_update=accepted_updates,
+            train_loss=epoch_mean_loss,
+            components={},
+            validation={},
+            monitor=None,
+            monitor_value=None,
+            best_epoch=None,
+            best_value=None,
+            lr_groups=lr_groups,
+            elapsed_seconds=elapsed_seconds,
+        )
+        print(format_epoch_summary(summary), flush=True)
 
     instant_logger.plot(
         logs_dir, epoch_logger.path if epoch_logger is not None else None
     )
+    print(format_training_end(
+        "Pretrain",
+        status="completed",
+        reason="horizon",
+        epoch=int(args.max_epochs),
+        optimizer_update=accepted_updates,
+        selection="final_latest",
+        monitor=None,
+        best_epoch=None,
+        best_value=None,
+    ))
     print(f"[Info] SSL pretraining complete. Logs: {logs_dir}")

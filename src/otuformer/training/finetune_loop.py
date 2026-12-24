@@ -19,6 +19,7 @@ from pathlib import Path
 import argparse
 import copy
 import json
+import time
 from otuformer.utils.logging import log_block
 from otuformer.utils.progress import progress
 from otuformer.utils.size import (
@@ -118,6 +119,12 @@ from .reporting import (
     _compute_instant_metrics,
     prepare_evaluation_manifest,
     protected_evaluation_inputs,
+)
+from .epoch_reporting import (
+    EpochSummary,
+    format_epoch_summary,
+    format_training_end,
+    format_training_start,
 )
 from .runtime import (
     _phase_done,
@@ -872,10 +879,8 @@ def run_finetune(
     )
 
     compute_embedding_metrics = bool(getattr(args, "compute_embedding_metrics", True))
-    epoch_logger = (
-        EnhancedMetricsLogger(logs_dir / "metrics.finetune.csv", mode="pretrain")
-        if compute_embedding_metrics
-        else None
+    epoch_logger = EnhancedMetricsLogger(
+        logs_dir / "metrics.finetune.csv", mode="finetune"
     )
 
     eval_image_size = (
@@ -956,7 +961,30 @@ def run_finetune(
         )
     _phase_done("loss, optimizer and recovery", phase)
 
+    if start_epoch < int(args.finetune_epochs):
+        print(format_training_start(
+            "Finetune",
+            resuming=resume_path is not None,
+            start_epoch=start_epoch + 1,
+            total_epochs=int(args.finetune_epochs),
+            optimizer_update=int(lr_state["completed_updates"]),
+            schedule=str(lr_schedule),
+            warmup_epochs=float(lr_warmup_epochs),
+            validation_every=(
+                int(args.save_every_epochs)
+                if compute_embedding_metrics
+                and epoch_logger is not None
+                and not manifest_unavailable
+                else None
+            ),
+            monitor=None,
+            direction=None,
+            selection="final_latest",
+            stopping_policy="horizon",
+            patience_epochs=None,
+        ))
     for epoch in range(start_epoch, args.finetune_epochs):
+        epoch_started = time.monotonic()
         model.train()
         loss_fn.train()
         running = 0.0
@@ -1315,11 +1343,64 @@ def run_finetune(
                 patch_support_spec=readout_patch_spec if readout_mode else None,
             )
 
-        # Console/log epoch marker: progress bars are terminal-only, so a
-        # redirected run still shows training position.
-        print(f"[Info] Epoch {epoch + 1}/{args.finetune_epochs} complete", flush=True)
+        elapsed_seconds = time.monotonic() - epoch_started
+        completed_update = int(lr_state["completed_updates"])
+        lr_groups = {
+            f"group_{index}": float(group["lr"])
+            for index, group in enumerate(optimizer.param_groups)
+        }
+        epoch_fields = {
+            "total_epochs": int(args.finetune_epochs),
+            "optimizer_update": completed_update,
+            "train_loss": avg_loss,
+            "loss_main": avg_loss - avg_compact if has_compact else "",
+            "loss_compact": avg_compact if has_compact else "",
+            "elapsed_seconds": elapsed_seconds,
+            "lr_group_0": lr_groups.get("group_0"),
+            "lr_group_1": lr_groups.get("group_1"),
+            "lr_group_2": lr_groups.get("group_2"),
+            "lr_group_3": lr_groups.get("group_3"),
+        }
+        if epoch_logger is not None:
+            epoch_logger.log(
+                epoch=epoch + 1, split="training_epoch", metrics=epoch_fields
+            )
+        summary = EpochSummary(
+            task="Finetune",
+            epoch=epoch + 1,
+            total_epochs=int(args.finetune_epochs),
+            optimizer_update=completed_update,
+            train_loss=avg_loss,
+            components=(
+                {
+                    "loss_main": avg_loss - avg_compact,
+                    "loss_compact": avg_compact,
+                }
+                if has_compact
+                else {}
+            ),
+            validation={},
+            monitor=None,
+            monitor_value=None,
+            best_epoch=None,
+            best_value=None,
+            lr_groups=lr_groups,
+            elapsed_seconds=elapsed_seconds,
+        )
+        print(format_epoch_summary(summary), flush=True)
 
     instant_logger.plot(
         logs_dir, epoch_logger.path if epoch_logger is not None else None
     )
+    print(format_training_end(
+        "Finetune",
+        status="completed",
+        reason="horizon",
+        epoch=int(args.finetune_epochs),
+        optimizer_update=int(lr_state["completed_updates"]),
+        selection="final_latest",
+        monitor=None,
+        best_epoch=None,
+        best_value=None,
+    ))
     print(f"[Info] ArcFace fine-tuning complete. Logs: {logs_dir}")

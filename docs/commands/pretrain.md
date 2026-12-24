@@ -428,10 +428,10 @@ covers the whole manifest, not only the sampled rows.
 
 If the manifest cannot be prepared (missing, malformed, ambiguous or non-file
 entries), the run prints one warning, skips periodic embedding evaluation for
-this invocation, and keeps training. The epoch metrics logger is still created
-and passed to the training-curves plot, so a run whose evaluation never succeeds
-keeps a header-only `metrics.pretrain.csv`; `--disable-embedding-metrics` is the
-separate explicit switch that omits the logger and bypasses manifest work.
+this invocation, and keeps training. The epoch metrics file still records each
+completed epoch with `split=training_epoch` and leaves embedding metric cells
+blank; `--disable-embedding-metrics` also skips embedding evaluation, periodic
+UMAP and manifest preparation while retaining those epoch rows.
 
 - **Type / default / values:** `int`; default `10000`.
 
@@ -542,14 +542,14 @@ On Apple GPUs some antialiased resampling backward kernels are unimplemented in 
 
 - `logs/pretrain.log` — Run log
 - `SSL_latest.pth`, `SSL_epoch_*.pth` — Model checkpoints, written to `--out-dir` (there is no `checkpoints/` subdirectory and no `SSL_best.pth`)
-- `logs/metrics.pretrain.csv` — Periodic embedding metrics
+- `logs/metrics.pretrain.csv` — Periodic embedding metrics and completed `training_epoch` summary rows
 - `logs/instant_metrics.pretrain.csv` — Per-iteration training metrics
 - `logs/training_curves_pretrain.pdf` — Training-curve plot
 - `logs/umap.train.epoch_<N>.pdf` — Periodic UMAP plots (when not disabled)
 
 ### Instant pretrain metrics
 
-`logs/instant_metrics.pretrain.csv` carries the constant-per-run `ssl_method`, `dino_centering` and `koleo_weight` settings plus the new CLS diagnostics, weighted component losses and KoLeo status/counts. This is the only schema that changed in this release; `metrics.pretrain.csv` (epoch metrics) and the fine-tune instant metrics keep their previous columns.
+`logs/instant_metrics.pretrain.csv` carries the constant-per-run `ssl_method`, `dino_centering` and `koleo_weight` settings plus the CLS diagnostics, weighted component losses and KoLeo status/counts; its sampled step meaning is unchanged. `logs/metrics.pretrain.csv` keeps its embedding columns for evaluation splits and appends full-epoch fields (`total_epochs`, `optimizer_update`, `train_loss`, `monitor`, `monitor_value`, `best_epoch`, `best_value`, `elapsed_seconds`, `lr_group_0`, `lr_group_1`). A `split=training_epoch` row is written once per completed epoch after checkpoint/evaluation work succeeds; its embedding cells are blank, and evaluation rows leave the epoch-only fields blank. `train_loss` is the mean over successfully applied optimizer objectives, not a mean of sampled step rows. Pretrain has no best selector; its curve labels the final completed epoch as final/latest. Existing headers migrate by appending blank fields while preserving historical cells.
 
 - Blank `ssl_method` on a migrated row means unknown/unrecorded, not "relational": the resumed invocation is never backfilled into historical rows.
 - Under a recorded method, a blank inactive setting is N/A (for example `dino_centering` under relational), and the JSON form records `null`, never an observed zero. `koleo_weight` is shared, so every new row records it numerically, including `0`; the KoLeo loss cells stay blank while the regularizer is disabled.

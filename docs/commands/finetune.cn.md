@@ -333,7 +333,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 抽样在解码任何图像之前完成：启动时冻结评估行的顺序、解析后的路径与标签，再沿用原有的带种子、排序后的子集规则。因此大于上限的清单不会被完整解码，运行中修改 CSV 也不会改变本次评估的样本集合；下一次调用（包括 `--resume`）会重新读取。所有选中的路径必须已经是存在的文件，且该校验覆盖整份清单，而不只是抽样后的行。
 
-如果清单无法准备（缺失、格式错误、引用歧义或不是文件），运行只打印一条警告，本次调用跳过周期性嵌入评估并继续训练。epoch 指标记录器仍会创建并传给训练曲线绘图，因此评估始终失败的运行会留下只有表头的 `metrics.finetune.csv`；`--disable-embedding-metrics` 是另一个显式开关，会跳过记录器并绕过清单准备工作。
+如果清单无法准备（缺失、格式错误、引用歧义或不是文件），运行只打印一条警告，本次调用跳过周期性嵌入评估并继续训练。epoch 指标文件仍会以 `split=training_epoch` 记录每个完成 epoch，并将嵌入指标单元格留空；`--disable-embedding-metrics` 也会跳过嵌入评估、周期 UMAP 与清单准备，但保留这些 epoch 行。
 
 - **类型/默认值/取值:** `int`; 默认 `10000`。
 
@@ -443,14 +443,14 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - `logs/finetune.log` — 运行日志
 - `finetune_latest.pth`、`finetune_epoch_*.pth` — 模型检查点，写入 `--out-dir` 根目录（不存在 `checkpoints/` 子目录，也没有 `finetune_best.pth`）
-- `logs/metrics.finetune.csv` — 周期嵌入指标
+- `logs/metrics.finetune.csv` — 周期嵌入指标与已完成的 `training_epoch` 摘要行
 - `logs/instant_metrics.finetune.csv` — 每次迭代的训练指标
 - `logs/loss_diagnostics.finetune.csv` — v0.8.0 每轮损失诊断
 - `logs/batch_ids.finetune.jsonl` — 训练批次 ID 轨迹（仅当传入 `--trace-batch-ids`）
 - `logs/training_curves_finetune.pdf` — 训练曲线图
 - `logs/umap.train.epoch_<N>.pdf` — 周期 UMAP 图（未禁用时）
 
-终端损失报告：每个 epoch 打印平均总损失。仅当 `subcenter-arcface-compact` 模式且 `--compact-weight` 非零时，才额外打印 `loss split: main=… compact=…`，因为只有该模式存在第二个可拆分的损失项。CSV 仍只保留总 `loss` 列，compact 项自身的统计仍在 `logs/loss_diagnostics.finetune.csv` 中。
+终端损失报告：每个 epoch 打印平均总损失。仅当 `subcenter-arcface-compact` 模式且 `--compact-weight` 非零时，才额外打印 `loss split: main=… compact=…`。既有即时 CSV 只保留总 `loss` 列，compact 项自身的统计仍在 `logs/loss_diagnostics.finetune.csv` 中。`logs/metrics.finetune.csv` 保留嵌入列并追加 `training_epoch` 字段（`total_epochs`、`optimizer_update`、`train_loss`、`monitor`、`monitor_value`、`best_epoch`、`best_value`、`elapsed_seconds`、`lr_group_0` 到 `lr_group_3`、`loss_main`、`loss_compact`）。每个完成 epoch 在 checkpoint/评估成功后写入；`train_loss` 使用可用批次的均值，跳过批次不计入且不编造损失值。旧表头通过追加空字段迁移；评估行将仅 epoch 字段留空。
 
 嵌入质量指标使用共享的 [嵌入指标](embedding-metrics.cn.md) 定义与字段名。
 

@@ -341,10 +341,10 @@ covers the whole manifest, not only the sampled rows.
 
 If the manifest cannot be prepared (missing, malformed, ambiguous or non-file
 entries), the run prints one warning, skips periodic embedding evaluation for
-this invocation, and keeps training. The epoch metrics logger is still created
-and passed to the training-curves plot, so a run whose evaluation never succeeds
-keeps a header-only `metrics.finetune.csv`; `--disable-embedding-metrics` is the
-separate explicit switch that omits the logger and bypasses manifest work.
+this invocation, and keeps training. The epoch metrics file still records each
+completed epoch with `split=training_epoch` and leaves embedding metric cells
+blank; `--disable-embedding-metrics` also skips embedding evaluation, periodic
+UMAP and manifest preparation while retaining those epoch rows.
 
 - **Type / default / values:** `int`; default `10000`.
 
@@ -455,14 +455,14 @@ On Apple GPUs some antialiased resampling backward kernels are unimplemented in 
 
 - `logs/finetune.log` — Run log
 - `finetune_latest.pth`, `finetune_epoch_*.pth` — Model checkpoints, written to `--out-dir` (there is no `checkpoints/` subdirectory and no `finetune_best.pth`)
-- `logs/metrics.finetune.csv` — Periodic embedding metrics
+- `logs/metrics.finetune.csv` — Periodic embedding metrics and completed `training_epoch` summary rows
 - `logs/instant_metrics.finetune.csv` — Per-iteration training metrics
 - `logs/loss_diagnostics.finetune.csv` — Per-epoch v0.8.0 loss diagnostics
 - `logs/batch_ids.finetune.jsonl` — Training-batch ID trace (only with `--trace-batch-ids`)
 - `logs/training_curves_finetune.pdf` — Training-curve plot
 - `logs/umap.train.epoch_<N>.pdf` — Periodic UMAP plots (when not disabled)
 
-Terminal loss reporting: each epoch prints the average total loss. Only the `subcenter-arcface-compact` mode with a non-zero `--compact-weight` also prints `loss split: main=… compact=…`, because only that mode has a second term to separate. The CSVs keep the single total `loss`, and the compact term's own statistics stay in `logs/loss_diagnostics.finetune.csv`.
+Terminal loss reporting: each epoch prints the average total loss. Only the `subcenter-arcface-compact` mode with a non-zero `--compact-weight` also prints `loss split: main=… compact=…`. The existing instant CSV keeps the single total `loss`, and the compact term's own statistics stay in `logs/loss_diagnostics.finetune.csv`. `logs/metrics.finetune.csv` keeps embedding columns and appends `training_epoch` fields (`total_epochs`, `optimizer_update`, `train_loss`, `monitor`, `monitor_value`, `best_epoch`, `best_value`, `elapsed_seconds`, `lr_group_0` through `lr_group_3`, `loss_main`, `loss_compact`). Each completed epoch is written after checkpoint/evaluation work succeeds; `train_loss` uses the usable-batch mean and skipped batches are excluded without inventing loss values. Existing headers migrate by appending blank fields; evaluation rows leave epoch-only fields blank.
 
 Embedding-quality metrics use the shared [embedding metrics](embedding-metrics.md) definitions and field names.
 

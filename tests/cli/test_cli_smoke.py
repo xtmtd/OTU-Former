@@ -1,4 +1,5 @@
 import argparse
+import csv
 import functools
 import inspect
 import json
@@ -2664,7 +2665,7 @@ def test_pretrain_save_every_epochs_and_console_progress(tmp_path):
         ],
     )
     assert result.exit_code == 0
-    assert "[Info] Epoch 1/2 complete" in result.output
+    assert "[Info] Pretrain train: epoch_complete epoch=1/2" in result.output
     # Progress bars are terminal-only: nothing may reach the run log.
     assert "\r" not in (out_dir / "logs" / "pretrain.log").read_text(encoding="utf-8")
     assert (out_dir / "SSL_epoch_0001.pth").exists()
@@ -2763,7 +2764,11 @@ def test_pretrain_embedding_metrics_and_umap_toggle(tmp_path):
         ],
     )
     assert result_off.exit_code == 0
-    assert not (out_dir_off / "logs" / "metrics.pretrain.csv").exists()
+    metrics_off = out_dir_off / "logs" / "metrics.pretrain.csv"
+    assert metrics_off.exists()
+    rows = list(csv.DictReader(metrics_off.open(encoding="utf-8")))
+    assert rows and all(row["split"] == "training_epoch" for row in rows)
+    assert all(row["NMI"] == "" for row in rows)
 
 
 def test_pretrain_log_contains_command_params_and_stderr_on_error(
@@ -4122,7 +4127,9 @@ def test_extract_metrics_include_balanced_probe_and_empty_unavailable_values(tmp
     from otuformer.training.reporting import EnhancedMetricsLogger
 
     trainer_logger = EnhancedMetricsLogger(tmp_path / "trainer_fields.csv")
-    expected_keys = set(trainer_logger.fieldnames) - {"epoch", "split"}
+    from otuformer.training.reporting import _ENHANCED_METRIC_FIELDS
+
+    expected_keys = set(_ENHANCED_METRIC_FIELDS)
     assert expected_keys <= set(values)
 
     assert float(values["Linear_Probing_Acc"]) >= 0.0

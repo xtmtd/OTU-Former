@@ -246,7 +246,29 @@ def test_disabled_metrics_skip_manifest_preparation(tmp_path, monkeypatch):
     monkeypatch.setattr(trainer, "prepare_evaluation_manifest", boom)
     trainer.run_pretrain(args)
 
-    assert not (tmp_path / "out" / "logs" / "metrics.pretrain.csv").exists()
+    path = tmp_path / "out" / "logs" / "metrics.pretrain.csv"
+    assert path.exists()
+    rows = list(csv.DictReader(path.open(encoding="utf-8")))
+    assert [row["split"] for row in rows] == ["training_epoch"]
+    assert rows[0]["train_loss"] != ""
+    assert all(rows[0][column] == "" for column in ("NMI", "ARI", "mAP"))
+
+
+def test_report_publication_failure_does_not_emit_completed_success(
+    tmp_path, monkeypatch, capsys
+):
+    args = _pretrain_args(tmp_path)
+    from otuformer.training import reporting
+
+    def failed_plot(*_args, **_kwargs):
+        raise RuntimeError("curve publication failed")
+
+    monkeypatch.setattr(reporting.InstantMetricsLogger, "plot", failed_plot)
+    with pytest.raises(RuntimeError, match="curve publication failed"):
+        trainer.run_pretrain(args)
+    output = capsys.readouterr().out
+    assert "[Info] Pretrain train: epoch_complete epoch=1/1" in output
+    assert "status=completed" not in output
 
 
 def test_evaluation_manifest_phase_keeps_the_recovery_timer(tmp_path, monkeypatch):

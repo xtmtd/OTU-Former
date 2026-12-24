@@ -450,14 +450,14 @@ def test_dense_diagnostics_reach_the_training_curves_pdf(tmp_path):
 
 
 def test_all_off_run_keeps_a_single_page_pdf(tmp_path):
-    """Without dense columns the PDF keeps exactly its historical page."""
+    """Without dense columns the PDF keeps the main page plus epoch-summary page."""
     import re
 
     args = _args(tmp_path, "plain")
     pretrain_loop_module.run_pretrain(args)
     pdf_path = Path(args.out_dir) / "logs" / "training_curves_pretrain.pdf"
     pages = len(re.findall(rb"/Type\s*/Page[^s]", pdf_path.read_bytes()))
-    assert pages == 1, pages
+    assert pages == 2, pages
 
 
 @pytest.mark.skipif(

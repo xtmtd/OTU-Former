@@ -48,9 +48,13 @@ to them rather than restating them.
 ## CSV Fields
 
 `extract` writes `metrics.csv` when `--label-csv` provides at least two classes.
-All three commands use the same field names: `kNN_Acc_k1`, `kNN_Acc_k5`,
+All three commands use the same embedding field names: `kNN_Acc_k1`, `kNN_Acc_k5`,
 `kNN_Acc_k20`, `Linear_Probing_Acc`, `Linear_Probing_Balanced_Acc`, `mAP`,
-`Recall@k`, and `Silhouette_Score`.
+`Recall@k`, and `Silhouette_Score`. `pretrain` and `finetune` also append
+completed-epoch fields to their existing `metrics.<task>.csv` rows with
+`split=training_epoch` (objective, update count, elapsed time, and applicable
+optimizer-group LR columns); embedding cells stay blank on those rows and
+epoch-only fields stay blank on evaluation rows.
 
 `cluster` also writes a `metrics.csv`, but it is a different product: one row per
 cutoff with partition-quality columns and the tree-level `monophyly_proportion`,

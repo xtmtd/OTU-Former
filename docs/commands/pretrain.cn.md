@@ -420,7 +420,7 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 抽样在解码任何图像之前完成：启动时冻结评估行的顺序、解析后的路径与标签，再沿用原有的带种子、排序后的子集规则。因此大于上限的清单不会被完整解码，运行中修改 CSV 也不会改变本次评估的样本集合；下一次调用（包括 `--resume`）会重新读取。所有选中的路径必须已经是存在的文件，且该校验覆盖整份清单，而不只是抽样后的行。
 
-如果清单无法准备（缺失、格式错误、引用歧义或不是文件），运行只打印一条警告，本次调用跳过周期性嵌入评估并继续训练。epoch 指标记录器仍会创建并传给训练曲线绘图，因此评估始终失败的运行会留下只有表头的 `metrics.pretrain.csv`；`--disable-embedding-metrics` 是另一个显式开关，会跳过记录器并绕过清单准备工作。
+如果清单无法准备（缺失、格式错误、引用歧义或不是文件），运行只打印一条警告，本次调用跳过周期性嵌入评估并继续训练。epoch 指标文件仍会以 `split=training_epoch` 记录每个完成 epoch，并将嵌入指标单元格留空；`--disable-embedding-metrics` 也会跳过嵌入评估、周期 UMAP 与清单准备，但保留这些 epoch 行。
 
 - **类型/默认值/取值:** `int`; 默认 `10000`。
 
@@ -530,14 +530,14 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 - `logs/pretrain.log` — 运行日志
 - `SSL_latest.pth`、`SSL_epoch_*.pth` — 模型检查点，写入 `--out-dir` 根目录（不存在 `checkpoints/` 子目录，也没有 `SSL_best.pth`）
-- `logs/metrics.pretrain.csv` — 周期嵌入指标
+- `logs/metrics.pretrain.csv` — 周期嵌入指标与已完成的 `training_epoch` 摘要行
 - `logs/instant_metrics.pretrain.csv` — 每次迭代的训练指标
 - `logs/training_curves_pretrain.pdf` — 训练曲线图
 - `logs/umap.train.epoch_<N>.pdf` — 周期 UMAP 图（未禁用时）
 
 ### 每次迭代的训练指标
 
-`logs/instant_metrics.pretrain.csv` 增加了每轮恒定的 `ssl_method`、`dino_centering`、`koleo_weight` 设置，以及新的 CLS 诊断、加权分量损失与 KoLeo 状态/计数。这是本次发布中唯一变更的表结构；`metrics.pretrain.csv`（每 epoch 指标）与微调即时指标保持原有列。
+`logs/instant_metrics.pretrain.csv` 增加每轮恒定的 `ssl_method`、`dino_centering`、`koleo_weight` 设置，以及 CLS 诊断、加权分量损失与 KoLeo 状态/计数；其采样 step 的含义不变。`logs/metrics.pretrain.csv` 为评估 split 保留嵌入列，并追加完整 epoch 字段（`total_epochs`、`optimizer_update`、`train_loss`、`monitor`、`monitor_value`、`best_epoch`、`best_value`、`elapsed_seconds`、`lr_group_0`、`lr_group_1`）。每个完成 epoch 在 checkpoint/评估成功后写入一行 `split=training_epoch`；其嵌入单元格为空，评估行将仅 epoch 字段留空。`train_loss` 是实际应用优化器目标值的均值，不是采样 step 行的均值。Pretrain 没有最佳选择器，曲线以 final/latest 标出最后完成的 epoch。旧表头会通过追加空字段迁移，同时保留历史单元格。
 
 - 迁移后行上的空白 `ssl_method` 表示未知/未记录，而不是“relational”：续跑时的调用参数不会回填到历史行。
 - 在已记录方法下，空白的不适用设置表示 N/A（例如 relational 下的 `dino_centering`），JSON 形式记为 `null`，而不是观测到的 0。`koleo_weight` 是共享设置，因此新行都会以数值记录，包括 `0`；正则项禁用时 KoLeo 损失单元保持空白。

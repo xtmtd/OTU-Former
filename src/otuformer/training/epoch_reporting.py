@@ -24,7 +24,7 @@ class EpochSummary:
     task: str
     epoch: int
     total_epochs: int
-    optimizer_update: int
+    optimizer_update: int | None
     train_loss: float | None
     components: Mapping[str, float | None]
     validation: Mapping[str, float | None]
@@ -36,11 +36,35 @@ class EpochSummary:
     elapsed_seconds: float
 
 
+class EpochLossAccumulator:
+    """Sum applied training objectives without per-step device synchronization."""
+
+    def __init__(self) -> None:
+        self._total = None
+        self.updates = 0
+
+    def add(self, value) -> None:
+        detached = value.detach()
+        if self._total is None:
+            self._total = detached
+        else:
+            self._total = self._total + detached.to(dtype=self._total.dtype, device=self._total.device)
+        self.updates += 1
+
+    def mean(self) -> float | None:
+        if self._total is None or self.updates == 0:
+            return None
+        number = float((self._total / self.updates).item())
+        if not math.isfinite(number):
+            raise ValueError("epoch objective mean must be finite")
+        return number
+
+
 def format_epoch_summary(record: EpochSummary) -> str:
     fields = [
         "[Info]", f"{record.task} train: epoch_complete",
         f"epoch={record.epoch}/{record.total_epochs}",
-        f"update={record.optimizer_update}",
+        f"update={record.optimizer_update if record.optimizer_update is not None else 'n/a'}",
         f"loss={_number(record.train_loss)}",
     ]
     for name, value in record.components.items():
@@ -67,7 +91,7 @@ def format_training_start(
     resuming: bool,
     start_epoch: int,
     total_epochs: int,
-    optimizer_update: int,
+    optimizer_update: int | None,
     schedule: str,
     warmup_epochs: float,
     validation_every: int | None,
@@ -95,7 +119,7 @@ def format_training_start(
     state = "resumed" if resuming else "started"
     return (
         f"[Info] {task} train: {state} epoch={start_epoch}/{total_epochs} "
-        f"update={optimizer_update} schedule={schedule} "
+        f"update={optimizer_update if optimizer_update is not None else 'n/a'} schedule={schedule} "
         f"warmup_epochs={_number(warmup_epochs)} "
         f"validation_every={validation_every if validation_every is not None else 'n/a'} "
         f"monitor={monitor or 'n/a'} direction={direction or 'n/a'} "
@@ -127,7 +151,7 @@ def format_training_end(
     status: str,
     reason: str,
     epoch: int,
-    optimizer_update: int,
+    optimizer_update: int | None,
     selection: str,
     monitor: str | None,
     best_epoch: int | None,
@@ -143,7 +167,7 @@ def format_training_end(
         raise ValueError("monitor selection requires a monitor")
     return (
         f"[Info] {task} train: finished status={status} reason={reason} "
-        f"epoch={epoch} update={optimizer_update} selection={selection} "
+        f"epoch={epoch} update={optimizer_update if optimizer_update is not None else 'n/a'} selection={selection} "
         f"monitor={monitor or 'n/a'} "
         f"best_epoch={best_epoch if best_epoch is not None else 'n/a'} "
         f"best_value={_number(best_value)}"

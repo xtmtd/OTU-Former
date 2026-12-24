@@ -1393,6 +1393,10 @@ class InstantMetricsLogger:
         fig.tight_layout()
         out_path = out_dir / f"training_curves_{self.mode}.pdf"
         pages = [fig]
+        if df_metrics is not None and not df_metrics.empty:
+            epoch_fig = _training_epoch_figure(df_metrics, plt, self.mode)
+            if epoch_fig is not None:
+                pages.append(epoch_fig)
         dense_fig = self._dense_diagnostics_figure(df_instant, plt)
         if dense_fig is not None:
             # A dense-enabled run appends one diagnostics page to the same PDF.
@@ -1446,6 +1450,33 @@ _ENHANCED_METRIC_FIELDS = [
     "Purity",
 ]
 
+_ENHANCED_LEGACY_FIELDS = _ENHANCED_BASE_FIELDS + _ENHANCED_METRIC_FIELDS
+_EPOCH_REPORT_FIELDS = [
+    "total_epochs",
+    "optimizer_update",
+    "train_loss",
+    "monitor",
+    "monitor_value",
+    "best_epoch",
+    "best_value",
+    "elapsed_seconds",
+]
+_PRETRAIN_EPOCH_FIELDS = _EPOCH_REPORT_FIELDS + ["lr_group_0", "lr_group_1"]
+_FINETUNE_EPOCH_FIELDS = _PRETRAIN_EPOCH_FIELDS + [
+    "lr_group_2",
+    "lr_group_3",
+    "loss_main",
+    "loss_compact",
+]
+_ENHANCED_PRETRAIN_FIELDS = _ENHANCED_LEGACY_FIELDS + _PRETRAIN_EPOCH_FIELDS
+_ENHANCED_FINETUNE_FIELDS = _ENHANCED_LEGACY_FIELDS + _FINETUNE_EPOCH_FIELDS
+
+
+def _enhanced_fieldnames(mode: str) -> list[str]:
+    return list(
+        _ENHANCED_FINETUNE_FIELDS if mode == "finetune" else _ENHANCED_PRETRAIN_FIELDS
+    )
+
 
 @dataclass
 class EnhancedMetricsLogger:
@@ -1456,7 +1487,7 @@ class EnhancedMetricsLogger:
 
     def __post_init__(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.fieldnames = _ENHANCED_BASE_FIELDS + _ENHANCED_METRIC_FIELDS
+        self.fieldnames = _enhanced_fieldnames(self.mode)
         if self.path.exists() and self.path.stat().st_size > 0:
             self._validate_or_migrate_existing()
             return
@@ -1499,20 +1530,20 @@ class EnhancedMetricsLogger:
             )
         if header == self.fieldnames:
             return
-        if header == _ENHANCED_V070_FIELDS:
-            self._migrate_v070_schema(rows)
+        if header in (_ENHANCED_V070_FIELDS, _ENHANCED_LEGACY_FIELDS):
+            self._migrate_schema(rows, header)
             return
         raise ValueError(
             f"Unrecognized enhanced-metrics schema in {self.path}: {header}. "
             "Refusing to append. Move or remove the file to start a new log."
         )
 
-    def _migrate_v070_schema(self, rows: list[list[str]]) -> None:
-        """Atomically add an empty balanced-probe column to a v0.7.0 log."""
+    def _migrate_schema(self, rows: list[list[str]], old_fields: list[str]) -> None:
+        """Atomically append blank epoch fields while preserving history."""
         import os
         import tempfile
 
-        index = {name: position for position, name in enumerate(_ENHANCED_V070_FIELDS)}
+        index = {name: position for position, name in enumerate(old_fields)}
         temp_path: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -1544,13 +1575,64 @@ class EnhancedMetricsLogger:
             if temp_path is not None and temp_path.exists():
                 temp_path.unlink(missing_ok=True)
 
+    def _migrate_v070_schema(self, rows: list[list[str]]) -> None:
+        self._migrate_schema(rows, _ENHANCED_V070_FIELDS)
+
     def log(self, epoch: int, split: str, metrics: dict[str, Any]) -> None:
         row = {"epoch": epoch, "split": split}
+        epoch_only = set(self.fieldnames) - set(_ENHANCED_BASE_FIELDS) - set(
+            _ENHANCED_METRIC_FIELDS
+        )
         for k in self.fieldnames[2:]:
-            row[k] = metrics.get(k, "")
+            if split == "training_epoch" and k in _ENHANCED_METRIC_FIELDS:
+                row[k] = ""
+            elif split != "training_epoch" and k in epoch_only:
+                row[k] = ""
+            else:
+                row[k] = metrics.get(k, "")
         with self.path.open("a", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=self.fieldnames)
             writer.writerow(row)
+
+
+def _training_epoch_figure(df_metrics, plt, mode: str):
+    """Plot full-epoch objectives and actual optimizer-group LR series."""
+    import pandas as pd
+
+    if df_metrics is None or df_metrics.empty or "split" not in df_metrics.columns:
+        return None
+    epoch_rows = df_metrics[df_metrics["split"] == "training_epoch"].copy()
+    if epoch_rows.empty:
+        return None
+    epochs = pd.to_numeric(epoch_rows["epoch"], errors="coerce")
+    if not epochs.notna().any():
+        return None
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    loss_ax, lr_ax = axes
+    losses = pd.to_numeric(epoch_rows.get("train_loss"), errors="coerce")
+    valid = epochs.notna() & losses.notna()
+    if valid.any():
+        loss_ax.plot(epochs[valid], losses[valid], marker="o", label="Full-epoch training loss")
+    final_epoch = float(epochs.max())
+    loss_ax.axvline(final_epoch, linestyle="--", color="tab:gray", label="Final/latest epoch")
+    loss_ax.set_title(f"{mode.capitalize()} full-epoch objective (final/latest)")
+    loss_ax.set_xlabel("Epoch")
+    loss_ax.set_ylabel("Loss")
+    loss_ax.grid(True, alpha=0.3)
+    loss_ax.legend(fontsize=8)
+    for column in (c for c in epoch_rows.columns if c.startswith("lr_group_")):
+        values = pd.to_numeric(epoch_rows[column], errors="coerce")
+        if values.notna().any():
+            lr_ax.plot(epochs, values, marker="o", label=column)
+    lr_ax.axvline(final_epoch, linestyle="--", color="tab:gray", label="Final/latest epoch")
+    lr_ax.set_title(f"{mode.capitalize()} optimizer-group LR (last applied per epoch)")
+    lr_ax.set_xlabel("Epoch")
+    lr_ax.set_ylabel("Learning rate")
+    lr_ax.grid(True, alpha=0.3)
+    if lr_ax.get_legend_handles_labels()[0]:
+        lr_ax.legend(fontsize=8)
+    fig.tight_layout()
+    return fig
 
 
 def _extract_tokens(model: OTUFormerEncoder, images: torch.Tensor) -> torch.Tensor:
