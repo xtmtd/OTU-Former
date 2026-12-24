@@ -14,7 +14,7 @@ from typing import Any
 
 import torch
 from torch.utils.data import DataLoader
-from tqdm import tqdm
+from otuformer.utils.progress import progress as _progress
 
 from otuformer.data.records import DataBundle
 from otuformer.embedding.record_dataset import RecordImageDataset
@@ -145,7 +145,7 @@ def extract_fused_readout(
         getattr(terminal, "isatty", lambda: False)()
     )
     with torch.no_grad():
-        for batch in tqdm(
+        for batch in _progress(
             loader, desc=f"Encode {out_id}", disable=not show_progress
         ):
             images = batch[0].to(resolve)

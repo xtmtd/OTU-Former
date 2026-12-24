@@ -466,8 +466,10 @@ def test_new_options_share_their_related_help_panels():
         "--patch-loss",
     ):
         assert panel_of[flag] == "Patch objectives", flag
-    for flag in ("--init-checkpoint", "--init-source", "--resume", "--overwrite"):
-        assert panel_of[flag] == "Recovery and safety", flag
+    for flag in ("--init-checkpoint", "--init-source"):
+        assert panel_of[flag] == "Feature source", flag
+    for flag in ("--resume", "--overwrite"):
+        assert panel_of[flag] == "Output and safety", flag
     # The two panels this replaced must be gone entirely.
     assert "Dense objectives" not in set(panel_of.values())
     assert "Initialization" not in set(panel_of.values())

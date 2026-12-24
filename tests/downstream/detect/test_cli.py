@@ -125,9 +125,9 @@ def test_help_lists_leaves_panels_and_docs_without_forbidden_flags():
     train = _run(["downstream", "detect", "train", "--help"])
     assert train.exit_code == 0
     panels = [
-        "Input data", "Feature source", "Detection model", "Optimization",
-        "Validation and checkpoints", "Augmentation", "Runtime and reproducibility",
-        "Output and safety",
+        "Input and identity", "Feature source", "Model", "Optimization",
+        "Augmentation", "Validation and checkpoints",
+        "Runtime and reproducibility", "Output and safety",
     ]
     compact_train = "".join(_ANSI_RE.sub("", train.output).split())
     plain_help = _ANSI_RE.sub("", train.output)
@@ -139,11 +139,11 @@ def test_help_lists_leaves_panels_and_docs_without_forbidden_flags():
 
     for leaf, options, expected_panels in (
         ("predict", PREDICT_OPTIONS, [
-            "Input data", "Feature source", "Prediction",
+            "Input and identity", "Feature source", "Inference",
             "Runtime and reproducibility", "Output and safety",
         ]),
         ("evaluate", EVALUATE_OPTIONS, [
-            "Input data", "Evaluation and reporting",
+            "Input and identity", "Evaluation and reporting",
             "Runtime and reproducibility", "Output and safety",
         ]),
     ):
@@ -248,14 +248,14 @@ def test_shared_help_and_panels_follow_conventions():
     train_params = {p.name: p for p in train.params}
     predict_params = {p.name: p for p in predict.params}
     evaluate_params = {p.name: p for p in evaluate.params}
-    assert train_params["train_data"].rich_help_panel == "Input data"
+    assert train_params["train_data"].rich_help_panel == "Input and identity"
     assert train_params["resume"].rich_help_panel == "Output and safety"
     assert train_params["augmentation"].rich_help_panel == "Augmentation"
     assert train_params["out_dir"].rich_help_panel == "Output and safety"
     assert predict_params["save_overlay"].rich_help_panel == "Output and safety"
     assert predict_params["output_bbox_format"].rich_help_panel == "Output and safety"
     assert predict_params["resume"].rich_help_panel == "Output and safety"
-    assert evaluate_params["predictions"].rich_help_panel == "Input data"
+    assert evaluate_params["predictions"].rich_help_panel == "Input and identity"
     assert evaluate_params["score_threshold"].rich_help_panel == "Evaluation and reporting"
     for name in (
         "checkpoint", "spatial_input", "feature_branch", "feature_layers",

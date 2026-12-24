@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
-from tqdm import tqdm
+from ..utils.progress import progress as _progress
 
 from ..constants import (
     SPATIAL_MASK_DISPLAY_CHOICES,
@@ -1048,7 +1048,7 @@ def render_spatial_visualizations(
     entries: list[dict[str, Any]] = []
     mask_entries: dict[tuple[str, str], dict[str, Any]] = {}
     views_total = sum(len(reader.view_ids(key)) for key in reader.image_keys)
-    progress = tqdm(total=views_total, desc="Spatial maps", ncols=120)
+    bar = _progress(total=views_total, desc="Spatial maps", ncols=120)
     try:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             pending: deque = deque()
@@ -1067,20 +1067,20 @@ def render_spatial_visualizations(
                     entries.extend(view_entries)
                     if mask_entry is not None and mask_entry[2] is not None:
                         mask_entries[(mask_entry[0], mask_entry[1])] = mask_entry[2]
-                    progress.update(1)
+                    bar.update(1)
             while pending:
                 view_entries, mask_entry = pending.popleft().result()
                 entries.extend(view_entries)
                 if mask_entry is not None and mask_entry[2] is not None:
                     mask_entries[(mask_entry[0], mask_entry[1])] = mask_entry[2]
-                progress.update(1)
+                bar.update(1)
     except BaseException:
         # The executor has joined, so no worker can recreate a removed figure.
         shutil.rmtree(out_dir / DIRECTORY, ignore_errors=True)
         raise
     finally:
-        progress.total = progress.n
-        progress.close()
+        bar.total = bar.n
+        bar.close()
 
     attention_report = None
     if settings.get("attention_map"):

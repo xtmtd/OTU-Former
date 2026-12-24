@@ -19,7 +19,7 @@ from typing import Any, Iterable, NamedTuple, Sequence
 
 import torch
 from torch.utils.data import DataLoader
-from tqdm import tqdm
+from otuformer.utils.progress import progress as _progress
 from PIL import Image
 
 from otuformer.data.provenance import read_verified_bytes
@@ -397,7 +397,7 @@ def extract_final_cls(
     terminal = getattr(sys.stderr, "terminal", sys.stderr)
     show_progress = progress and terminal.isatty()
     with torch.no_grad():
-        for batch in tqdm(loader, desc=f"Encode {selection.role}", disable=not show_progress):
+        for batch in _progress(loader, desc=f"Encode {selection.role}", disable=not show_progress):
             images, image_ids = batch[:2]
             images = images.to(resolve)
             features = encoder.backbone.forward_features(images)
@@ -746,7 +746,7 @@ def extract_cls_readout_features(
     terminal = getattr(sys.stderr, "terminal", sys.stderr)
     show_progress = progress and terminal.isatty()
     with torch.no_grad():
-        for batch in tqdm(
+        for batch in _progress(
             loader, desc=f"Encode {selection.role}", disable=not show_progress
         ):
             images = batch[0].to(resolve)

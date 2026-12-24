@@ -497,14 +497,12 @@ def test_spatial_help_panels_cover_every_new_option():
 
     output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
     for panel in (
-        "Input and output",
-        "Model and feature source",
-        "Preprocessing and geometry",
-        "Embedding output",
-        "Embedding evaluation and visualization",
-        "Spatial output and diagnostics",
+        "Input and identity",
+        "Feature source",
+        "Model",
+        "Evaluation and reporting",
         "Runtime and reproducibility",
-        "Safety",
+        "Output and safety",
     ):
         assert panel in output, panel
     for flag in (
@@ -523,14 +521,12 @@ def test_spatial_help_panels_cover_every_new_option():
     positions = [
         output.index(panel)
         for panel in (
-            "Input and output",
-            "Model and feature source",
-            "Preprocessing and geometry",
-            "Embedding output",
-            "Embedding evaluation and visualization",
-            "Spatial output and diagnostics",
+            "Input and identity",
+            "Feature source",
+            "Model",
+            "Evaluation and reporting",
             "Runtime and reproducibility",
-            "Safety",
+            "Output and safety",
         )
     ]
     assert positions == sorted(positions)
@@ -1279,7 +1275,7 @@ def test_spatial_extraction_shows_progress_for_the_model_phase(tmp_path, monkeyp
         def close(self):
             pass
 
-    monkeypatch.setattr(spatial_extractor, "tqdm", Recorder)
+    monkeypatch.setattr(spatial_extractor, "_progress", Recorder)
 
     result = runner.invoke(app, spatial_argv(tmp_path, images, checkpoint))
 

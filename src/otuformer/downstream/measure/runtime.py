@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import numpy as np
-from tqdm import tqdm
+from otuformer.utils.progress import progress as _progress
 
 from otuformer.data.provenance import SnapshotDriftError, read_verified_bytes
 from otuformer.utils.io import (
@@ -462,7 +462,7 @@ def _execute(
         bar.update(1)
 
     # Progress stays on stderr, outside the stdout run log.
-    bar = tqdm(
+    bar = _progress(
         total=total,
         desc="Measure",
         ncols=120,

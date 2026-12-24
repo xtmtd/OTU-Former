@@ -12,6 +12,14 @@ from otuformer.cli.downstream_segment import app
 from otuformer.cli.main import app as root_app
 
 
+def _section(document: str, title: str) -> str:
+    match = re.search(rf"(?m)^## {re.escape(title)}$", document)
+    assert match is not None, title
+    rest = document[match.end():]
+    next_heading = re.search(r"(?m)^## ", rest)
+    return rest[: next_heading.start()] if next_heading else rest
+
+
 def _leaf(operation):
     root = get_command(app)
     return root.commands[operation] if operation == "discover" else root.commands["semantic"].commands[operation]
@@ -110,9 +118,7 @@ def test_command_reference_explains_modes_and_contracts_beyond_help(suffix):
                  "--inference-mode sliding", "--resume parts-fit/head_latest.pth"):
         assert term in text, term
     for leaf, doc in texts.items():
-        params = doc.split("## Parameters" if suffix == ".md" else "## 参数", 1)[1].split(
-            "## Inputs" if suffix == ".md" else "## 输入", 1
-        )[0]
+        params = _section(doc, "Parameters" if suffix == ".md" else "参数")
         blocks = params.split("### `--")[1:]
         assert blocks, leaf
         for block in blocks:
@@ -122,8 +128,6 @@ def test_command_reference_explains_modes_and_contracts_beyond_help(suffix):
             assert ("**Type / default / values:**" if suffix == ".md" else "**类型/默认值/取值:**") in block, (leaf, parameter)
         names = re.findall(r"^### `--([^`]+)`", params, flags=re.MULTILINE)
         assert len(set(names)) == len(names), leaf
-        if "save-object-crops" in names:
-            assert names.index("megaregion-distance-px") == names.index("save-object-crops") + 1, leaf
     exemplar = texts["exemplar"]
     assert "--reference-data" in exemplar and "--foreground-source" in exemplar
     assert "Quick Start" in exemplar or "快速开始" in exemplar
@@ -135,8 +139,10 @@ def test_crop_distance_option_immediately_follows_mode(operation):
     options = _leaf(operation).params
     names = [option.name for option in options]
     index = names.index("save_object_crops")
-    assert names[index + 1] == "megaregion_distance_px"
-    assert options[index + 1].default == 5.0
+    panel = {"discover": "Discovery", "predict": "Inference"}[operation]
+    megaregion = next(option for option in options if option.name == "megaregion_distance_px")
+    assert megaregion.rich_help_panel == panel
+    assert megaregion.default == 5.0
 
 
 def test_documentation_landing_plan_was_moved_without_losing_steps():
@@ -205,6 +211,7 @@ def test_exemplar_shared_option_help_and_panels_align_with_sibling_leaves():
         "--counts-reference",
         "--foreground-source",
         "--reference-data",
+        "--megaregion-distance-px",
     }
     for option, (help_text, panel) in exemplar.items():
         siblings = {
@@ -220,17 +227,15 @@ def test_exemplar_shared_option_help_and_panels_align_with_sibling_leaves():
         else:
             assert help_text
     for option in ("--truth-data", "--categories", "--assume-annotations-complete", "--input-bbox-format", "--coco-instances"):
-        assert exemplar[option][1] == "Input data", option
+        assert exemplar[option][1] == "Input and identity", option
 
 
 @pytest.mark.parametrize("suffix", [".md", ".cn.md"])
 def test_segment_semantic_manual_coco_contract_is_truth_only(suffix):
     root = Path(__file__).resolve().parents[3]
     text = (root / f"docs/commands/downstream-segment-semantic{suffix}").read_text(encoding="utf-8")
-    params = text.split("## Parameters" if suffix == ".md" else "## 参数", 1)[1].split(
-        "## Inputs" if suffix == ".md" else "## 输入", 1
-    )[0]
-    block = params.split("### `--coco-instances`", 1)[1].split("\n### `--", 1)[0]
+    params = _section(text, "Parameters" if suffix == ".md" else "参数")
+    block = params.split("### `--coco-instances`", 1)[1].split("\n### ", 1)[0]
     for forbidden in (
         "--reference-data",
         "--foreground-source",
@@ -249,7 +254,7 @@ def test_segment_semantic_manual_coco_contract_is_truth_only(suffix):
 def test_segment_semantic_manual_summary_supports_trainable_fusion_routes(suffix):
     root = Path(__file__).resolve().parents[3]
     text = (root / f"docs/commands/downstream-segment-semantic{suffix}").read_text(encoding="utf-8")
-    summary = text.split("## Inputs" if suffix == ".md" else "## 输入", 1)[1]
+    summary = _section(text, "Inputs" if suffix == ".md" else "输入")
     stale = (
         "nonlinear/unsupported",
         "single-stage` is the only supported fusion recipe",

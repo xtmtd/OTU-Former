@@ -598,7 +598,7 @@ def test_render_reports_progress_with_tqdm(tmp_path, monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr(visualization, "tqdm", Recorder)
+    monkeypatch.setattr(visualization, "_progress", Recorder)
 
     out, manifest = render(tmp_path, FakeReader(views), pca_map=True, cpus=2)
 

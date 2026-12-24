@@ -23,7 +23,7 @@ from typing import Any, Iterator, Mapping, Sequence
 
 import numpy as np
 from PIL import Image
-from tqdm import tqdm
+from ..utils.progress import progress as _progress
 
 from ..constants import (
     EVAL_TRANSFORM_CHOICES,
@@ -903,7 +903,7 @@ def _run_checkpoint_extraction(
     try:
         with _backend_context(prepared) as device:
             batch: list[tuple[Any, Any, Any, str]] = []
-            for record in tqdm(
+            for record in _progress(
                 records, desc="Spatial features", ncols=120
             ):
                 image = _decode(record.image_file)
@@ -939,7 +939,7 @@ def _run_checkpoint_extraction(
         reader = writer.reader()
         try:
             rows, summary = diagnose_views(
-                tqdm(reader.iter_views(), desc="Spatial diagnostics", ncols=120),
+                _progress(reader.iter_views(), desc="Spatial diagnostics", ncols=120),
                 prepared.contract,
                 plan=reader.evaluation_plan,
             )
@@ -1518,7 +1518,7 @@ def _write_read_reports(
 ) -> tuple[Any, Any, Any, dict[str, Any]]:
     """Compute and write the read reports; returns rows, summary and record."""
     rows, summary = diagnose_views(
-        tqdm(reader.iter_views(), desc="Spatial diagnostics", ncols=120),
+        _progress(reader.iter_views(), desc="Spatial diagnostics", ncols=120),
         reader.contract,
         plan=reader.evaluation_plan,
     )
@@ -1660,7 +1660,7 @@ def store_evaluation_views(
     selected = select_evaluation_keys(list(base_views), seed=seed, limit=image_limit)
     views_by_key: dict[str, list[SpatialView]] = {}
     with _backend_context(prepared) as device:
-        for key in tqdm(selected, desc="Evaluation views", ncols=120):
+        for key in _progress(selected, desc="Evaluation views", ncols=120):
             image = _decode(records[key].image_file)
             built = build_evaluation_views(
                 image,

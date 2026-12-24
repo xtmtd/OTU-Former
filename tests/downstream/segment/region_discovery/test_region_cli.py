@@ -98,7 +98,7 @@ def test_regions_help_lists_commands_options_panels_example_and_schema():
         assert panel in help_text
     boxes = re.findall(r"╭─ (.+?) ─", re.sub(r"\x1b\[[0-9;]*m", "", help_text))
     assert boxes[0] == "Options"
-    assert boxes[1] == "Input data"
+    assert boxes[1] == "Input and identity"
     assert boxes[-2:] == ["Runtime and reproducibility", "Output and safety"]
     assert "otuformer downstream segment regions" in help_text
     assert "exploratory" in help_text and "anatomical part" in help_text
