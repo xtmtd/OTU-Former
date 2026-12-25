@@ -265,6 +265,10 @@ def _prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset())
             binding = prepared["_resume"]["binding"]
             prepared["_training_binding"] = binding
             prepared["_feature_identity"] = binding["feature_identity"]
+            if prepared["_resume"].get("reproducibility_options"):
+                prepared["_reproducibility_overrides"] = dict(
+                    prepared["_resume"]["reproducibility_options"]
+                )
             # The recorded LR groups must describe this invocation's trainable
             # set before cleanup or optimizer loading.
             preflight_training_scope(values, prepared)
@@ -333,6 +337,8 @@ def execute(
     if operation == "evaluate":
         return commands.run_evaluate(values, out_dir, prepared=prepared)
     merged = {**values, **(prepared or {})}
+    if prepared and prepared.get("_reproducibility_overrides"):
+        merged.update(prepared["_reproducibility_overrides"])
     journal = merged.get("_batch_resume")
     if operation in ("predict", "retrieve", "knn"):
         from ..batch_resume import BatchJournal

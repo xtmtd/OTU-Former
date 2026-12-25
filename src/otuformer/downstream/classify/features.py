@@ -487,6 +487,7 @@ def online_batches(
     num_workers: int,
     eval_transform: str,
     patch_support_spec: tuple[tuple[int, int], tuple[int, int]] | None = None,
+    generator: torch.Generator | None = None,
 ) -> Iterable[tuple]:
     """Yield ``(images, original indices)`` for one ordered epoch batch plan.
 
@@ -517,7 +518,11 @@ def online_batches(
         shuffle=False,
         drop_last=False,
         num_workers=int(num_workers),
-        generator=loader_generator(int(seed) + int(epoch or 0)),
+        generator=(
+            generator
+            if generator is not None
+            else loader_generator(int(seed) + int(epoch or 0))
+        ),
         worker_init_fn=seed_dataloader_worker,
     )
     offset = 0

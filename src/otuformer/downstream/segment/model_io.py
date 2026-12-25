@@ -119,7 +119,9 @@ _SNAPSHOT_FIELDS = frozenset(
         "optimizer_param_names",
     }
 )
-_SNAPSHOT_OPTIONAL_FIELDS = frozenset({"execution"})
+_SNAPSHOT_OPTIONAL_FIELDS = frozenset(
+    {"execution", "reproducibility", "loader_rng", "accelerator_rng"}
+)
 
 _FUSION_FIELDS = frozenset(
     {"recipe", "state", "input_grid_hw", "stage_grid_hw"}
@@ -1128,6 +1130,45 @@ def _validate_optimizer(
     return parsed
 
 
+def _validate_accelerator_rng(value: object, backend: str) -> None:
+    """Validate the optional semantic accelerator slot without touching hardware."""
+    from ...utils.reproducibility import validate_rng_tensor_state
+
+    if not isinstance(value, Mapping):
+        raise ValueError("accelerator_rng must be a mapping")
+    if backend == "cpu":
+        raise ValueError(
+            "accelerator_rng must be omitted when reproducibility backend is 'cpu'"
+        )
+    if backend == "cuda":
+        if set(value) != {"cuda"}:
+            raise ValueError(
+                "accelerator_rng for backend 'cuda' must contain exactly the 'cuda' stream"
+            )
+        entries = value["cuda"]
+        if not isinstance(entries, (list, tuple)) or not entries:
+            raise ValueError(
+                "accelerator_rng.cuda must be a nonempty sequence of CUDA RNG states"
+            )
+        for index, entry in enumerate(entries):
+            validate_rng_tensor_state(
+                entry, label=f"segment snapshot accelerator_rng.cuda[{index}]"
+            )
+        return
+    if backend == "mps":
+        if set(value) != {"mps"}:
+            raise ValueError(
+                "accelerator_rng for backend 'mps' must contain exactly the 'mps' stream"
+            )
+        validate_rng_tensor_state(
+            value["mps"], label="segment snapshot accelerator_rng.mps"
+        )
+        return
+    raise ValueError(
+        f"accelerator_rng is not valid for reproducibility backend {backend!r}"
+    )
+
+
 def validate_segment_snapshot_payload(payload: Mapping[str, object]) -> dict[str, Any]:
     """Validate the one current segmentation training-snapshot structure."""
     try:
@@ -1266,6 +1307,24 @@ def validate_segment_snapshot_payload(payload: Mapping[str, object]) -> dict[str
             raise ValueError("numpy_rng must be a mapping")
         if not isinstance(payload["python_rng"], (tuple, list)):
             raise ValueError("python_rng must be a tuple")
+        from ...utils.reproducibility import validate_loader_rng_state
+        import random
+        import numpy as np
+
+        validate_loader_rng_state(
+            payload["torch_rng"], label="segment snapshot torch_rng"
+        )
+        try:
+            np.random.default_rng().bit_generator.state = payload["numpy_rng"]
+        except (TypeError, ValueError) as exc:
+            raise ValueError("segment snapshot numpy_rng is invalid") from exc
+        try:
+            python_state = tuple(payload["python_rng"])
+            random.Random().setstate(
+                (python_state[0], tuple(python_state[1]), python_state[2])
+            )
+        except (TypeError, ValueError, IndexError) as exc:
+            raise ValueError("segment snapshot python_rng is invalid") from exc
         if "execution" in payload:
             execution = payload["execution"]
             if not isinstance(execution, Mapping):
@@ -1276,6 +1335,28 @@ def validate_segment_snapshot_payload(payload: Mapping[str, object]) -> dict[str
                 raise ValueError("unknown training execution mode")
             if not isinstance(execution.get("product_id"), str) or not execution.get("product_id"):
                 raise ValueError("training execution product_id must be non-empty text")
+        if "reproducibility" in payload:
+            from ...utils.reproducibility import validate_reproducibility_settings
+
+            _reproducibility = validate_reproducibility_settings(
+                payload["reproducibility"], label="segment snapshot reproducibility"
+            )
+        else:
+            _reproducibility = None
+        if "accelerator_rng" in payload:
+            if _reproducibility is None:
+                raise ValueError(
+                    "accelerator_rng requires saved reproducibility settings"
+                )
+            _validate_accelerator_rng(
+                payload["accelerator_rng"], str(_reproducibility["backend"])
+            )
+        if "loader_rng" in payload:
+            from ...utils.reproducibility import validate_loader_rng_state
+
+            validate_loader_rng_state(
+                payload["loader_rng"], label="segment snapshot loader_rng"
+            )
         return {
             **dict(payload),
             "epoch": epoch,

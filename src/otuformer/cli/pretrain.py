@@ -744,6 +744,10 @@ def pretrain(
             "ranking_reference_points",
             "init_source",
             "deterministic",
+            "seed",
+            "num_workers",
+            "device",
+            "cpus",
         )
     }
     requested_global_crop_size = _parse_size(
@@ -765,6 +769,37 @@ def pretrain(
             raise typer.BadParameter(
                 f"Could not read resume checkpoint {resume}: {exc}"
             ) from exc
+        try:
+            import torch
+
+            from otuformer.training.pretrain_loop import (
+                resolve_pretrain_resume_options,
+            )
+
+            effective_reproducibility, _ = resolve_pretrain_resume_options(
+                resume_state,
+                requested={
+                    "seed": int(seed),
+                    "deterministic": bool(deterministic),
+                    "batch_size": int(batch_size),
+                    "num_workers": int(num_workers),
+                    "device": str(device),
+                    "cpu_threads": (
+                        int(cpus) if int(cpus) > 0 else torch.get_num_threads()
+                    ),
+                },
+                explicit=frozenset(
+                    name for name, flag in explicit_sources.items() if flag
+                ),
+            )
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        seed = int(effective_reproducibility["seed"])
+        deterministic = bool(effective_reproducibility["deterministic"])
+        batch_size = int(effective_reproducibility["batch_size"])
+        num_workers = int(effective_reproducibility["num_workers"])
+        device = str(effective_reproducibility["device"])
+        cpus = int(effective_reproducibility["cpu_threads"])
     # The queue request is model-free, so it is resolved from the already-loaded
     # payload before any probe: enabled data identity, the batch/steps locks and
     # the applicability of a DINO request are all settled here. Queue-off runs
@@ -940,7 +975,12 @@ def pretrain(
             preflight_pretrain_lr_controls,
         )
 
-        preflight_pretrain_lr_controls(ns, resume_state)
+        preflight_pretrain_lr_controls(
+            ns,
+            (resume_state or {}).get("schedule")
+            if resume_state is not None
+            else None,
+        )
         settings = pretrain_loop_module.resolve_pretrain_settings(
             ns, resume_state, initialization=prepared_initialization
         )

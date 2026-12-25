@@ -905,9 +905,17 @@ def preserved_rng():
     devices = (
         list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
     )
+    mps_state = None
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        try:
+            mps_state = torch.mps.get_rng_state().clone()
+        except RuntimeError:  # pragma: no cover - backend not initialised
+            mps_state = None
     with torch.random.fork_rng(devices=devices, enabled=True):
         try:
             yield
         finally:
             random.setstate(python_state)
             np.random.set_state(numpy_state)
+            if mps_state is not None:
+                torch.mps.set_rng_state(mps_state)

@@ -706,6 +706,11 @@ def finetune(
             "long_tail",
             *PSEUDO_RULE_OPTIONS,
             "deterministic",
+            "seed",
+            "batch_size",
+            "num_workers",
+            "device",
+            "cpus",
         )
         if getattr(ctx.get_parameter_source(key), "name", None) == "COMMANDLINE"
     )
@@ -896,6 +901,31 @@ def finetune(
             source_checkpoint = (
                 load_checkpoint(source_path) if source_path is not None else None
             )
+        if resume and source_checkpoint is not None:
+            import torch
+
+            from otuformer.training.finetune_loop import (
+                resolve_finetune_resume_options,
+            )
+
+            effective_reproducibility, _, _ = resolve_finetune_resume_options(
+                source_checkpoint,
+                requested={
+                    "seed": int(seed),
+                    "deterministic": bool(deterministic),
+                    "batch_size": int(batch_size),
+                    "num_workers": int(num_workers),
+                    "device": str(device),
+                    "cpu_threads": int(cpus) if int(cpus) > 0 else torch.get_num_threads(),
+                },
+                explicit=explicit_options,
+            )
+            seed = int(effective_reproducibility["seed"])
+            deterministic = bool(effective_reproducibility["deterministic"])
+            batch_size = int(effective_reproducibility["batch_size"])
+            num_workers = int(effective_reproducibility["num_workers"])
+            device = str(effective_reproducibility["device"])
+            cpus = int(effective_reproducibility["cpu_threads"])
         resolved_loss = _resolve_finetune_loss_config(
             loss_preflight,
             source_checkpoint if resume else None,

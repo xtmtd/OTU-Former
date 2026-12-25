@@ -603,7 +603,7 @@ def _validate_snapshot_binding(payload: Mapping[str, Any]) -> None:
 def validate_snapshot_payload(payload: Any, *, expected: Mapping[str, Any] | None = None) -> dict[str, Any]:
     if not isinstance(payload, Mapping):
         raise ValueError("detection snapshot must be a mapping")
-    _exact_keys(payload, SNAPSHOT_KEYS, {"failure", "provenance"}, name="detection snapshot")
+    _exact_keys(payload, SNAPSHOT_KEYS, {"failure", "provenance", "reproducibility"}, name="detection snapshot")
     if payload["artifact_type"] != "detection-training-snapshot":
         raise ValueError("wrong detection snapshot artifact_type")
     if not isinstance(payload["run_id"], str) or not payload["run_id"]:
@@ -661,9 +661,13 @@ def validate_snapshot_payload(payload: Any, *, expected: Mapping[str, Any] | Non
     rng = payload["rng_state"]
     if not isinstance(rng, Mapping):
         raise ValueError("rng_state must be a mapping")
-    _exact_keys(rng, {"python", "numpy", "torch_cpu", "device"}, name="rng_state")
+    _exact_keys(rng, {"python", "numpy", "torch_cpu", "device"}, optional={"loader"}, name="rng_state")
     if any(rng[key] is None for key in ("python", "numpy", "torch_cpu", "device")):
         raise ValueError("rng_state requires replay state for python/numpy/torch CPU/device")
+    if "loader" in rng:
+        from ...utils.reproducibility import validate_loader_rng_state
+
+        validate_loader_rng_state(rng["loader"], label="detection rng_state.loader")
     saved_device = rng["device"]
     if not isinstance(saved_device, Mapping):
         raise ValueError("rng_state device replay state must be a mapping")
@@ -691,6 +695,12 @@ def validate_snapshot_payload(payload: Any, *, expected: Mapping[str, Any] | Non
         raise ValueError("numeric_mode must be a nonempty string")
     if not isinstance(payload["validation_settings"], Mapping):
         raise ValueError("validation_settings must be a mapping")
+    if "reproducibility" in payload:
+        from ...utils.reproducibility import validate_reproducibility_settings
+
+        validate_reproducibility_settings(
+            payload["reproducibility"], label="detection snapshot reproducibility"
+        )
     best = payload["best_head"]
     if best is not None:
         validate_head_payload(best)
@@ -722,7 +732,7 @@ def load_detection_snapshot(path: Path, *, expected: Mapping[str, Any], out_dir:
         raise ValueError("malformed detection snapshot file") from error
     if not isinstance(payload, Mapping):
         raise ValueError("detection snapshot payload must be a mapping")
-    _exact_keys(payload, SNAPSHOT_KEYS, {"failure", "provenance"}, name="detection snapshot")
+    _exact_keys(payload, SNAPSHOT_KEYS, {"failure", "provenance", "reproducibility"}, name="detection snapshot")
     if payload["artifact_type"] != "detection-training-snapshot":
         raise ValueError("wrong detection snapshot artifact_type")
     if not isinstance(payload["run_id"], str) or not payload["run_id"]:

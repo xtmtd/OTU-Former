@@ -175,6 +175,288 @@ def seed_dataloader_worker(worker_id: int) -> None:
     np.random.seed(seed)
 
 
+REPRODUCIBILITY_SETTINGS_KEYS = frozenset(
+    {
+        "seed",
+        "deterministic",
+        "backend",
+        "torch_version",
+        "batch_size",
+        "num_workers",
+        "cpu_threads",
+        "recovery_boundary",
+    }
+)
+
+
+def make_reproducibility_settings(
+    *,
+    seed: int,
+    deterministic: bool,
+    backend: str,
+    batch_size: int,
+    num_workers: int,
+    cpu_threads: int | None = None,
+) -> dict[str, object]:
+    """Build the exact A2 optional reproducibility settings mapping."""
+    return validate_reproducibility_settings(
+        {
+            "seed": seed,
+            "deterministic": deterministic,
+            "backend": backend,
+            "torch_version": torch.__version__,
+            "batch_size": batch_size,
+            "num_workers": num_workers,
+            "cpu_threads": torch.get_num_threads() if cpu_threads is None else cpu_threads,
+            "recovery_boundary": "epoch",
+        },
+        label="reproducibility settings",
+    )
+
+
+def validate_reproducibility_settings(
+    value: object, *, label: str = "reproducibility settings"
+) -> dict[str, object]:
+    """Validate one persisted A2 settings mapping without fabricating fields."""
+    if not isinstance(value, Mapping) or set(value) != REPRODUCIBILITY_SETTINGS_KEYS:
+        raise ValueError(
+            f"{label} must contain exactly {sorted(REPRODUCIBILITY_SETTINGS_KEYS)}"
+        )
+    for key in ("seed", "batch_size", "num_workers", "cpu_threads"):
+        item = value[key]
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise ValueError(f"{label}.{key} must be an integer")
+        if item < 0 if key in ("seed", "num_workers") else item < 1:
+            raise ValueError(f"{label}.{key} is out of range")
+    if not isinstance(value["deterministic"], bool):
+        raise ValueError(f"{label}.deterministic must be a boolean")
+    for key in ("backend", "torch_version"):
+        if not isinstance(value[key], str) or not value[key]:
+            raise ValueError(f"{label}.{key} must be non-empty text")
+    if value["backend"] not in {"cpu", "cuda", "mps"}:
+        raise ValueError(f"{label}.backend must be cpu, cuda or mps")
+    if value["recovery_boundary"] != "epoch":
+        raise ValueError(f"{label}.recovery_boundary must be 'epoch'")
+    return {
+        "seed": int(value["seed"]),
+        "deterministic": bool(value["deterministic"]),
+        "backend": str(value["backend"]),
+        "torch_version": str(value["torch_version"]),
+        "batch_size": int(value["batch_size"]),
+        "num_workers": int(value["num_workers"]),
+        "cpu_threads": int(value["cpu_threads"]),
+        "recovery_boundary": "epoch",
+    }
+
+
+def validate_loader_rng_state(
+    value: object, *, label: str = "loader RNG state"
+) -> torch.Tensor:
+    return _valid_torch_state(value, label=label)
+
+
+def validate_rng_tensor_state(
+    value: object, *, label: str = "RNG state"
+) -> torch.Tensor:
+    """Validate serialized RNG bytes without requiring the origin backend."""
+    return _valid_tensor_state(value, label=label)
+
+
+def inherit_replay_options(
+    saved_settings: object,
+    *,
+    requested: Mapping[str, object],
+    explicit: set[str] | frozenset[str],
+) -> dict[str, object]:
+    """Inherit omitted replay options from saved A2 settings; explicit wins."""
+    options = dict(requested)
+    if not isinstance(saved_settings, Mapping):
+        return options
+    try:
+        saved = validate_reproducibility_settings(saved_settings)
+    except ValueError:
+        return options
+    names = set(explicit)
+    aliases = {
+        "seed": ("seed",),
+        "deterministic": ("deterministic",),
+        "batch_size": ("batch_size",),
+        "num_workers": ("num_workers",),
+        "cpu_threads": ("cpu_threads", "cpus"),
+        "device": ("device", "backend"),
+    }
+    for option, saved_key in (
+        ("seed", "seed"),
+        ("deterministic", "deterministic"),
+        ("batch_size", "batch_size"),
+        ("num_workers", "num_workers"),
+        ("cpu_threads", "cpu_threads"),
+    ):
+        if not names.intersection(aliases[option]):
+            options[option] = saved[saved_key]
+    if not names.intersection(aliases["device"]):
+        options["device"] = saved["backend"]
+    return options
+
+
+def validate_runtime_rng_state(
+    state: object,
+    *,
+    label: str = "rng_state",
+    backend: str | None = None,
+) -> None:
+    """Validate saved runtime RNG streams without checking target hardware."""
+    if not isinstance(state, Mapping):
+        raise ValueError(f"{label} must be a mapping")
+    legacy = {key: state[key] for key in _ALLOWED_STATE_KEYS if key in state}
+    missing = {"python", "numpy", "torch"} - set(legacy)
+    if missing:
+        raise ValueError(f"{label} is invalid: missing keys: {sorted(missing)}")
+    try:
+        random.Random().setstate(legacy["python"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} is invalid: invalid Python RNG state") from exc
+    try:
+        np.random.RandomState().set_state(legacy["numpy"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} is invalid: invalid NumPy RNG state") from exc
+    try:
+        _valid_torch_state(legacy["torch"], label="torch RNG state")
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} is invalid: {exc}") from exc
+    cuda = legacy.get("cuda")
+    if cuda is not None:
+        if not isinstance(cuda, (list, tuple)) or not cuda:
+            raise ValueError(
+                f"{label} is invalid: cuda RNG state must be a nonempty sequence"
+            )
+        for index, entry in enumerate(cuda):
+            try:
+                validate_rng_tensor_state(
+                    entry, label=f"cuda RNG state[{index}]"
+                )
+            except ValueError as exc:
+                raise ValueError(f"{label} is invalid: {exc}") from exc
+    if backend == "cuda" and cuda is None:
+        raise ValueError(
+            f"{label} is missing the CUDA RNG state required for backend 'cuda'"
+        )
+    mps = legacy.get("mps")
+    if mps is not None:
+        try:
+            validate_rng_tensor_state(mps, label="mps RNG state")
+        except ValueError as exc:
+            raise ValueError(f"{label} is invalid: {exc}") from exc
+    if backend == "mps" and mps is None:
+        raise ValueError(
+            f"{label} is missing the MPS RNG state required for backend 'mps'"
+        )
+
+
+def prepare_runtime_rng_state_for_target(
+    state: object,
+    *,
+    label: str = "rng_state",
+    target_backend: str,
+    saved_backend: str | None = None,
+    warn: bool = True,
+) -> dict[str, object]:
+    """Return a target-filtered restore copy after structural validation."""
+    validate_runtime_rng_state(state, label=label, backend=saved_backend)
+    assert isinstance(state, Mapping)
+    copy = {key: state[key] for key in ("python", "numpy", "torch")}
+    cuda = state.get("cuda")
+    if cuda is not None:
+        if target_backend == "cuda":
+            copy["cuda"] = cuda
+        elif warn:
+            print(
+                f"[Info] {label}: saved CUDA RNG streams are not applied on "
+                f"target device {target_backend!r}; their structure was validated."
+            )
+    mps = state.get("mps")
+    if mps is not None:
+        if target_backend == "mps":
+            copy["mps"] = mps
+        elif warn:
+            print(
+                f"[Info] {label}: saved MPS RNG stream is not applied on "
+                f"target device {target_backend!r}; its structure was validated."
+            )
+    device = torch.device("mps") if target_backend == "mps" else torch.device("cpu")
+    try:
+        with isolated_rng(device):
+            restore_rng_state(copy)
+    except (TypeError, ValueError, RuntimeError) as exc:
+        raise ValueError(f"{label} is invalid: {exc}") from exc
+    return copy
+
+
+def validate_resume_reproducibility(
+    saved_settings: object,
+    saved_loader: object,
+    *,
+    current_settings: Mapping[str, object],
+    label: str,
+) -> tuple[dict[str, object] | None, torch.Tensor | None]:
+    """Validate legacy/strict reproducibility settings and loader RNG state."""
+    current = validate_reproducibility_settings(
+        current_settings, label=f"{label} current reproducibility settings"
+    )
+    saved_present = saved_settings is not None
+    loader_present = saved_loader is not None
+    if saved_present != loader_present and not saved_present:
+        raise ValueError(
+            f"{label} has an incomplete reproducibility payload: loader RNG state "
+            "is present without reproducibility settings"
+        )
+    if not saved_present:
+        strict = bool(current["deterministic"])
+        if strict:
+            raise ValueError(
+                f"{label} strict replay requires saved reproducibility settings "
+                "and loader RNG state"
+            )
+        print(
+            f"[Warning] {label} has no saved reproducibility settings or loader "
+            "RNG state; continuing best-effort with the legacy target-device policy."
+        )
+        return None, None
+    saved = validate_reproducibility_settings(
+        saved_settings, label=f"{label} saved reproducibility settings"
+    )
+    if not loader_present:
+        raise ValueError(
+            f"{label} has reproducibility settings but no loader RNG state "
+            "(expected a saved loader rng_state)"
+        )
+    loader = validate_loader_rng_state(
+        saved_loader, label=f"{label} saved loader RNG state"
+    )
+    strict = bool(current["deterministic"] or saved["deterministic"])
+    conflicts = {
+        key: (saved[key], current[key])
+        for key in sorted(REPRODUCIBILITY_SETTINGS_KEYS)
+        if saved[key] != current[key]
+    }
+    if conflicts:
+        detail = ", ".join(
+            f"{key} saved={left!r} current={right!r}"
+            for key, (left, right) in conflicts.items()
+        )
+        if strict:
+            raise ValueError(
+                f"{label} strict replay conflicts with saved reproducibility "
+                f"settings: {detail}"
+            )
+        print(
+            f"[Warning] {label} reproducibility settings differ from the saved "
+            f"run ({detail}); continuing best-effort."
+        )
+    return saved, loader
+
+
+
 def resolve_deterministic_device(device: str | torch.device = "auto") -> torch.device:
     """Resolve a strict device without silent accelerator fallback."""
     if isinstance(device, torch.device):

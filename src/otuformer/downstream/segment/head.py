@@ -733,6 +733,234 @@ def preflight_fit(
     )
 
 
+def _resolve_execution_device(
+    device: str, trainable_blocks: int, *, deterministic: bool
+) -> torch.device:
+    """Mirror the semantic task's actual optimization/execution backend."""
+    from ...utils.device import resolve_device
+    from ...utils.reproducibility import resolve_deterministic_device
+
+    if int(trainable_blocks or 0) <= 0:
+        return torch.device("cpu")
+    resolved = (
+        resolve_deterministic_device(device)
+        if deterministic
+        else resolve_device(str(device or "auto"))
+    )
+    if resolved.type == "mps":
+        return torch.device("cpu")
+    return resolved
+
+
+def _capture_accelerator_rng(device: torch.device) -> dict[str, Any] | None:
+    if device.type == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA RNG state cannot be captured without CUDA")
+        return {"cuda": [item.clone() for item in torch.cuda.get_rng_state_all()]}
+    if device.type == "mps":
+        if not (
+            hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+        ):
+            raise RuntimeError("MPS RNG state cannot be captured without MPS")
+        return {"mps": torch.mps.get_rng_state().clone()}
+    return None
+
+
+def _validate_accelerator_rng_runtime(
+    state: object, device: torch.device
+) -> None:
+    """Validate saved accelerator streams against the active target hardware."""
+    from ...utils.reproducibility import validate_rng_tensor_state
+
+    if not isinstance(state, Mapping):
+        raise ValueError("saved accelerator RNG state must be a mapping")
+    if device.type == "cuda":
+        if set(state) != {"cuda"}:
+            raise ValueError(
+                "saved accelerator RNG state for CUDA execution must contain "
+                "exactly the 'cuda' stream"
+            )
+        entries = state["cuda"]
+        if not isinstance(entries, (list, tuple)) or not entries:
+            raise ValueError(
+                "saved accelerator RNG state cuda must be a nonempty sequence"
+            )
+        for index, entry in enumerate(entries):
+            validate_rng_tensor_state(
+                entry, label=f"saved accelerator RNG state cuda[{index}]"
+            )
+        if not torch.cuda.is_available():
+            raise RuntimeError(
+                "saved accelerator RNG state requires an available CUDA device"
+            )
+        templates = torch.cuda.get_rng_state_all()
+        if len(entries) != len(templates):
+            raise ValueError(
+                "saved accelerator RNG state does not match the CUDA device count"
+            )
+        for index, (entry, template) in enumerate(zip(entries, templates)):
+            if entry.numel() != template.numel():
+                raise ValueError(
+                    f"saved accelerator RNG state cuda[{index}] has the wrong size"
+                )
+        return
+    if device.type == "mps":
+        if set(state) != {"mps"}:
+            raise ValueError(
+                "saved accelerator RNG state for MPS execution must contain "
+                "exactly the 'mps' stream"
+            )
+        entry = state["mps"]
+        validate_rng_tensor_state(entry, label="saved accelerator RNG state mps")
+        if not (
+            hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+        ):
+            raise RuntimeError(
+                "saved accelerator RNG state requires an available MPS device"
+            )
+        if entry.numel() != torch.mps.get_rng_state().numel():
+            raise ValueError("saved accelerator RNG state mps has the wrong size")
+        return
+    raise ValueError("accelerator RNG state is only valid for CUDA or MPS execution")
+
+
+def _resume_accelerator_state(
+    state: Mapping[str, Any],
+    saved_settings: Mapping[str, Any] | None,
+    current_settings: Mapping[str, Any],
+    device: torch.device,
+    *,
+    warn: bool,
+) -> Mapping[str, Any] | None:
+    """Resolve accelerator recovery compatibility before model/output mutation."""
+    if saved_settings is None:
+        return None
+    saved_backend = saved_settings.get("backend")
+    target_backend = device.type
+    strict = bool(
+        current_settings["deterministic"] or saved_settings.get("deterministic")
+    )
+    if target_backend in ("cuda", "mps"):
+        if saved_backend != target_backend:
+            if strict:
+                raise ValueError(
+                    "segment resume strict replay conflicts with saved "
+                    f"reproducibility settings: backend saved={saved_backend!r} "
+                    f"current={target_backend!r}"
+                )
+            if warn:
+                print(
+                    "[Warning] segment resume changes execution backend from "
+                    f"{saved_backend!r} to {target_backend!r}; skipping incompatible "
+                    "accelerator RNG state."
+                )
+            return None
+        slot = state.get("accelerator_rng")
+        if slot is None:
+            if strict:
+                raise ValueError(
+                    "segment resume strict replay requires saved accelerator RNG "
+                    f"state for backend {target_backend!r}"
+                )
+            if warn:
+                print(
+                    "[Warning] segment resume has no saved accelerator RNG state "
+                    f"for backend {target_backend!r}; continuing best-effort with "
+                    "the target-device policy."
+                )
+            return None
+        _validate_accelerator_rng_runtime(slot, device)
+        return slot
+    if saved_backend in ("cuda", "mps") and saved_backend != target_backend:
+        if warn:
+            print(
+                "[Warning] segment resume changes execution backend from "
+                f"{saved_backend!r} to {target_backend!r}; skipping incompatible "
+                "accelerator RNG state."
+            )
+    return None
+
+
+def _restore_training_rng(
+    *,
+    python_state: Any,
+    numpy_state: Any,
+    torch_state: torch.Tensor,
+    numpy_rng: Any,
+    device: torch.device,
+    accelerator_state: Mapping[str, Any] | None,
+) -> None:
+    """Restore Python/NumPy/Torch and accelerator streams transactionally."""
+    if accelerator_state is not None:
+        _validate_accelerator_rng_runtime(accelerator_state, device)
+    prior_python = random.getstate()
+    prior_torch = torch.get_rng_state()
+    prior_numpy = numpy_rng.bit_generator.state
+    prior_accelerator: Any = None
+    if accelerator_state is not None:
+        if device.type == "cuda":
+            if not torch.cuda.is_available():
+                raise RuntimeError(
+                    "saved accelerator RNG state requires an available CUDA device"
+                )
+            prior_accelerator = [
+                item.clone() for item in torch.cuda.get_rng_state_all()
+            ]
+        elif device.type == "mps":
+            if not (
+                hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+            ):
+                raise RuntimeError(
+                    "saved accelerator RNG state requires an available MPS device"
+                )
+            prior_accelerator = torch.mps.get_rng_state().clone()
+        else:
+            raise ValueError(
+                "accelerator RNG state is only valid for CUDA or MPS execution"
+            )
+    try:
+        random.setstate(python_state)
+        numpy_rng.bit_generator.state = numpy_state
+        torch.set_rng_state(torch_state)
+        if accelerator_state is not None:
+            if device.type == "cuda":
+                torch.cuda.set_rng_state_all(list(accelerator_state["cuda"]))
+            else:
+                torch.mps.set_rng_state(accelerator_state["mps"])
+    except BaseException as exc:
+        rollback_errors: list[str] = []
+
+        def rollback(name: str, action: Any) -> None:
+            try:
+                action()
+            except BaseException as rollback_exc:  # pragma: no cover - defensive
+                rollback_errors.append(f"{name}: {rollback_exc!r}")
+
+        rollback("python", lambda: random.setstate(prior_python))
+        rollback(
+            "numpy",
+            lambda: setattr(numpy_rng.bit_generator, "state", prior_numpy),
+        )
+        rollback("torch", lambda: torch.set_rng_state(prior_torch))
+        if prior_accelerator is not None:
+            if device.type == "cuda":
+                rollback(
+                    "accelerator",
+                    lambda: torch.cuda.set_rng_state_all(prior_accelerator),
+                )
+            else:
+                rollback(
+                    "accelerator",
+                    lambda: torch.mps.set_rng_state(prior_accelerator),
+                )
+        if rollback_errors:
+            raise RuntimeError(
+                f"failed to restore training RNG state ({exc}); rollback failed: "
+                + "; ".join(rollback_errors)
+            ) from exc
+        raise
+
+
 def fit_head(
     source: Any,
     train: SegmentSelection,
@@ -743,6 +971,7 @@ def fit_head(
     resume: Path | None = None,
     prepare_output: Any = None,
     fusion_recipe: SpatialFusionRecipe | None = None,
+    deterministic: bool = False,
 ) -> Mapping[str, Any]:
     """Train one frozen-backbone task head with best/latest recovery."""
     from ...utils.progress import progress
@@ -797,11 +1026,40 @@ def fit_head(
     python_state = random.getstate()
     numpy_state = np.random.default_rng(resolved["seed"]).bit_generator.state
     torch_state = torch.get_rng_state()
+    from ...utils.reproducibility import (
+        loader_generator,
+        make_reproducibility_settings,
+        validate_resume_reproducibility,
+    )
+
+    current_reproducibility = make_reproducibility_settings(
+        seed=int(resolved["seed"]),
+        deterministic=bool(deterministic),
+        backend=device.type,
+        batch_size=int(resolved["batch_size"]),
+        num_workers=int(resolved["num_workers"]),
+        cpu_threads=torch.get_num_threads(),
+    )
+    saved_loader_state = None
+    saved_accelerator_state = None
     if resume is not None:
         state = getattr(source, "resume_state", None) or load_training_snapshot(
             Path(resume), expected=expected, out_dir=out_dir
         )
         state = validate_segment_snapshot_payload(state)
+        saved_settings, saved_loader_state = validate_resume_reproducibility(
+            state.get("reproducibility"),
+            state.get("loader_rng"),
+            current_settings=current_reproducibility,
+            label="segment resume",
+        )
+        saved_accelerator_state = _resume_accelerator_state(
+            state,
+            saved_settings,
+            current_reproducibility,
+            device,
+            warn=True,
+        )
         _validate_tuned_state(
             state.get("tuned", {}), tuned_names, len(tuned_names), where="snapshot current"
         )
@@ -858,11 +1116,6 @@ def fit_head(
             model.task_head, source, tuned_names, model.fusion
         )
         since_best = 0
-    random.setstate(python_state)
-    numpy_rng = np.random.default_rng()
-    numpy_rng.bit_generator.state = numpy_state
-    torch.set_rng_state(torch_state)
-
     best_head: dict[str, torch.Tensor] | None = (
         None
         if best_scores is None or best_scores.get("head") is None
@@ -933,6 +1186,20 @@ def fit_head(
     already_stopped = patience is not None and since_best >= patience
     stop_reason = "early-stop" if already_stopped else "horizon"
     epochs = range(start_epoch, start_epoch if already_stopped else resolved["max_epochs"])
+    # Repair all RNG streams only after reconstruction/output validation and
+    # immediately before resumed computation.
+    numpy_rng = np.random.default_rng()
+    _restore_training_rng(
+        python_state=python_state,
+        numpy_state=numpy_state,
+        torch_state=torch_state,
+        numpy_rng=numpy_rng,
+        device=device,
+        accelerator_state=saved_accelerator_state,
+    )
+    loader_rng = loader_generator(
+        int(resolved["seed"]), state=saved_loader_state
+    )
     for epoch in progress(epochs, desc="Segment train", unit="epoch"):
         epoch_started = time.monotonic()
         epoch_start_update = global_update
@@ -1153,10 +1420,14 @@ def fit_head(
             "python_rng": random.getstate(),
             "numpy_rng": numpy_rng.bit_generator.state,
             "torch_rng": torch.get_rng_state(),
+            "reproducibility": dict(current_reproducibility),
+            "loader_rng": loader_rng.get_state().clone(),
             "excluded_rows": excluded,
             "fusion": build_fusion_payload(recipe, model.fusion, grid_hw),
             "optimizer_param_names": optimizer_names,
         }
+        if device.type in ("cuda", "mps"):
+            snapshot["accelerator_rng"] = _capture_accelerator_rng(device)
         if getattr(source, "execution", None):
             from .snapshots import publish_training_pair
             snapshot["execution"] = dict(source.execution)

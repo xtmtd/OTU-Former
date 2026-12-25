@@ -53,9 +53,46 @@ def run_leaf(
     ctx: typer.Context, operation: str, log_file: Path, values: Mapping[str, Any]
 ) -> None:
     """Preflight safely, then run directly into the final output directory."""
+    values = dict(values)
+    explicit = frozenset(_explicit(ctx, values))
+    if operation == "train" and values.get("resume") and not isinstance(
+        values.get("resume"), bool
+    ):
+        try:
+            import torch
+
+            from otuformer.downstream.classify.snapshots import (
+                peek_resume_reproducibility,
+            )
+            from otuformer.utils.reproducibility import inherit_replay_options
+
+            saved_settings, _ = peek_resume_reproducibility(Path(values["resume"]))
+            if isinstance(saved_settings, Mapping):
+                effective = inherit_replay_options(
+                    saved_settings,
+                    requested={
+                        "seed": int(values.get("seed", 42)),
+                        "deterministic": bool(values.get("deterministic", False)),
+                        "batch_size": int(values.get("batch_size", 32)),
+                        "num_workers": int(values.get("num_workers", 0) or 0),
+                        "device": str(values.get("device") or "auto"),
+                        "cpu_threads": torch.get_num_threads(),
+                    },
+                    explicit=explicit,
+                )
+                for key in (
+                    "seed",
+                    "deterministic",
+                    "batch_size",
+                    "num_workers",
+                    "device",
+                ):
+                    values[key] = effective[key]
+        except Exception:
+            # The full snapshot validation runs in prepare() before any output.
+            pass
     out_dir = Path(values["out_dir"])
     supplied = _present(values)
-    explicit = frozenset(_explicit(ctx, values))
     overwrite = bool(values.get("overwrite"))
     try:
         validate_downstream(operation, supplied, explicit_options=explicit)

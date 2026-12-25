@@ -56,6 +56,7 @@ BASE_FIT_FIELDS = {
     "numeric_mode", "lr_schedule_state", "augmentation_state",
 }
 ONLINE_FIT_FIELDS = {"backbone", "best_backbone", "device_rng"}
+OPTIONAL_FIT_FIELDS = {"reproducibility", "loader_rng"}
 READOUT_FIT_FIELDS = {
     "readout", "best_readout", "best_completed_steps",
     "readout_binding", "best_readout_binding", "source_cache_identity",
@@ -140,14 +141,30 @@ def current_fit_state(state: Mapping[str, Any], *, readout: bool) -> dict[str, A
         raise ValueError(
             f"incomplete fit state: {missing}; restart training from scratch"
         )
-    unexpected = sorted(set(state) - expected)
+    unexpected = sorted(set(state) - expected - OPTIONAL_FIT_FIELDS)
     if unexpected:
         raise ValueError(
             f"unexpected fit state field(s): {unexpected}; restart training from scratch"
         )
+    if "reproducibility" in state:
+        from otuformer.utils.reproducibility import validate_reproducibility_settings
+
+        validate_reproducibility_settings(
+            state["reproducibility"], label="classify fit.reproducibility"
+        )
+    if "loader_rng" in state:
+        from otuformer.utils.reproducibility import validate_loader_rng_state
+
+        validate_loader_rng_state(
+            state["loader_rng"], label="classify fit.loader_rng"
+        )
     if readout:
         _validate_readout_fit_group(state)
-    return {key: state[key] for key in state if key in expected}
+    return {
+        key: state[key]
+        for key in state
+        if key in expected or key in OPTIONAL_FIT_FIELDS
+    }
 
 
 def validate_augmentation_state(
@@ -245,6 +262,67 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
         )
         readout_expected = not saved_choice.is_default_final_cls
         fit = current_fit_state(snapshot["fit"], readout=readout_expected)
+        from otuformer.utils.device import resolve_device
+        from otuformer.utils.reproducibility import (
+            inherit_replay_options,
+            make_reproducibility_settings,
+            resolve_deterministic_device,
+            validate_resume_reproducibility,
+        )
+
+        requested_reproducibility = {
+            "seed": int(settings.get("seed", 42)),
+            "deterministic": bool(settings.get("deterministic", False)),
+            "batch_size": int(settings.get("batch_size", 32)),
+            "num_workers": int(settings.get("num_workers", 0) or 0),
+            "device": str(settings.get("device") or "auto"),
+            "cpu_threads": torch.get_num_threads(),
+        }
+        effective_reproducibility = inherit_replay_options(
+            fit.get("reproducibility"),
+            requested=requested_reproducibility,
+            explicit=explicit,
+        )
+        resolved_device = (
+            resolve_deterministic_device(effective_reproducibility["device"])
+            if effective_reproducibility["deterministic"]
+            else resolve_device(str(effective_reproducibility["device"]))
+        )
+        current_reproducibility = make_reproducibility_settings(
+            seed=int(effective_reproducibility["seed"]),
+            deterministic=bool(effective_reproducibility["deterministic"]),
+            backend=resolved_device.type,
+            batch_size=int(effective_reproducibility["batch_size"]),
+            num_workers=int(effective_reproducibility["num_workers"]),
+            cpu_threads=int(effective_reproducibility["cpu_threads"]),
+        )
+        validate_resume_reproducibility(
+            fit.get("reproducibility"),
+            fit.get("loader_rng"),
+            current_settings=current_reproducibility,
+            label="classify resume",
+        )
+        if fit["numeric_mode"] == "online-float32":
+            from .head import _validate_device_rng
+
+            saved_reproducibility = fit.get("reproducibility")
+            strict_device_rng = bool(
+                current_reproducibility["deterministic"]
+                or (
+                    isinstance(saved_reproducibility, Mapping)
+                    and saved_reproducibility.get("deterministic") is True
+                )
+            )
+            _validate_device_rng(
+                fit["device_rng"],
+                resolved_device,
+                strict=strict_device_rng,
+                warn=True,
+            )
+        reproducibility_options = {
+            **effective_reproducibility,
+            "backend": resolved_device.type,
+        }
         if not isinstance(fit["linear"], dict) or set(fit["linear"]) != {"weight", "bias"}:
             raise ValueError("invalid linear state dictionary")
         if not torch.isfinite(torch.as_tensor(fit["best_score"])):
@@ -521,6 +599,7 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
                 raise ValueError("latest snapshot does not match the latest published epoch and content; resume into a new output directory")
         return dict(settings=inherited, fit=fit, binding=binding, in_place=in_place,
                     run_id=snapshot["run_id"] if in_place else uuid4().hex,
+                    reproducibility_options=reproducibility_options,
                     lineage={"path": str(path), "sha256": hashlib.sha256(data).hexdigest(),
                              "source_run_id": snapshot["run_id"], "epoch": epoch,
                              "patience_window_restarted": fit["stop_reason"] == "patience"})
@@ -564,3 +643,16 @@ def peek_snapshot_settings(path):
     ):
         return None
     return snapshot["settings"]
+
+
+def peek_resume_reproducibility(path):
+    """Read optional A2 settings/state without mutating any output."""
+    import io
+
+    payload = torch.load(
+        io.BytesIO(Path(path).read_bytes()), map_location="cpu", weights_only=True
+    )
+    fit = payload.get("fit") if isinstance(payload, Mapping) else None
+    if not isinstance(fit, Mapping):
+        return None, None
+    return fit.get("reproducibility"), fit.get("loader_rng")

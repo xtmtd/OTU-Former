@@ -1608,7 +1608,7 @@ def resolve_semantic_lr_controls(
 
 @_run_lifecycle("train")
 @deterministic_entry
-def run_train(
+def _run_train_decorated(
     request: Mapping[str, Any], *, explicit_options: frozenset[str] = frozenset()
 ) -> RunOutcome:
     from .features import prepare_source
@@ -1795,11 +1795,31 @@ def run_train(
                 sources, train, val, out_dir=out, settings=settings, resume=resume,
                 prepare_output=sources.activate_output if auto else lambda: _prepare_out_dir(request, protected, allow_existing=in_place),
                 fusion_recipe=recipe,
+                deterministic=bool(request.get("deterministic", False)),
             )
         finally:
             if auto:
                 sources.close()
     return RunOutcome(status="complete", exit_code=EXIT_COMPLETE, record=result)
+
+
+def run_train(
+    request: Mapping[str, Any],
+    *,
+    explicit_options: frozenset[str] = frozenset(),
+    command_line: str | None = None,
+) -> RunOutcome:
+    if _given(request, "resume"):
+        from .snapshots import resolve_resume_replay_options
+
+        effective = resolve_resume_replay_options(request, explicit_options)
+        request = dict(request)
+        for key in ("seed", "deterministic", "batch_size", "num_workers", "device"):
+            request[key] = effective[key]
+        request["cpus"] = int(effective["cpu_threads"])
+    return _run_train_decorated(
+        request, explicit_options=explicit_options, command_line=command_line
+    )
 
 
 @_run_lifecycle("predict")

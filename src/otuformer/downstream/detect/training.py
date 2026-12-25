@@ -470,7 +470,11 @@ def _freeze_encoder(source: Any, tuned: Mapping[str, nn.Parameter]) -> None:
     encoder.eval()
 
 
-def _encode_rng_state(device: torch.device) -> dict[str, Any]:
+def _encode_rng_state(
+    device: torch.device, loader: torch.Tensor | None = None
+) -> dict[str, Any]:
+    from otuformer.utils.reproducibility import loader_generator
+
     python_state = random.getstate()
     numpy_state = np.random.get_state()
     torch_state = torch.get_rng_state().tolist()
@@ -493,12 +497,21 @@ def _encode_rng_state(device: torch.device) -> dict[str, Any]:
         },
         "torch_cpu": {"state": torch_state},
         "device": {"kind": str(device.type), "state": device_state},
+        "loader": (
+            loader
+            if loader is not None
+            else loader_generator(0).get_state().clone()
+        ),
     }
 
 
 def _decode_rng_state(state: Mapping[str, Any], device: torch.device) -> None:
-    if not isinstance(state, Mapping) or set(state) != {"python", "numpy", "torch_cpu", "device"}:
+    if not isinstance(state, Mapping) or not {"python", "numpy", "torch_cpu", "device"} <= set(state) or set(state) - {"python", "numpy", "torch_cpu", "device", "loader"}:
         raise ValueError("rng_state is incomplete")
+    if "loader" in state:
+        from otuformer.utils.reproducibility import validate_loader_rng_state
+
+        validate_loader_rng_state(state["loader"], label="detection rng_state.loader")
     py = state["python"]
     random.setstate((int(py["version"]), tuple(int(v) for v in py["state"]), py["gauss"]))
     ns = state["numpy"]
@@ -529,6 +542,67 @@ def _decode_rng_state(state: Mapping[str, Any], device: torch.device) -> None:
 
 def _device_generator(device: torch.device, seed: int) -> torch.Generator:
     return torch.Generator(device=device).manual_seed(int(seed))
+
+
+def resolve_detect_resume_replay_options(
+    request: Mapping[str, Any],
+    explicit: frozenset[str] | set[str],
+) -> dict[str, Any]:
+    """Inherit/validate detection resume replay state before decoration."""
+    from ...utils.device import resolve_device
+    from ...utils.reproducibility import (
+        inherit_replay_options,
+        isolated_rng,
+        make_reproducibility_settings,
+        resolve_deterministic_device,
+        validate_resume_reproducibility,
+    )
+
+    path = Path(request["resume"])
+    try:
+        payload = torch.load(path, map_location="cpu", weights_only=False)
+    except Exception as exc:
+        raise ValueError(f"cannot resume from {path}: {exc}") from exc
+    payload = validate_snapshot_payload(payload)
+    requested = {
+        "seed": int(request.get("seed", 42)),
+        "deterministic": bool(request.get("deterministic", False)),
+        "batch_size": int(request.get("batch_size", 32)),
+        "num_workers": int(request.get("num_workers", 0) or 0),
+        "device": str(request.get("device") or "auto"),
+        "cpu_threads": (
+            int(request.get("cpus", 0))
+            if int(request.get("cpus", 0)) > 0
+            else torch.get_num_threads()
+        ),
+    }
+    effective = inherit_replay_options(
+        payload.get("reproducibility"),
+        requested=requested,
+        explicit=explicit,
+    )
+    resolved_device = (
+        resolve_deterministic_device(effective["device"])
+        if effective["deterministic"]
+        else resolve_device(str(effective["device"]))
+    )
+    current = make_reproducibility_settings(
+        seed=int(effective["seed"]),
+        deterministic=bool(effective["deterministic"]),
+        backend=resolved_device.type,
+        batch_size=int(effective["batch_size"]),
+        num_workers=int(effective["num_workers"]),
+        cpu_threads=int(effective["cpu_threads"]),
+    )
+    validate_resume_reproducibility(
+        payload.get("reproducibility"),
+        payload["rng_state"].get("loader"),
+        current_settings=current,
+        label="detect resume",
+    )
+    with isolated_rng(resolved_device):
+        _decode_rng_state(payload["rng_state"], resolved_device)
+    return {**effective, "backend": resolved_device.type}
 
 
 def _cpu_copy(value: Any) -> Any:
@@ -678,6 +752,7 @@ def clip_owned_gradients(grads: list[torch.Tensor], *, max_norm: float = CLIP_NO
 def validate_detection_resume(
     resume: Mapping[str, Any], *, train: DetectionSelection,
     val: DetectionSelection, source: Any, settings: Mapping[str, Any],
+    deterministic: bool = False,
 ) -> Mapping[str, Any]:
     """Validate a snapshot construction/binding before any output mutation."""
     resolved = preflight_detection_fit(train, val, source, settings)
@@ -705,6 +780,30 @@ def validate_detection_resume(
         fusion_recipe=fusion_recipe, plan=plan,
     ))
     payload = validate_snapshot_payload(resume)
+    from ...utils.reproducibility import (
+        make_reproducibility_settings,
+        validate_resume_reproducibility,
+    )
+
+    current_reproducibility = make_reproducibility_settings(
+        seed=int(resolved["seed"]),
+        deterministic=bool(deterministic),
+        backend=str(resolved["device"]),
+        batch_size=int(resolved["batch_size"]),
+        num_workers=int(resolved["num_workers"]),
+        cpu_threads=torch.get_num_threads(),
+    )
+    validate_resume_reproducibility(
+        payload.get("reproducibility"),
+        payload["rng_state"].get("loader"),
+        current_settings=current_reproducibility,
+        label="detect resume",
+    )
+    from ...utils.reproducibility import isolated_rng
+
+    target_device = torch.device(str(resolved["device"]))
+    with isolated_rng(target_device):
+        _decode_rng_state(payload["rng_state"], target_device)
     if payload["run_id"] != run_id:
         raise ValueError("resume run_id differs from fit binding")
     if (
@@ -745,6 +844,7 @@ def fit_detection(
     metrics: Callable[[tuple[Any, ...], DetectionSelection], Mapping[str, float | None]],
     resume: Mapping[str, Any] | None = None,
     diagnostics: Callable[[list[Mapping[str, Any]]], None] | None = None,
+    deterministic: bool = False,
 ) -> FitResult:
     resolved = preflight_detection_fit(train, val, source, settings)
     out_dir = Path(out_dir)
@@ -775,9 +875,31 @@ def fit_detection(
     resume_payload = (
         validate_detection_resume(
             resume, train=train, val=val, source=source, settings=settings,
+            deterministic=deterministic,
         )
         if resume is not None
         else None
+    )
+    from ...utils.reproducibility import (
+        loader_generator,
+        make_reproducibility_settings,
+    )
+
+    current_reproducibility = make_reproducibility_settings(
+        seed=int(resolved["seed"]),
+        deterministic=bool(deterministic),
+        backend=str(resolved["device"]),
+        batch_size=int(resolved["batch_size"]),
+        num_workers=int(resolved["num_workers"]),
+        cpu_threads=torch.get_num_threads(),
+    )
+    saved_loader_state = (
+        resume_payload["rng_state"].get("loader")
+        if resume_payload is not None
+        else None
+    )
+    loader_rng = loader_generator(
+        int(resolved["seed"]), state=saved_loader_state
     )
     if resume_payload is not None:
         cursor = resume_payload["cursor"]
@@ -1020,7 +1142,8 @@ def fit_detection(
             "cursor": copy.deepcopy(cursor),
             "history": copy.deepcopy(history),
             "stopping": copy.deepcopy(stopping),
-            "rng_state": _encode_rng_state(device),
+            "rng_state": _encode_rng_state(device, loader_rng.get_state().clone()),
+            "reproducibility": dict(current_reproducibility),
             "sampler_state": {"ordered_rows": list(sampler_next), "cursor": 0},
             "augmentation_state": copy.deepcopy(augmentation_state),
             "denoising_state": copy.deepcopy(denoising_state),

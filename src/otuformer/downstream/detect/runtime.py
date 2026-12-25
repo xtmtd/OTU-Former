@@ -1061,7 +1061,7 @@ def resolve_detection_lr_controls(
 
 
 @deterministic_entry
-def run_detect_train(
+def _run_detect_train_decorated(
     request: Mapping[str, Any], *,
     explicit_options: frozenset[str] = frozenset(),
     command_line: str | None = None,
@@ -1142,6 +1142,7 @@ def run_detect_train(
             validate_detection_resume(
                 resume_payload, train=train, val=val, source=source,
                 settings=fit_settings,
+                deterministic=bool(values.get("deterministic", False)),
             )
 
         def validate_metrics(predictions, truth):
@@ -1176,6 +1177,7 @@ def run_detect_train(
                 persistence=persistence, metrics=validate_metrics,
                 resume=resume_payload,
                 diagnostics=lambda hist: _write_training_diagnostics(out_dir, list(hist)),
+                deterministic=bool(values.get("deterministic", False)),
             )
             csv_path = out_dir / "logs" / "epoch_metrics.detect.csv"
             curves = out_dir / "logs" / "training_curves_detect.pdf"
@@ -1230,6 +1232,24 @@ def run_detect_train(
                 best_value=selected_float,
             ))
         return result
+
+
+def run_detect_train(
+    request: Mapping[str, Any], *,
+    explicit_options: frozenset[str] = frozenset(),
+    command_line: str | None = None,
+):
+    if request.get("resume"):
+        from .training import resolve_detect_resume_replay_options
+
+        effective = resolve_detect_resume_replay_options(request, explicit_options)
+        request = dict(request)
+        for key in ("seed", "deterministic", "batch_size", "num_workers", "device"):
+            request[key] = effective[key]
+        request["cpus"] = int(effective["cpu_threads"])
+    return _run_detect_train_decorated(
+        request, explicit_options=explicit_options, command_line=command_line
+    )
 
 
 def _load_prediction_rows(values: Mapping[str, Any]) -> tuple[Any, ...]:

@@ -13,7 +13,7 @@ from otuformer.utils.checkpoint import (
     resolve_projector_out_dim,
     save_checkpoint,
 )
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, Mapping, NamedTuple
 from torch.utils.data import DataLoader
 from pathlib import Path
 import argparse
@@ -135,10 +135,76 @@ from .runtime import (
     warn_if_mps_fallback_unarmed,
 )
 from ..utils.reproducibility import (
+    capture_rng_state,
     deterministic_entry,
+    inherit_replay_options,
     loader_generator,
+    make_reproducibility_settings,
+    resolve_deterministic_device,
+    restore_rng_state,
     seed_dataloader_worker,
+    prepare_runtime_rng_state_for_target,
+    validate_resume_reproducibility,
 )
+
+
+def resolve_finetune_resume_options(
+    ckpt: Mapping[str, Any],
+    *,
+    requested: Mapping[str, Any],
+    explicit: frozenset[str] | set[str],
+    label: str = "finetune resume",
+) -> tuple[dict[str, Any], torch.Tensor | None, Mapping[str, Any] | None]:
+    """Resolve omitted replay options and validate complete resume state."""
+    cfg = ckpt.get("config")
+    saved_repro = cfg.get("reproducibility") if isinstance(cfg, Mapping) else None
+    effective = inherit_replay_options(
+        saved_repro, requested=requested, explicit=explicit
+    )
+    resolved_device = (
+        resolve_deterministic_device(effective["device"])
+        if effective["deterministic"]
+        else _resolve_device(str(effective["device"]))
+    )
+    current = make_reproducibility_settings(
+        seed=int(effective["seed"]),
+        deterministic=bool(effective["deterministic"]),
+        backend=resolved_device.type,
+        batch_size=int(effective["batch_size"]),
+        num_workers=int(effective["num_workers"]),
+        cpu_threads=int(effective["cpu_threads"]),
+    )
+    saved, loader_state = validate_resume_reproducibility(
+        saved_repro,
+        ckpt.get("loader_rng_state"),
+        current_settings=current,
+        label=label,
+    )
+    strict = bool(
+        current["deterministic"]
+        or (isinstance(saved, Mapping) and saved.get("deterministic") is True)
+    )
+    saved_rng = ckpt.get("rng_state")
+    saved_runtime_rng: dict[str, object] | None = None
+    if saved_rng is None:
+        if strict:
+            raise ValueError(f"{label} strict replay requires saved rng_state")
+        if saved is not None:
+            raise ValueError(
+                f"{label} has reproducibility settings but no runtime rng_state"
+            )
+        print(
+            f"[Warning] {label} has no saved rng_state; continuing best-effort."
+        )
+    else:
+        saved_runtime_rng = prepare_runtime_rng_state_for_target(
+            saved_rng,
+            label=f"{label} rng_state",
+            target_backend=resolved_device.type,
+            saved_backend=(saved or {}).get("backend"),
+        )
+    effective["backend"] = resolved_device.type
+    return effective, loader_state, saved_runtime_rng
 
 
 @deterministic_entry
@@ -156,6 +222,17 @@ def run_finetune(
     device = _resolve_device(args.device)
     warn_if_mps_fallback_unarmed(device)
     print(f"Resolved device: {device}")
+
+    current_reproducibility = make_reproducibility_settings(
+        seed=int(args.seed),
+        deterministic=bool(getattr(args, "deterministic", False)),
+        backend=device.type,
+        batch_size=int(args.batch_size),
+        num_workers=int(args.num_workers),
+        cpu_threads=torch.get_num_threads(),
+    )
+    saved_loader_state = None
+    saved_runtime_rng = None
 
     resume_path = (
         Path(getattr(args, "resume", "")) if getattr(args, "resume", "") else None
@@ -179,6 +256,51 @@ def run_finetune(
     else:
         ckpt, bound = finetune_payload_for(handoff, ckpt_path)
     cfg = ckpt.get("config", {})
+    if resume_path is not None:
+        requested_options = {
+            "seed": int(args.seed),
+            "deterministic": bool(getattr(args, "deterministic", False)),
+            "batch_size": int(args.batch_size),
+            "num_workers": int(args.num_workers),
+            "device": str(args.device),
+            "cpu_threads": (
+                int(args.cpus) if int(getattr(args, "cpus", 0)) > 0 else torch.get_num_threads()
+            ),
+        }
+        effective, saved_loader_state, saved_runtime_rng = (
+            resolve_finetune_resume_options(
+                ckpt,
+                requested=requested_options,
+                explicit=set(explicit_options),
+            )
+        )
+        changed = any(
+            getattr(args, name, None) != value
+            for name, value in (
+                ("seed", effective["seed"]),
+                ("deterministic", effective["deterministic"]),
+                ("batch_size", effective["batch_size"]),
+                ("num_workers", effective["num_workers"]),
+                ("device", effective["device"]),
+            )
+        )
+        args.seed = int(effective["seed"])
+        args.deterministic = bool(effective["deterministic"])
+        args.batch_size = int(effective["batch_size"])
+        args.num_workers = int(effective["num_workers"])
+        args.device = str(effective["device"])
+        if changed:
+            _set_seed(args.seed)
+            _set_cpus(args.cpus)
+            device = _resolve_device(args.device)
+        current_reproducibility = make_reproducibility_settings(
+            seed=int(args.seed),
+            deterministic=bool(args.deterministic),
+            backend=device.type,
+            batch_size=int(args.batch_size),
+            num_workers=int(args.num_workers),
+            cpu_threads=torch.get_num_threads(),
+        )
     source_kind = _classify_finetune_source(ckpt)
     previous_centers: torch.Tensor | None = None
     if resume_path is not None:
@@ -554,7 +676,7 @@ def run_finetune(
         batch_size=args.batch_size,
         shuffle=True,
         num_workers=args.num_workers,
-        generator=loader_generator(int(args.seed)),
+        generator=loader_generator(int(args.seed), state=saved_loader_state),
         worker_init_fn=seed_dataloader_worker,
     )
     _phase_done("dataset indexing and loader", phase)
@@ -872,6 +994,8 @@ def run_finetune(
         print(
             f"[Info] Resume from {resume_path} at epoch {start_epoch}, iteration {int(ckpt.get('iteration', 0))}"
         )
+    if saved_runtime_rng is not None:
+        restore_rng_state(saved_runtime_rng)
 
     logs_dir = out_dir / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
@@ -1207,6 +1331,7 @@ def run_finetune(
                     "compact_cap": loss_config["compact_cap"],
                     "supcon_temperature": loss_config["supcon_temperature"],
                     "seed": int(args.seed),
+                    "reproducibility": current_reproducibility,
                     "initialization_checkpoint_sha256": initialization_sha,
                     "train_manifest_sha256": manifest_sha,
                     "optimizer_groups": optimizer_layout,
@@ -1273,6 +1398,8 @@ def run_finetune(
                 # keeps its historical sorted-string value; for numeric labels the
                 # two differ, and pseudo rounds must inherit the real order.
                 "class_order": [str(label) for label in ds.class_to_idx],
+                "loader_rng_state": loader.generator.get_state().clone(),
+                "rng_state": capture_rng_state(device),
             }
             save_path = out_dir / f"finetune_epoch_{epoch + 1:04d}.pth"
             if readout_mode:

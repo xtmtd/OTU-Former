@@ -4160,6 +4160,12 @@ def _validate_fifo_rng_state(
                 f"{label} requires rng_state.{name}; the saved streams must be "
                 "complete."
             )
+    if "loader" in state:
+        from otuformer.utils.reproducibility import validate_loader_rng_state
+
+        validate_loader_rng_state(
+            state["loader"], label=f"{label} rng_state.loader"
+        )
     restore_copy = dict(state)
     cuda = state.get("cuda")
     cuda_states: list[torch.Tensor] | None = None
@@ -4205,16 +4211,33 @@ def _validate_fifo_rng_state(
                 f"{len(cuda_states)} saved CUDA RNG stream(s) but this host "
                 f"exposes {expected}; the streams cannot be restored exactly."
             )
-        with preserved_rng():
-            _restore_rng_state(restore_copy)
-        return restore_copy
-
-    if cuda_states is not None:
+    elif cuda_states is not None:
         restore_copy.pop("cuda", None)
         print(
             f"[Info] {label}: the checkpoint records CUDA RNG streams, but this "
             "target is not CUDA. Their structure was validated and they are not "
             "applied; this is a non-CUDA recovery, not a CUDA continuation."
+        )
+    mps = state.get("mps")
+    if mps is not None:
+        if (
+            not isinstance(mps, torch.Tensor)
+            or mps.dtype != torch.uint8
+            or mps.dim() != 1
+            or mps.numel() == 0
+            or mps.device.type != "cpu"
+        ):
+            raise ValueError(
+                f"{label} found a malformed rng_state.mps stream; it must be a "
+                "nonempty 1-D CPU uint8 tensor."
+            )
+    is_mps_target = target_device is not None and target_device.type == "mps"
+    if not is_mps_target and mps is not None:
+        restore_copy.pop("mps", None)
+        print(
+            f"[Info] {label}: the checkpoint records an MPS RNG stream, but this "
+            "target is not MPS. Its structure was validated and it is not "
+            "applied; this is a non-MPS recovery, not an MPS continuation."
         )
     with preserved_rng():
         _restore_rng_state(restore_copy)

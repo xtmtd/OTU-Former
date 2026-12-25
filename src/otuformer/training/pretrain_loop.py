@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, Mapping, NamedTuple
 from torch.utils.data import DataLoader
 import torch.nn.functional as F
 from pathlib import Path
@@ -168,9 +168,77 @@ from .runtime import (
 )
 from ..utils.reproducibility import (
     deterministic_entry,
+    inherit_replay_options,
     loader_generator,
+    make_reproducibility_settings,
+    resolve_deterministic_device,
     seed_dataloader_worker,
+    validate_resume_reproducibility,
+    validate_runtime_rng_state,
 )
+
+
+def resolve_pretrain_resume_options(
+    ckpt: Mapping[str, Any],
+    *,
+    requested: Mapping[str, Any],
+    explicit: set[str] | frozenset[str],
+    label: str = "pretrain resume",
+) -> tuple[dict[str, Any], torch.Tensor | None]:
+    """Resolve omitted replay options and validate complete pretrain resume state."""
+    cfg = ckpt.get("config")
+    saved_repro = cfg.get("reproducibility") if isinstance(cfg, Mapping) else None
+    effective = inherit_replay_options(
+        saved_repro, requested=requested, explicit=explicit
+    )
+    resolved_device = (
+        resolve_deterministic_device(effective["device"])
+        if effective["deterministic"]
+        else _resolve_device(str(effective["device"]))
+    )
+    current = make_reproducibility_settings(
+        seed=int(effective["seed"]),
+        deterministic=bool(effective["deterministic"]),
+        backend=resolved_device.type,
+        batch_size=int(effective["batch_size"]),
+        num_workers=int(effective["num_workers"]),
+        cpu_threads=int(effective["cpu_threads"]),
+    )
+    saved_rng = ckpt.get("rng_state")
+    saved_loader = saved_rng.get("loader") if isinstance(saved_rng, Mapping) else None
+    saved, loader_state = validate_resume_reproducibility(
+        saved_repro,
+        saved_loader,
+        current_settings=current,
+        label=label,
+    )
+    if saved_rng is not None:
+        validate_runtime_rng_state(
+            saved_rng,
+            label=f"{label} rng_state",
+            backend=(saved or {}).get("backend"),
+        )
+        from .pretrain_recipe import _validate_fifo_rng_state
+
+        _validate_fifo_rng_state(
+            saved_rng, target_device=resolved_device, label=label
+        )
+    strict_resume = bool(
+        current["deterministic"]
+        or (isinstance(saved, Mapping) and saved.get("deterministic") is True)
+    )
+    if (
+        strict_resume
+        and isinstance(saved_rng, Mapping)
+        and saved_rng.get("cuda") is not None
+        and resolved_device.type != "cuda"
+    ):
+        raise ValueError(
+            f"{label} strict replay cannot use saved CUDA RNG state on target "
+            f"device {resolved_device.type!r}"
+        )
+    effective["backend"] = resolved_device.type
+    return effective, loader_state
 
 def _fifo_cast_state(
     module: nn.Module, saved_state: object
@@ -607,6 +675,54 @@ def run_pretrain(
     warn_if_mps_fallback_unarmed(device)
     print(f"Resolved device: {device}")
 
+    saved_loader_state = None
+    explicit_reproducibility = getattr(args, "reproducibility_explicit", None)
+    if explicit_reproducibility is None:
+        explicit_reproducibility = set()
+        if bool(getattr(args, "deterministic", False)):
+            explicit_reproducibility.add("deterministic")
+        if str(getattr(args, "device", "auto")) != "auto":
+            explicit_reproducibility.add("device")
+        if int(getattr(args, "seed", 42)) != 42:
+            explicit_reproducibility.add("seed")
+        if int(getattr(args, "batch_size", 32)) != 32 or bool(
+            getattr(args, "batch_size_explicit", False)
+        ):
+            explicit_reproducibility.add("batch_size")
+        if int(getattr(args, "num_workers", 4)) != 4:
+            explicit_reproducibility.add("num_workers")
+        if int(getattr(args, "cpus", 8)) != 8:
+            explicit_reproducibility.add("cpus")
+    requested_reproducibility = {
+        "seed": int(args.seed),
+        "deterministic": bool(getattr(args, "deterministic", False)),
+        "batch_size": int(effective_batch_size),
+        "num_workers": int(args.num_workers),
+        "device": str(args.device),
+        "cpu_threads": torch.get_num_threads(),
+    }
+    if resume_ckpt is not None:
+        effective_reproducibility, saved_loader_state = (
+            resolve_pretrain_resume_options(
+                resume_ckpt,
+                requested=requested_reproducibility,
+                explicit=explicit_reproducibility,
+            )
+        )
+    else:
+        effective_reproducibility = {
+            **requested_reproducibility,
+            "backend": device.type,
+        }
+    current_reproducibility = make_reproducibility_settings(
+        seed=int(effective_reproducibility["seed"]),
+        deterministic=bool(effective_reproducibility["deterministic"]),
+        backend=str(effective_reproducibility["backend"]),
+        batch_size=int(effective_reproducibility["batch_size"]),
+        num_workers=int(effective_reproducibility["num_workers"]),
+        cpu_threads=int(effective_reproducibility["cpu_threads"]),
+    )
+
     # Effective SSL config must be resolved before any output mutation; the CLI
     # usually supplies it, and a direct caller resolves it here exactly once.
     # It validates the payload this invocation already loaded, never a re-read.
@@ -626,9 +742,12 @@ def run_pretrain(
             resume_ckpt, label="pretrain resume", target_device=device
         )
     else:
-        pending_rng_restore = (
-            resume_ckpt.get("rng_state") if resume_ckpt is not None else None
-        )
+        if resume_ckpt is not None and resume_ckpt.get("rng_state") is not None:
+            pending_rng_restore = _verify_restorable_rng_state(
+                resume_ckpt, label="pretrain resume", target_device=device
+            )
+        else:
+            pending_rng_restore = None
     # Backbone-only initialization transfers into the fresh encoder below.
     init_source = getattr(args, "init_source", None) or "teacher"
     if prepared_initialization is not None and prepared_initialization.source_key != init_source:
@@ -816,7 +935,7 @@ def run_pretrain(
         shuffle=True,
         num_workers=args.num_workers,
         drop_last=True,
-        persistent_workers=args.num_workers > 0,
+        persistent_workers=False,
         generator=loader_generator(int(args.seed)),
         worker_init_fn=seed_dataloader_worker,
         collate_fn=(
@@ -1332,6 +1451,7 @@ def run_pretrain(
             stopping_policy="horizon",
             patience_epochs=None,
         ))
+    pending_loader_restore = saved_loader_state
     for epoch in range(start_epoch, args.max_epochs):
         # Restore the resumed RNG exactly once. Restoring every epoch would
         # restart every non-saving epoch from the last checkpoint's state and
@@ -1339,6 +1459,9 @@ def run_pretrain(
         if pending_rng_restore is not None:
             _restore_rng_state(pending_rng_restore)
             pending_rng_restore = None
+        if pending_loader_restore is not None:
+            loader.generator.set_state(pending_loader_restore.clone())
+            pending_loader_restore = None
         epoch_started = time.monotonic()
         epoch_loss = EpochLossAccumulator()
         cosine_sim = 0.0
@@ -2134,6 +2257,8 @@ def run_pretrain(
                 if dense_settings is not None and dense_settings.enabled
                 else None
             )
+            captured_rng = _capture_rng_state(device)
+            captured_rng["loader"] = loader.generator.get_state().clone()
             ckpt = {
                 "epoch": epoch,
                 "iteration": global_step,
@@ -2142,7 +2267,7 @@ def run_pretrain(
                 "teacher": teacher.state_dict(),
                 "optimizer": optimizer.state_dict(),
                 "patch_objective": objective.state_dict(),
-                "rng_state": _capture_rng_state(),
+                "rng_state": captured_rng,
                 "args": {
                     key: value
                     for key, value in vars(args).items()
@@ -2159,6 +2284,7 @@ def run_pretrain(
                     "register_tokens": actual_register_tokens,
                     "augmentation_profile": profile,
                     "augmentation_config": augmentation_config,
+                    "reproducibility": current_reproducibility,
                     **patch_config,
                     RELATIONAL_TARGET_CONFIG_KEY: (
                         pretrain_recipe.relational_target_config

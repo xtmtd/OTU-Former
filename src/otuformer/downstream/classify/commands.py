@@ -640,6 +640,27 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         from otuformer.utils.reproducibility import seed_rngs
 
         seed_rngs(int(fit_settings.get("seed", 42)))
+    import torch
+
+    from otuformer.utils.device import resolve_device
+    from otuformer.utils.reproducibility import (
+        loader_generator,
+        make_reproducibility_settings,
+    )
+
+    resolved_device = resolve_device(str(values.get("device") or "auto"))
+    current_reproducibility = make_reproducibility_settings(
+        seed=int(fit_settings.get("seed", 42)),
+        deterministic=bool(values.get("deterministic", False)),
+        backend=resolved_device.type,
+        batch_size=int(fit_settings.get("batch_size") or 32),
+        num_workers=int(values.get("num_workers", 0) or 0),
+        cpu_threads=torch.get_num_threads(),
+    )
+    loader_rng = loader_generator(
+        int(fit_settings.get("seed", 42)),
+        state=(resume["fit"].get("loader_rng") if resume else None),
+    )
     from .features import readout_choice_from_values, readout_contract_for_encoder
     from otuformer.vision.features import cls_feature_contract_sha256
     from otuformer.vision.cls_readout import ClsReadout
@@ -721,9 +742,6 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     if online:
         from .features import CLS_LAYER, enable_last_blocks, online_batches
 
-        from otuformer.utils.device import resolve_device
-
-        resolved_device = resolve_device(str(values.get("device") or "auto"))
         encoder = prepared_encoder.encoder.to(resolved_device)
         block_names = enable_last_blocks(encoder, trainable_blocks)
         size = int(prepared_encoder.identity.image_size)
@@ -757,6 +775,7 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
                     num_workers=worker_count,
                     eval_transform=eval_transform,
                     patch_support_spec=patch_spec,
+                    generator=loader_rng,
                 )
 
             return batches
@@ -774,6 +793,7 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
                     num_workers=worker_count,
                     eval_transform=eval_transform,
                     patch_support_spec=patch_spec,
+                    generator=loader_rng,
                 )
 
             return batches
@@ -990,6 +1010,8 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
 
     def publish(state):
         epoch = state["epoch"]
+        state["reproducibility"] = dict(current_reproducibility)
+        state["loader_rng"] = loader_rng.get_state().clone()
         if readout_mode:
             weighted = contract.aggregation == "weighted-sum"
             if online:
@@ -1068,6 +1090,7 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
                 resume_state=resume["fit"] if resume else None,
                 on_snapshot=publish,
                 snapshot_interval=fit_settings["save_every_epochs"],
+                strict_device_rng=bool(current_reproducibility["deterministic"]),
             )
         else:
             result = fit_linear_head(
@@ -1085,6 +1108,7 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
                 online_encoder=prepared_encoder.encoder if online else None,
                 train_batches=train_batches if online else None,
                 val_batches=val_batches if online else None,
+                strict_device_rng=bool(current_reproducibility["deterministic"]),
             )
     finally:
         epoch_handle.close()

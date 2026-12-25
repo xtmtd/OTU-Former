@@ -37,9 +37,9 @@ def _phase_done(label: str, started: float) -> None:
     print(f"[Phase] {label}: done in {time.monotonic() - started:.1f}s")
 
 
-def _capture_rng_state() -> dict[str, object]:
-    """Snapshot Python, NumPy, PyTorch CPU, and CUDA RNG states."""
-    return capture_rng_state()
+def _capture_rng_state(device: torch.device | None = None) -> dict[str, object]:
+    """Snapshot Python, NumPy, PyTorch CPU, and active accelerator RNG states."""
+    return capture_rng_state(device)
 
 
 def _restore_rng_state(state: dict[str, object] | None) -> None:
@@ -48,7 +48,7 @@ def _restore_rng_state(state: dict[str, object] | None) -> None:
         return
     legacy = {
         key: state[key]
-        for key in ("python", "numpy", "torch", "cuda")
+        for key in ("python", "numpy", "torch", "cuda", "mps")
         if key in state
     }
     restore_rng_state(legacy)

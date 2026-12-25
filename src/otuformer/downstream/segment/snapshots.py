@@ -92,6 +92,88 @@ def _basic_types(value: Any, where: str) -> None:
     )
 
 
+def resolve_resume_replay_options(
+    request: Mapping[str, Any],
+    explicit: frozenset[str] | set[str],
+) -> dict[str, Any]:
+    """Inherit/validate segment resume replay settings before decoration."""
+    import torch
+
+    from ...utils.reproducibility import (
+        inherit_replay_options,
+        make_reproducibility_settings,
+        validate_resume_reproducibility,
+    )
+    from .model_io import validate_segment_snapshot_payload
+    from .head import _resolve_execution_device, _validate_accelerator_rng_runtime
+
+    path = Path(request["resume"])
+    try:
+        payload = torch.load(path, map_location="cpu", weights_only=True)
+    except Exception as exc:
+        raise ValueError(f"cannot resume from {path}: {exc}") from exc
+    validated = validate_segment_snapshot_payload(payload)
+    requested = {
+        "seed": int(request.get("seed", 42)),
+        "deterministic": bool(request.get("deterministic", False)),
+        "batch_size": int(request.get("batch_size", 32)),
+        "num_workers": int(request.get("num_workers", 0) or 0),
+        "device": str(request.get("device") or "auto"),
+        "cpu_threads": (
+            int(request.get("cpus", 0))
+            if int(request.get("cpus", 0)) > 0
+            else torch.get_num_threads()
+        ),
+    }
+    effective = inherit_replay_options(
+        validated.get("reproducibility"),
+        requested=requested,
+        explicit=explicit,
+    )
+    try:
+        trainable_blocks = int(request.get("trainable_blocks") or 0)
+    except (TypeError, ValueError):
+        trainable_blocks = 0
+    resolved_device = _resolve_execution_device(
+        str(effective["device"]),
+        trainable_blocks,
+        deterministic=bool(effective["deterministic"]),
+    )
+    current = make_reproducibility_settings(
+        seed=int(effective["seed"]),
+        deterministic=bool(effective["deterministic"]),
+        backend=resolved_device.type,
+        batch_size=int(effective["batch_size"]),
+        num_workers=int(effective["num_workers"]),
+        cpu_threads=int(effective["cpu_threads"]),
+    )
+    saved, _ = validate_resume_reproducibility(
+        validated.get("reproducibility"),
+        validated.get("loader_rng"),
+        current_settings=current,
+        label="segment resume",
+    )
+    strict = bool(
+        current["deterministic"]
+        or (isinstance(saved, Mapping) and saved.get("deterministic") is True)
+    )
+    if (
+        isinstance(saved, Mapping)
+        and resolved_device.type in ("cuda", "mps")
+        and saved.get("backend") == resolved_device.type
+    ):
+        slot = validated.get("accelerator_rng")
+        if slot is None:
+            if strict:
+                raise ValueError(
+                    "segment resume strict replay requires saved accelerator RNG "
+                    f"state for backend {resolved_device.type!r}"
+                )
+        else:
+            _validate_accelerator_rng_runtime(slot, resolved_device)
+    return {**effective, "backend": resolved_device.type}
+
+
 def save_training_snapshot(
     path: Path, state: Mapping[str, Any], *, out_dir: Path | None = None
 ) -> None:

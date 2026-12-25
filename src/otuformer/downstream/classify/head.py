@@ -305,14 +305,142 @@ def _capture_device_rng(device: torch.device) -> dict[str, Any]:
     return state
 
 
-def _restore_device_rng(state: Mapping[str, Any], device: torch.device) -> None:
+def _validate_device_rng_structure(state: Mapping[str, Any]) -> None:
+    """Validate every present saved stream without checking target hardware."""
+    from ...utils.reproducibility import (
+        validate_loader_rng_state,
+        validate_rng_tensor_state,
+    )
+
+    if not isinstance(state, Mapping):
+        raise ValueError("saved device RNG state must be a mapping")
     if "cpu" not in state:
         raise ValueError("saved device RNG state is missing the CPU generator")
+    unknown = set(state) - {"cpu", "cuda", "mps"}
+    if unknown:
+        raise ValueError(
+            f"saved device RNG state has unknown streams: {sorted(unknown)}"
+        )
+    validate_loader_rng_state(state["cpu"], label="device RNG state cpu")
+    if "cuda" in state:
+        entries = state["cuda"]
+        if not isinstance(entries, (list, tuple)) or not entries:
+            raise ValueError(
+                "saved device RNG state cuda must be a nonempty sequence"
+            )
+        for index, entry in enumerate(entries):
+            validate_rng_tensor_state(
+                entry, label=f"device RNG state cuda[{index}]"
+            )
+    if "mps" in state:
+        validate_rng_tensor_state(state["mps"], label="device RNG state mps")
+
+
+def _validate_device_rng(
+    state: Mapping[str, Any],
+    device: torch.device,
+    *,
+    strict: bool = False,
+    warn: bool = True,
+) -> None:
+    """Validate saved streams structurally and check the target requirement.
+
+    Present target streams are always validated against the target hardware.
+    Missing target accelerator state is a hard error only for strict replay;
+    ordinary cross-device or legacy continuation warns and keeps the existing
+    target-device policy. Malformed present streams always reject.
+    """
+    _validate_device_rng_structure(state)
+    target = device.type
+    if target == "cuda":
+        if "cuda" not in state:
+            if strict:
+                raise ValueError(
+                    "saved device RNG state is missing the CUDA generator"
+                )
+            if warn:
+                print(
+                    "[Warning] saved device RNG state has no CUDA generator for "
+                    "the target device; continuing best-effort with the "
+                    "target-device RNG policy."
+                )
+            return
+        if not torch.cuda.is_available():
+            raise RuntimeError(
+                "saved device RNG state requires an available CUDA device"
+            )
+        entries = state["cuda"]
+        templates = torch.cuda.get_rng_state_all()
+        if len(entries) != len(templates):
+            raise ValueError(
+                "saved device RNG state does not match the CUDA device count"
+            )
+        for index, (entry, template) in enumerate(zip(entries, templates)):
+            if entry.numel() != template.numel():
+                raise ValueError(
+                    f"saved device RNG state cuda[{index}] has the wrong size"
+                )
+        return
+    if target == "mps":
+        if "mps" not in state:
+            if strict:
+                raise ValueError(
+                    "saved device RNG state is missing the MPS generator"
+                )
+            if warn:
+                print(
+                    "[Warning] saved device RNG state has no MPS generator for "
+                    "the target device; continuing best-effort with the "
+                    "target-device RNG policy."
+                )
+            return
+        if not (
+            hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+        ):
+            raise RuntimeError(
+                "saved device RNG state requires an available MPS device"
+            )
+        entry = state["mps"]
+        if entry.numel() != torch.mps.get_rng_state().numel():
+            raise ValueError("saved device RNG state mps has the wrong size")
+        return
+    if target == "cpu":
+        if ("cuda" in state or "mps" in state) and warn:
+            print(
+                "[Warning] saved device RNG state records incompatible "
+                "accelerator streams for the CPU target; skipping them and "
+                "continuing best-effort with the target-device RNG policy."
+            )
+        return
+    raise ValueError(f"unsupported device RNG target {target!r}")
+
+
+def _restore_device_rng(
+    state: Mapping[str, Any],
+    device: torch.device,
+    *,
+    strict: bool = False,
+    warn: bool = True,
+) -> None:
+    _validate_device_rng(state, device, strict=strict, warn=warn)
     torch.random.set_rng_state(state["cpu"])
     if device.type == "cuda" and "cuda" in state:
         torch.cuda.set_rng_state_all(state["cuda"])
     elif device.type == "mps" and "mps" in state:
         torch.mps.set_rng_state(state["mps"])
+
+
+def _resume_device_rng_strict(
+    resume_state: Mapping[str, Any],
+    settings: Mapping[str, Any] | None,
+    strict: bool,
+) -> bool:
+    saved = resume_state.get("reproducibility")
+    return bool(
+        strict
+        or (isinstance(saved, Mapping) and saved.get("deterministic") is True)
+        or (isinstance(settings, Mapping) and settings.get("deterministic") is True)
+    )
 
 
 def _lr_parameter_names(linear, online_encoder) -> dict[int, str]:
@@ -373,6 +501,7 @@ def fit_linear_head(
     online_encoder: torch.nn.Module | None = None,
     train_batches: Callable[[int, Sequence[int]], Any] | None = None,
     val_batches: Callable[[], Any] | None = None,
+    strict_device_rng: bool = False,
 ) -> HeadFitResult:
     """Fit one affine head over frozen features and select the best epoch.
 
@@ -609,7 +738,13 @@ def fit_linear_head(
                 key: value.detach().to("cpu").clone()
                 for key, value in resume_state["best_backbone"].items()
             }
-            _restore_device_rng(resume_state["device_rng"], device)
+            _restore_device_rng(
+                resume_state["device_rng"],
+                device,
+                strict=_resume_device_rng_strict(
+                    resume_state, settings, strict_device_rng
+                ),
+            )
     from otuformer.utils.progress import progress
 
     for epoch in progress(range(len(history) + 1, max_epochs + 1), desc="Classify train", unit="epoch"):
@@ -858,6 +993,7 @@ def fit_cls_readout_head(
     resume_state: Mapping[str, Any] | None = None,
     on_snapshot: Callable[[dict[str, Any]], None] | None = None,
     snapshot_interval: int = 1,
+    strict_device_rng: bool = False,
 ) -> HeadFitResult:
     """Fit a global-CLS readout plus affine head for classification."""
     from otuformer.training.lr_ledger import (
@@ -1032,7 +1168,13 @@ def fit_cls_readout_head(
         if online:
             online_encoder.backbone.load_state_dict(resume_state["backbone"], strict=True)
             best_backbone = {k: v.detach().to("cpu").clone() for k, v in resume_state["best_backbone"].items()}
-            _restore_device_rng(resume_state["device_rng"], device)
+            _restore_device_rng(
+                resume_state["device_rng"],
+                device,
+                strict=_resume_device_rng_strict(
+                    resume_state, settings, strict_device_rng
+                ),
+            )
     else:
         stale_epochs = 0
     stop_reason = "max_epochs"

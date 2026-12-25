@@ -1792,6 +1792,7 @@ def _make_legacy_checkpoint(
     checkpoint["config"] = config
     checkpoint.pop("patch_objective", None)
     checkpoint.pop("rng_state", None)
+    checkpoint["config"].pop("reproducibility", None)
     checkpoint["args"] = dict(checkpoint.get("args") or {})
     if not mixed_generation:
         for key in (
