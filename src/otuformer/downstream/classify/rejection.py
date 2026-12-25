@@ -617,6 +617,7 @@ class CalibrationArtifact:
     scoring_algorithm: str
     protocol: str
     record: dict[str, Any] = field(default_factory=dict)
+    inference_recipe: dict[str, Any] | None = None
 
     def check_compatible(
         self,
@@ -625,10 +626,38 @@ class CalibrationArtifact:
         feature_identity: Mapping[str, Any] | None = None,
         gallery_identity: Mapping[str, Any] | None = None,
         scoring_algorithm: str | None = None,
+        inference_recipe: Mapping[str, Any] | None = None,
+        gallery_pending: bool = False,
     ) -> None:
         """Reject stale score sources; identity is mandatory for consumed inputs."""
         if not self.feature_identity:
             raise CalibrationError("the calibration artifact is missing required feature identity")
+        from .multiscale import validate_classification_inference_recipe
+
+        requested_recipe = (
+            None
+            if inference_recipe is None
+            else validate_classification_inference_recipe(inference_recipe)
+        )
+        recorded_recipe = (
+            None
+            if self.inference_recipe is None
+            else validate_classification_inference_recipe(self.inference_recipe)
+        )
+        if recorded_recipe is not None:
+            if requested_recipe != recorded_recipe:
+                raise CalibrationError(
+                    "the calibration artifact inference_recipe does not match "
+                    f"this request (recorded={recorded_recipe}, "
+                    f"requested={requested_recipe}); recalibrate for the requested "
+                    "view recipe"
+                )
+        elif requested_recipe is not None and len(requested_recipe["sizes"]) != 1:
+            raise CalibrationError(
+                "the calibration artifact has no inference_recipe and is "
+                "historical single-view only; recalibrate for the requested "
+                "multi-view recipe or supply a manual threshold"
+            )
         if self.method in ("max-softmax", "both") and not self.head_identity:
             raise CalibrationError("the calibration artifact is missing required head identity")
         if self.method in ("gallery-cosine", "both") and not self.gallery_identity:
@@ -642,7 +671,7 @@ class CalibrationArtifact:
             raise CalibrationError(f"unsupported calibration method: {self.method!r}")
         if self.method in ("max-softmax", "both"):
             _require_same("head", self.head_identity, head_identity)
-        if self.method in ("gallery-cosine", "both"):
+        if self.method in ("gallery-cosine", "both") and not gallery_pending:
             _require_same("gallery", self.gallery_identity, gallery_identity)
         _require_same("feature", self.feature_identity, feature_identity)
 

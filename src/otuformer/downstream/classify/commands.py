@@ -1299,13 +1299,81 @@ def _head_identity(path: Path, head=None) -> dict[str, Any]:
     return {"head_sha256": head.source_sha256 if head is not None else sha256_file(Path(path))}
 
 
+def _load_classification_views(values, selection):
+    from .context import load_classification_view_tables, load_features
+
+    sizes = tuple(values.get("_classification_sizes") or ())
+    if (
+        values.get("checkpoint")
+        and len(sizes) > 1
+        and values.get("_encoder") is not None
+    ):
+        return load_classification_view_tables(
+            values, selection, sizes, journal=values.get("_batch_resume")
+        )
+    table, settings = load_features(values, role_selection=selection)
+    return [table], settings
+
+
+def _classification_fused_scores(values, head, tables, selection, *, use_cache=True):
+    from .context import rows_for
+    from .multiscale import mean_view_log_probabilities, stable_log_softmax
+    from .recovery import cached_logits, cached_view_logits
+
+    journal = values.get("_batch_resume") if use_cache else None
+    if len(tables) > 1:
+        if journal is not None:
+            logits_views = cached_view_logits(values, head, tables, selection)
+        else:
+            logits_views = [
+                head.logits(rows_for(table, selection)) for table in tables
+            ]
+    else:
+        if journal is not None:
+            logits = cached_logits(values, head, tables[0], selection)
+        else:
+            logits = head.logits(rows_for(tables[0], selection))
+        logits_views = [logits]
+    log_probabilities = [stable_log_softmax(logits) for logits in logits_views]
+    fused_log_probabilities = (
+        log_probabilities[0]
+        if len(log_probabilities) == 1
+        else mean_view_log_probabilities(log_probabilities)
+    )
+    ranking_scores = (
+        fused_log_probabilities
+        if len(log_probabilities) > 1
+        else logits_views[0]
+    )
+    return (
+        fused_log_probabilities,
+        np.exp(fused_log_probabilities),
+        ranking_scores,
+    )
+
+
+def _descriptor_tables(values, tables, selection):
+    from .context import fused_descriptor_table
+
+    if len(tables) <= 1:
+        return tables[0]
+    source = (
+        Path(values["checkpoint"])
+        if values.get("checkpoint")
+        else Path(selection.image_root)
+    )
+    return fused_descriptor_table(
+        tables, selection, source_path=source, identity=tables[0].identity
+    )
+
+
 def _softmax_scores(head, table, sel) -> np.ndarray:
     return known_score(head.logits(rows_for(table, sel)))
 
 
-def _top_labels(classes, logits: np.ndarray, position: int) -> str:
-    """Rank logits before softmax rounding can collapse distinct class scores."""
-    order = np.argsort(-logits[position], kind="stable")[:5]
+def _top_labels(classes, log_probabilities: np.ndarray, position: int) -> str:
+    """Rank fused log probabilities so extreme probabilities keep their order."""
+    order = np.argsort(-log_probabilities[position], kind="stable")[:5]
     return json.dumps([str(classes[index]) for index in order], ensure_ascii=False)
 
 
@@ -1319,16 +1387,22 @@ def _cosine_scores(gallery, gallery_table, sel, table) -> np.ndarray:
 
 def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     out_dir = Path(out_dir)
+    recipe = values.get("_classification_recipe")
     input_selection = selection(values, "input_data", "input")
-    features, settings = load_features(values, role_selection=input_selection)
+    input_tables, settings = _load_classification_views(values, input_selection)
     head_path = Path(values["head"])
     head = values.get("_head") or load_head(
         head_path,
-        feature_identity=feature_identity(values, features),
+        feature_identity=feature_identity(values, input_tables[0]),
         encoder_binding=values.get("_encoder_binding"),
     )
 
-    from .recovery import cached_logits, cached_cosine
+    from .recovery import (
+        cached_cosine,
+        feature_row_generation,
+        gallery_feature_generation,
+        validate_prediction_journal,
+    )
     policy: ThresholdPolicy | None = None
     calibration_record: dict[str, Any] | None = None
     threshold_record: dict[str, Any] = {
@@ -1346,24 +1420,25 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         "gallery-cosine",
         "both",
     )
-    gallery_sel = gallery_table = None
+    gallery_sel = gallery_table = gallery_descriptor = query_descriptor = None
     if uses_gallery:
         gallery_sel = selection(values, "gallery_data", "gallery")
-        gallery_table, _ = load_features(values, role_selection=gallery_sel)
+        gallery_tables, _ = _load_classification_views(values, gallery_sel)
+        gallery_descriptor = _descriptor_tables(values, gallery_tables, gallery_sel)
+        query_descriptor = _descriptor_tables(values, input_tables, input_selection)
+        gallery_table = gallery_descriptor
 
     if artifact is not None:
-        # The same reuse rule the artifact declares: softmax needs the head,
-        # cosine needs the gallery selection and table, and both need the
-        # feature space and the scoring algorithm (design §5.3).
         artifact.check_compatible(
             head_identity=_head_identity(head_path, head),
-            feature_identity=declared_feature_identity(values, features),
+            feature_identity=declared_feature_identity(values, input_tables[0]),
             gallery_identity=(
-                gallery_identity(gallery_table, gallery_sel)
+                gallery_identity(gallery_descriptor, gallery_sel)
                 if uses_gallery
                 else None
             ),
             scoring_algorithm="exact-cosine",
+            inference_recipe=recipe,
         )
         payload = artifact.record
         policy = _policy_from_record(payload["policy"], method)
@@ -1375,6 +1450,8 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             "method": method,
             "roles": payload.get("roles") or {},
         }
+        if recipe is not None:
+            calibration_record["inference_recipe"] = dict(recipe)
         threshold_record = policy.as_record()
     elif (
         values.get("reject_max_softmax") is not None
@@ -1385,23 +1462,29 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             gallery_cosine=values.get("reject_gallery_cosine"),
         )
         threshold_record = policy.as_record()
+        if recipe is not None:
+            threshold_record["inference_recipe"] = dict(recipe)
 
-    logits = cached_logits(values, head, features, input_selection)
-    candidates = [head.classes[index] for index in logits.argmax(axis=1)]
-    exp = np.exp(logits - logits.max(axis=1, keepdims=True))
-    probabilities = exp / exp.sum(axis=1, keepdims=True)
+    journal = values.get("_batch_resume")
+    if journal is not None:
+        validate_prediction_journal(journal, recipe)
+    log_probabilities, probabilities, ranking_scores = _classification_fused_scores(
+        values, head, input_tables, input_selection
+    )
+    candidates = [
+        head.classes[int(index)]
+        for index in np.argmax(ranking_scores, axis=1)
+    ]
     rows_out: list[dict[str, Any]] = []
     if policy is None:
         for position, sample_id in enumerate(input_selection.ids):
-            # No ``accepted`` column: a closed-set run made no rejection
-            # decision, and the evaluator must not score one (design §3).
             rows_out.append(
                 {
                     "sample_id": sample_id,
                     "candidate": candidates[position],
                     "final_label": candidates[position],
                     "max_softmax": float(probabilities[position].max()),
-                    "top5": _top_labels(head.classes, logits, position),
+                    "top5": _top_labels(head.classes, ranking_scores, position),
                     "candidate_encoding": "json",
                 }
             )
@@ -1413,7 +1496,13 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             else None
         )
         cosine_scores = (
-            cached_cosine(values, gallery_sel, gallery_table, input_selection, features)
+            cached_cosine(
+                values,
+                gallery_sel,
+                gallery_descriptor,
+                input_selection,
+                query_descriptor,
+            )
             if policy.method in ("gallery-cosine", "both")
             else None
         )
@@ -1435,7 +1524,7 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
                 "threshold_policy": json.dumps(decision.policy, sort_keys=True, separators=(",", ":")),
                 "candidate_encoding": "json",
                 "max_softmax": float(probabilities[position].max()),
-                "top5": _top_labels(head.classes, logits, position),
+                "top5": _top_labels(head.classes, ranking_scores, position),
             }
             for name, value in decision.scores.items():
                 row[name.replace("-", "_")] = value
@@ -1443,50 +1532,97 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
 
     for row in rows_out:
         row.update(input_selection.input_metadata.get(row["sample_id"], {}))
-    journal = values.get("_batch_resume")
     if journal is not None:
-        from .recovery import feature_row_generation, gallery_feature_generation
-        vectors = rows_for(features, input_selection)
-        gallery_generation = gallery_feature_generation(gallery_table, gallery_sel) if uses_gallery else None
+        from .context import rows_for
+
+        view_vectors = [
+            rows_for(table, input_selection) for table in input_tables
+        ]
+        vectors = (
+            rows_for(query_descriptor, input_selection)
+            if query_descriptor is not None
+            else view_vectors[0]
+        )
+        gallery_generation = (
+            gallery_feature_generation(gallery_descriptor, gallery_sel)
+            if uses_gallery
+            else None
+        )
         for position, row in enumerate(rows_out):
             key = row["sample_id"]
-            dependencies = {"row": feature_row_generation(input_selection.role, key, vectors[position])}
+            dependencies = {
+                "row": feature_row_generation(
+                    input_selection.role, key, vectors[position]
+                )
+            }
+            if len(view_vectors) > 1:
+                dependencies["views"] = [
+                    feature_row_generation(
+                        input_selection.role, key, matrix[position]
+                    )
+                    for matrix in view_vectors
+                ]
             if uses_gallery:
                 dependencies["gallery"] = gallery_generation
-            result = {
+            result: dict[str, Any] = {
                 "prediction": row,
-                "probabilities": (
-                    probabilities[position].tolist()
-                    if values.get("save_probabilities")
-                    else None
-                ),
-                "logits": (
-                    logits[position].tolist()
-                    if values.get("save_probabilities")
-                    else None
+                "score_product_contract": "probabilities-and-log-probabilities",
+                "inference_recipe": (
+                    dict(recipe) if isinstance(recipe, Mapping) else None
                 ),
             }
+            if values.get("save_probabilities"):
+                result["probabilities"] = probabilities[position].tolist()
+                result["log_probabilities"] = log_probabilities[position].tolist()
             saved = journal.read_unit("prediction", key)
-            if saved != {"dependencies": dependencies, "result": result}:
-                journal.commit_unit("prediction", key, {"dependencies": dependencies, "result": result}, files=[])
+            expected = {"dependencies": dependencies, "result": result}
+            if saved != expected:
+                journal.commit_unit(
+                    "prediction", key, expected, files=[]
+                )
+    (out_dir / "logits.csv").unlink(missing_ok=True)
+    if not values.get("save_probabilities"):
+        for stale in ("probabilities.csv", "log_probabilities.csv"):
+            (out_dir / stale).unlink(missing_ok=True)
     artifacts = [write_rows(out_dir / PREDICTIONS_FILE, rows_out)]
     probability_columns = None
-    logit_columns = None
+    log_probability_columns = None
     if values.get("save_probabilities"):
-        probability_columns = {label: f"prob_{label}" for label in head.classes}
-        logit_columns = {label: f"logit_{label}" for label in head.classes}
-        columns = list(probability_columns.values())
-        logit_column_names = list(logit_columns.values())
+        probability_columns = {
+            label: f"prob_{label}" for label in head.classes
+        }
+        log_probability_columns = {
+            label: f"log_prob_{label}" for label in head.classes
+        }
         artifacts.append(write_rows(out_dir / "probabilities.csv", [
-            {"sample_id": sample_id, **dict(zip(columns, map(float, row), strict=True))}
-            for sample_id, row in zip(input_selection.ids, probabilities, strict=True)
-        ]))
-        artifacts.append(write_rows(out_dir / "logits.csv", [
             {
                 "sample_id": sample_id,
-                **dict(zip(logit_column_names, map(float, row), strict=True)),
+                **dict(
+                    zip(
+                        probability_columns.values(),
+                        map(float, row),
+                        strict=True,
+                    )
+                ),
             }
-            for sample_id, row in zip(input_selection.ids, logits, strict=True)
+            for sample_id, row in zip(
+                input_selection.ids, probabilities, strict=True
+            )
+        ]))
+        artifacts.append(write_rows(out_dir / "log_probabilities.csv", [
+            {
+                "sample_id": sample_id,
+                **dict(
+                    zip(
+                        log_probability_columns.values(),
+                        map(float, row),
+                        strict=True,
+                    )
+                ),
+            }
+            for sample_id, row in zip(
+                input_selection.ids, log_probabilities, strict=True
+            )
         ]))
     summary = {
         "samples": len(rows_out),
@@ -1499,16 +1635,30 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         "rejected": (
             sum(1 for row in rows_out if not row["accepted"]) if decisions is not None else 0
         ),
-        "feature_identity": feature_identity(values, features),
+        "feature_identity": feature_identity(values, input_tables[0]),
         "head_identity": _head_identity(head_path, head),
     }
     if probability_columns is not None:
         summary["probability_columns"] = probability_columns
-        summary["logit_columns"] = logit_columns
+        summary["log_probability_columns"] = log_probability_columns
+    if recipe is not None:
+        summary["inference_recipe"] = dict(recipe)
     artifacts.append(write_json(out_dir / "summary.json", summary))
     roles = {"input": role_record(input_selection)}
     if gallery_sel is not None:
         roles["gallery"] = role_record(gallery_sel)
+    effective_feature = dict(settings)
+    if recipe is not None:
+        effective_feature["inference_recipe"] = dict(recipe)
+        if len(recipe.get("sizes") or ()) > 1:
+            effective_feature["view_image_sizes"] = list(recipe["sizes"])
+            effective_feature["tta_scales"] = list(recipe["sizes"][1:])
+    effective = {
+        "feature": effective_feature,
+        "candidate_counts": summary["candidate_count"],
+    }
+    if recipe is not None:
+        effective["inference_recipe"] = dict(recipe)
     record = build_downstream_record(
         command="downstream classify predict",
         operation="predict",
@@ -1516,7 +1666,7 @@ def run_predict(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
             "predictions_with_rejection" if decisions is not None else "closed_set_predictions"
         ),
         requested=requested_values(values),
-        effective={"feature": settings, "candidate_counts": summary["candidate_count"]},
+        effective=effective,
         roles=roles,
         artifacts=artifacts,
         task_head={
@@ -1547,6 +1697,13 @@ def _calibration_artifact(path: Path) -> CalibrationArtifact:
             raise ValueError(
                 f"calibration method {method!r} conflicts with policy method {policy.method!r}"
             )
+        recipe = payload.get("inference_recipe")
+        if recipe is not None:
+            from .multiscale import validate_classification_inference_recipe
+
+            recipe = validate_classification_inference_recipe(
+                recipe, gallery=method in ("gallery-cosine", "both")
+            )
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError(f"invalid calibration artifact {path}: {error}") from error
     return CalibrationArtifact(
@@ -1558,6 +1715,7 @@ def _calibration_artifact(path: Path) -> CalibrationArtifact:
         scoring_algorithm=str(payload.get("scoring_algorithm") or "exact-cosine"),
         protocol=str(payload.get("protocol") or "known_only"),
         record=payload,
+        inference_recipe=recipe,
     )
 
 
@@ -1671,15 +1829,16 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     if unknown is not None:
         check_role_pair(known, unknown)
 
-    known_features, settings = load_features(values, role_selection=known)
+    known_features, _known_settings = _load_classification_views(values, known)
     head_path = Path(values["head"])
     head = values.get("_head") or load_head(
         head_path,
-        feature_identity=feature_identity(values, known_features),
+        feature_identity=feature_identity(values, known_features[0]),
         encoder_binding=values.get("_encoder_binding"),
     )
     _check_calibration_classes(known, unknown, head.classes)
     method = str(values["score_method"])
+    recipe = values.get("_classification_recipe")
 
     gallery_sel = None
     gallery_table = None
@@ -1688,35 +1847,40 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         check_role_pair(known, gallery_sel)
         if unknown is not None:
             check_role_pair(unknown, gallery_sel)
-        gallery_table, _ = load_features(values, role_selection=gallery_sel)
+        gallery_tables, _ = _load_classification_views(values, gallery_sel)
+        gallery_table = _descriptor_tables(values, gallery_tables, gallery_sel)
 
     _known_validation_reuse, head_role_checks = _role_reuse_checks(
         head, known, unknown
     )
 
-    known_softmax = (
-        _softmax_scores(head, known_features, known)
-        if method in ("max-softmax", "both")
-        else None
-    )
-    known_cosine = (
-        _cosine_scores(gallery_sel, gallery_table, known, known_features)
-        if method in ("gallery-cosine", "both")
-        else None
-    )
+    if method in ("max-softmax", "both"):
+        _known_logp, known_probs, _known_ranking = _classification_fused_scores(
+            values, head, known_features, known, use_cache=False
+        )
+        known_softmax = known_probs.max(axis=1)
+    else:
+        known_softmax = None
+    if method in ("gallery-cosine", "both"):
+        known_descriptor = _descriptor_tables(values, known_features, known)
+        known_cosine = _cosine_scores(
+            gallery_sel, gallery_table, known, known_descriptor
+        )
+    else:
+        known_cosine = None
     unknown_softmax = unknown_cosine = None
     if unknown is not None:
-        unknown_features, _ = load_features(values, role_selection=unknown)
-        unknown_softmax = (
-            _softmax_scores(head, unknown_features, unknown)
-            if method in ("max-softmax", "both")
-            else None
-        )
-        unknown_cosine = (
-            _cosine_scores(gallery_sel, gallery_table, unknown, unknown_features)
-            if method in ("gallery-cosine", "both")
-            else None
-        )
+        unknown_tables, _ = _load_classification_views(values, unknown)
+        if method in ("max-softmax", "both"):
+            _unknown_logp, unknown_probs, _unknown_ranking = _classification_fused_scores(
+                values, head, unknown_tables, unknown, use_cache=False
+            )
+            unknown_softmax = unknown_probs.max(axis=1)
+        if method in ("gallery-cosine", "both"):
+            unknown_descriptor = _descriptor_tables(values, unknown_tables, unknown)
+            unknown_cosine = _cosine_scores(
+                gallery_sel, gallery_table, unknown, unknown_descriptor
+            )
 
     has_known_cap = values.get("max_known_frr") is not None
     target = float(
@@ -1759,11 +1923,12 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         method=method,
         policy=calibration.policy,
         head_identity=_head_identity(head_path, head),
-        feature_identity=feature_identity(values, known_features),
+        feature_identity=feature_identity(values, known_features[0]),
         gallery_identity=gallery_identity_record,
         scoring_algorithm="exact-cosine",
         protocol=calibration.protocol,
         record=calibration.as_record(),
+        inference_recipe=recipe,
     )
     calibration_record = calibration.as_record()
     if unknown is not None:
@@ -1799,6 +1964,7 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         "feature_identity": artifact.feature_identity,
         "gallery_identity": artifact.gallery_identity,
         "scoring_algorithm": artifact.scoring_algorithm,
+        **({"inference_recipe": dict(recipe)} if recipe is not None else {}),
         "calibration": calibration_record,
         "roles": {
             "known": role_record(known),
@@ -1821,7 +1987,11 @@ def run_calibrate(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         operation="calibrate",
         artifact_type="threshold_calibration",
         requested=requested_values(values),
-        effective={"feature": settings, "calibration": calibration.as_record()},
+        effective={
+            "feature": _known_settings,
+            "calibration": calibration.as_record(),
+            **({"inference_recipe": dict(recipe)} if recipe is not None else {}),
+        },
         roles={
             "known": role_record(known),
             **({"unknown": role_record(unknown)} if unknown is not None else {}),

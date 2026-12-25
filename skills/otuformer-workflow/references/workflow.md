@@ -316,11 +316,17 @@ satisfy a head bound to the encoder bytes.
   the artifact from the head binding.
 - `downstream classify predict` — applies the head and, only when asked, a
   rejection rule: one manual threshold, both as AND, or a saved `--calibration`
-  artifact pinned to the head, feature identity and cosine gallery. A rejected
-  row keeps its candidate class but has no final label. `--save-probabilities`
-  exports pre-rejection raw logits (`logits.csv`) and softmax probabilities
-  (`probabilities.csv`), both one column per head class; `--include-input-column` copies selected
-  metadata for `predict` or `knn`, not evaluator truth.
+  artifact pinned to the head, feature identity, inference recipe and cosine
+  gallery. A rejected row keeps its candidate class but has no final label.
+  `--save-probabilities` exports fused pre-rejection probabilities
+  (`probabilities.csv`) and natural logs (`log_probabilities.csv`), both one
+  column per head class with summary mappings `probability_columns` and
+  `log_probability_columns`; no raw-logit product is written. Online
+  `--checkpoint` runs accept `--tta-scales`: each view gets the same head and
+  equal-mean probability fusion in stable log space (`mean-probability`), with
+  candidates/Top-5/max-softmax using the same distribution; gallery descriptors
+  use `mean-l2`. `--include-input-column` copies selected metadata for `predict`
+  or `knn`, not evaluator truth.
 - `downstream classify retrieve` — deterministic cosine ranking of an explicit
   gallery for explicit queries; `--top-k` or `--full-ranking`.
 - `downstream classify knn` — equal-vote kNN from the same ranking primitive;
@@ -328,6 +334,10 @@ satisfy a head bound to the encoder bytes.
 - `downstream classify calibrate` — known-only or known+unknown threshold search
   for `max-softmax`, `gallery-cosine`, or a jointly searched `both` pair. It
   warns when the requested cap is finer than the empirical `1/n` resolution.
+  Online `--checkpoint` runs accept `--tta-scales` and record the exact
+  classification `inference_recipe` (plus `gallery_reduction: mean-l2` for
+  cosine); a legacy artifact without a recipe is single-view only, and stale
+  recipes, sides, heads or galleries reject before output mutation.
 - `downstream classify evaluate` — scores saved evidence only; it accepts
   `--predictions` plus truth selectors and never loads a model, image or feature
   table. Class confusion uses known-truth candidates before abstention; report

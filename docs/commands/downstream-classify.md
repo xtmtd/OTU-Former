@@ -287,9 +287,9 @@ recorded as unverified rather than assumed.
 
 ### `--tta-scales`
 
-- **Purpose:** Repeatable additional absolute square input side lengths for deterministic multi-scale global descriptor retrieval or kNN. Applies only to online `--checkpoint` encoding; the base size is always encoded first, followed by these unique positive patch-compatible sizes in request order. Each view is rebuilt from the decoded source image with the same named evaluation transform, then normalized and equal-mean L2-fused (`mean-l2`). Pure `--embeddings` table ranking does not expose an effective TTA knob and rejects the option before output mutation. Multi-view results record the descriptor `inference_recipe`; mixing single-view and multi-view tables or different recipes rejects before ranking or recovery.
+- **Purpose:** Repeatable additional absolute square input side lengths for deterministic multi-scale inference. Applies only to online `--checkpoint` encoding; the base size is always encoded first, followed by these unique positive patch-compatible sizes in request order. `retrieve` and `knn` average L2-normalized global descriptors over views with `mean-l2`; `predict` and `calibrate` score each view with the same head and equal-mean fuse probabilities in stable log-probability space (`mean-probability`), while any gallery-cosine descriptor uses `mean-l2`. Pure `--embeddings` prediction, calibration, or ranking does not acquire an effective TTA knob and rejects the option before output mutation. Multi-view results record the applicable `inference_recipe`; mixing recipes, reusing a legacy single-view calibration for multi-view requests, or recovering rows encoded under another recipe rejects before output mutation.
 
-- **Applies to:** `knn`, `retrieve`
+- **Applies to:** `calibrate`, `knn`, `predict`, `retrieve`
 - **Type / default / values:** `int` (repeatable); default none (single-view). Values: additional positive patch-compatible square side lengths.
 
 
@@ -610,7 +610,7 @@ recorded as unverified rather than assumed.
 
 ### `--save-probabilities`
 
-- **Purpose:** `predict` only. Save pre-rejection raw logits in `logits.csv` and full softmax vectors in `probabilities.csv`, including rejected samples. `summary.json` records `logit_columns` and `probability_columns` mappings for modeled labels; columns appear in head order. Export size scales with samples × classes.
+- **Purpose:** `predict` only. Save fused pre-rejection probabilities in `probabilities.csv` and their natural logarithms in `log_probabilities.csv`, including rejected samples. `summary.json` records `probability_columns` and `log_probability_columns` mappings for modeled labels; columns appear in head order. No raw-logit file or `logit_columns` mapping is written. Export size scales with samples × classes.
 
 - **Applies to:** `predict`
 - **Type / default / values:** `bool`; default `false`.
@@ -627,13 +627,13 @@ In checkpoint mode, `image` is always required and resolves against `--input-ima
 | Operation | Files |
 | --- | --- |
 | `train` | `head.pth`, `head_latest.pth`, `head_epoch_NNNN.pth`, `training_run.json`, `validation.json`, `training.json`, `logs/epoch_metrics.classify.csv`, `logs/training_curves_classify.pdf`, `run_provenance.json` |
-| `predict` | `predictions.csv`, optional `logits.csv` and `probabilities.csv`, `summary.json`, `run_provenance.json` |
+| `predict` | `predictions.csv`, optional `probabilities.csv` and `log_probabilities.csv`, `summary.json`, `run_provenance.json` |
 | `retrieve` | `ranking.csv`, `summary.json`, `run_provenance.json` |
 | `knn` | `predictions.csv`, `evidence.csv`, `summary.json`, `run_provenance.json` |
 | `calibrate` | `calibration.json`, `run_provenance.json` |
 | `evaluate` | `metrics.json`, `metrics.csv`, and where applicable `summary.json`, `per_class.csv`, `confusion.csv`, `confusion_matrix.csv`, `confusion_matrix_normalized.csv`, `confusion.pdf`, `per_species.csv`; `run_provenance.json` |
 
-`calibration.json` records known, unknown (when supplied), and gallery (for cosine) role evidence. Reuse requires the same feature identity and, for cosine, the same gallery. A policy using softmax also requires the same head.
+`calibration.json` records known, unknown (when supplied), and gallery (for cosine) role evidence, plus the classification inference recipe it was produced with. Reuse requires the same feature identity and inference recipe, and for cosine the same gallery. A policy using softmax also requires the same head. A legacy artifact without `inference_recipe` remains single-view only and never matches a multi-view request.
 
 `run_provenance.json` reuses the existing envelope: requested options are kept
 separate from effective settings, and the `split`, `held_out_test`, `task_head`,
@@ -761,7 +761,7 @@ calibration row but stays a numeric boundary; unconditional accept-all is never
 substituted for it. If the requested cap is finer than `1/n`, the run warns: that
 is the empirical resolution, not a sample-size requirement.
 
-- New prediction artifacts encode `top5` / `candidate_labels` as JSON string lists with `candidate_encoding=json`, preserving labels containing `|`. Candidate and Top-5 ordering use the same logits, before softmax rounding. Evaluation requires the first listed label to match `candidate`/`predicted`, rejects duplicate/out-of-vocabulary labels, and reconstructs unique candidate ranks when reading legacy kNN neighbor evidence. Missing encoding explicitly means the historical pipe-separated format, which cannot recover embedded delimiters; regenerate such historical predictions.
+- New prediction artifacts encode `top5` / `candidate_labels` as JSON string lists with `candidate_encoding=json`, preserving labels containing `|`. Candidate and Top-5 ordering use the same normalized probability distribution in log space, so deterministic class-order ties are retained even when exported probabilities underflow. Evaluation requires the first listed label to match `candidate`/`predicted`, rejects duplicate/out-of-vocabulary labels, and reconstructs unique candidate ranks when reading legacy kNN neighbor evidence. Missing encoding explicitly means the historical pipe-separated format, which cannot recover embedded delimiters; regenerate such historical predictions.
 - Rejection artifacts include complete JSON `threshold_policy` on every row. Offline evaluation requires one method and operating point, valid booleans and finite in-range enabled scores, and verifies decisions and any `final_label` against that policy. Prediction preflight uses the same strict policy parser. Evaluation parses every distinct raw policy text before comparing normalized policies; boolean thresholds are invalid. Legacy rejection CSVs without threshold identity must be regenerated before computing rejection rates. Only enabled scores receive AUROC; an auxiliary softmax column in a cosine-only run is not an enabled score.
 - Retrieval and kNN evaluation require nonempty labels for every participating query and gallery row; ordinary unlabeled retrieval remains supported. Per-species tables retain total query counts and report `mean_AP@k`, `recall@k`, and eligible counts at every saved depth. Aggregate metrics include species-equal Recall@k; kNN includes class count, five-candidate count, total queries and `fraction_queries_with_five_candidates`.
 - In-place resume verifies the epoch and SHA-256 of the latest published snapshot against `training_run.json`. Renamed older snapshots, mismatches, and legacy run markers without this evidence require a new output directory. A crash between publishing the snapshot and its marker also requires branching to a new directory. Old CSV snapshots may acquire additive source evidence when branching, while original feature hashes, roles, classes and known source conflicts remain checked.

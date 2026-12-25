@@ -906,6 +906,12 @@ def validate_downstream(
                 "--tta-scales requires --checkpoint with --input-images-dir; "
                 "pure table ranking does not acquire multi-scale inference"
             )
+    if operation in ("predict", "calibrate") and given("tta_scales"):
+        if not checkpoint:
+            raise ValueError(
+                "--tta-scales requires --checkpoint with --input-images-dir; "
+                "feature-table prediction/calibration does not acquire multi-scale inference"
+            )
 
     if operation == "train" and given("long_tail"):
         if values.get("long_tail") not in LONG_TAIL_MODES:

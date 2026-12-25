@@ -647,6 +647,117 @@ def _view_cls_readout_contract(contract, size: int):
     )
 
 
+def extract_final_cls_views(
+    selection: Selection,
+    *,
+    prepared,
+    sizes: Sequence[int],
+    batch_size: int = 32,
+    device: str = "auto",
+    eval_transform: str = "center-crop",
+    num_workers: int = 0,
+    seed: int = 42,
+    progress: bool = False,
+) -> list[FeatureBatch]:
+    """Encode each requested view independently for classification fusion."""
+    if selection.image_root is None:
+        raise ValueError(
+            "checkpoint feature mode needs an image root; pass --input-images-dir"
+        )
+    if not selection.records:
+        raise ValueError(
+            f"selection {selection.path} carries no resolved image records; read it "
+            "with an image root first"
+        )
+    encoder, architecture, recorded_size, _binding, identity = prepared
+    resolve = resolve_device(device)
+    encoder.to(resolve)
+    base_size = int(identity.image_size)
+    base_identity = replace(identity, width=int(encoder.backbone.num_features))
+    batches: list[FeatureBatch] = []
+    for view_index, size in enumerate(sizes):
+        data = RecordImageDataset(
+            selection.records_bundle(), int(size), eval_transform=eval_transform
+        )
+        loader = DataLoader(
+            data,
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=num_workers,
+            generator=loader_generator(int(seed)),
+            worker_init_fn=seed_dataloader_worker,
+        )
+        vectors: list[torch.Tensor] = []
+        ids: list[str] = []
+        terminal = getattr(sys.stderr, "terminal", sys.stderr)
+        show_progress = progress and terminal.isatty()
+        with torch.no_grad():
+            for batch in _progress(
+                loader,
+                desc=f"Encode {selection.role}",
+                disable=not show_progress,
+            ):
+                images, image_ids = batch[:2]
+                images = images.to(resolve)
+                features = encoder.backbone.forward_features(images)
+                if isinstance(features, dict):
+                    features = features["x"]
+                vectors.append(features[:, 0].detach().cpu())
+                offset = len(ids)
+                image_ids = list(image_ids)
+                expected = tuple(
+                    record.output_id
+                    for record in selection.records[offset : offset + len(image_ids)]
+                )
+                if tuple(image_ids) != expected:
+                    raise ValueError(
+                        "the encoder returned image records in an unexpected order"
+                    )
+                ids.extend(selection.ids[offset : offset + len(image_ids)])
+        if not vectors:
+            raise ValueError(
+                f"selection {selection.path} produced no images to encode"
+            )
+        if len(ids) != len(selection.ids) or list(ids) != list(selection.ids):
+            raise ValueError(
+                "the multi-scale encoder returned a different row order from the "
+                "validated selection"
+            )
+        matrix = torch.cat(vectors, dim=0).to(torch.float64).numpy()
+        settings = {
+            "checkpoint": "",
+            "branch": str(getattr(selection, "branch", "teacher")),
+            "model_name": architecture.model_name,
+            "model_name_from_metadata": architecture.model_name_from_metadata,
+            "source_key": architecture.source_key,
+            "checkpoint_image_size": int(recorded_size),
+            "requested_student": False,
+            "eval_transform": eval_transform,
+            "effective_image_size": base_size,
+            "batch_size": int(batch_size),
+            "num_workers": int(num_workers),
+            "requested_device": str(device),
+            "device": str(resolve),
+            "register_tokens": {
+                "actual": architecture.actual_register_tokens,
+                "added": architecture.added_register_tokens,
+            },
+            "frozen_parameters": True,
+            "token_mode": "cls",
+            "feature_layer": None,
+            "use_projector_output": False,
+            "view_image_size": int(size),
+        }
+        table = build_feature_table(
+            matrix,
+            list(ids),
+            Path(selection.image_root),
+            identity=base_identity.as_record(),
+        )
+        batches.append(FeatureBatch(selection, table, base_identity, settings))
+    return batches
+
+
 def enable_last_blocks(encoder: torch.nn.Module, count: int) -> list[str]:
     """Freeze every encoder parameter, then unfreeze only the last N blocks.
 

@@ -80,14 +80,6 @@ def _prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset())
         _validate_support(train.ordered_labels, val.ordered_labels, train.ordered_labels)
     journal = None
     batch_binding = None
-    if operation in ("predict", "retrieve", "knn"):
-        from .recovery import binding
-        from ..batch_resume import BatchJournal
-        batch_binding = binding(values, roles)
-        if values.get("resume"):
-            journal = BatchJournal.open(Path(values["out_dir"]), operation=operation, binding=batch_binding, resume=True)
-            for name in ("predictions.csv", "probabilities.csv", "logits.csv", "ranking.csv", "evidence.csv", "summary.json", "run_provenance.json", "logs"):
-                journal._safe_path(name)
     feature_values = values
     if operation == "train" and values.get("resume"):
         from .snapshots import peek_snapshot_settings
@@ -105,9 +97,26 @@ def _prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset())
                     saved_settings.get("feature_patch_pool", False)
                 ),
             }
-    prepared = prepare_features(feature_values)
+    prepared = prepare_features(
+        feature_values, classification=operation in ("predict", "calibrate")
+    )
     if resolved_warmup is not None:
         prepared["_resolved_warmup_epochs"] = resolved_warmup
+    classification_recipe = None
+    if operation in ("predict", "calibrate") and prepared.get("_encoder") is not None:
+        from .multiscale import classification_inference_recipe
+
+        sizes = tuple(prepared.get("_classification_sizes") or ())
+        if not sizes:
+            sizes = (int(prepared["_encoder"].identity.image_size),)
+        classification_recipe = classification_inference_recipe(
+            int(sizes[0]),
+            sizes,
+            eval_transform=str(values.get("eval_transform", "center-crop")),
+            gallery=bool(cosine),
+        )
+        prepared["_classification_sizes"] = list(sizes)
+        prepared["_classification_recipe"] = classification_recipe
     identity = prepared["_feature_identity"]
     prepared_encoder = prepared.get("_encoder")
     if operation in ("predict", "calibrate") and values.get("head"):
@@ -243,6 +252,7 @@ def _prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset())
             _role_reuse_checks(head, roles["known_data"], roles.get("unknown_data"))
         if artifact is not None:
             gallery = roles.get("gallery_data")
+            gallery_pending = gallery is not None and table is None and operation == "predict"
             gallery_record = None if gallery is None else (
                 gallery_identity(table, gallery) if table is not None
                 else {"gallery_selection_sha256": gallery.source_sha256}
@@ -252,8 +262,106 @@ def _prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset())
                 feature_identity={name: value for name, value in identity.items() if name != "sha256"},
                 gallery_identity=gallery_record,
                 scoring_algorithm="exact-cosine",
+                inference_recipe=classification_recipe,
+                gallery_pending=gallery_pending,
             )
+            if gallery_pending and not values.get("resume"):
+                from .context import (
+                    fused_descriptor_table,
+                    load_classification_view_tables,
+                    load_features,
+                )
+
+                full_values = {**values, **prepared}
+                staged = []
+                if (
+                    classification_recipe is not None
+                    and len(classification_recipe["sizes"]) > 1
+                ):
+                    gallery_tables, _ = load_classification_view_tables(
+                        full_values,
+                        gallery,
+                        classification_recipe["sizes"],
+                        staged=staged,
+                    )
+                    gallery_table = fused_descriptor_table(
+                        gallery_tables,
+                        gallery,
+                        source_path=Path(values["checkpoint"]),
+                        identity=prepared["_encoder"].identity.as_record(),
+                    )
+                else:
+                    gallery_table, gallery_settings = load_features(
+                        full_values, role_selection=gallery
+                    )
+                    for key, vector in zip(
+                        gallery.ids, gallery_table.matrix, strict=True
+                    ):
+                        staged.append(
+                            (
+                                gallery.role,
+                                key,
+                                vector,
+                                {
+                                    "settings": gallery_settings,
+                                    "identity": gallery_table.identity,
+                                },
+                            )
+                        )
+                prepared.setdefault("_staged_features", []).extend(staged)
+                artifact.check_compatible(
+                    head_identity=_head_identity(head_path, head),
+                    feature_identity={
+                        name: value for name, value in identity.items() if name != "sha256"
+                    },
+                    gallery_identity=gallery_identity(gallery_table, gallery),
+                    scoring_algorithm="exact-cosine",
+                    inference_recipe=classification_recipe,
+                )
             prepared["_calibration"] = artifact
+    if operation in ("predict", "retrieve", "knn"):
+        from .recovery import binding, validate_prediction_journal
+        from ..batch_resume import BatchJournal
+
+        batch_binding = binding(
+            values,
+            roles,
+            operation=operation,
+            inference_recipe=classification_recipe,
+        )
+        if values.get("resume"):
+            journal = BatchJournal.open(
+                Path(values["out_dir"]),
+                operation=operation,
+                binding=batch_binding,
+                resume=True,
+            )
+            for name in (
+                "predictions.csv", "probabilities.csv", "log_probabilities.csv",
+                "logits.csv", "ranking.csv", "evidence.csv", "summary.json",
+                "run_provenance.json", "logs",
+            ):
+                journal._safe_path(name)
+            if operation == "predict":
+                validate_prediction_journal(journal, classification_recipe)
+            if (
+                operation == "predict"
+                and classification_recipe is not None
+                and len(classification_recipe["sizes"]) > 1
+            ):
+                from .context import (
+                    classification_base_identity,
+                    validate_classification_view_cache,
+                )
+
+                for role in roles.values():
+                    validate_classification_view_cache(
+                        journal,
+                        role,
+                        classification_recipe["sizes"],
+                        classification_recipe,
+                        identity=classification_base_identity(prepared),
+                    )
     if operation == "train":
         from .commands import preflight_training_scope, training_binding
         from .snapshots import prepare_resume
@@ -300,20 +408,52 @@ def _prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset())
         prepared["_batch_resume"] = journal
         # Stage repairs until saved calibration compatibility is proved.
         if journal is not None and values.get("checkpoint") and artifact is not None:
+            from .context import fused_descriptor_table, load_classification_view_tables
             from .recovery import load_feature_rows
             recovered = {}
             staged = []
-            for role in roles.values():
-                recovered[role.role] = load_feature_rows({**values, **prepared}, role, journal, staged=staged)
-            gallery = roles.get("gallery_data")
-            artifact.check_compatible(
-                head_identity=_head_identity(Path(values["head"]), prepared["_head"]),
-                feature_identity={k: v for k, v in identity.items() if k != "sha256"},
-                gallery_identity=gallery_identity(recovered["gallery"][0], gallery) if gallery else None,
-                scoring_algorithm="exact-cosine",
-            )
-            prepared["_recovered_features"] = recovered
-            prepared["_staged_features"] = staged
+            if (
+                operation == "predict"
+                and classification_recipe is not None
+                and len(classification_recipe["sizes"]) > 1
+            ):
+                gallery = roles.get("gallery_data")
+                gallery_record = None
+                if gallery is not None:
+                    gallery_tables, _ = load_classification_view_tables(
+                        {**values, **prepared},
+                        gallery,
+                        classification_recipe["sizes"],
+                        journal=journal,
+                        staged=staged,
+                    )
+                    gallery_table = fused_descriptor_table(
+                        gallery_tables,
+                        gallery,
+                        source_path=Path(values["checkpoint"]),
+                    )
+                    gallery_record = gallery_identity(gallery_table, gallery)
+                artifact.check_compatible(
+                    head_identity=_head_identity(Path(values["head"]), prepared["_head"]),
+                    feature_identity={k: v for k, v in identity.items() if k != "sha256"},
+                    gallery_identity=gallery_record,
+                    scoring_algorithm="exact-cosine",
+                    inference_recipe=classification_recipe,
+                )
+                prepared["_staged_features"] = staged
+            else:
+                for role in roles.values():
+                    recovered[role.role] = load_feature_rows({**values, **prepared}, role, journal, staged=staged)
+                gallery = roles.get("gallery_data")
+                artifact.check_compatible(
+                    head_identity=_head_identity(Path(values["head"]), prepared["_head"]),
+                    feature_identity={k: v for k, v in identity.items() if k != "sha256"},
+                    gallery_identity=gallery_identity(recovered["gallery"][0], gallery) if gallery else None,
+                    scoring_algorithm="exact-cosine",
+                    inference_recipe=classification_recipe,
+                )
+                prepared["_recovered_features"] = recovered
+                prepared["_staged_features"] = staged
     prepared["_protected_paths"] = [record.access_path for role in roles.values() for record in role.records]
     if table is not None:
         prepared["_protected_paths"].extend(table.source_paths)
@@ -350,8 +490,13 @@ def execute(
         verify_sources(journal)
         journal.invalidate_publication()
         (out_dir / RUN_RECORD_FILE).unlink(missing_ok=True)
-        for role, key, vector, metadata in merged.get("_staged_features", []):
-            commit_feature(journal, role, key, vector, metadata)
+        for item in merged.get("_staged_features", []):
+            if len(item) == 5:
+                stage, role, key, vector, metadata = item
+            else:
+                role, key, vector, metadata = item
+                stage = "feature"
+            commit_feature(journal, role, key, vector, metadata, stage=stage)
     record = _run_handler(operation, handlers, merged, out_dir)
     if journal is not None:
         verify_sources(journal)

@@ -159,7 +159,7 @@ def test_fresh_process_workflow_and_resume(tmp_path, input_mode):
                      "--calibration", calibrated / "calibration.json", "--include-input-column", "group",
                      "--save-probabilities")
     assert {p.name for p in prediction.iterdir()} == {
-        "logs", ".batch-resume", "predictions.csv", "logits.csv", "probabilities.csv", "summary.json", "run_provenance.json",
+        "logs", ".batch-resume", "predictions.csv", "log_probabilities.csv", "probabilities.csv", "summary.json", "run_provenance.json",
     }
     evaluation = cli("evaluate", "evaluate", "--predictions", prediction, "--truth-data", fx["test"])
     before = {p.relative_to(evaluation): p.read_bytes() for p in evaluation.rglob("*") if p.is_file()}
@@ -640,25 +640,25 @@ def test_predict_exports_ordered_metadata_and_unmasked_probabilities(trained, tm
     assert result.exit_code == 0, result.output
     predictions = list(csv.DictReader((out / "predictions.csv").read_text().splitlines()))
     probs = list(csv.DictReader((out / "probabilities.csv").read_text().splitlines()))
-    logits_rows = list(csv.DictReader((out / "logits.csv").read_text().splitlines()))
+    log_probability_rows = list(csv.DictReader((out / "log_probabilities.csv").read_text().splitlines()))
     summary = json.loads((out / "summary.json").read_text())
     columns = [summary["probability_columns"][label] for label in summary["classes"]]
-    logit_columns = [summary["logit_columns"][label] for label in summary["classes"]]
+    log_probability_columns = [summary["log_probability_columns"][label] for label in summary["classes"]]
     assert list(probs[0]) == ["sample_id", *columns]
-    assert list(logits_rows[0]) == ["sample_id", *logit_columns]
-    for source, pred, probability, logit_row in zip(rows, predictions, probs, logits_rows, strict=True):
-        assert pred["sample_id"] == probability["sample_id"] == logit_row["sample_id"] == source[0]
+    assert list(log_probability_rows[0]) == ["sample_id", *log_probability_columns]
+    assert "logit_columns" not in summary
+    assert not (out / "logits.csv").exists()
+    for source, pred, probability, log_probability in zip(rows, predictions, probs, log_probability_rows, strict=True):
+        assert pred["sample_id"] == probability["sample_id"] == log_probability["sample_id"] == source[0]
         assert [pred["input_label"], pred["input_note"]] == source[1:]
         assert pred["accepted"] == "False"
         vector = [float(probability[column]) for column in columns]
-        raw = np.asarray([float(logit_row[column]) for column in logit_columns])
-        softmax = np.exp(raw - raw.max())
-        softmax = softmax / softmax.sum()
-        assert np.allclose(softmax, vector, atol=1e-12, rtol=1e-12)
+        log_vector = np.asarray([float(log_probability[column]) for column in log_probability_columns])
+        assert np.exp(log_vector) == pytest.approx(np.asarray(vector), abs=1e-12, rel=1e-12)
         assert sum(vector) == pytest.approx(1)
+        assert np.exp(log_vector).sum() == pytest.approx(1)
         assert max(vector) == pytest.approx(float(pred["max_softmax"]))
-        assert summary["classes"][int(np.argmax(vector))] == pred["candidate"]
-        assert summary["classes"][int(np.argmax(raw))] == pred["candidate"]
+        assert summary["classes"][int(np.argmax(log_vector))] == pred["candidate"]
     previous = (out / "predictions.csv").read_bytes()
     for column, message in [("missing", "missing"), ("label", "reserved"), ("note", "duplicate")]:
         invalid = RUNNER.invoke(app, [*args, "--include-input-column", column, "--overwrite"])
@@ -694,6 +694,7 @@ def test_predict_without_rejection_is_closed_set(trained, tmp_path: Path) -> Non
     assert "accepted" not in rows[0]
     assert "input_label" in rows[0]
     assert not (out / "probabilities.csv").exists()
+    assert not (out / "log_probabilities.csv").exists()
     assert not (out / "logits.csv").exists()
     assert all(row["final_label"] == row["candidate"] for row in rows)
     record = json.loads((out / "run_provenance.json").read_text())

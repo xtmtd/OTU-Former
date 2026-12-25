@@ -130,7 +130,7 @@ class BatchJournal:
         binding = self.manifest["binding"]
         if "roles" in binding:
             roles = {name.removesuffix("_data"): item["ids"] for name, item in binding["roles"].items()}
-            if stage == "feature":
+            if stage == "feature" or stage.startswith("feature:view:"):
                 role, _, sample = key.partition(":")
                 allowed = sample in roles.get(role, ())
             else:

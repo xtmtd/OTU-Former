@@ -2425,6 +2425,33 @@
       "bounds": null,
       "choices": null,
       "default": {
+        "kind": "null"
+      },
+      "flag_value": null,
+      "help": "Additional absolute square input side lengths for equal-mean probability-fused calibration. Applies only to online --checkpoint encoding; the base size is always encoded first, followed by these unique positive patch-compatible sizes in request order. Known/unknown/gallery roles use the same recipe and fused probability scores.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": true,
+      "name": "tta_scales",
+      "nargs": 1,
+      "opts": [
+        "--tta-scales"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
         "kind": "unset"
       },
       "flag_value": null,
@@ -3916,6 +3943,33 @@
         "kind": "null"
       },
       "flag_value": null,
+      "help": "Additional absolute square input side lengths for equal-mean probability-fused classification. Applies only to online --checkpoint encoding; the base size is always encoded first, followed by these unique positive patch-compatible sizes in request order. Each view is encoded with the same eval transform and head; probabilities are softly averaged and Top-1/Top-5/rejection use the fused distribution. Pure --embeddings prediction does not acquire TTA.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": true,
+      "name": "tta_scales",
+      "nargs": 1,
+      "opts": [
+        "--tta-scales"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "null"
+      },
+      "flag_value": null,
       "help": "calibration.json from calibrate. Match the feature space, the head for softmax, and the gallery for cosine. Incompatible with manual thresholds.",
       "is_flag": false,
       "keyword_values": null,
@@ -4176,7 +4230,7 @@
         "value": false
       },
       "flag_value": true,
-      "help": "Also save pre-rejection raw logits in logits.csv and softmax probabilities in probabilities.csv (one column per head class).",
+      "help": "Also save fused mean-softmax probabilities in probabilities.csv and their natural log in log_probabilities.csv (one column per head class); no raw-logit product is written.",
       "is_flag": true,
       "keyword_values": null,
       "kind": "option",

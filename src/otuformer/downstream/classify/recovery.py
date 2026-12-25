@@ -5,6 +5,7 @@ from dataclasses import replace
 import hashlib
 import io
 from pathlib import Path
+from typing import Mapping
 
 import numpy as np
 
@@ -26,7 +27,7 @@ def gallery_feature_generation(table, gallery):
     return hashlib.sha256(json_bytes([(key, feature_row_generation("gallery", key, table.matrix[index[key]])) for key in gallery.ids])).hexdigest()
 
 
-def binding(values, roles):
+def binding(values, roles, *, operation=None, inference_recipe=None):
     def encode(value):
         if isinstance(value, Path):
             return str(value.resolve())
@@ -55,7 +56,61 @@ def binding(values, roles):
     for key, sel in roles.items():
         role_records[key] = {"ids": list(sel.ids), "selection": sel.source_sha256,
                              "labels": sel.labels, "images": {key: {"path": str(r.access_path), "sha256": digest_file(r.access_path)} for key, r in zip(sel.ids, sel.records)}}
-    return {"options": options, "roles": role_records, "sources": sources, "algorithm": "classify-single-row-v1"}
+    result = {"options": options, "roles": role_records, "sources": sources, "algorithm": "classify-single-row-v1"}
+    inferred = operation or (
+        "predict" if "input_data" in values and "query_data" not in values else None
+    )
+    if inferred == "predict":
+        result["score_product_contract"] = "probabilities-and-log-probabilities"
+        result["inference_recipe"] = (
+            dict(inference_recipe) if isinstance(inference_recipe, Mapping) else None
+        )
+    return result
+
+
+def validate_prediction_journal(journal, inference_recipe):
+    """Reject incompatible prediction state; legacy result units are recomputed."""
+    expected_contract = "probabilities-and-log-probabilities"
+    expected_recipe = (
+        dict(inference_recipe) if isinstance(inference_recipe, Mapping) else None
+    )
+    recorded_binding = journal.manifest.get("binding") or {}
+    if (
+        recorded_binding.get("score_product_contract") != expected_contract
+        or recorded_binding.get("inference_recipe") != expected_recipe
+    ):
+        raise ValueError(
+            "legacy prediction recovery state lacks the normalized "
+            "probability/log-probability product contract or has a different "
+            "inference recipe; use a new output directory or explicit --overwrite"
+        )
+    units = journal.directory / "units"
+    if not units.is_dir():
+        return
+    for path in sorted(units.glob("*.json")):
+        record = journal._load(path)
+        if record.get("stage") != "prediction":
+            continue
+        value = record.get("value") or {}
+        result = value.get("result") if isinstance(value, Mapping) else None
+        if not isinstance(result, Mapping):
+            raise ValueError("malformed prediction recovery result")
+        recorded = result.get("score_product_contract")
+        if recorded is None and "logits" in result:
+            # Historical raw-logit result: leave it pending for recomputation;
+            # verified feature/logit caches stay available.
+            continue
+        if recorded != expected_contract:
+            raise ValueError(
+                "prediction recovery result has an ambiguous score-product contract; "
+                "use a new output directory or explicit --overwrite"
+            )
+        recipe_recorded = result.get("inference_recipe")
+        if recipe_recorded != expected_recipe:
+            raise ValueError(
+                "prediction recovery result has a different inference recipe; "
+                "use a new output directory or explicit --overwrite"
+            )
 
 
 def verify_sources(journal, *, role=None, key=None, keys=None):
@@ -206,16 +261,16 @@ def load_feature_rows(values, selection, journal, *, staged=None):
     return table, settings
 
 
-def commit_feature(journal, role, key, vector, value):
+def commit_feature(journal, role, key, vector, value, *, stage="feature"):
     # Callers verify the bound sources per encoding chunk; per-row verification
     # re-read every image and doubled encode I/O.
-    path = journal.unit_path("feature", f"{role}:{key}", ".npy")
+    path = journal.unit_path(stage, f"{role}:{key}", ".npy")
     buffer = io.BytesIO()
     np.save(buffer, np.asarray(vector, dtype=np.float64), allow_pickle=False)
     atomic_bytes(path, buffer.getvalue())
     metadata = {**value, "path": path.relative_to(journal.root).as_posix(), "width": int(len(vector)),
                 "generation": feature_row_generation(role, key, vector)}
-    journal.commit_unit("feature", f"{role}:{key}", metadata, files=[path])
+    journal.commit_unit(stage, f"{role}:{key}", metadata, files=[path])
 
 
 def cached(journal, stage, key, dependencies, compute):
@@ -249,6 +304,35 @@ def normalized_gallery(table, gallery):
     index = table.row_index()
     matrix = table.matrix[[index[key] for key in gallery.ids]]
     return np.ascontiguousarray(normalized_rows(FeatureTable(table.path, tuple(gallery.ids), matrix, table.dimensions)), dtype=np.float64)
+
+
+def cached_view_logits(values, head, tables, selection):
+    from .context import rows_for
+
+    journal = values.get("_batch_resume")
+    outputs = []
+    for view_index, table in enumerate(tables):
+        matrix = rows_for(table, selection)
+        rows = []
+        for key, vector in zip(selection.ids, matrix):
+            dep = {"row": feature_row_generation(selection.role, key, vector)}
+            logits = cached(
+                journal,
+                f"logits:view:{view_index}",
+                key,
+                dep,
+                lambda vector=vector: head.logits(
+                    np.ascontiguousarray(vector[None], dtype=np.float64)
+                )[0].tolist(),
+            )
+            if (
+                np.asarray(logits).shape != (len(head.classes),)
+                or not np.isfinite(logits).all()
+            ):
+                raise ValueError("invalid recovered view logits")
+            rows.append(logits)
+        outputs.append(np.asarray(rows))
+    return outputs
 
 
 def cached_cosine(values, gallery, gallery_table, selection, table):

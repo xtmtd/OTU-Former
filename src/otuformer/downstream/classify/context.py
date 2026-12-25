@@ -101,7 +101,7 @@ def selection(
     )
 
 
-def prepare_features(values: Mapping[str, Any]):
+def prepare_features(values: Mapping[str, Any], *, classification: bool = False):
     """Read a feature source once and resolve its identity before execution."""
     raw_tta = values.get("tta_scales") or ()
     if raw_tta and not values.get("checkpoint"):
@@ -168,10 +168,17 @@ def prepare_features(values: Mapping[str, Any]):
                 sizes,
                 str(values.get("eval_transform", "center-crop")),
             )
-            identity["inference_recipe"] = dict(recipe)
-            result["_feature_identity"] = identity
-            result["_inference_recipe"] = recipe
-            result["_tta_sizes"] = sizes
+            if classification:
+                result["_classification_sizes"] = sizes
+            else:
+                identity["inference_recipe"] = dict(recipe)
+                result["_feature_identity"] = identity
+                result["_inference_recipe"] = recipe
+                result["_tta_sizes"] = sizes
+        else:
+            result["_classification_sizes"] = (
+                int(prepared_encoder.identity.image_size),
+            ) if classification else None
         return result
     entries = values["embeddings"]
     paths = entries if isinstance(entries, (list, tuple)) else [entries]
@@ -258,6 +265,273 @@ def load_feature_tables(paths):
     from .data import load_feature_tables as _load
 
     return _load(paths)
+
+
+def _encode_classification_view(values, selection, size):
+    prepared = values["_encoder"]
+    batch_size = int(values.get("batch_size", 32))
+    device = str(values.get("device", "auto"))
+    eval_transform = str(values.get("eval_transform", "center-crop"))
+    num_workers = int(values.get("num_workers", 4))
+    progress = values.get("_encoder") is not None
+    artifact = values.get("_readout_artifact")
+    if artifact is not None:
+        from .features import _view_cls_readout_contract, extract_cls_readout_features
+
+        contract = _view_cls_readout_contract(values["_readout_contract"], int(size))
+        batch = extract_cls_readout_features(
+            selection,
+            prepared=prepared,
+            contract=contract,
+            artifact=artifact,
+            readout=None if artifact is not None else values.get("_readout_module"),
+            batch_size=batch_size,
+            device=device,
+            eval_transform=eval_transform,
+            num_workers=num_workers,
+            progress=progress,
+        )
+    else:
+        from .features import extract_final_cls_views
+
+        batch = extract_final_cls_views(
+            selection,
+            prepared=prepared,
+            sizes=[int(size)],
+            batch_size=batch_size,
+            device=device,
+            eval_transform=eval_transform,
+            num_workers=num_workers,
+            progress=progress,
+        )[0]
+    settings = dict(batch.settings)
+    settings.update(
+        {
+            "checkpoint": str(values.get("checkpoint", "")),
+            "branch": str(values.get("feature_branch", "teacher")),
+            "feature_identity": prepared.identity.as_record(),
+        }
+    )
+    return batch.table, settings, batch.table.identity or prepared.identity.as_record()
+
+
+def classification_base_identity(values) -> dict[str, Any]:
+    """The feature identity shared by every multi-view row for this request."""
+    prepared = values["_encoder"]
+    base_identity = prepared.identity.as_record()
+    readout_contract = values.get("_readout_contract")
+    if readout_contract is not None:
+        from otuformer.vision.features import cls_feature_contract_sha256
+
+        base_identity.update(
+            {
+                "width": int(readout_contract.representations[0].channels),
+                "layer": "backbone.readout.global_cls",
+                "norm": "backbone final norm, readout aggregation",
+                "cls_feature_contract_sha256": cls_feature_contract_sha256(
+                    readout_contract
+                ),
+                "readout_descriptor": readout_contract.representation_paths[0],
+            }
+        )
+    return base_identity
+
+
+def validate_classification_view_cache(
+    journal, role_selection, sizes, recipe, *, identity=None
+) -> None:
+    """Reject incompatible recovered view metadata before any output mutation."""
+    if journal is None:
+        return
+    for raw_size in sizes:
+        size = int(raw_size)
+        stage = f"feature:view:{size}"
+        for key in role_selection.ids:
+            value = journal.read_unit(stage, f"{role_selection.role}:{key}")
+            if not value:
+                continue
+            if value.get("view_size") != size:
+                raise ValueError(
+                    "recovered multi-view feature rows were encoded at a "
+                    "different view size; use a new output directory"
+                )
+            if value.get("inference_recipe") != recipe:
+                raise ValueError(
+                    "recovered multi-view feature rows were encoded with a "
+                    "different inference recipe; use a new output directory"
+                )
+            if identity is not None and value.get("identity") not in (None, identity):
+                raise ValueError(
+                    "recovered multi-view feature rows were encoded with a "
+                    "different feature identity, readout or position policy; "
+                    "use a new output directory"
+                )
+
+
+def load_classification_view_tables(
+    values: Mapping[str, Any],
+    role_selection: Selection,
+    sizes: Sequence[int],
+    *,
+    journal=None,
+    staged=None,
+) -> tuple[list[FeatureTable], dict[str, Any]]:
+    """Encode/recover each classification view independently."""
+    import numpy as np
+
+    from .features import build_feature_table
+    from .recovery import commit_feature, feature_row_generation, subset
+
+    recipe = values.get("_classification_recipe")
+    prepared = values["_encoder"]
+    base_identity = classification_base_identity(values)
+    source_path = (
+        Path(role_selection.image_root)
+        if role_selection.image_root is not None
+        else Path("features")
+    )
+    tables: list[FeatureTable] = []
+    first_settings: dict[str, Any] = {}
+    for raw_size in sizes:
+        size = int(raw_size)
+        stage = f"feature:view:{size}"
+        recovered: dict[str, np.ndarray] = {}
+        cached_settings = None
+        if journal is not None:
+            for key in role_selection.ids:
+                value = journal.read_unit(stage, f"{role_selection.role}:{key}")
+                if not value:
+                    continue
+                if value.get("view_size") != size:
+                    raise ValueError(
+                        "recovered multi-view feature rows were encoded at a "
+                        "different view size; use a new output directory"
+                    )
+                if value.get("inference_recipe") != recipe:
+                    raise ValueError(
+                        "recovered multi-view feature rows were encoded with a "
+                        "different inference recipe; use a new output directory"
+                    )
+                if value.get("identity") not in (None, base_identity):
+                    raise ValueError(
+                        "recovered multi-view feature rows were encoded with a "
+                        "different feature identity, readout or position policy; "
+                        "use a new output directory"
+                    )
+                try:
+                    vector = np.load(
+                        journal._safe_path(value["path"]), allow_pickle=False
+                    )
+                    if (
+                        vector.ndim != 1
+                        or not np.isfinite(vector).all()
+                        or vector.dtype.kind != "f"
+                    ):
+                        raise ValueError("invalid recovered view feature")
+                    if vector.shape[0] != int(value["width"]) or feature_row_generation(
+                        role_selection.role, key, vector
+                    ) != value["generation"]:
+                        raise ValueError("recovered view feature identity mismatch")
+                    recovered[key] = vector
+                    if cached_settings is None and isinstance(
+                        value.get("settings"), dict
+                    ):
+                        cached_settings = dict(value["settings"])
+                except (ValueError, OSError, KeyError):
+                    pass
+        missing = [key for key in role_selection.ids if key not in recovered]
+        if missing:
+            missing_selection = subset(role_selection, missing)
+            table, settings, _identity = _encode_classification_view(
+                values, missing_selection, size
+            )
+            if cached_settings is None:
+                cached_settings = dict(settings)
+            by_id = {
+                str(key): np.asarray(vector, dtype=np.float64)
+                for key, vector in zip(table.ids, table.matrix)
+            }
+            if set(by_id) != set(missing):
+                raise ValueError(
+                    "multi-scale encoder returned features for the wrong selection"
+                )
+            for key in missing:
+                vector = by_id[key]
+                if not np.isfinite(vector).all():
+                    raise ValueError(
+                        "multi-scale encoder returned a nonfinite feature"
+                    )
+                recovered[key] = vector
+                value = {
+                    "view_size": size,
+                    "inference_recipe": recipe,
+                    "settings": settings,
+                    "identity": base_identity,
+                }
+                if staged is not None:
+                    staged.append(
+                        (stage, role_selection.role, key, vector, value)
+                    )
+                elif journal is not None:
+                    commit_feature(
+                        journal,
+                        role_selection.role,
+                        key,
+                        vector,
+                        value,
+                        stage=stage,
+                    )
+        widths = {int(value.shape[0]) for value in recovered.values()}
+        if len(widths) > 1:
+            raise ValueError("multi-scale view features disagree on width")
+        matrix = np.stack(
+            [recovered[key] for key in role_selection.ids], axis=0
+        )
+        table = build_feature_table(
+            matrix,
+            list(role_selection.ids),
+            source_path,
+            identity=base_identity,
+        )
+        tables.append(table)
+        if cached_settings is not None and not first_settings:
+            first_settings = dict(cached_settings)
+    if not tables:
+        raise ValueError("classification requires at least one feature view")
+    if not first_settings:
+        first_settings = {"checkpoint": str(values.get("checkpoint", ""))}
+    first_settings.update(
+        {
+            "effective_image_size": int(sizes[0]),
+            "view_image_sizes": [int(size) for size in sizes],
+            "tta_scales": [int(size) for size in sizes[1:]],
+        }
+    )
+    if recipe is not None:
+        first_settings["inference_recipe"] = dict(recipe)
+    return tables, first_settings
+
+
+def fused_descriptor_table(tables, role_selection, *, source_path, identity=None):
+    """Task 9 mean-l2 reduction over already encoded classification views."""
+    import numpy as np
+    import torch
+    from otuformer.vision.global_multiscale import mean_l2_descriptors
+    from .features import build_feature_table
+
+    if len(tables) == 1:
+        return tables[0]
+    matrices = [
+        torch.from_numpy(np.ascontiguousarray(table.matrix, dtype=np.float64))
+        for table in tables
+    ]
+    fused = mean_l2_descriptors(matrices).numpy()
+    return build_feature_table(
+        fused,
+        list(role_selection.ids),
+        Path(source_path),
+        identity=identity,
+    )
 
 
 def gallery_identity(table: FeatureTable, sel: Selection) -> dict[str, Any]:

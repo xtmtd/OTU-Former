@@ -273,9 +273,9 @@ otuformer downstream classify predict \
 
 ### `--tta-scales`
 
-- **用途:** 可重复的额外绝对方形输入边长，用于确定性的多尺度全局描述子检索或 kNN。仅适用于在线 `--checkpoint` 编码；基础尺寸总是首先编码，随后按请求顺序编码这些唯一、为正且符合 patch 的尺寸。每个视图都从解码后的源图像使用相同的命名评估预处理重新构建，然后归一化并等权平均 L2 融合（`mean-l2`）。纯 `--embeddings` 特征表排序不提供实际生效的 TTA 开关，并会在输出变更前拒绝该选项。多视图结果记录描述子 `inference_recipe`；混用单视图与多视图特征表或不同配方会在排序或恢复前拒绝。
+- **用途:** 可重复的额外绝对方形输入边长，用于确定性的多尺度推断。仅适用于在线 `--checkpoint` 编码；基础尺寸总是首先编码，随后按请求顺序编码这些唯一、为正且符合 patch 的尺寸。`retrieve` 与 `knn` 对各视图的 L2 归一化全局描述子做等权 `mean-l2` 平均；`predict` 与 `calibrate` 用同一线性头分别评分各视图，并在稳定对数概率空间做等权概率融合（`mean-probability`），其中 gallery-cosine 的描述子仍使用 `mean-l2`。纯 `--embeddings` 预测、校准或排序不提供实际生效的 TTA 开关，并会在输出变更前拒绝该选项。多视图结果记录适用的 `inference_recipe`；混用配方、把旧单视图校准用于多视图请求，或恢复由其它配方编码的行时，都会在输出变更前拒绝。
 
-- **适用于:** `knn`, `retrieve`
+- **适用于:** `calibrate`, `knn`, `predict`, `retrieve`
 - **类型/默认值/取值:** `int`（可重复）; 默认 `none`（单视图）· 取值： 额外的正数且符合 patch 的方形边长。
 
 
@@ -596,7 +596,7 @@ otuformer downstream classify predict \
 
 ### `--save-probabilities`
 
-- **用途:** 仅 `predict` 支持。`logits.csv` 保存拒判前的原始 logits，`probabilities.csv` 保存完整的 softmax 向量，均包含被拒样本。`summary.json` 记录 `logit_columns` 与 `probability_columns` 的类别到列名映射；列按线性头类别顺序。输出大小随样本数 × 类别数增长。
+- **用途:** 仅 `predict` 支持。`probabilities.csv` 保存拒判前的融合概率，`log_probabilities.csv` 保存其自然对数，均包含被拒样本。`summary.json` 记录 `probability_columns` 与 `log_probability_columns` 的类别到列名映射；列按线性头类别顺序。不会写出原始 logits 文件或 `logit_columns` 映射。输出大小随样本数 × 类别数增长。
 
 - **适用:** `predict`
 - **类型/默认值/取值:** `bool`; 默认 `false`。
@@ -613,13 +613,13 @@ checkpoint 模式始终要求 `image` 列，图像引用按 `--input-images-dir`
 | Operation | Files |
 | --- | --- |
 | `train` | `head.pth`, `head_latest.pth`, `head_epoch_NNNN.pth`, `training_run.json`, `validation.json`, `training.json`, `logs/epoch_metrics.classify.csv`, `logs/training_curves_classify.pdf`, `run_provenance.json` |
-| `predict` | `predictions.csv`、可选的 `logits.csv` 与 `probabilities.csv`、`summary.json`, `run_provenance.json` |
+| `predict` | `predictions.csv`、可选的 `probabilities.csv` 与 `log_probabilities.csv`、`summary.json`, `run_provenance.json` |
 | `retrieve` | `ranking.csv`, `summary.json`, `run_provenance.json` |
 | `knn` | `predictions.csv`, `evidence.csv`, `summary.json`, `run_provenance.json` |
 | `calibrate` | `calibration.json`, `run_provenance.json` |
 | `evaluate` | `metrics.json`、`metrics.csv`，以及适用时的 `summary.json`、`per_class.csv`、`confusion.csv`、`confusion_matrix.csv`、`confusion_matrix_normalized.csv`、`confusion.pdf`、`per_species.csv`；`run_provenance.json` |
 
-`calibration.json` 记录已知、未知（提供时）与参考库（余弦模式）的角色证据。复用时特征身份必须一致；使用余弦分数时还须使用同一参考库，使用 softmax 时还须使用同一线性头。
+`calibration.json` 记录已知、未知（提供时）与参考库（余弦模式）的角色证据，以及产生它的分类推断配方。复用时特征身份和推断配方必须一致；使用余弦分数时还须使用同一参考库，使用 softmax 时还须使用同一线性头。没有 `inference_recipe` 的旧校准仅可按单视图解释，不能通配多视图请求。
 
 `run_provenance.json` 复用既有信封：请求参数与实际生效设置分开保存，并在操作定义时填充 `split`、`held_out_test`、`task_head`、`calibration` 与 `thresholds` 字段。
 
@@ -673,7 +673,7 @@ Top-1、Top-5（前五个实际候选中是否命中；`predict` 会保存线性
 
 *仅已知*在最保守且经验已知误拒不超过上限的可用边界中取最高者；它对未知误收不作任何陈述。*已知加未知*在未知误收上限约束下最小化已知误拒。边界是排序后的观测分数值；在已知与未知校准行都提供时取其并集（`both` 为两个坐标各自并集的笛卡尔积），再加上一个排在所有数值边界之后的全局 reject-all 策略。reject-all 是一种策略，不是哨兵数值。最低观测阈值接受所有*已观测*校准行，但它仍是数值边界；绝不会用无条件 accept-all 代替它。如果请求的上限比 `1/n` 更细，运行会给出警告：那是经验分辨率，不是样本量要求。
 
-- 新预测的 `top5`／`candidate_labels` 使用 JSON 字符串列表，并写入 `candidate_encoding=json`，可保留含 `|` 的类别名。候选和 Top-5 都按同一份 logits 排序，先于 softmax 舍入。评估要求第一候选与 `candidate`／`predicted` 一致，并拒绝重复或词表外候选；读取旧 kNN 邻居证据时先还原唯一候选排名。缺少编码字段时明确按旧的竖线分隔格式读取；旧格式无法恢复类别名内部的分隔符，这类预测应重新生成。
+- 新预测的 `top5`／`candidate_labels` 使用 JSON 字符串列表，并写入 `candidate_encoding=json`，可保留含 `|` 的类别名。候选和 Top-5 都按同一份归一化概率分布在对数域排序，因而在导出概率下溢时仍保留稳定的类别顺序平局规则。评估要求第一候选与 `candidate`／`predicted` 一致，并拒绝重复或词表外候选；读取旧 kNN 邻居证据时先还原唯一候选排名。缺少编码字段时明确按旧的竖线分隔格式读取；旧格式无法恢复类别名内部的分隔符，这类预测应重新生成。
 - 拒判产物逐行记录完整 JSON `threshold_policy`。离线评估要求方法和操作点一致、布尔值合法、启用分数有限且在范围内，并核对接受决定和提供的 `final_label` 与策略是否一致。预测 preflight 使用同一个严格策略解析入口。评估先严格解析每种不同的原始策略文本，再比较规范化结果；布尔阈值非法。缺少阈值身份的旧拒判 CSV 须重新生成，才能计算拒判率。仅为实际启用的分数报告 AUROC；cosine-only 中的辅助 softmax 列不算启用。
 - 检索和 kNN 评估要求全部参与的 query 和 gallery 行都有非空标签；普通无标签检索仍可用。逐物种表保留 query 总数，并按每个深度报告 `mean_AP@k`、`recall@k` 和有效 query 数；汇总增加物种等权 Recall@k。kNN 报告类别数、五候选 query 数、query 总数及 `fraction_queries_with_five_candidates`。
 - 原地恢复会核对 `training_run.json` 中最新已发布快照的 epoch 和 SHA-256。早期快照改名、身份不符或旧标记缺少这些证据时，须恢复到新目录。快照发布后、标记更新前发生中断时，也须分支到新目录。旧 CSV 快照分支时可增加来源证据，但仍核对原始特征哈希、角色、类别和已知来源冲突。

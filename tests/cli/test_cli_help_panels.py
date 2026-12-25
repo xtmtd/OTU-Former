@@ -48,11 +48,11 @@ EXPECTED_LAYOUTS = {
     "downstream classify train": (
         INPUT, FEATURE, OPTIMIZATION, AUGMENTATION, VALIDATION, RUNTIME, OUTPUT,
     ),
-    "downstream classify predict": (INPUT, FEATURE, "Rejection", RUNTIME, OUTPUT),
+    "downstream classify predict": (INPUT, FEATURE, INFERENCE, "Rejection", RUNTIME, OUTPUT),
     "downstream classify retrieve": (INPUT, FEATURE, INFERENCE, "Ranking", RUNTIME, OUTPUT),
     "downstream classify knn": (INPUT, FEATURE, INFERENCE, "Ranking", RUNTIME, OUTPUT),
     "downstream classify calibrate": (
-        INPUT, FEATURE, "Calibration", RUNTIME, OUTPUT,
+        INPUT, FEATURE, INFERENCE, "Calibration", RUNTIME, OUTPUT,
     ),
     "downstream classify evaluate": (INPUT, RUNTIME, OUTPUT),
     "downstream segment discover": (
@@ -118,6 +118,8 @@ COMMON_PLACEMENTS = {
     ("downstream segment semantic predict", "--megaregion-distance-px"): INFERENCE,
     ("downstream classify retrieve", "--tta-scales"): INFERENCE,
     ("downstream classify knn", "--tta-scales"): INFERENCE,
+    ("downstream classify predict", "--tta-scales"): INFERENCE,
+    ("downstream classify calibrate", "--tta-scales"): INFERENCE,
     ("downstream detect train", "--augmentation"): AUGMENTATION,
     ("downstream detect predict", "--save-overlay"): OUTPUT,
     ("downstream segment semantic train", "--head-arch"): MODEL,
