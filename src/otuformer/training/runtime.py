@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-import random
 import time
-import numpy as np
 import torch
 import torch.nn as nn
 
+from ..utils.reproducibility import (
+    capture_rng_state,
+    restore_rng_state,
+    seed_rngs,
+)
+
+
 def _set_seed(seed: int) -> None:
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
+    seed_rngs(seed)
 
 
 def _set_cpus(cpus: int) -> None:
@@ -38,26 +39,19 @@ def _phase_done(label: str, started: float) -> None:
 
 def _capture_rng_state() -> dict[str, object]:
     """Snapshot Python, NumPy, PyTorch CPU, and CUDA RNG states."""
-    state: dict[str, object] = {
-        "python": random.getstate(),
-        "numpy": np.random.get_state(),
-        "torch": torch.get_rng_state(),
-    }
-    if torch.cuda.is_available():
-        state["cuda"] = torch.cuda.get_rng_state_all()
-    return state
+    return capture_rng_state()
 
 
 def _restore_rng_state(state: dict[str, object] | None) -> None:
     """Restore a snapshot produced by :func:`_capture_rng_state`."""
     if not state:
         return
-    random.setstate(state["python"])
-    np.random.set_state(state["numpy"])
-    torch.set_rng_state(state["torch"])
-    cuda = state.get("cuda")
-    if cuda is not None and torch.cuda.is_available():
-        torch.cuda.set_rng_state_all(cuda)
+    legacy = {
+        key: state[key]
+        for key in ("python", "numpy", "torch", "cuda")
+        if key in state
+    }
+    restore_rng_state(legacy)
 
 
 def mps_fallback_state():
