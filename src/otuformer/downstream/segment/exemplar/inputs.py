@@ -131,9 +131,11 @@ _FIELDS = frozenset(
         "coco_mask_format",
         "export_components",
         "save_basis",
+        "deterministic",
     }
 )
 _OFFLINE_INACTIVE = (
+    "deterministic",
     "checkpoint",
     "spatial_input",
     "feature_branch",
@@ -845,6 +847,7 @@ class ExemplarRequest:
     reference_data: Path | None = None
     foreground_source: str = "annotation"
     reference_coco_used: bool = False
+    deterministic: bool = False
 
 
 def _selection_preview(selection: Path, *, species: bool = False) -> tuple[list[str], dict[str, str]]:
@@ -1708,6 +1711,9 @@ def resolve_exemplar_request(
     if unknown:
         raise ExemplarInputError("unknown_option", f"unknown exemplar option(s): {sorted(unknown)}")
     explicit = frozenset(explicit_options or ())
+    deterministic = values.get("deterministic", False)
+    if not isinstance(deterministic, bool):
+        raise ExemplarInputError("invalid_parameter", "deterministic must be a boolean")
 
     out_value = values.get("out_dir")
     if out_value is None or out_value == "":
@@ -1892,6 +1898,11 @@ def resolve_exemplar_request(
 
     # Offline evaluation path.
     if predictions is not None:
+        if deterministic:
+            raise ExemplarInputError(
+                "inactive_option",
+                "deterministic is inactive for offline exemplar evaluation",
+            )
         defaults = {
             "feature_branch": "teacher",
             "feature_norm": "backbone",
@@ -1916,8 +1927,10 @@ def resolve_exemplar_request(
             "output_bbox_format": "xywh",
             "resume": False,
             "export_components": False,
+            "deterministic": False,
         }
         inactive = {
+            "deterministic",
             "checkpoint",
             "spatial_input",
             "feature_branch",
@@ -2028,6 +2041,7 @@ def resolve_exemplar_request(
             save_basis=None,
             condition=None,
             offline=True,
+            deterministic=False,
             truth_data_sha256=_sha256_file(truth_data),
             coco_instances_sha256=_sha256_file(coco_instances),
         )
@@ -2326,6 +2340,11 @@ def resolve_exemplar_request(
     if counts_reference is not None and truth_data is None:
         raise ExemplarInputError("missing_truth", "--counts-reference requires paired truth data")
 
+    if deterministic and (checkpoint is None or spatial_input is not None):
+        raise ExemplarInputError(
+            "deterministic_needs_checkpoint",
+            "--deterministic requires an online --checkpoint source; cached spatial input is read-only",
+        )
     aggregations_for_request = feature_aggregation if feature_aggregation in FIXED_AGGREGATIONS else None
     return ExemplarRequest(
         input_data=input_data,
@@ -2378,6 +2397,7 @@ def resolve_exemplar_request(
         save_basis=save_basis,
         condition=condition,
         offline=False,
+        deterministic=deterministic,
         checkpoint_sha256=_sha256_file(checkpoint) if checkpoint is not None else None,
         basis_sha256=_sha256_file(basis_artifact) if basis_artifact is not None else None,
         calibration_data_sha256=_sha256_file(calibration_data) if calibration_data is not None else None,

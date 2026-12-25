@@ -580,6 +580,15 @@ Training initializes the linear head from the run seed and restores saved RNG st
 - **Applies to:** `discover`, `train`, `regions`
 - **Type / default / values:** `int`; default `42`
 
+### `--deterministic`
+
+- **Purpose:** Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay. Unavailable values remain absent and normal output-safety rules still apply.
+
+- **Applies to:** `predict`, `train`
+- **Type / default / values:** `bool`; default `false`.
+- **Constraints / effects:** Strict mode changes process-global PyTorch kernel flags only for the invocation and restores them on success or failure; unsupported operations fail explicitly.
+
+
 ### Output and safety
 
 ### `--out-dir`

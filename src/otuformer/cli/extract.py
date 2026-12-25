@@ -115,6 +115,7 @@ SPATIAL_LOG_PARAMETERS = (
     "spatial_mask_display",
     "spatial_map_space",
     "cpus",
+    "deterministic",
     "dump_model_structure",
     "extract_size",
     "eval_transform",
@@ -790,6 +791,14 @@ def extract(
     seed: int = typer.Option(42, "--seed", help="Random seed.",
         rich_help_panel="Runtime and reproducibility",
     ),
+    deterministic: bool = typer.Option(
+        False,
+        "--deterministic",
+        help=(
+            "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay."
+        ),
+        rich_help_panel="Runtime and reproducibility",
+    ),
     out_dir: Path = typer.Option(
         Path("runs/extract"), "--out-dir", help="Output directory.",
         rich_help_panel='Output and safety',
@@ -837,6 +846,20 @@ def extract(
         and panoptic_masks_dir is None
         and spatial_input is None
     )
+    if deterministic and (
+        structure_only or spatial_input is not None or onnx_path is not None
+    ):
+        raise typer.BadParameter(
+            "--deterministic is not supported for structure-only reports, cached "
+            "spatial reads or ONNX execution; use a PyTorch checkpoint image mode"
+        )
+    if deterministic:
+        try:
+            from otuformer.utils.reproducibility import preflight_deterministic_runtime
+
+            preflight_deterministic_runtime(True, device=device)
+        except (ValueError, RuntimeError) as exc:
+            raise typer.BadParameter(str(exc)) from exc
     if structure_only:
         _run_model_structure_dump(
             ctx,
@@ -980,6 +1003,7 @@ def extract(
                 "num_workers": num_workers,
                 "device": device,
                 "seed": seed,
+                "deterministic": deterministic,
                 "overwrite": overwrite,
             },
         )
@@ -1072,6 +1096,7 @@ def extract(
             num_workers=num_workers,
             device=device,
             seed=seed,
+            deterministic=deterministic,
             onnx_path=str(onnx_path) if onnx_path is not None else "",
             label_csv=str(label_csv) if label_csv is not None else "",
             coco_instances=str(coco_instances) if coco_instances is not None else "",
@@ -1252,6 +1277,7 @@ def extract(
             num_workers=num_workers,
             device=device,
             seed=seed,
+            deterministic=deterministic,
             onnx_path=str(onnx_path) if onnx_path is not None else "",
         )
         params["attention_pooling_checkpoint"] = str(attention_pooling_checkpoint)
@@ -1306,6 +1332,7 @@ def extract(
                 attention_pooling_checkpoint_path=attention_pooling_checkpoint,
                 onnx_path=onnx_path,
                 eval_transform=eval_transform,
+                deterministic=deterministic,
                 **(
                     {"feature_layers": feature_layers}
                     if feature_layers is not None
@@ -1346,6 +1373,7 @@ def extract(
                     attention_pooling_checkpoint_path=attention_pooling_checkpoint,
                     onnx_path=onnx_path,
                     eval_transform=eval_transform,
+                    deterministic=deterministic,
                     **(
                         {"model_structure_path": out_dir / "model_layers.txt"}
                         if dump_model_structure
@@ -2265,6 +2293,7 @@ def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict)
             batch_size=settings["batch_size"],
             device=settings["device"],
             num_workers=settings["num_workers"],
+            deterministic=bool(settings.get("deterministic", False)),
             use_projector_output=settings["use_projector_output"],
             use_student=settings["use_student"],
             token_mode=settings["token_mode"],

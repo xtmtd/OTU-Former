@@ -35,7 +35,7 @@ TRAIN_OPTIONS = {
     "--select-by", "--early-stopping-patience", "--save-every-epochs",
     "--resume", "--augmentation", "--long-tail", "--drw-start-fraction",
     "--drw-ramp-fraction", "--batch-size", "--num-workers", "--device",
-    "--seed", "--cpus", "--out-dir", "--overwrite",
+    "--seed", "--deterministic", "--cpus", "--out-dir", "--overwrite",
 }
 PREDICT_OPTIONS = {
     "--head", "--input-data", "--categories", "--checkpoint", "--spatial-input",
@@ -44,7 +44,7 @@ PREDICT_OPTIONS = {
     "--feature-fusion", "--tta-scales", "--min-score", "--max-detections",
     "--nms-iou", "--save-overlay", "--save-object-crops",
     "--save-masked-image", "--output-bbox-format", "--device",
-    "--batch-size", "--num-workers", "--cpus", "--seed", "--resume",
+    "--batch-size", "--num-workers", "--cpus", "--seed", "--deterministic", "--resume",
     "--out-dir", "--overwrite",
 }
 EVALUATE_OPTIONS = {

@@ -40,6 +40,10 @@ from otuformer.utils.size import resolve_training_image_size, validate_input_siz
 
 from .data import FeatureTable, Selection
 from .head import FINAL_CLS_BRANCH, FINAL_CLS_SOURCE_KIND
+from otuformer.utils.reproducibility import (
+    loader_generator,
+    seed_dataloader_worker,
+)
 
 #: Backbone output used as the image-level feature.
 CLS_LAYER = "backbone.final_norm.cls_token_0"
@@ -362,7 +366,9 @@ def extract_final_cls(
         else AugmentedImageDataset(selection, size, augmentation, seed, epoch)
     )
     loader = DataLoader(
-        dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers
+        dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers,
+        generator=loader_generator(int(seed)),
+        worker_init_fn=seed_dataloader_worker,
     )
     identity = replace(identity, width=int(encoder.backbone.num_features))
     settings = {
@@ -511,6 +517,8 @@ def online_batches(
         shuffle=False,
         drop_last=False,
         num_workers=int(num_workers),
+        generator=loader_generator(int(seed) + int(epoch or 0)),
+        worker_init_fn=seed_dataloader_worker,
     )
     offset = 0
     for batch in loader:
@@ -732,7 +740,14 @@ def extract_cls_readout_features(
             patch_support_spec=patch_spec,
         )
     )
-    loader = DataLoader(dataset, batch_size=int(batch_size), shuffle=False, num_workers=int(num_workers))
+    loader = DataLoader(
+        dataset,
+        batch_size=int(batch_size),
+        shuffle=False,
+        num_workers=int(num_workers),
+        generator=loader_generator(int(seed) + int(epoch or 0)),
+        worker_init_fn=seed_dataloader_worker,
+    )
     vectors: list[torch.Tensor] = []
     ids: list[str] = []
     started = monotonic()
@@ -849,7 +864,14 @@ def extract_cls_readout_source_tensors(
             patch_support_spec=patch_spec,
         )
     )
-    loader = DataLoader(dataset, batch_size=int(batch_size), shuffle=False, num_workers=int(num_workers))
+    loader = DataLoader(
+        dataset,
+        batch_size=int(batch_size),
+        shuffle=False,
+        num_workers=int(num_workers),
+        generator=loader_generator(int(seed) + int(epoch or 0)),
+        worker_init_fn=seed_dataloader_worker,
+    )
     cls_batches: list[torch.Tensor] = []
     patch_batches: list[torch.Tensor] = []
     with torch.no_grad():

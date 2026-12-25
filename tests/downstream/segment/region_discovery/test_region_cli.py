@@ -57,6 +57,7 @@ REGION_OPTION_NAMES = {
     "save_overlay",
     "output_bbox_format",
     "device",
+    "deterministic",
     "batch_size",
     "num_workers",
     "cpus",

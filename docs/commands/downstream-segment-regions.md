@@ -396,6 +396,15 @@ A numerical stage budget does not cap the entire process tree or convert model w
 - **Applies to:** all
 - **Type / default / values:** `int`; default `8`
 
+### `--deterministic`
+
+- **Purpose:** Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay. Unavailable values remain absent and normal output-safety rules still apply.
+
+- **Applies to:** `regions`
+- **Type / default / values:** `bool`; default `false`.
+- **Constraints / effects:** Strict mode changes process-global PyTorch kernel flags only for the invocation and restores them on success or failure; unsupported operations fail explicitly.
+
+
 ### Output and safety
 
 ### `--out-dir`

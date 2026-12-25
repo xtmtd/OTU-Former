@@ -386,6 +386,14 @@ def train_command(
         help="Random seed for initialization, ordering, denoising and augmentation. Must be nonnegative.",
         rich_help_panel="Runtime and reproducibility",
     ),
+    deterministic: bool = typer.Option(
+        False,
+        "--deterministic",
+        help=(
+            "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay."
+        ),
+        rich_help_panel="Runtime and reproducibility",
+    ),
     cpus: int = typer.Option(
         8, "--cpus",
         help="CPU threads for PyTorch and numerical operations; separate from image workers.",
@@ -428,7 +436,7 @@ def train_command(
         early_stopping_patience=early_stopping_patience, save_every_epochs=save_every_epochs,
         resume=resume, augmentation=augmentation, long_tail=long_tail,
         drw_start_fraction=drw_start_fraction, drw_ramp_fraction=drw_ramp_fraction,
-        batch_size=batch_size, num_workers=num_workers, device=device, seed=seed,
+        batch_size=batch_size, num_workers=num_workers, device=device, seed=seed, deterministic=deterministic,
         cpus=cpus, out_dir=out_dir, overwrite=overwrite,
     ), ctx)
 
@@ -521,6 +529,14 @@ def predict_command(
         help="Random seed recorded for reproducible provenance. Must be nonnegative.",
         rich_help_panel="Runtime and reproducibility",
     ),
+    deterministic: bool = typer.Option(
+        False,
+        "--deterministic",
+        help=(
+            "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay."
+        ),
+        rich_help_panel="Runtime and reproducibility",
+    ),
     out_dir: Path = typer.Option(
         ..., "--out-dir", path_type=Path,
         help="Directory for the prediction product.",
@@ -568,7 +584,7 @@ def predict_command(
         save_overlay=save_overlay, save_object_crops=save_object_crops,
         save_masked_image=save_masked_image, output_bbox_format=output_bbox_format,
         device=device, batch_size=batch_size, num_workers=num_workers,
-        cpus=cpus, seed=seed, resume=resume, out_dir=out_dir, overwrite=overwrite,
+        cpus=cpus, seed=seed, deterministic=deterministic, resume=resume, out_dir=out_dir, overwrite=overwrite,
     ), ctx)
 
 

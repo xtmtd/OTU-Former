@@ -652,3 +652,82 @@ def test_classify_unexpected_failure_keeps_traceback_in_the_run_log(tmp_path, mo
     assert "internal boom" in log
     # The terminal state stays the final record.
     assert "[Stage] failed after" in log.splitlines()[-1]
+
+
+def test_calibrated_strict_resume_repairs_features_inside_strict_context(tmp_path, monkeypatch):
+    import torch
+    from typer.testing import CliRunner
+
+    from tests.support.downstream import write_downstream_fixture
+    from otuformer.cli.main import app
+    from otuformer.downstream.classify import context
+
+    fx = write_downstream_fixture(tmp_path / "fx")
+    runner = CliRunner()
+    feature_args = [
+        "--checkpoint", str(fx["checkpoint"]),
+        "--input-images-dir", str(fx["images"]),
+        "--num-workers", "0",
+        "--device", "cpu",
+        "--batch-size", "3",
+        "--deterministic",
+    ]
+    trained = tmp_path / "trained"
+    result = runner.invoke(
+        app,
+        [
+            "downstream", "classify", "train", *feature_args,
+            "--train-data", str(fx["train"]),
+            "--val-data", str(fx["val"]),
+            "--max-epochs", "1",
+            "--out-dir", str(trained),
+        ],
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    calibration = tmp_path / "calibration"
+    result = runner.invoke(
+        app,
+        [
+            "downstream", "classify", "calibrate", *feature_args,
+            "--head", str(trained / "head.pth"),
+            "--known-data", str(fx["val"]),
+            "--gallery-data", str(fx["train"]),
+            "--score-method", "gallery-cosine",
+            "--max-known-frr", "0.2",
+            "--out-dir", str(calibration),
+        ],
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    output = tmp_path / "predict"
+    args = [
+        "downstream", "classify", "predict", *feature_args,
+        "--head", str(trained / "head.pth"),
+        "--input-data", str(fx["test"]),
+        "--gallery-data", str(fx["train"]),
+        "--calibration", str(calibration / "calibration.json"),
+        "--out-dir", str(output),
+    ]
+    first = runner.invoke(app, args)
+    assert first.exit_code == 0, (first.output, first.exception)
+    payloads = list((output / ".batch-resume" / "payloads").glob("*.npy"))
+    assert payloads
+    for payload in payloads:
+        payload.unlink()
+
+    original = context.extract_final_cls
+    seen = []
+
+    def strict_encoder(*call_args, **call_kwargs):
+        seen.append(
+            (
+                torch.are_deterministic_algorithms_enabled(),
+                torch.is_deterministic_algorithms_warn_only_enabled(),
+            )
+        )
+        return original(*call_args, **call_kwargs)
+
+    monkeypatch.setattr(context, "extract_final_cls", strict_encoder)
+    resumed = runner.invoke(app, [*args, "--resume"])
+    assert resumed.exit_code == 0, (resumed.output, resumed.exception)
+    assert seen
+    assert all(enabled and not warn_only for enabled, warn_only in seen)

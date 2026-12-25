@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import random
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from functools import wraps
 
 import numpy as np
 import torch
@@ -164,6 +166,87 @@ def loader_generator(
         validated = _valid_torch_state(state, label="loader generator state")
         generator.set_state(validated.clone())
     return generator
+
+
+def seed_dataloader_worker(worker_id: int) -> None:
+    """Seed Python and NumPy for a DataLoader worker from PyTorch's base seed."""
+    seed = int(torch.initial_seed()) % (2**32)
+    random.seed(seed)
+    np.random.seed(seed)
+
+
+def resolve_deterministic_device(device: str | torch.device = "auto") -> torch.device:
+    """Resolve a strict device without silent accelerator fallback."""
+    if isinstance(device, torch.device):
+        requested = device.type
+    else:
+        requested = str(device or "auto").strip().lower()
+        if requested not in {"auto", "cpu", "cuda", "mps"}:
+            raise ValueError(f"unsupported strict device {requested!r}")
+    if requested == "auto":
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            return torch.device("mps")
+        return torch.device("cpu")
+    if requested == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("strict determinism requires an available CUDA device")
+    if requested == "mps" and not (
+        hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+    ):
+        raise RuntimeError("strict determinism requires an available MPS device")
+    return torch.device(requested)
+
+
+@contextmanager
+def deterministic_context(
+    enabled: bool, *, device: str | torch.device = "auto"
+) -> Iterator[None]:
+    """Optional strict deterministic runtime with explicit strict device checks."""
+    if not enabled:
+        yield
+        return
+    resolved = resolve_deterministic_device(device)
+    with deterministic_runtime(True, device=resolved):
+        yield
+
+
+def preflight_deterministic_runtime(
+    enabled: bool, *, device: str | torch.device = "auto"
+) -> torch.device | None:
+    """Validate strict runtime prerequisites before any output mutation."""
+    if not enabled:
+        return None
+    resolved = resolve_deterministic_device(device)
+    with deterministic_runtime(True, device=resolved):
+        pass
+    return resolved
+
+
+def deterministic_entry(func: Callable) -> Callable:
+    """Wrap a domain entry point from its deterministic/device argument or source."""
+    signature = inspect.signature(func)
+
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        bound = signature.bind_partial(*args, **kwargs)
+        enabled = False
+        device: str | torch.device = "auto"
+        if "deterministic" in bound.arguments:
+            enabled = bool(bound.arguments["deterministic"])
+            device = bound.arguments.get("device", "auto") or "auto"
+        elif bound.arguments:
+            source = next(iter(bound.arguments.values()))
+            if isinstance(source, Mapping):
+                enabled = bool(source.get("deterministic", False))
+                device = source.get("device", "auto") or "auto"
+            else:
+                enabled = bool(getattr(source, "deterministic", False))
+                device = getattr(source, "device", "auto") or "auto"
+        with deterministic_context(enabled, device=device):
+            return func(*args, **kwargs)
+
+    return wrapper
 
 
 @contextmanager

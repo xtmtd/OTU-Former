@@ -134,7 +134,14 @@ from .runtime import (
     _set_seed,
     warn_if_mps_fallback_unarmed,
 )
+from ..utils.reproducibility import (
+    deterministic_entry,
+    loader_generator,
+    seed_dataloader_worker,
+)
 
+
+@deterministic_entry
 def run_finetune(
     args: argparse.Namespace,
     *,
@@ -547,6 +554,8 @@ def run_finetune(
         batch_size=args.batch_size,
         shuffle=True,
         num_workers=args.num_workers,
+        generator=loader_generator(int(args.seed)),
+        worker_init_fn=seed_dataloader_worker,
     )
     _phase_done("dataset indexing and loader", phase)
     initialization_sha = _sha256_file(ckpt_path)

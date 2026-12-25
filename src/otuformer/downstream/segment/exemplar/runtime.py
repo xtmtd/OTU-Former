@@ -48,6 +48,7 @@ from .matching import (
     rasterize_reference_support,
 )
 from ....utils.progress import progress
+from ....utils.reproducibility import deterministic_entry
 from .positional import (
     PositionalBasis,
     SpatialFeatureModule,
@@ -670,6 +671,7 @@ def _exemplar_logging_request(request: ExemplarRequest) -> dict[str, Any]:
     return {name: getattr(request, name) for name in _LOG_FIELDS}
 
 
+@deterministic_entry
 def run_exemplar(
     request: ExemplarRequest,
     *,

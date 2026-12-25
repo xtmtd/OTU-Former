@@ -19,6 +19,7 @@ from typing import Any, Mapping
 from ...utils.io import check_output_dir, prepare_output_dir
 from ...vision.spatial_inference import validate_scale_identity
 from ...utils.progress import progress
+from ...utils.reproducibility import deterministic_entry
 from .artifacts import PredictionWriter, open_predictions, validate_artifact_names
 from .inputs import (
     SegmentInputError,
@@ -223,6 +224,7 @@ DISCOVER_FIELDS = {
     "counts_reference",
     "coco_representation",
     "coco_mask_format",
+    "deterministic",
 }
 TRAIN_FIELDS = {
     *_COMMON_FIELDS,
@@ -256,6 +258,7 @@ TRAIN_FIELDS = {
     "feature_layer_preset",
     "feature_aggregation",
     "feature_fusion",
+    "deterministic",
 }
 PREDICT_FIELDS = {
     "resume",
@@ -280,6 +283,7 @@ PREDICT_FIELDS = {
     "feature_fusion",
     "coco_representation",
     "coco_mask_format",
+    "deterministic",
 }
 EVALUATE_FIELDS = {
     *_COMMON_FIELDS,
@@ -328,6 +332,11 @@ def validate_request(
         raise SegmentInputError(
             "unknown_option", f"unknown option(s) for segment {operation}: {sorted(unknown)}"
         )
+    if not isinstance(values.get("deterministic", False), bool):
+        raise SegmentInputError(
+            "invalid_parameter", "deterministic must be a boolean"
+        )
+    deterministic = bool(values.get("deterministic", False))
     for option, choices in (("save_object_crops", ("none", "separate", "sheet", "megacrops")),
                             ("save_masked_image", ("none", "black", "binary", "color")),
                             ("save_overlay", ("none", "color", "color-fill", "monochrome"))):
@@ -399,8 +408,8 @@ def validate_request(
             raise SegmentInputError(
                 "inactive_model", "offline discovery evaluation takes no model/source"
             )
-        for name in ("device", "batch_size", "num_workers", "input_data", "input_images_dir", "graph_threshold", "min_candidate_area_fraction"):
-            if name in explicit_options:
+        for name in ("device", "batch_size", "num_workers", "input_data", "input_images_dir", "graph_threshold", "min_candidate_area_fraction", "deterministic"):
+            if name in explicit_options or (name == "deterministic" and deterministic):
                 raise SegmentInputError(
                     "inactive_option",
                     f"{name} is inactive for offline discovery evaluation",
@@ -436,6 +445,11 @@ def validate_request(
         raise SegmentInputError(
             "ambiguous_source",
             "pass exactly one of --checkpoint or --spatial-input",
+        )
+    if deterministic and operation in ("discover", "predict") and _given(values, "spatial_input"):
+        raise SegmentInputError(
+            "deterministic_needs_checkpoint",
+            "--deterministic requires online checkpoint encoding; cached spatial input is read-only",
         )
     if operation == "evaluate":
         for name in ("checkpoint", "spatial_input", "device", "batch_size", "num_workers", "input_images_dir"):
@@ -1071,6 +1085,7 @@ def _discovery_schema(request: Mapping[str, Any]):
 
 
 @_run_lifecycle("discover")
+@deterministic_entry
 def run_discover(
     request: Mapping[str, Any], *, explicit_options: frozenset[str] = frozenset()
 ) -> RunOutcome:
@@ -1592,6 +1607,7 @@ def resolve_semantic_lr_controls(
 
 
 @_run_lifecycle("train")
+@deterministic_entry
 def run_train(
     request: Mapping[str, Any], *, explicit_options: frozenset[str] = frozenset()
 ) -> RunOutcome:
@@ -1787,6 +1803,7 @@ def run_train(
 
 
 @_run_lifecycle("predict")
+@deterministic_entry
 def run_predict(
     request: Mapping[str, Any], *, explicit_options: frozenset[str] = frozenset()
 ) -> RunOutcome:

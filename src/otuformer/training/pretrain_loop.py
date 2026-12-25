@@ -166,6 +166,11 @@ from .runtime import (
     warn_if_mps_fallback_unarmed,
     update_teacher,
 )
+from ..utils.reproducibility import (
+    deterministic_entry,
+    loader_generator,
+    seed_dataloader_worker,
+)
 
 def _fifo_cast_state(
     module: nn.Module, saved_state: object
@@ -475,6 +480,7 @@ def _unpack_dense_batch(
     return views, resolved_keys, geometry
 
 
+@deterministic_entry
 def run_pretrain(
     args: argparse.Namespace,
     *,
@@ -811,6 +817,8 @@ def run_pretrain(
         num_workers=args.num_workers,
         drop_last=True,
         persistent_workers=args.num_workers > 0,
+        generator=loader_generator(int(args.seed)),
+        worker_init_fn=seed_dataloader_worker,
         collate_fn=(
             collate_pretrain_geometry
             if dense_settings is not None and dense_settings.enabled

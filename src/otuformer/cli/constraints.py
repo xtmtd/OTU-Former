@@ -800,6 +800,13 @@ def validate_downstream(
 
     checkpoint = given("checkpoint")
     embeddings = given("embeddings")
+    if values.get("deterministic") is True and operation in (
+        "predict", "retrieve", "knn", "calibrate"
+    ) and not checkpoint:
+        raise ValueError(
+            "--deterministic requires --checkpoint online image encoding; CSV "
+            "feature/table mode has no model execution to make deterministic"
+        )
     if checkpoint and embeddings:
         raise ValueError(
             "--checkpoint and --embeddings are mutually exclusive: one feature "

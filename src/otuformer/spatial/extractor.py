@@ -24,6 +24,7 @@ from typing import Any, Iterator, Mapping, Sequence
 import numpy as np
 from PIL import Image
 from ..utils.progress import progress as _progress
+from ..utils.reproducibility import deterministic_context
 
 from ..constants import (
     EVAL_TRANSFORM_CHOICES,
@@ -358,6 +359,11 @@ def prepare_spatial_request(
             "--output-kind spatial"
         )
     out_dir = Path(str(resolved.get("out_dir") or "runs/extract")).expanduser()
+    if bool(resolved.get("deterministic")) and mode in (MODE_READ, MODE_ONNX):
+        raise SpatialRequestError(
+            "--deterministic is not supported for cached spatial reads or ONNX execution; "
+            "use a PyTorch checkpoint image mode"
+        )
     if mode == MODE_READ:
         prepared = _prepare_read(resolved, explicit_options, out_dir, notes)
     elif mode == MODE_ONNX:
@@ -850,11 +856,17 @@ def _decode(snapshot: FileSnapshot) -> Image.Image:
 @contextmanager
 def _backend_context(prepared: PreparedSpatialRequest) -> Iterator[Any]:
     """Torch inference context for a checkpoint; a pass-through for ONNX."""
+    deterministic = bool(prepared.values.get("deterministic", False))
     if prepared.mode == MODE_ONNX:
+        if deterministic:
+            raise ValueError(
+                "strict determinism is not supported for ONNX spatial execution"
+            )
         yield prepared.device
         return
-    with _torch_inference(prepared) as device:
-        yield device
+    with deterministic_context(deterministic, device=prepared.device):
+        with _torch_inference(prepared) as device:
+            yield device
 
 
 @contextmanager

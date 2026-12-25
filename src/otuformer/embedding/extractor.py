@@ -31,6 +31,11 @@ from otuformer.utils.checkpoint import (
 from otuformer.vision.checkpoint import load_checkpoint_encoder, load_final_cls_encoder
 from otuformer.utils.device import resolve_device
 from otuformer.utils.progress import progress
+from otuformer.utils.reproducibility import (
+    deterministic_entry,
+    loader_generator,
+    seed_dataloader_worker,
+)
 from otuformer.constants import (
     ATTENTION_POOLING_TYPES,
     TOKEN_MODES,
@@ -630,6 +635,7 @@ def _finetune_attention_query(
     eval_transform: str = "center-crop",
     *,
     dataset: RecordLabelDataset | None = None,
+    seed: int = 42,
 ) -> None:
     if dataset is None:
         if label_csv is None:
@@ -648,6 +654,8 @@ def _finetune_attention_query(
         shuffle=True,
         num_workers=num_workers,
         drop_last=True,
+        generator=loader_generator(int(seed)),
+        worker_init_fn=seed_dataloader_worker,
     )
     if len(loader) == 0:
         raise ValueError("Need at least one full batch for attention query training")
@@ -1739,6 +1747,7 @@ extract_csv, attention_pooling_checkpoint_path, onnx_path, eval_transform
 """
 
 
+@deterministic_entry
 def extract_embeddings(
     checkpoint_path: Path | None,
     images_dir: Path,
@@ -1759,6 +1768,7 @@ def extract_embeddings(
     attention_pooling_checkpoint_path: Path | None = None,
     onnx_path: Path | None = None,
     eval_transform: str = "center-crop",
+    deterministic: bool = False,
     *,
     records: DataBundle | None = None,
     feature_layers: str | None = None,
@@ -1796,6 +1806,7 @@ def extract_embeddings(
         attention_pooling_checkpoint_path=attention_pooling_checkpoint_path,
         onnx_path=onnx_path,
         eval_transform=eval_transform,
+        deterministic=deterministic,
         records=records,
         feature_layers=feature_layers,
         model_structure_path=model_structure_path,
@@ -1808,6 +1819,7 @@ def extract_embeddings(
     return result.frame
 
 
+@deterministic_entry
 def _extract_embeddings_result(
     checkpoint_path: Path | None,
     images_dir: Path,
@@ -1828,6 +1840,7 @@ def _extract_embeddings_result(
     attention_pooling_checkpoint_path: Path | None = None,
     onnx_path: Path | None = None,
     eval_transform: str = "center-crop",
+    deterministic: bool = False,
     *,
     records: DataBundle | None = None,
     feature_layers: str | None = None,
@@ -2477,10 +2490,14 @@ def _extract_embeddings_result(
             policy=policy,
         )
         save_ckpt_path = ckpt_candidates[0]
-        attention_pool = _build_attention_pooling(
-            pooling_type=attention_pooling_type,
-            dim=model.backbone.num_features,
-        ).to(dev)
+        from ..utils.reproducibility import isolated_rng, seed_rngs
+
+        with isolated_rng(dev):
+            seed_rngs(int(seed))
+            attention_pool = _build_attention_pooling(
+                pooling_type=attention_pooling_type,
+                dim=model.backbone.num_features,
+            ).to(dev)
 
         ckpt_path: Path | None = None
         pool_source: dict[str, Any] = {"status": "missing"}
@@ -2566,23 +2583,26 @@ def _extract_embeddings_result(
                 f"[Info] No finetuned attention pooling checkpoint found: {save_ckpt_path}. "
                 f"Starting query finetuning for {attention_pooling_epochs} epochs..."
             )
-            _finetune_attention_query(
-                model=model,
-                attention_pool=attention_pool,
-                images_dir=images_dir,
-                label_csv=attention_train_csv,
-                extract_size=requested_size,
-                device=dev,
-                batch_size=batch_size,
-                num_workers=num_workers,
-                num_epochs=attention_pooling_epochs,
-                eval_transform=eval_transform,
-                dataset=(
-                    RecordLabelDataset(records, requested_size, eval_transform)
-                    if records is not None
-                    else None
-                ),
-            )
+            with isolated_rng(dev):
+                seed_rngs(int(seed))
+                _finetune_attention_query(
+                    model=model,
+                    attention_pool=attention_pool,
+                    images_dir=images_dir,
+                    label_csv=attention_train_csv,
+                    extract_size=requested_size,
+                    device=dev,
+                    batch_size=batch_size,
+                    num_workers=num_workers,
+                    num_epochs=attention_pooling_epochs,
+                    eval_transform=eval_transform,
+                    seed=seed,
+                    dataset=(
+                        RecordLabelDataset(records, requested_size, eval_transform)
+                        if records is not None
+                        else None
+                    ),
+                )
             pool_source = {"status": "trained_in_this_run"}
             if save_ckpt_path.exists():
                 raise ValueError(

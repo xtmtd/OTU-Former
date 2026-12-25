@@ -2070,7 +2070,45 @@ def _compute_all_metrics(
     return {key: "" if value is None else value for key, value in fields.items()}
 
 
+from ..utils.reproducibility import isolated_rng
+
+
 def _compute_and_log_all_metrics(
+    args: argparse.Namespace,
+    model: OTUFormerEncoder,
+    device: torch.device,
+    epoch: int,
+    logs_dir: Path,
+    metrics_logger: EnhancedMetricsLogger,
+    eval_image_size: int,
+    force_linear_probe: bool = False,
+    manifest: PreparedEvaluationManifest | None = None,
+    readout_contract=None,
+    readout_module=None,
+    patch_support_spec=None,
+) -> None:
+    was_training = model.training
+    try:
+        with isolated_rng(device):
+            _compute_and_log_all_metrics_body(
+                args,
+                model,
+                device,
+                epoch,
+                logs_dir,
+                metrics_logger,
+                eval_image_size,
+                force_linear_probe=force_linear_probe,
+                manifest=manifest,
+                readout_contract=readout_contract,
+                readout_module=readout_module,
+                patch_support_spec=patch_support_spec,
+            )
+    finally:
+        model.train(was_training)
+
+
+def _compute_and_log_all_metrics_body(
     args: argparse.Namespace,
     model: OTUFormerEncoder,
     device: torch.device,

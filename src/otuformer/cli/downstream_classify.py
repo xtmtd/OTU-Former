@@ -113,6 +113,14 @@ def train_command(
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading.", rich_help_panel="Runtime and reproducibility"),
     device: str = typer.Option("auto", "--device", help=_DEVICE_HELP + " Used for checkpoint encoding. The linear head trains on CPU.", rich_help_panel="Runtime and reproducibility"),
     seed: int = typer.Option(42, "--seed", help="Random seed. Must be nonnegative.", rich_help_panel="Runtime and reproducibility"),
+    deterministic: bool = typer.Option(
+        False,
+        "--deterministic",
+        help=(
+            "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay."
+        ),
+        rich_help_panel="Runtime and reproducibility",
+    ),
     out_dir: Path = typer.Option(..., "--out-dir", help="Output directory.", path_type=Path, rich_help_panel="Output and safety"),
     overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
     resume: Path | None = typer.Option(None, "--resume", help="Training snapshot (.pth). Resupply matching inputs. Only the same run’s head_latest.pth can resume in place. Incompatible with --overwrite.", path_type=Path, rich_help_panel="Output and safety"),
@@ -139,7 +147,7 @@ def train_command(
             save_every_epochs=save_every_epochs, resume=resume,
             drw_start_fraction=drw_start_fraction, drw_ramp_fraction=drw_ramp_fraction,
             augmentation=augmentation, long_tail=long_tail, batch_size=batch_size, num_workers=num_workers,
-            device=device, seed=seed, group_column=group_column,
+            device=device, seed=seed, deterministic=deterministic, group_column=group_column,
             out_dir=out_dir, overwrite=overwrite,
         ),
     )
@@ -177,6 +185,14 @@ def predict_command(
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading.", rich_help_panel="Runtime and reproducibility"),
     device: str = typer.Option("auto", "--device", help=_DEVICE_HELP + " Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     seed: int = typer.Option(42, "--seed", help="Random seed.", rich_help_panel="Runtime and reproducibility"),
+    deterministic: bool = typer.Option(
+        False,
+        "--deterministic",
+        help=(
+            "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay."
+        ),
+        rich_help_panel="Runtime and reproducibility",
+    ),
     include_input_column: list[str] | None = typer.Option(None, "--include-input-column", help="Copy named columns from the selection CSV into predictions.csv as input_<name>; repeatable.", rich_help_panel="Output and safety"),
     save_probabilities: bool = typer.Option(False, "--save-probabilities", help="Also save pre-rejection raw logits in logits.csv and softmax probabilities in probabilities.csv (one column per head class).", rich_help_panel="Output and safety"),
     out_dir: Path = typer.Option(..., "--out-dir", help="Output directory.", path_type=Path, rich_help_panel="Output and safety"),
@@ -198,7 +214,7 @@ def predict_command(
             reject_gallery_cosine=reject_gallery_cosine,
             feature_branch=feature_branch, eval_transform=eval_transform,
             batch_size=batch_size, num_workers=num_workers, device=device,
-            seed=seed, group_column=group_column, out_dir=out_dir,
+            seed=seed, deterministic=deterministic, group_column=group_column, out_dir=out_dir,
             overwrite=overwrite,
         ),
     )
@@ -235,6 +251,14 @@ def retrieve_command(
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading.", rich_help_panel="Runtime and reproducibility"),
     device: str = typer.Option("auto", "--device", help=_DEVICE_HELP + " Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     seed: int = typer.Option(42, "--seed", help="Random seed.", rich_help_panel="Runtime and reproducibility"),
+    deterministic: bool = typer.Option(
+        False,
+        "--deterministic",
+        help=(
+            "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay."
+        ),
+        rich_help_panel="Runtime and reproducibility",
+    ),
     out_dir: Path = typer.Option(..., "--out-dir", help="Output directory.", path_type=Path, rich_help_panel="Output and safety"),
     overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
     resume: bool = typer.Option(False, "--resume", help="Continue the same request in --out-dir; excludes --overwrite. Single writer only.", rich_help_panel="Output and safety"),
@@ -252,7 +276,7 @@ def retrieve_command(
             readout_artifact=readout_artifact,
             full_ranking=full_ranking, feature_branch=feature_branch,
             eval_transform=eval_transform, batch_size=batch_size,
-            num_workers=num_workers, device=device, seed=seed,
+            num_workers=num_workers, device=device, seed=seed, deterministic=deterministic,
             group_column=group_column, out_dir=out_dir, overwrite=overwrite,
         ),
     )
@@ -288,6 +312,14 @@ def knn_command(
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading.", rich_help_panel="Runtime and reproducibility"),
     device: str = typer.Option("auto", "--device", help=_DEVICE_HELP + " Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     seed: int = typer.Option(42, "--seed", help="Random seed.", rich_help_panel="Runtime and reproducibility"),
+    deterministic: bool = typer.Option(
+        False,
+        "--deterministic",
+        help=(
+            "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay."
+        ),
+        rich_help_panel="Runtime and reproducibility",
+    ),
     include_input_column: list[str] | None = typer.Option(None, "--include-input-column", help="Copy named columns from the selection CSV into predictions.csv as input_<name>; repeatable.", rich_help_panel="Output and safety"),
     out_dir: Path = typer.Option(..., "--out-dir", help="Output directory.", path_type=Path, rich_help_panel="Output and safety"),
     overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
@@ -305,7 +337,7 @@ def knn_command(
             input_images_dir=input_images_dir, feature_branch=feature_branch,
             readout_artifact=readout_artifact,
             eval_transform=eval_transform, batch_size=batch_size,
-            num_workers=num_workers, device=device, seed=seed,
+            num_workers=num_workers, device=device, seed=seed, deterministic=deterministic,
             group_column=group_column, out_dir=out_dir, overwrite=overwrite,
         ),
     )
@@ -346,6 +378,14 @@ def calibrate_command(
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading.", rich_help_panel="Runtime and reproducibility"),
     device: str = typer.Option("auto", "--device", help=_DEVICE_HELP + " Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     seed: int = typer.Option(42, "--seed", help="Random seed.", rich_help_panel="Runtime and reproducibility"),
+    deterministic: bool = typer.Option(
+        False,
+        "--deterministic",
+        help=(
+            "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay."
+        ),
+        rich_help_panel="Runtime and reproducibility",
+    ),
     out_dir: Path = typer.Option(..., "--out-dir", help="Output directory.", path_type=Path, rich_help_panel="Output and safety"),
     overwrite: bool = typer.Option(False, "--overwrite", help="Clear an existing non-empty output directory after preflight. Execution failures leave partial output.", rich_help_panel="Output and safety"),
 ) -> None:
@@ -362,7 +402,7 @@ def calibrate_command(
             checkpoint=checkpoint, embeddings=embeddings, feature_id=feature_id,
             input_images_dir=input_images_dir, feature_branch=feature_branch,
             eval_transform=eval_transform, batch_size=batch_size,
-            num_workers=num_workers, device=device, seed=seed,
+            num_workers=num_workers, device=device, seed=seed, deterministic=deterministic,
             group_column=group_column, out_dir=out_dir, overwrite=overwrite,
         ),
     )

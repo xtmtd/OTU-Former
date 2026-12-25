@@ -59,6 +59,7 @@ _FIELDS = frozenset(
         "feature_fusion",
         "extract_size",
         "device",
+        "deterministic",
         "batch_size",
         "num_workers",
         "cpus",
@@ -93,6 +94,7 @@ _FIELDS = frozenset(
 _ALIASES = {"seed_distance": ("seed_distance", "watershed_min_distance")}
 _OFFLINE_INACTIVE = (
     "method",
+    "deterministic",
     "k",
     "seed",
     "checkpoint",
@@ -185,6 +187,7 @@ class RegionRequest:
     save_masked_image: str = "none"
     save_overlay: str = "none"
     output_bbox_format: str = "xywh"
+    deterministic: bool = False
 
 
 def _names(value: Any, field: str) -> tuple[str, ...]:
@@ -312,6 +315,9 @@ def resolve_region_request(
             "unknown_option", f"unknown region option(s): {sorted(unknown)}"
         )
     explicit = frozenset(explicit_options or ())
+    deterministic = values.get("deterministic", False)
+    if not isinstance(deterministic, bool):
+        raise RegionInputError("invalid_parameter", "deterministic must be a boolean")
 
     out_value = values.get("out_dir")
     out_dir = _path(out_value, "out_dir")
@@ -435,6 +441,8 @@ def resolve_region_request(
     # Offline evaluation is a distinct leaf: no model, feature, foreground or
     # reference options may influence it, and a saved product + truth are required.
     if predictions is not None:
+        if deterministic:
+            raise RegionInputError("inactive_option", "deterministic is inactive for offline region evaluation")
         defaults = {
             "method": "patch",
             "k": 8,
@@ -461,6 +469,7 @@ def resolve_region_request(
             "save_overlay": "none",
             "output_bbox_format": "xywh",
             "n_reference": 6000,
+            "deterministic": False,
         }
         for name in _OFFLINE_INACTIVE:
             if _explicit(name, values, explicit, defaults.get(name)):
@@ -534,6 +543,7 @@ def resolve_region_request(
             save_masked_image="none",
             save_overlay="none",
             output_bbox_format="xywh",
+            deterministic=False,
         )
 
     if prototypes is not None and reference_data is not None:
@@ -849,6 +859,11 @@ def resolve_region_request(
                 "inactive_truth", "evaluation options require --truth-data and --coco-instances"
             )
 
+    if deterministic and (checkpoint is None or spatial_input is not None):
+        raise RegionInputError(
+            "deterministic_needs_checkpoint",
+            "--deterministic requires an online --checkpoint source; cached spatial input is read-only",
+        )
     return RegionRequest(
         method=method,
         k=k,
@@ -894,6 +909,7 @@ def resolve_region_request(
         save_masked_image=save_masked_image,
         save_overlay=save_overlay,
         output_bbox_format=output_bbox_format,
+        deterministic=deterministic,
     )
 
 

@@ -211,6 +211,14 @@ def discover_command(
     boundary_tolerance_px: int | None = typer.Option(None, "--boundary-tolerance-px", help="Positive boundary tolerance in original pixels. Omitted: max(1, floor(0.0025 * image diagonal + 0.5)).", rich_help_panel="Evaluation and reporting"),
     counts_reference: str | None = typer.Option(None, "--counts-reference", help="Truth CSV count column with matching object semantics, e.g. placed_count. Compares retained candidates, not union components.", rich_help_panel="Evaluation and reporting"),
     seed: int = typer.Option(42, "--seed", help="Random seed.", rich_help_panel="Runtime and reproducibility"),
+    deterministic: bool = typer.Option(
+        False,
+        "--deterministic",
+        help=(
+            "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay."
+        ),
+        rich_help_panel="Runtime and reproducibility",
+    ),
     device: str = typer.Option("auto", "--device", help="Device: auto | cpu | cuda | mps. Used for checkpoint encoding; the linear head trains on CPU and a spatial cache needs no encoder.", rich_help_panel="Runtime and reproducibility"),
     batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading and image preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
@@ -261,6 +269,7 @@ def discover_command(
             "graph_threshold": graph_threshold,
             "min_candidate_area_fraction": min_candidate_area_fraction,
             "seed": seed,
+            "deterministic": deterministic,
             "device": device,
             "batch_size": batch_size,
             "num_workers": num_workers,
@@ -310,6 +319,14 @@ def regions_command(
     assume_annotations_complete: bool = typer.Option(False, "--assume-annotations-complete", help="Confirm no selected-category annotations are missing. CSV annotation_status=complete is read automatically; an explicit partial/unknown row wins; annotation presence alone cannot prove completeness.", rich_help_panel="Evaluation and reporting"),
     input_bbox_format: str = typer.Option("xywh", "--input-bbox-format", help="COCO truth/foreground box format: xywh (default), xyxy or auto.", rich_help_panel="Evaluation and reporting"),
     seed: int = typer.Option(42, "--seed", help="Random seed (default 42; non-negative).", rich_help_panel="Runtime and reproducibility"),
+    deterministic: bool = typer.Option(
+        False,
+        "--deterministic",
+        help=(
+            "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay."
+        ),
+        rich_help_panel="Runtime and reproducibility",
+    ),
     device: str = typer.Option("auto", "--device", help="Device: auto | cpu | cuda | mps. Used for checkpoint encoding; the linear head trains on CPU and a spatial cache needs no encoder.", rich_help_panel="Runtime and reproducibility"),
     batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading and image preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
@@ -341,6 +358,7 @@ def regions_command(
             "method": method,
             "k": k,
             "seed": seed,
+            "deterministic": deterministic,
             "out_dir": out_dir,
             "overwrite": overwrite,
             "resume": resume,
@@ -425,6 +443,14 @@ def semantic_train_command(
     select_by: str = typer.Option("miou", "--select-by", help="Best-epoch metric: miou (default) | boundary-iou. Validation always records both; the choice is part of the resume identity.", rich_help_panel="Validation and checkpoints"),
     save_every_epochs: int = typer.Option(10, "--save-every-epochs", help="Save a recovery snapshot every N epochs.", rich_help_panel="Validation and checkpoints"),
     seed: int = typer.Option(42, "--seed", help="Random seed. Must be nonnegative.", rich_help_panel="Runtime and reproducibility"),
+    deterministic: bool = typer.Option(
+        False,
+        "--deterministic",
+        help=(
+            "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay."
+        ),
+        rich_help_panel="Runtime and reproducibility",
+    ),
     device: str = typer.Option("auto", "--device", help="Device: auto | cpu | cuda | mps. Used for checkpoint encoding; the linear head trains on CPU and a spatial cache needs no encoder.", rich_help_panel="Runtime and reproducibility"),
     batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for head updates and checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading and image preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
@@ -487,6 +513,7 @@ def semantic_train_command(
             "select_by": select_by,
             "augmentation": augmentation,
             "seed": seed,
+            "deterministic": deterministic,
             "save_every_epochs": save_every_epochs,
             "resume": resume,
             "device": device,
@@ -525,6 +552,14 @@ def semantic_predict_command(
     megaregion_distance_px: float = typer.Option(5.0, "--megaregion-distance-px", help="Inclusive original-pixel foreground distance for transitive spatial groups; finite and >=0 (default 5). Does not change masks or region counts.", rich_help_panel='Inference'),
     connectivity: int = typer.Option(8, "--connectivity", help="Connectivity: 4 | 8 for same-class regions and components. Changes counts only, not saved scored regions, class masks or pixel metrics.", rich_help_panel="Evaluation and reporting"),
     device: str = typer.Option("auto", "--device", help="Device: auto | cpu | cuda | mps. Used for checkpoint encoding; the linear head trains on CPU and a spatial cache needs no encoder.", rich_help_panel="Runtime and reproducibility"),
+    deterministic: bool = typer.Option(
+        False,
+        "--deterministic",
+        help=(
+            "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay."
+        ),
+        rich_help_panel="Runtime and reproducibility",
+    ),
     batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading and image preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
     cpus: int = typer.Option(8, "--cpus", help="CPU threads for PyTorch and numerical operations; separate from image workers.", rich_help_panel="Runtime and reproducibility"),
@@ -582,6 +617,7 @@ def semantic_predict_command(
             "coco_representation": coco_representation,
             "coco_mask_format": coco_mask_format,
             "device": device,
+            "deterministic": deterministic,
             "batch_size": batch_size,
             "num_workers": num_workers,
             "cpus": cpus,
@@ -670,6 +706,14 @@ def exemplar_command(
     connectivity: int = typer.Option(8, "--connectivity", help="Connectivity: 4 | 8 for same-class regions and components. Changes counts only, not saved scored regions, class masks or pixel metrics.", rich_help_panel="Evaluation and reporting"),
     counts_reference: str | None = typer.Option(None, "--counts-reference", help="Truth CSV count column for candidate-component counts only; fixed candidate-components semantics, auto-enables component export online.", rich_help_panel="Evaluation and reporting"),
     device: str = typer.Option("auto", "--device", help="Device: auto | cpu | cuda | mps. Used for checkpoint encoding; the linear head trains on CPU and a spatial cache needs no encoder.", rich_help_panel="Runtime and reproducibility"),
+    deterministic: bool = typer.Option(
+        False,
+        "--deterministic",
+        help=(
+            "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay."
+        ),
+        rich_help_panel="Runtime and reproducibility",
+    ),
     batch_size: int = typer.Option(32, "--batch-size", help="Batch size. Used for checkpoint encoding.", rich_help_panel="Runtime and reproducibility"),
     num_workers: int = typer.Option(4, "--num-workers", help="DataLoader workers. Used for checkpoint image loading and image preparation; 0 loads on the caller.", rich_help_panel="Runtime and reproducibility"),
     cpus: int = typer.Option(8, "--cpus", help="CPU threads for PyTorch and numerical operations; separate from image workers.", rich_help_panel="Runtime and reproducibility"),
@@ -729,6 +773,7 @@ def exemplar_command(
             "connectivity": connectivity,
             "counts_reference": counts_reference,
             "device": device,
+            "deterministic": deterministic,
             "batch_size": batch_size,
             "num_workers": num_workers,
             "cpus": cpus,

@@ -636,6 +636,10 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         if resume
         else {name: values.get(name) for name in DOWNSTREAM_FIT_OPTIONS}
     )
+    if not resume:
+        from otuformer.utils.reproducibility import seed_rngs
+
+        seed_rngs(int(fit_settings.get("seed", 42)))
     from .features import readout_choice_from_values, readout_contract_for_encoder
     from otuformer.vision.features import cls_feature_contract_sha256
     from otuformer.vision.cls_readout import ClsReadout

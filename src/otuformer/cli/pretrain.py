@@ -648,6 +648,14 @@ def pretrain(
     ),
     seed: int = typer.Option(42, "--seed", help="Random seed.",
         rich_help_panel="Runtime and reproducibility",),
+    deterministic: bool = typer.Option(
+        False,
+        "--deterministic",
+        help=(
+            "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay."
+        ),
+        rich_help_panel="Runtime and reproducibility",
+    ),
     out_dir: Path = typer.Option(
         Path("runs/pretrain"), "--out-dir", help="Output directory.",
         rich_help_panel='Output and safety',
@@ -735,6 +743,7 @@ def pretrain(
             "ranking_weight",
             "ranking_reference_points",
             "init_source",
+            "deterministic",
         )
     }
     requested_global_crop_size = _parse_size(
@@ -897,6 +906,7 @@ def pretrain(
         cpus=cpus,
         device=device,
         seed=seed,
+        deterministic=deterministic,
     )
     from otuformer.training.pretrain_recipe import resolve_pretrain_ssl_config
 
@@ -1042,6 +1052,12 @@ def pretrain(
     ns.pretrain_dense_settings = dense_settings
     ns.pretrain_dense_dependency = dense_dependency
     evaluation_images = None
+    try:
+        from otuformer.utils.reproducibility import preflight_deterministic_runtime
+
+        preflight_deterministic_runtime(bool(deterministic), device=device)
+    except (ValueError, RuntimeError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
     try:
         from otuformer.training.dataset import resolve_training_images

@@ -162,6 +162,14 @@ def cam(
         help="Compute device for CAM generation: auto, cpu, cuda, mps.",
         rich_help_panel="Runtime and reproducibility",
     ),
+    deterministic: bool = typer.Option(
+        False,
+        "--deterministic",
+        help=(
+            "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay."
+        ),
+        rich_help_panel="Runtime and reproducibility",
+    ),
     out_dir: Path = typer.Option(
         Path("runs/cam"),
         "--out-dir",
@@ -210,6 +218,13 @@ def cam(
     from otuformer.utils.io import prepare_output_dir
 
     try:
+        from otuformer.utils.reproducibility import preflight_deterministic_runtime
+
+        preflight_deterministic_runtime(bool(deterministic), device=device)
+    except (ValueError, RuntimeError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    try:
         from otuformer.vision.cam import collect_image_rows, selected_image_paths
 
         # One ordered selection serves overwrite protection and execution: the
@@ -255,6 +270,7 @@ def cam(
             "num_workers": num_workers,
             "model_name": model_name,
             "device": device,
+            "deterministic": deterministic,
             "eval_transform": eval_transform,
         }
         print(f"Command: {format_user_command(ctx, params, 'cam')}")
@@ -279,6 +295,7 @@ def cam(
             max_images=max_images,
             cam_batch_size=max(1, min(cam_batch_size, 8)),
             device=device,
+            deterministic=deterministic,
             eval_transform=eval_transform,
             selection=(selection_rows, selection_paths),
         )

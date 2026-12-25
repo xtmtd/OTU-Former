@@ -23,6 +23,7 @@ from PIL import Image
 from ...data.provenance import canonical_digest, snapshot_bytes
 from ...downstream.batch_resume import atomic_bytes, json_bytes
 from ...utils import io as io_utils
+from ...utils.reproducibility import deterministic_entry
 
 __all__ = [
     "validate_detect_request",
@@ -128,6 +129,9 @@ def validate_detect_request(
     if not isinstance(values, Mapping):
         raise ValueError("detection request must be a mapping")
     result = dict(values)
+    if "deterministic" in result and not isinstance(result["deterministic"], bool):
+        raise ValueError("--deterministic must be a boolean")
+    deterministic = bool(result.get("deterministic", False))
     if "num_queries" in result:
         raise ValueError("--num-queries is no longer supported; use --one-to-one-queries")
     if operation != "train":
@@ -304,6 +308,7 @@ def validate_detect_request(
         if device not in _DEVICE_CHOICES:
             raise ValueError("--device must be auto, cpu, cuda or mps")
         result["device"] = device
+        result["deterministic"] = deterministic
         result["learning_rate"] = float(result["learning_rate"])
         result["weight_decay"] = float(result["weight_decay"])
         result["backbone_learning_rate"] = (
@@ -312,6 +317,8 @@ def validate_detect_request(
         return result
 
     if operation == "evaluate":
+        if deterministic:
+            raise ValueError("--deterministic is not supported for offline detection evaluation")
         for name in ("predictions", "truth_data", "coco_instances"):
             if not _given(result, name):
                 raise ValueError(f"--{name.replace('_', '-')} is required for evaluate")
@@ -358,6 +365,11 @@ def validate_detect_request(
         raise ValueError("--head is required for predict")
     result["head"] = Path(result["head"])
     _source_options(result)
+    if deterministic and not _given(result, "checkpoint"):
+        raise ValueError(
+            "--deterministic requires online --checkpoint encoding; cached "
+            "spatial inputs are read-only"
+        )
     if not _given(result, "input_images_dir"):
         raise ValueError("--input-images-dir is required to load prediction images")
     result["input_images_dir"] = Path(result["input_images_dir"])
@@ -426,6 +438,7 @@ def validate_detect_request(
     if device not in _DEVICE_CHOICES:
         raise ValueError("--device must be auto, cpu, cuda or mps")
     result["device"] = device
+    result["deterministic"] = deterministic
     return result
 
 
@@ -1047,6 +1060,7 @@ def resolve_detection_lr_controls(
     return saved_schedule, warmup
 
 
+@deterministic_entry
 def run_detect_train(
     request: Mapping[str, Any], *,
     explicit_options: frozenset[str] = frozenset(),
@@ -1419,6 +1433,7 @@ def _load_rgb_for_row(row: Any):
     return None
 
 
+@deterministic_entry
 def run_detect_predict(
     request: Mapping[str, Any], *,
     explicit_options: frozenset[str] = frozenset(),

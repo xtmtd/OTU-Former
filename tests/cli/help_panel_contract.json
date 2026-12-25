@@ -311,41 +311,6 @@
         "kind": "unset"
       },
       "flag_value": null,
-      "help": "Path to the OTU-Former checkpoint (.ckpt or .pth).",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "checkpoint",
-      "nargs": 1,
-      "opts": [
-        "--checkpoint"
-      ],
-      "path_constraints": {
-        "dir_okay": true,
-        "exists": false,
-        "file_okay": true,
-        "readable": true,
-        "writable": false
-      },
-      "path_role": "checkpoint",
-      "required": true,
-      "restriction_source": "parser",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "path",
-      "unresolved": [
-        "checkpoint layout and architecture are verified at execution"
-      ]
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "unset"
-      },
-      "flag_value": null,
       "help": "Directory containing images to generate CAM heatmaps for.",
       "is_flag": false,
       "keyword_values": null,
@@ -411,19 +376,54 @@
       "bounds": null,
       "choices": null,
       "default": {
-        "kind": "value",
-        "value": "gradcam"
+        "kind": "unset"
       },
       "flag_value": null,
-      "help": "CAM algorithm: gradcam, gradcampp, layercam, scorecam, eigencam, ablationcam",
+      "help": "Path to the OTU-Former checkpoint (.ckpt or .pth).",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
       "multiple": false,
-      "name": "cam_method",
+      "name": "checkpoint",
       "nargs": 1,
       "opts": [
-        "--cam-method"
+        "--checkpoint"
+      ],
+      "path_constraints": {
+        "dir_okay": true,
+        "exists": false,
+        "file_okay": true,
+        "readable": true,
+        "writable": false
+      },
+      "path_role": "checkpoint",
+      "required": true,
+      "restriction_source": "parser",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "path",
+      "unresolved": [
+        "checkpoint layout and architecture are verified at execution"
+      ]
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": "center-crop"
+      },
+      "flag_value": null,
+      "help": "Evaluation preprocessing protocol: center-crop (Resize + CenterCrop; heatmap confined to the model's field of view) or whole-specimen-pad (aspect-preserving square padding; heatmap covers the whole specimen). Default: center-crop.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "eval_transform",
+      "nargs": 1,
+      "opts": [
+        "--eval-transform"
       ],
       "path_constraints": null,
       "path_role": null,
@@ -432,12 +432,8 @@
       "secondary_opts": [],
       "shared_bounds": null,
       "shared_choices": [
-        "gradcam",
-        "gradcampp",
-        "layercam",
-        "scorecam",
-        "eigencam",
-        "ablationcam"
+        "center-crop",
+        "whole-specimen-pad"
       ],
       "type": "text",
       "unresolved": []
@@ -468,6 +464,69 @@
       "shared_choices": [
         "cnn",
         "vit"
+      ],
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": "vit_tiny_patch16_224"
+      },
+      "flag_value": null,
+      "help": "Fallback timm backbone for checkpoints that record no model name (ref-script fine-tune checkpoints store neither config nor args).",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "model_name",
+      "nargs": 1,
+      "opts": [
+        "--model-name"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": "gradcam"
+      },
+      "flag_value": null,
+      "help": "CAM algorithm: gradcam, gradcampp, layercam, scorecam, eigencam, ablationcam",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "cam_method",
+      "nargs": 1,
+      "opts": [
+        "--cam-method"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "shared-validator",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": [
+        "gradcam",
+        "gradcampp",
+        "layercam",
+        "scorecam",
+        "eigencam",
+        "ablationcam"
       ],
       "type": "text",
       "unresolved": []
@@ -587,37 +646,6 @@
       "choices": null,
       "default": {
         "kind": "value",
-        "value": "center-crop"
-      },
-      "flag_value": null,
-      "help": "Evaluation preprocessing protocol: center-crop (Resize + CenterCrop; heatmap confined to the model's field of view) or whole-specimen-pad (aspect-preserving square padding; heatmap covers the whole specimen). Default: center-crop.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "eval_transform",
-      "nargs": 1,
-      "opts": [
-        "--eval-transform"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "shared-validator",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": [
-        "center-crop",
-        "whole-specimen-pad"
-      ],
-      "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
         "value": 4
       },
       "flag_value": null,
@@ -639,34 +667,6 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "integer",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": "vit_tiny_patch16_224"
-      },
-      "flag_value": null,
-      "help": "Fallback timm backbone for checkpoints that record no model name (ref-script fine-tune checkpoints store neither config nor args).",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "model_name",
-      "nargs": 1,
-      "opts": [
-        "--model-name"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "text",
       "unresolved": []
     },
     {
@@ -700,6 +700,34 @@
         "mps"
       ],
       "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
+      "help": "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "deterministic",
+      "nargs": 1,
+      "opts": [
+        "--deterministic"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
       "unresolved": []
     },
     {
@@ -2053,39 +2081,6 @@
         "kind": "unset"
       },
       "flag_value": null,
-      "help": "Linear-head checkpoint from train.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "head",
-      "nargs": 1,
-      "opts": [
-        "--head"
-      ],
-      "path_constraints": {
-        "dir_okay": true,
-        "exists": false,
-        "file_okay": true,
-        "readable": true,
-        "writable": false
-      },
-      "path_role": "head_checkpoint",
-      "required": true,
-      "restriction_source": "parser",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "path",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "unset"
-      },
-      "flag_value": null,
       "help": "Known calibration CSV with 'image' or 'id' and non-empty 'label' from the head's classes.",
       "is_flag": false,
       "keyword_values": null,
@@ -2203,6 +2198,39 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "unset"
+      },
+      "flag_value": null,
+      "help": "Linear-head checkpoint from train.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "head",
+      "nargs": 1,
+      "opts": [
+        "--head"
+      ],
+      "path_constraints": {
+        "dir_okay": true,
+        "exists": false,
+        "file_okay": true,
+        "readable": true,
+        "writable": false
+      },
+      "path_role": "head_checkpoint",
+      "required": true,
+      "restriction_source": "parser",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "path",
       "unresolved": []
     },
     {
@@ -2431,7 +2459,7 @@
         "kind": "null"
       },
       "flag_value": null,
-      "help": "Known-only calibration cap for false rejection (0–1); excludes --unknown-data and --max-unknown-far.",
+      "help": "Known-only calibration cap for false rejection (0\u20131); excludes --unknown-data and --max-unknown-far.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
@@ -2458,7 +2486,7 @@
         "kind": "null"
       },
       "flag_value": null,
-      "help": "Known+unknown calibration cap for false acceptance (0–1); requires --unknown-data and excludes --max-known-frr.",
+      "help": "Known+unknown calibration cap for false acceptance (0\u20131); requires --unknown-data and excludes --max-known-frr.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
@@ -2593,6 +2621,34 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
+      "help": "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "deterministic",
+      "nargs": 1,
+      "opts": [
+        "--deterministic"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
       "unresolved": []
     },
     {
@@ -3370,6 +3426,34 @@
       "bounds": null,
       "choices": null,
       "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
+      "help": "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "deterministic",
+      "nargs": 1,
+      "opts": [
+        "--deterministic"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
         "kind": "null"
       },
       "flag_value": null,
@@ -3491,39 +3575,6 @@
         "kind": "unset"
       },
       "flag_value": null,
-      "help": "Trained linear-head checkpoint; its feature identity must match the supplied features.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "head",
-      "nargs": 1,
-      "opts": [
-        "--head"
-      ],
-      "path_constraints": {
-        "dir_okay": true,
-        "exists": false,
-        "file_okay": true,
-        "readable": true,
-        "writable": false
-      },
-      "path_role": "head_checkpoint",
-      "required": true,
-      "restriction_source": "parser",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "path",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "unset"
-      },
-      "flag_value": null,
       "help": "Prediction CSV with 'image' or 'id'. Labels are optional.",
       "is_flag": false,
       "keyword_values": null,
@@ -3608,6 +3659,39 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "unset"
+      },
+      "flag_value": null,
+      "help": "Trained linear-head checkpoint; its feature identity must match the supplied features.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "head",
+      "nargs": 1,
+      "opts": [
+        "--head"
+      ],
+      "path_constraints": {
+        "dir_okay": true,
+        "exists": false,
+        "file_okay": true,
+        "readable": true,
+        "writable": false
+      },
+      "path_role": "head_checkpoint",
+      "required": true,
+      "restriction_source": "parser",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "path",
       "unresolved": []
     },
     {
@@ -4000,6 +4084,34 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
+      "help": "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "deterministic",
+      "nargs": 1,
+      "opts": [
+        "--deterministic"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
       "unresolved": []
     },
     {
@@ -4639,6 +4751,34 @@
       "bounds": null,
       "choices": null,
       "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
+      "help": "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "deterministic",
+      "nargs": 1,
+      "opts": [
+        "--deterministic"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
         "kind": "unset"
       },
       "flag_value": null,
@@ -5122,125 +5262,6 @@
       "choices": null,
       "default": {
         "kind": "value",
-        "value": "accuracy"
-      },
-      "flag_value": null,
-      "help": "Validation metric for best-head selection and early stopping: accuracy or balanced-accuracy (mean class recall).",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "monitor",
-      "nargs": 1,
-      "opts": [
-        "--select-by",
-        "--monitor"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "shared-validator",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": [
-        "accuracy",
-        "balanced-accuracy"
-      ],
-      "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "null"
-      },
-      "flag_value": null,
-      "help": "Stop after this many epochs without validation improvement. Use a positive integer or omit to disable.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "early_stopping_patience",
-      "nargs": 1,
-      "opts": [
-        "--early-stopping-patience"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "integer",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": 10
-      },
-      "flag_value": null,
-      "help": "Save checkpoint every N epochs. Also save the final training snapshot.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "save_every_epochs",
-      "nargs": 1,
-      "opts": [
-        "--save-every-epochs"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "integer",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": "none"
-      },
-      "flag_value": null,
-      "help": "Training image augmentation: none, conservative, or global-barcode. Augmented views require --checkpoint.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "augmentation",
-      "nargs": 1,
-      "opts": [
-        "--augmentation"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "shared-validator",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": [
-        "none",
-        "conservative",
-        "global-barcode"
-      ],
-      "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
         "value": 0.001
       },
       "flag_value": null,
@@ -5495,6 +5516,125 @@
       "choices": null,
       "default": {
         "kind": "value",
+        "value": "none"
+      },
+      "flag_value": null,
+      "help": "Training image augmentation: none, conservative, or global-barcode. Augmented views require --checkpoint.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "augmentation",
+      "nargs": 1,
+      "opts": [
+        "--augmentation"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "shared-validator",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": [
+        "none",
+        "conservative",
+        "global-barcode"
+      ],
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": "accuracy"
+      },
+      "flag_value": null,
+      "help": "Validation metric for best-head selection and early stopping: accuracy or balanced-accuracy (mean class recall).",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "monitor",
+      "nargs": 1,
+      "opts": [
+        "--select-by",
+        "--monitor"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "shared-validator",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": [
+        "accuracy",
+        "balanced-accuracy"
+      ],
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "null"
+      },
+      "flag_value": null,
+      "help": "Stop after this many epochs without validation improvement. Use a positive integer or omit to disable.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "early_stopping_patience",
+      "nargs": 1,
+      "opts": [
+        "--early-stopping-patience"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": 10
+      },
+      "flag_value": null,
+      "help": "Save checkpoint every N epochs. Also save the final training snapshot.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "save_every_epochs",
+      "nargs": 1,
+      "opts": [
+        "--save-every-epochs"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
         "value": 32
       },
       "flag_value": null,
@@ -5611,6 +5751,34 @@
       "bounds": null,
       "choices": null,
       "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
+      "help": "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "deterministic",
+      "nargs": 1,
+      "opts": [
+        "--deterministic"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
         "kind": "unset"
       },
       "flag_value": null,
@@ -5675,7 +5843,7 @@
         "kind": "null"
       },
       "flag_value": null,
-      "help": "Training snapshot (.pth). Resupply matching inputs. Only the same run’s head_latest.pth can resume in place. Incompatible with --overwrite.",
+      "help": "Training snapshot (.pth). Resupply matching inputs. Only the same run\u2019s head_latest.pth can resume in place. Incompatible with --overwrite.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
@@ -6692,6 +6860,34 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
+      "help": "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "deterministic",
+      "nargs": 1,
+      "opts": [
+        "--deterministic"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
       "unresolved": []
     },
     {
@@ -7905,6 +8101,34 @@
       "choices": null,
       "default": {
         "kind": "value",
+        "value": "none"
+      },
+      "flag_value": null,
+      "help": "Training image augmentation: none | conservative. conservative applies detection-order flips and photometric jitter; requires an online checkpoint.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "augmentation",
+      "nargs": 1,
+      "opts": [
+        "--augmentation"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
         "value": "ap"
       },
       "flag_value": null,
@@ -7981,34 +8205,6 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "integer",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": "none"
-      },
-      "flag_value": null,
-      "help": "Training image augmentation: none | conservative. conservative applies detection-order flips and photometric jitter; requires an online checkpoint.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "augmentation",
-      "nargs": 1,
-      "opts": [
-        "--augmentation"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "text",
       "unresolved": []
     },
     {
@@ -8121,6 +8317,34 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
+      "help": "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "deterministic",
+      "nargs": 1,
+      "opts": [
+        "--deterministic"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
       "unresolved": []
     },
     {
@@ -9388,60 +9612,6 @@
       "bounds": null,
       "choices": null,
       "default": {
-        "kind": "null"
-      },
-      "flag_value": null,
-      "help": "Positive boundary tolerance in original pixels. Omitted: max(1, floor(0.0025 * image diagonal + 0.5)).",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "boundary_tolerance_px",
-      "nargs": 1,
-      "opts": [
-        "--boundary-tolerance-px"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "integer",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "null"
-      },
-      "flag_value": null,
-      "help": "Truth CSV count column with matching object semantics, e.g. placed_count. Compares retained candidates, not union components.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "counts_reference",
-      "nargs": 1,
-      "opts": [
-        "--counts-reference"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
         "kind": "value",
         "value": "block-grid"
       },
@@ -9554,6 +9724,88 @@
       "choices": null,
       "default": {
         "kind": "value",
+        "value": 5.0
+      },
+      "flag_value": null,
+      "help": "Inclusive original-pixel foreground distance for transitive spatial groups; finite and >=0 (default 5). Does not change masks or region counts.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "megaregion_distance_px",
+      "nargs": 1,
+      "opts": [
+        "--megaregion-distance-px"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "float",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "null"
+      },
+      "flag_value": null,
+      "help": "Positive boundary tolerance in original pixels. Omitted: max(1, floor(0.0025 * image diagonal + 0.5)).",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "boundary_tolerance_px",
+      "nargs": 1,
+      "opts": [
+        "--boundary-tolerance-px"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "null"
+      },
+      "flag_value": null,
+      "help": "Truth CSV count column with matching object semantics, e.g. placed_count. Compares retained candidates, not union components.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "counts_reference",
+      "nargs": 1,
+      "opts": [
+        "--counts-reference"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
         "value": 42
       },
       "flag_value": null,
@@ -9575,6 +9827,34 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
+      "help": "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "deterministic",
+      "nargs": 1,
+      "opts": [
+        "--deterministic"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
       "unresolved": []
     },
     {
@@ -9804,34 +10084,6 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": 5.0
-      },
-      "flag_value": null,
-      "help": "Inclusive original-pixel foreground distance for transitive spatial groups; finite and >=0 (default 5). Does not change masks or region counts.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "megaregion_distance_px",
-      "nargs": 1,
-      "opts": [
-        "--megaregion-distance-px"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "float",
       "unresolved": []
     },
     {
@@ -10167,6 +10419,122 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "path",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "null"
+      },
+      "flag_value": null,
+      "help": "Truth CSV selecting the exact evaluation images. Online prediction with truth also evaluates; failures cannot silently reduce this truth set.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "truth_data",
+      "nargs": 1,
+      "opts": [
+        "--truth-data"
+      ],
+      "path_constraints": {
+        "dir_okay": true,
+        "exists": false,
+        "file_okay": true,
+        "readable": true,
+        "writable": false
+      },
+      "path_role": null,
+      "required": false,
+      "restriction_source": "parser",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "path",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "null"
+      },
+      "flag_value": null,
+      "help": "Repeatable exact truth COCO category name, in truth-class order; --reference-data requires one concept name unless inferred from a single COCO category.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": true,
+      "name": "categories",
+      "nargs": 1,
+      "opts": [
+        "--categories"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
+      "help": "Confirm no selected-category annotations are missing. CSV annotation_status=complete is read automatically; an explicit partial/unknown row wins; annotation presence alone cannot prove completeness.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "assume_annotations_complete",
+      "nargs": 1,
+      "opts": [
+        "--assume-annotations-complete"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": "xywh"
+      },
+      "flag_value": null,
+      "help": "COCO box format: xywh (default), xyxy or auto.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "input_bbox_format",
+      "nargs": 1,
+      "opts": [
+        "--input-bbox-format"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "text",
       "unresolved": []
     },
     {
@@ -10675,107 +11043,19 @@
       "bounds": null,
       "choices": null,
       "default": {
-        "kind": "null"
-      },
-      "flag_value": null,
-      "help": "Truth CSV selecting the exact evaluation images. Online prediction with truth also evaluates; failures cannot silently reduce this truth set.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "truth_data",
-      "nargs": 1,
-      "opts": [
-        "--truth-data"
-      ],
-      "path_constraints": {
-        "dir_okay": true,
-        "exists": false,
-        "file_okay": true,
-        "readable": true,
-        "writable": false
-      },
-      "path_role": null,
-      "required": false,
-      "restriction_source": "parser",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "path",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "null"
-      },
-      "flag_value": null,
-      "help": "Repeatable exact truth COCO category name, in truth-class order; --reference-data requires one concept name unless inferred from a single COCO category.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": true,
-      "name": "categories",
-      "nargs": 1,
-      "opts": [
-        "--categories"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
         "kind": "value",
-        "value": false
-      },
-      "flag_value": true,
-      "help": "Confirm no selected-category annotations are missing. CSV annotation_status=complete is read automatically; an explicit partial/unknown row wins; annotation presence alone cannot prove completeness.",
-      "is_flag": true,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "assume_annotations_complete",
-      "nargs": 1,
-      "opts": [
-        "--assume-annotations-complete"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "boolean",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": "xywh"
+        "value": 5.0
       },
       "flag_value": null,
-      "help": "COCO box format: xywh (default), xyxy or auto.",
+      "help": "Inclusive original-pixel foreground distance for transitive spatial groups; finite and >=0 (default 5). Does not change masks or region counts.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
       "multiple": false,
-      "name": "input_bbox_format",
+      "name": "megaregion_distance_px",
       "nargs": 1,
       "opts": [
-        "--input-bbox-format"
+        "--megaregion-distance-px"
       ],
       "path_constraints": null,
       "path_role": null,
@@ -10784,7 +11064,7 @@
       "secondary_opts": [],
       "shared_bounds": null,
       "shared_choices": null,
-      "type": "text",
+      "type": "float",
       "unresolved": []
     },
     {
@@ -10895,6 +11175,34 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
+      "help": "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "deterministic",
+      "nargs": 1,
+      "opts": [
+        "--deterministic"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
       "unresolved": []
     },
     {
@@ -11096,34 +11404,6 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": 5.0
-      },
-      "flag_value": null,
-      "help": "Inclusive original-pixel foreground distance for transitive spatial groups; finite and >=0 (default 5). Does not change masks or region counts.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "megaregion_distance_px",
-      "nargs": 1,
-      "opts": [
-        "--megaregion-distance-px"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "float",
       "unresolved": []
     },
     {
@@ -12069,6 +12349,34 @@
       "bounds": null,
       "choices": null,
       "default": {
+        "kind": "value",
+        "value": 5.0
+      },
+      "flag_value": null,
+      "help": "Inclusive original-pixel foreground distance for transitive spatial groups; finite and >=0 (default 5). Does not change masks or region counts.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "megaregion_distance_px",
+      "nargs": 1,
+      "opts": [
+        "--megaregion-distance-px"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "float",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
         "kind": "null"
       },
       "flag_value": null,
@@ -12240,6 +12548,34 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
+      "help": "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "deterministic",
+      "nargs": 1,
+      "opts": [
+        "--deterministic"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
       "unresolved": []
     },
     {
@@ -12469,34 +12805,6 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": 5.0
-      },
-      "flag_value": null,
-      "help": "Inclusive original-pixel foreground distance for transitive spatial groups; finite and >=0 (default 5). Does not change masks or region counts.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "megaregion_distance_px",
-      "nargs": 1,
-      "opts": [
-        "--megaregion-distance-px"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "float",
       "unresolved": []
     },
     {
@@ -13493,34 +13801,6 @@
       "bounds": null,
       "choices": null,
       "default": {
-        "kind": "value",
-        "value": 8
-      },
-      "flag_value": null,
-      "help": "Connectivity: 4 | 8 for same-class regions and components. Changes counts only, not saved scored regions, class masks or pixel metrics.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "connectivity",
-      "nargs": 1,
-      "opts": [
-        "--connectivity"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "integer",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
         "kind": "null"
       },
       "flag_value": null,
@@ -13633,6 +13913,62 @@
       "choices": null,
       "default": {
         "kind": "value",
+        "value": 5.0
+      },
+      "flag_value": null,
+      "help": "Inclusive original-pixel foreground distance for transitive spatial groups; finite and >=0 (default 5). Does not change masks or region counts.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "megaregion_distance_px",
+      "nargs": 1,
+      "opts": [
+        "--megaregion-distance-px"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "float",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": 8
+      },
+      "flag_value": null,
+      "help": "Connectivity: 4 | 8 for same-class regions and components. Changes counts only, not saved scored regions, class masks or pixel metrics.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "connectivity",
+      "nargs": 1,
+      "opts": [
+        "--connectivity"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
         "value": "auto"
       },
       "flag_value": null,
@@ -13654,6 +13990,34 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
+      "help": "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "deterministic",
+      "nargs": 1,
+      "opts": [
+        "--deterministic"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
       "unresolved": []
     },
     {
@@ -13855,34 +14219,6 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": 5.0
-      },
-      "flag_value": null,
-      "help": "Inclusive original-pixel foreground distance for transitive spatial groups; finite and >=0 (default 5). Does not change masks or region counts.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "megaregion_distance_px",
-      "nargs": 1,
-      "opts": [
-        "--megaregion-distance-px"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "float",
       "unresolved": []
     },
     {
@@ -14532,6 +14868,61 @@
       "choices": null,
       "default": {
         "kind": "value",
+        "value": "decoder"
+      },
+      "flag_value": null,
+      "help": "Pixel head: decoder (sub-patch convolutional decoder, default) | linear (1x1 probe).",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "arch",
+      "nargs": 1,
+      "opts": [
+        "--head-arch"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "null"
+      },
+      "flag_value": null,
+      "help": "Sub-patch factor for the decoder: 2 | 4 (default 4 when --head-arch decoder, forced 1 for linear).",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "upsample",
+      "nargs": 1,
+      "opts": [
+        "--head-upsample"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
         "value": 0.001
       },
       "flag_value": null,
@@ -14581,61 +14972,6 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "float",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": "decoder"
-      },
-      "flag_value": null,
-      "help": "Pixel head: decoder (sub-patch convolutional decoder, default) | linear (1x1 probe).",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "arch",
-      "nargs": 1,
-      "opts": [
-        "--head-arch"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "null"
-      },
-      "flag_value": null,
-      "help": "Sub-patch factor for the decoder: 2 | 4 (default 4 when --head-arch decoder, forced 1 for linear).",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "upsample",
-      "nargs": 1,
-      "opts": [
-        "--head-upsample"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "integer",
       "unresolved": []
     },
     {
@@ -14719,61 +15055,6 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "integer",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "null"
-      },
-      "flag_value": null,
-      "help": "Epochs without improvement of the selection metric before stopping; omit to disable.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "early_stopping_patience",
-      "nargs": 1,
-      "opts": [
-        "--early-stopping-patience"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "integer",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": "miou"
-      },
-      "flag_value": null,
-      "help": "Best-epoch metric: miou (default) | boundary-iou. Validation always records both; the choice is part of the resume identity.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "select_by",
-      "nargs": 1,
-      "opts": [
-        "--select-by"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "text",
       "unresolved": []
     },
     {
@@ -14920,6 +15201,61 @@
       "bounds": null,
       "choices": null,
       "default": {
+        "kind": "null"
+      },
+      "flag_value": null,
+      "help": "Epochs without improvement of the selection metric before stopping; omit to disable.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "early_stopping_patience",
+      "nargs": 1,
+      "opts": [
+        "--early-stopping-patience"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": "miou"
+      },
+      "flag_value": null,
+      "help": "Best-epoch metric: miou (default) | boundary-iou. Validation always records both; the choice is part of the resume identity.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "select_by",
+      "nargs": 1,
+      "opts": [
+        "--select-by"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
         "kind": "value",
         "value": 10
       },
@@ -14970,6 +15306,34 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
+      "help": "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "deterministic",
+      "nargs": 1,
+      "opts": [
+        "--deterministic"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
       "unresolved": []
     },
     {
@@ -15214,34 +15578,6 @@
       "unresolved": [
         "checkpoint layout and architecture are verified at execution"
       ]
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": "embedding"
-      },
-      "flag_value": null,
-      "help": "Graph product: 'embedding' keeps the existing encoder+projector graph with one 'embedding' output; 'spatial' exports one named output per selected complete backbone block plus a fixed feature contract.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "output_kind",
-      "nargs": 1,
-      "opts": [
-        "--output-kind"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "text",
-      "unresolved": []
     },
     {
       "bounds": null,
@@ -15508,34 +15844,6 @@
       "choices": null,
       "default": {
         "kind": "value",
-        "value": 18
-      },
-      "flag_value": null,
-      "help": "ONNX opset version.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "opset",
-      "nargs": 1,
-      "opts": [
-        "--opset"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "integer",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
         "value": "vit_tiny_patch16_224"
       },
       "flag_value": null,
@@ -15557,6 +15865,62 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": "embedding"
+      },
+      "flag_value": null,
+      "help": "Graph product: 'embedding' keeps the existing encoder+projector graph with one 'embedding' output; 'spatial' exports one named output per selected complete backbone block plus a fixed feature contract.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "output_kind",
+      "nargs": 1,
+      "opts": [
+        "--output-kind"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": 18
+      },
+      "flag_value": null,
+      "help": "ONNX opset version.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "opset",
+      "nargs": 1,
+      "opts": [
+        "--opset"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "integer",
       "unresolved": []
     },
     {
@@ -15830,68 +16194,6 @@
       "bounds": null,
       "choices": null,
       "default": {
-        "kind": "value",
-        "value": "runs/extract"
-      },
-      "flag_value": null,
-      "help": "Output directory.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "out_dir",
-      "nargs": 1,
-      "opts": [
-        "--out-dir"
-      ],
-      "path_constraints": {
-        "dir_okay": true,
-        "exists": false,
-        "file_okay": true,
-        "readable": true,
-        "writable": false
-      },
-      "path_role": "output_dir",
-      "required": false,
-      "restriction_source": "parser",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "path",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": "embedding"
-      },
-      "flag_value": null,
-      "help": "Product to write: 'embedding' keeps the existing vector output; 'spatial' writes complete backbone-block feature grids with geometry and diagnostics. No option switches it implicitly.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "output_kind",
-      "nargs": 1,
-      "opts": [
-        "--output-kind"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
         "kind": "null"
       },
       "flag_value": null,
@@ -15958,34 +16260,6 @@
         "ONNX input size and graph layout are verified at execution",
         "ONNX takes precedence over --checkpoint when both are supplied"
       ]
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": "vit_tiny_patch16_224"
-      },
-      "flag_value": null,
-      "help": "timm backbone.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "model_name",
-      "nargs": 1,
-      "opts": [
-        "--model-name"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "text",
-      "unresolved": []
     },
     {
       "bounds": null,
@@ -16213,34 +16487,6 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "path",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": false
-      },
-      "flag_value": true,
-      "help": "Checkpoint structure discovery: write module paths and block eligibility to model_layers.txt. With images it continues extraction; with no image or data input it stops after the report (CPU, no inference). Rejected for ONNX/read.",
-      "is_flag": true,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "dump_model_structure",
-      "nargs": 1,
-      "opts": [
-        "--dump-model-structure"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "boolean",
       "unresolved": []
     },
     {
@@ -16489,6 +16735,34 @@
       },
       "shared_choices": null,
       "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": "vit_tiny_patch16_224"
+      },
+      "flag_value": null,
+      "help": "timm backbone.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "model_name",
+      "nargs": 1,
+      "opts": [
+        "--model-name"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "text",
       "unresolved": []
     },
     {
@@ -17205,6 +17479,124 @@
         "value": false
       },
       "flag_value": true,
+      "help": "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "deterministic",
+      "nargs": 1,
+      "opts": [
+        "--deterministic"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": "runs/extract"
+      },
+      "flag_value": null,
+      "help": "Output directory.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "out_dir",
+      "nargs": 1,
+      "opts": [
+        "--out-dir"
+      ],
+      "path_constraints": {
+        "dir_okay": true,
+        "exists": false,
+        "file_okay": true,
+        "readable": true,
+        "writable": false
+      },
+      "path_role": "output_dir",
+      "required": false,
+      "restriction_source": "parser",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "path",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": "embedding"
+      },
+      "flag_value": null,
+      "help": "Product to write: 'embedding' keeps the existing vector output; 'spatial' writes complete backbone-block feature grids with geometry and diagnostics. No option switches it implicitly.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "output_kind",
+      "nargs": 1,
+      "opts": [
+        "--output-kind"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
+      "help": "Checkpoint structure discovery: write module paths and block eligibility to model_layers.txt. With images it continues extraction; with no image or data input it stops after the report (CPU, no inference). Rejected for ONNX/read.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "dump_model_structure",
+      "nargs": 1,
+      "opts": [
+        "--dump-model-structure"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
       "help": "Clear an existing non-empty output directory.",
       "is_flag": true,
       "keyword_values": null,
@@ -17227,36 +17619,6 @@
     }
   ],
   "finetune": [
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": ""
-      },
-      "flag_value": null,
-      "help": "Initialization when not using --resume: SSL installs a fresh embedding head; a matching fine-tune head keeps its projector. See --pseudo-label-from for round 2 initialization.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "checkpoint",
-      "nargs": 1,
-      "opts": [
-        "--checkpoint"
-      ],
-      "path_constraints": null,
-      "path_role": "checkpoint",
-      "required": false,
-      "restriction_source": "shared-validator",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "text",
-      "unresolved": [
-        "checkpoint layout and architecture are verified at execution"
-      ]
-    },
     {
       "bounds": null,
       "choices": null,
@@ -17328,33 +17690,111 @@
       "choices": null,
       "default": {
         "kind": "value",
-        "value": "runs/finetune"
+        "value": ""
       },
       "flag_value": null,
-      "help": "Output directory.",
+      "help": "Initialization when not using --resume: SSL installs a fresh embedding head; a matching fine-tune head keeps its projector. See --pseudo-label-from for round 2 initialization.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
       "multiple": false,
-      "name": "out_dir",
+      "name": "checkpoint",
       "nargs": 1,
       "opts": [
-        "--out-dir"
+        "--checkpoint"
       ],
-      "path_constraints": {
-        "dir_okay": true,
-        "exists": false,
-        "file_okay": true,
-        "readable": true,
-        "writable": false
-      },
-      "path_role": "output_dir",
+      "path_constraints": null,
+      "path_role": "checkpoint",
       "required": false,
-      "restriction_source": "parser",
+      "restriction_source": "shared-validator",
       "secondary_opts": [],
       "shared_bounds": null,
       "shared_choices": null,
-      "type": "path",
+      "type": "text",
+      "unresolved": [
+        "checkpoint layout and architecture are verified at execution"
+      ]
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "null"
+      },
+      "flag_value": null,
+      "help": "Global CLS source preset: last, last4, or distributed4. Default is none (omitted); omitted resolves to the default final-CLS path (last + per-layer, no patch). Explicitly passing last selects the same default path.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "feature_layer_preset",
+      "nargs": 1,
+      "opts": [
+        "--feature-layer-preset"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "null"
+      },
+      "flag_value": null,
+      "help": "CLS aggregation: per-layer (last only), mean, concat, or weighted-sum (multi-source presets; must be explicit).",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "feature_aggregation",
+      "nargs": 1,
+      "opts": [
+        "--feature-aggregation"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
+      "help": "Append the coverage-weighted final-block patch mean to the CLS vector (selects global CLS readout mode).",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "feature_patch_pool",
+      "nargs": 1,
+      "opts": [
+        "--feature-patch-pool"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
       "unresolved": []
     },
     {
@@ -17782,66 +18222,6 @@
       "bounds": null,
       "choices": null,
       "default": {
-        "kind": "null"
-      },
-      "flag_value": null,
-      "help": "Augmentation profile: none or conservative. Default for a new run: none. `conservative` is experimental and not proven superior to `none`. Omit to inherit the saved profile on --resume. See https://github.com/xtmtd/OTU-Former/blob/main/docs/commands/training-augmentation.md.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "augmentation",
-      "nargs": 1,
-      "opts": [
-        "--augmentation"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "shared-validator",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": [
-        "none",
-        "conservative"
-      ],
-      "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "null"
-      },
-      "flag_value": null,
-      "help": "Orientation policy: invariant or sensitive. Default for a new run: sensitive. Affects conservative; a no-op for none. Omit on initialization to inherit the checkpoint policy. See https://github.com/xtmtd/OTU-Former/blob/main/docs/commands/training-augmentation.md.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "orientation_policy",
-      "nargs": 1,
-      "opts": [
-        "--orientation-policy"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "shared-validator",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": [
-        "invariant",
-        "sensitive"
-      ],
-      "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
         "kind": "value",
         "value": 20
       },
@@ -18071,23 +18451,26 @@
         "kind": "null"
       },
       "flag_value": null,
-      "help": "Global CLS source preset: last, last4, or distributed4. Default is none (omitted); omitted resolves to the default final-CLS path (last + per-layer, no patch). Explicitly passing last selects the same default path.",
+      "help": "Augmentation profile: none or conservative. Default for a new run: none. `conservative` is experimental and not proven superior to `none`. Omit to inherit the saved profile on --resume. See https://github.com/xtmtd/OTU-Former/blob/main/docs/commands/training-augmentation.md.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
       "multiple": false,
-      "name": "feature_layer_preset",
+      "name": "augmentation",
       "nargs": 1,
       "opts": [
-        "--feature-layer-preset"
+        "--augmentation"
       ],
       "path_constraints": null,
       "path_role": null,
       "required": false,
-      "restriction_source": "unavailable",
+      "restriction_source": "shared-validator",
       "secondary_opts": [],
       "shared_bounds": null,
-      "shared_choices": null,
+      "shared_choices": [
+        "none",
+        "conservative"
+      ],
       "type": "text",
       "unresolved": []
     },
@@ -18098,80 +18481,27 @@
         "kind": "null"
       },
       "flag_value": null,
-      "help": "CLS aggregation: per-layer (last only), mean, concat, or weighted-sum (multi-source presets; must be explicit).",
+      "help": "Orientation policy: invariant or sensitive. Default for a new run: sensitive. Affects conservative; a no-op for none. Omit on initialization to inherit the checkpoint policy. See https://github.com/xtmtd/OTU-Former/blob/main/docs/commands/training-augmentation.md.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
       "multiple": false,
-      "name": "feature_aggregation",
+      "name": "orientation_policy",
       "nargs": 1,
       "opts": [
-        "--feature-aggregation"
+        "--orientation-policy"
       ],
       "path_constraints": null,
       "path_role": null,
       "required": false,
-      "restriction_source": "unavailable",
+      "restriction_source": "shared-validator",
       "secondary_opts": [],
       "shared_bounds": null,
-      "shared_choices": null,
+      "shared_choices": [
+        "invariant",
+        "sensitive"
+      ],
       "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": false
-      },
-      "flag_value": true,
-      "help": "Append the coverage-weighted final-block patch mean to the CLS vector (selects global CLS readout mode).",
-      "is_flag": true,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "feature_patch_pool",
-      "nargs": 1,
-      "opts": [
-        "--feature-patch-pool"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "boolean",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": 5
-      },
-      "flag_value": null,
-      "help": "Log metrics every N iterations.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "log_every_n_steps",
-      "nargs": 1,
-      "opts": [
-        "--log-every-n-steps"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "integer",
       "unresolved": []
     },
     {
@@ -18219,6 +18549,34 @@
       "nargs": 1,
       "opts": [
         "--keep-last-checkpoints"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": 5
+      },
+      "flag_value": null,
+      "help": "Log metrics every N iterations.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "log_every_n_steps",
+      "nargs": 1,
+      "opts": [
+        "--log-every-n-steps"
       ],
       "path_constraints": null,
       "path_role": null,
@@ -18613,6 +18971,68 @@
         "value": false
       },
       "flag_value": true,
+      "help": "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay.",
+      "is_flag": true,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "deterministic",
+      "nargs": 1,
+      "opts": [
+        "--deterministic"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "boolean",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": "runs/finetune"
+      },
+      "flag_value": null,
+      "help": "Output directory.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "out_dir",
+      "nargs": 1,
+      "opts": [
+        "--out-dir"
+      ],
+      "path_constraints": {
+        "dir_okay": true,
+        "exists": false,
+        "file_okay": true,
+        "readable": true,
+        "writable": false
+      },
+      "path_role": "output_dir",
+      "required": false,
+      "restriction_source": "parser",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "path",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": false
+      },
+      "flag_value": true,
       "help": "Clear an existing non-empty output directory.",
       "is_flag": true,
       "keyword_values": null,
@@ -18736,33 +19156,55 @@
       "choices": null,
       "default": {
         "kind": "value",
-        "value": "runs/pretrain"
+        "value": ""
       },
       "flag_value": null,
-      "help": "Output directory.",
+      "help": "Start a NEW run from a recognized OTU SSL checkpoint, transferring only the selected backbone branch. Mutually exclusive with --resume; heads, optimizer, schedules and history all start fresh, and the source file is hashed but never modified.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
       "multiple": false,
-      "name": "out_dir",
+      "name": "init_checkpoint",
       "nargs": 1,
       "opts": [
-        "--out-dir"
+        "--init-checkpoint"
       ],
-      "path_constraints": {
-        "dir_okay": true,
-        "exists": false,
-        "file_okay": true,
-        "readable": true,
-        "writable": false
-      },
-      "path_role": "output_dir",
+      "path_constraints": null,
+      "path_role": null,
       "required": false,
-      "restriction_source": "parser",
+      "restriction_source": "unavailable",
       "secondary_opts": [],
       "shared_bounds": null,
       "shared_choices": null,
-      "type": "path",
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": "teacher"
+      },
+      "flag_value": null,
+      "help": "Branch to transfer from --init-checkpoint: teacher (EMA) or student. The selected branch must exist; the other is never substituted.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "init_source",
+      "nargs": 1,
+      "opts": [
+        "--init-source"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "text",
       "unresolved": []
     },
     {
@@ -18889,6 +19331,34 @@
       "unresolved": [
         "an omitted --ssl-method is inherited from a recognized resume checkpoint; the saved method is not known before execution"
       ]
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": 1.5
+      },
+      "flag_value": null,
+      "help": "Weight for local-crop SSL loss term.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "lambda_local",
+      "nargs": 1,
+      "opts": [
+        "--lambda-local"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "float",
+      "unresolved": []
     },
     {
       "bounds": null,
@@ -19414,183 +19884,6 @@
       "bounds": null,
       "choices": null,
       "default": {
-        "kind": "null"
-      },
-      "flag_value": null,
-      "help": "Augmentation profile: global-barcode, color-robust, or legacy. Default for a new run: global-barcode. Omit to inherit the saved profile on --resume. color-robust may suppress diagnostic color, pattern, or metallic sheen; legacy reproduces 0.2.1 and keeps its historical transforms. See https://github.com/xtmtd/OTU-Former/blob/main/docs/commands/training-augmentation.md.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "augmentation",
-      "nargs": 1,
-      "opts": [
-        "--augmentation"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "shared-validator",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": [
-        "global-barcode",
-        "color-robust",
-        "legacy"
-      ],
-      "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "null"
-      },
-      "flag_value": null,
-      "help": "Orientation policy for every global and local view: invariant or sensitive. Default for a new run: sensitive. Omit to inherit the saved policy on --resume. See https://github.com/xtmtd/OTU-Former/blob/main/docs/commands/training-augmentation.md.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "orientation_policy",
-      "nargs": 1,
-      "opts": [
-        "--orientation-policy"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "shared-validator",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": [
-        "invariant",
-        "sensitive"
-      ],
-      "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": "auto"
-      },
-      "flag_value": null,
-      "help": "Global crop resolution. 'auto' resolves to the backbone's native input size on a new run, or the checkpoint's recorded size on --resume. Common examples: 224, 384, 448 (e.g. 518 for patch-14 models).",
-      "is_flag": false,
-      "keyword_values": [
-        "auto"
-      ],
-      "kind": "option",
-      "multiple": false,
-      "name": "global_crop_size",
-      "nargs": 1,
-      "opts": [
-        "--global-crop-size"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "shared-validator",
-      "secondary_opts": [],
-      "shared_bounds": {
-        "min": 1
-      },
-      "shared_choices": null,
-      "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "null"
-      },
-      "flag_value": null,
-      "help": "Local crop resolution. Omit to use 96 for a new run or inherit the checkpoint value on --resume. Must be divisible by the backbone patch size (e.g. 98 or 112 for patch-14 models).",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "local_crop_size",
-      "nargs": 1,
-      "opts": [
-        "--local-crop-size"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "shared-validator",
-      "secondary_opts": [],
-      "shared_bounds": {
-        "min": 1
-      },
-      "shared_choices": null,
-      "type": "integer",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "null"
-      },
-      "flag_value": null,
-      "help": "Number of local crops. Omit to use 6 for a new run or inherit the checkpoint value on --resume.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "local_crops",
-      "nargs": 1,
-      "opts": [
-        "--local-crops"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "integer",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": 1.5
-      },
-      "flag_value": null,
-      "help": "Weight for local-crop SSL loss term.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "lambda_local",
-      "nargs": 1,
-      "opts": [
-        "--lambda-local"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "float",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
         "kind": "value",
         "value": 50
       },
@@ -19933,19 +20226,140 @@
       "bounds": null,
       "choices": null,
       "default": {
-        "kind": "value",
-        "value": 5
+        "kind": "null"
       },
       "flag_value": null,
-      "help": "Log metrics every N iterations.",
+      "help": "Augmentation profile: global-barcode, color-robust, or legacy. Default for a new run: global-barcode. Omit to inherit the saved profile on --resume. color-robust may suppress diagnostic color, pattern, or metallic sheen; legacy reproduces 0.2.1 and keeps its historical transforms. See https://github.com/xtmtd/OTU-Former/blob/main/docs/commands/training-augmentation.md.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
       "multiple": false,
-      "name": "log_every_n_steps",
+      "name": "augmentation",
       "nargs": 1,
       "opts": [
-        "--log-every-n-steps"
+        "--augmentation"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "shared-validator",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": [
+        "global-barcode",
+        "color-robust",
+        "legacy"
+      ],
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "null"
+      },
+      "flag_value": null,
+      "help": "Orientation policy for every global and local view: invariant or sensitive. Default for a new run: sensitive. Omit to inherit the saved policy on --resume. See https://github.com/xtmtd/OTU-Former/blob/main/docs/commands/training-augmentation.md.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "orientation_policy",
+      "nargs": 1,
+      "opts": [
+        "--orientation-policy"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "shared-validator",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": [
+        "invariant",
+        "sensitive"
+      ],
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": "auto"
+      },
+      "flag_value": null,
+      "help": "Global crop resolution. 'auto' resolves to the backbone's native input size on a new run, or the checkpoint's recorded size on --resume. Common examples: 224, 384, 448 (e.g. 518 for patch-14 models).",
+      "is_flag": false,
+      "keyword_values": [
+        "auto"
+      ],
+      "kind": "option",
+      "multiple": false,
+      "name": "global_crop_size",
+      "nargs": 1,
+      "opts": [
+        "--global-crop-size"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "shared-validator",
+      "secondary_opts": [],
+      "shared_bounds": {
+        "min": 1
+      },
+      "shared_choices": null,
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "null"
+      },
+      "flag_value": null,
+      "help": "Local crop resolution. Omit to use 96 for a new run or inherit the checkpoint value on --resume. Must be divisible by the backbone patch size (e.g. 98 or 112 for patch-14 models).",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "local_crop_size",
+      "nargs": 1,
+      "opts": [
+        "--local-crop-size"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "shared-validator",
+      "secondary_opts": [],
+      "shared_bounds": {
+        "min": 1
+      },
+      "shared_choices": null,
+      "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "null"
+      },
+      "flag_value": null,
+      "help": "Number of local crops. Omit to use 6 for a new run or inherit the checkpoint value on --resume.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "local_crops",
+      "nargs": 1,
+      "opts": [
+        "--local-crops"
       ],
       "path_constraints": null,
       "path_role": null,
@@ -20002,6 +20416,34 @@
       "nargs": 1,
       "opts": [
         "--keep-last-checkpoints"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": 5
+      },
+      "flag_value": null,
+      "help": "Log metrics every N iterations.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "log_every_n_steps",
+      "nargs": 1,
+      "opts": [
+        "--log-every-n-steps"
       ],
       "path_constraints": null,
       "path_role": null,
@@ -20393,18 +20835,18 @@
       "choices": null,
       "default": {
         "kind": "value",
-        "value": ""
+        "value": false
       },
-      "flag_value": null,
-      "help": "Start a NEW run from a recognized OTU SSL checkpoint, transferring only the selected backbone branch. Mutually exclusive with --resume; heads, optimizer, schedules and history all start fresh, and the source file is hashed but never modified.",
-      "is_flag": false,
+      "flag_value": true,
+      "help": "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay.",
+      "is_flag": true,
       "keyword_values": null,
       "kind": "option",
       "multiple": false,
-      "name": "init_checkpoint",
+      "name": "deterministic",
       "nargs": 1,
       "opts": [
-        "--init-checkpoint"
+        "--deterministic"
       ],
       "path_constraints": null,
       "path_role": null,
@@ -20413,7 +20855,7 @@
       "secondary_opts": [],
       "shared_bounds": null,
       "shared_choices": null,
-      "type": "text",
+      "type": "boolean",
       "unresolved": []
     },
     {
@@ -20421,27 +20863,33 @@
       "choices": null,
       "default": {
         "kind": "value",
-        "value": "teacher"
+        "value": "runs/pretrain"
       },
       "flag_value": null,
-      "help": "Branch to transfer from --init-checkpoint: teacher (EMA) or student. The selected branch must exist; the other is never substituted.",
+      "help": "Output directory.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
       "multiple": false,
-      "name": "init_source",
+      "name": "out_dir",
       "nargs": 1,
       "opts": [
-        "--init-source"
+        "--out-dir"
       ],
-      "path_constraints": null,
-      "path_role": null,
+      "path_constraints": {
+        "dir_okay": true,
+        "exists": false,
+        "file_okay": true,
+        "readable": true,
+        "writable": false
+      },
+      "path_role": "output_dir",
       "required": false,
-      "restriction_source": "unavailable",
+      "restriction_source": "parser",
       "secondary_opts": [],
       "shared_bounds": null,
       "shared_choices": null,
-      "type": "text",
+      "type": "path",
       "unresolved": []
     },
     {

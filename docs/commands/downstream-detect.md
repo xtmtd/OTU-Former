@@ -498,6 +498,15 @@ Options are grouped by shared role first, then by the leaf-specific options for 
 - **Type / default / values:** `int`; default `42`.
 - **Constraints / effects:** Must be nonnegative. Training seeds initialization, data order, CDN noise, conservative augmentation and records resolved-device RNG replay state; prediction records it for reproducible provenance.
 
+### `--deterministic`
+
+- **Purpose:** Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay. Unavailable values remain absent and normal output-safety rules still apply.
+
+- **Applies to:** `predict`, `train`
+- **Type / default / values:** `bool`; default `false`.
+- **Constraints / effects:** Strict mode changes process-global PyTorch kernel flags only for the invocation and restores them on success or failure; unsupported operations fail explicitly.
+
+
 ### Output and safety
 
 ### `--out-dir`

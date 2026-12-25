@@ -59,6 +59,15 @@ def run_leaf(
     overwrite = bool(values.get("overwrite"))
     try:
         validate_downstream(operation, supplied, explicit_options=explicit)
+        from otuformer.utils.reproducibility import preflight_deterministic_runtime
+
+        try:
+            preflight_deterministic_runtime(
+                bool(values.get("deterministic")),
+                device=values.get("device") or "auto",
+            )
+        except (ValueError, RuntimeError) as exc:
+            raise ValueError(str(exc)) from exc
         io_utils.check_output_dir(
             out_dir,
             overwrite=overwrite,

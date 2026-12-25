@@ -13,6 +13,17 @@ from typing import Any, Mapping
 
 
 def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) -> dict[str, Any]:
+    """Run strict preflight feature repair inside the strict runtime context."""
+    from otuformer.utils.reproducibility import deterministic_context
+
+    with deterministic_context(
+        bool(values.get("deterministic", False)),
+        device=values.get("device", "auto") or "auto",
+    ):
+        return _prepare(operation, values, explicit=explicit)
+
+
+def _prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) -> dict[str, Any]:
     """Read and validate semantic inputs before the final output is mutated."""
     if operation == "evaluate":
         from .commands import prepare_evaluate
@@ -335,9 +346,18 @@ def execute(
         (out_dir / RUN_RECORD_FILE).unlink(missing_ok=True)
         for role, key, vector, metadata in merged.get("_staged_features", []):
             commit_feature(journal, role, key, vector, metadata)
-    record = handlers[operation](merged, out_dir)
+    record = _run_handler(operation, handlers, merged, out_dir)
     if journal is not None:
         verify_sources(journal)
         files = [out_dir / item["path"] for item in record.get("artifacts", [])]
         journal.commit_publication(record=out_dir / RUN_RECORD_FILE, files=files)
     return record
+
+
+def _run_handler(operation, handlers, merged, out_dir):
+    from ...utils.reproducibility import deterministic_context
+
+    with deterministic_context(
+        bool(merged.get("deterministic")), device=merged.get("device") or "auto"
+    ):
+        return handlers[operation](merged, out_dir)

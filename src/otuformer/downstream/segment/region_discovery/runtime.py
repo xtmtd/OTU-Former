@@ -16,6 +16,7 @@ import torch
 
 from ....utils.io import check_output_dir
 from ....utils.progress import progress
+from ....utils.reproducibility import deterministic_entry
 from ....vision.spatial_fusion import (
     SpatialFusion,
     SpatialFusionRecipe,
@@ -930,6 +931,7 @@ def _identity_info() -> dict[str, Any]:
     }
 
 
+@deterministic_entry
 def run_regions(
     request: RegionRequest,
     *,

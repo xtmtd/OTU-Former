@@ -627,6 +627,14 @@ def finetune(
     ),
     seed: int = typer.Option(42, "--seed", help="Random seed.",
         rich_help_panel="Runtime and reproducibility",),
+    deterministic: bool = typer.Option(
+        False,
+        "--deterministic",
+        help=(
+            "Enable strict deterministic PyTorch kernels where this mode executes a PyTorch model. Rejects unsupported operations, unmet CUDA prerequisites and non-PyTorch cached, table-only, ONNX-only or offline modes. Does not disable random augmentation or promise cross-device replay."
+        ),
+        rich_help_panel="Runtime and reproducibility",
+    ),
     out_dir: Path = typer.Option(
         Path("runs/finetune"), "--out-dir", help="Output directory.",
         rich_help_panel='Output and safety',
@@ -697,6 +705,7 @@ def finetune(
             "supcon_temperature",
             "long_tail",
             *PSEUDO_RULE_OPTIONS,
+            "deterministic",
         )
         if getattr(ctx.get_parameter_source(key), "name", None) == "COMMANDLINE"
     )
@@ -973,6 +982,12 @@ def finetune(
         except ValueError as exc:
             raise typer.BadParameter(str(exc)) from exc
     requested_extract_size = _parse_size(extract_size, stage="--extract-size")
+    try:
+        from otuformer.utils.reproducibility import preflight_deterministic_runtime
+
+        preflight_deterministic_runtime(bool(deterministic), device=device)
+    except (ValueError, RuntimeError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
     resolved_training_images = None
     evaluation_images = None
     try:
@@ -1079,6 +1094,7 @@ def finetune(
             cpus=cpus,
             device=device,
             seed=seed,
+            deterministic=deterministic,
             log_every_n_steps=log_every_n_steps,
             save_every_epochs=save_every_epochs,
             keep_last_checkpoints=keep_last_checkpoints,

@@ -25,6 +25,7 @@ from otuformer.utils.checkpoint import (
 from otuformer.vision.checkpoint import load_checkpoint_encoder
 from otuformer.utils.device import resolve_device
 from otuformer.utils.progress import progress
+from otuformer.utils.reproducibility import deterministic_entry
 from otuformer.utils.size import resolve_training_image_size, validate_input_size
 
 try:
@@ -608,6 +609,7 @@ def process_image(
     }
 
 
+@deterministic_entry
 def run_cam(
     checkpoint: Path,
     images_dir: Path,
@@ -624,6 +626,7 @@ def run_cam(
     max_images: Optional[int] = None,
     cam_batch_size: int = 1,
     device: str = "auto",
+    deterministic: bool = False,
     eval_transform: str = "center-crop",
     selection: Optional[tuple[pd.DataFrame, list[Path]]] = None,
 ) -> None:

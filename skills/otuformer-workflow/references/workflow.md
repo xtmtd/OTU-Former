@@ -583,6 +583,10 @@ from accelerator runs and resume across device kinds is rejected. If training
 is killed or runs out of memory, lower `--batch-size`; combined one-to-many/CDN
 self-attention memory scales with batch size when those branches are enabled.
 
+### Strict deterministic execution
+
+`--deterministic` exists only on leaves that execute a PyTorch model or train one: pretrain, finetune, extract checkpoint-image execution, cam, classify train/predict/retrieve/knn/calibrate, segment discover/regions/exemplar/semantic train/predict, and detect train/predict. It sets strict deterministic PyTorch kernels for that invocation and restores prior process flags on exit; unsupported operations and unmet CUDA `CUBLAS_WORKSPACE_CONFIG` prerequisites fail explicitly, and cached spatial reads, ONNX execution, structure-only reports, offline evaluation and CSV-only classify modes reject it. Ordinary mode remains the default and preserves supported fallbacks; strict mode does not disable random augmentation, promise cross-device replay, add TTA, or give exemplar a decorative seed option. Always show the resolved strict device and any explicit failure instead of silently downgrading.
+
 ### Downstream batch inference recovery
 
 For classify predict/retrieve/knn and segment semantic predict/inference discover, repeat the exact original request and `--out-dir` with boolean `--resume`. Exclude `--overwrite`. Keep automatically generated `.batch-resume/`; it consumes disk and is private recovery evidence, not a portable feature format. Legacy products remain readable but cannot be adopted without state; use a new directory. Training still takes `--resume SNAPSHOT`. Segment prediction journals bind complete `{feature, recipe}` as `semantic_fusion_binding`; missing or changed bindings refuse before activation with a fresh-output-directory instruction. Offline discover/evaluate/calibrate do not gain batch resume. No simultaneous writers.

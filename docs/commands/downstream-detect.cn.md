@@ -498,6 +498,15 @@ otuformer downstream detect predict --resume --head detect-fit/head.pth \
 - **类型/默认值/取值:** `int`；默认 `42`。
 - **约束/影响:** 必须非负。训练用于初始化、数据顺序、CDN 噪声与 conservative 增强，并记录解析设备的 RNG 续跑状态；预测记录用于可复现溯源。
 
+### `--deterministic`
+
+- **用途:** 在所选模式实际执行 PyTorch 模型时启用严格确定性内核。拒绝不支持的操作、未满足的 CUDA 前置条件，以及仅缓存、纯表格、仅 ONNX 或离线等非 PyTorch 模式；不会关闭随机增强，也不承诺跨设备逐位复现。
+
+- **适用命令:** `predict`, `train`
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+- **约束/影响:** 严格模式仅在本次调用期间修改进程级 PyTorch 内核标志，成功或失败时都会恢复；不支持的操作会显式失败。
+
+
 ### 输出与安全
 
 ### `--out-dir`
