@@ -10,6 +10,7 @@ a backbone.
 from __future__ import annotations
 
 import copy
+import time
 from dataclasses import asdict, dataclass, field
 from fractions import Fraction
 from pathlib import Path
@@ -56,7 +57,7 @@ class EpochRecord:
     epoch: int
     balanced_accuracy: float
     accuracy: float
-    mean_loss: float
+    mean_loss: float | None
     validation_support: dict[str, int] = field(default_factory=dict)
     #: Mean validation class recall inside each fixed training-support band.
     mean_class_recall_1_9: float | None = None
@@ -66,6 +67,29 @@ class EpochRecord:
     #: update actually used (``None`` for plain CE).
     completed_steps: int = 0
     last_lambda: float | None = None
+    #: Completed-epoch reporting fields appended to the history CSV contract.
+    total_epochs: int | None = None
+    selected_epoch: int | None = None
+    monitor: str | None = None
+    monitor_value: float | None = None
+    best_value: float | None = None
+    elapsed_seconds: float | None = None
+    head_lr: float | None = None
+    backbone_lr: float | None = None
+    readout_lr: float | None = None
+
+
+def _applied_group_lrs(
+    descriptors: Sequence[Mapping[str, Any]], optimizer: torch.optim.Optimizer, *, updated: bool
+) -> dict[str, float | None]:
+    values: dict[str, float | None] = {"head_lr": None, "backbone_lr": None, "readout_lr": None}
+    if not updated:
+        return values
+    for descriptor, group in zip(descriptors, optimizer.param_groups):
+        key = f"{descriptor['name']}_lr"
+        if key in values:
+            values[key] = float(group["lr"])
+    return values
 
 
 @dataclass(frozen=True)
@@ -589,6 +613,8 @@ def fit_linear_head(
     from otuformer.utils.progress import progress
 
     for epoch in progress(range(len(history) + 1, max_epochs + 1), desc="Classify train", unit="epoch"):
+        epoch_started = time.monotonic()
+        epoch_start_steps = completed_steps
         if epoch_features is not None:
             matrix = np.asarray(epoch_features(epoch), dtype=np.float64)
             if matrix.shape != train_shape or not np.isfinite(matrix).all():
@@ -674,11 +700,12 @@ def fit_linear_head(
             _class_recalls(predictions, val_labels, classes),
             classes,
         )
+        score = accuracy if monitor == "accuracy" else balanced
         record = EpochRecord(
             epoch=epoch,
             balanced_accuracy=balanced,
             accuracy=accuracy,
-            mean_loss=float(np.mean(epoch_losses)),
+            mean_loss=float(np.mean(epoch_losses)) if epoch_losses else None,
             validation_support={
                 label: sum(1 for value in val_labels if value == label) for label in classes
             },
@@ -687,10 +714,22 @@ def fit_linear_head(
             mean_class_recall_20_plus=bands["20+"],
             completed_steps=completed_steps,
             last_lambda=last_lambda if use_cb_drw else None,
+            total_epochs=max_epochs,
+            selected_epoch=(
+                epoch
+                if score > best_score
+                else (selected.epoch if selected is not None else epoch)
+            ),
+            monitor=monitor,
+            monitor_value=score,
+            best_value=score if score > best_score else best_score,
+            elapsed_seconds=time.monotonic() - epoch_started,
+            **_applied_group_lrs(
+                lr_descriptors, optimizer, updated=completed_steps > epoch_start_steps
+            ),
         )
         history.append(record)
         # Earlier epoch wins an exact tie: a later epoch must be strictly better.
-        score = accuracy if monitor == "accuracy" else balanced
         if score > best_score:
             best_score = score
             stale_epochs = 0
@@ -1049,6 +1088,8 @@ def fit_cls_readout_head(
             return [classes[i] for i in logits.argmax(dim=1).tolist()]
 
     for epoch in progress(range(len(history) + 1, max_epochs + 1), desc="Classify train", unit="epoch"):
+        epoch_started = time.monotonic()
+        epoch_start_steps = completed_steps
         epoch_sources = None
         if not online:
             epoch_sources = frozen_train_sources(epoch)
@@ -1121,20 +1162,33 @@ def fit_cls_readout_head(
         bands = _support_band_recalls(
             counts_by_class, _class_recalls(predictions, val_labels, classes), classes
         )
+        score = accuracy if monitor == "accuracy" else balanced
         record = EpochRecord(
             epoch=epoch,
             balanced_accuracy=balanced,
             accuracy=accuracy,
-            mean_loss=float(np.mean(epoch_losses)),
+            mean_loss=float(np.mean(epoch_losses)) if epoch_losses else None,
             validation_support={label: sum(1 for value in val_labels if value == label) for label in classes},
             mean_class_recall_1_9=bands["1-9"],
             mean_class_recall_10_19=bands["10-19"],
             mean_class_recall_20_plus=bands["20+"],
             completed_steps=completed_steps,
             last_lambda=last_lambda if use_cb_drw else None,
+            total_epochs=max_epochs,
+            selected_epoch=(
+                epoch
+                if score > best_score
+                else (selected.epoch if selected is not None else epoch)
+            ),
+            monitor=monitor,
+            monitor_value=score,
+            best_value=score if score > best_score else best_score,
+            elapsed_seconds=time.monotonic() - epoch_started,
+            **_applied_group_lrs(
+                descriptors, optimizer, updated=completed_steps > epoch_start_steps
+            ),
         )
         history.append(record)
-        score = accuracy if monitor == "accuracy" else balanced
         if score > best_score:
             best_score = score
             stale_epochs = 0

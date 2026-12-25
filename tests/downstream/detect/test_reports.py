@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 from pathlib import Path
 
@@ -85,6 +86,29 @@ def test_plot_failure_retains_numeric_evidence_and_incomplete_status(tmp_path, m
         assert not (tmp_path / pdf).exists()
     assert (tmp_path / "metrics.csv").is_file() and (tmp_path / "per_class.csv").is_file()
     assert any(path.name == "evaluation.json" for path in files)
+
+
+def test_training_history_csv_preserves_existing_cells_and_appends_selection(tmp_path):
+    from otuformer.downstream.detect import runtime
+
+    payload = runtime._history_csv_bytes([
+        {
+            "epoch": 1, "optimizer_update": 1, "loss": 0.5,
+            "val_ap": 0.25, "best_epoch": 1, "elapsed_seconds": 0.1,
+            "total_epochs": 2, "selected_epoch": 1, "monitor": "ap",
+            "monitor_value": 0.25, "best_value": 0.25,
+        },
+        {
+            "epoch": 2, "optimizer_update": 1, "loss": 0.0,
+            "best_epoch": 1, "elapsed_seconds": 0.2,
+            "total_epochs": 2, "selected_epoch": 1, "monitor": "ap",
+            "monitor_value": None,
+        },
+    ])
+    rows = list(csv.DictReader(io.StringIO(payload.decode("utf-8"))))
+    assert list(rows[0]) == runtime._HISTORY_COLUMNS
+    assert rows[0]["loss"] == "0.5" and rows[0]["selected_epoch"] == "1"
+    assert rows[1]["loss"] == "0" and rows[1]["best_value"] == ""
 
 
 def test_unavailable_cells_are_empty_not_zero(tmp_path):

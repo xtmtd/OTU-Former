@@ -47,6 +47,7 @@ _HISTORY_COLUMNS = [
     "proposal_loss", "one_to_one_loss", "one_to_many_loss",
     "auxiliary_loss", "denoising_loss", "val_ap", "val_ap50",
     "head_lr", "backbone_lr", "best_epoch", "elapsed_seconds",
+    "total_epochs", "selected_epoch", "monitor", "monitor_value", "best_value",
 ]
 
 
@@ -710,45 +711,84 @@ def _training_curves(path: Path, history: list[Mapping[str, Any]]) -> None:
         return np.nan if value in (None, "") else float(value)
 
     epochs = [int(item["epoch"]) for item in history]
+
+    def integer(item: Mapping[str, Any], name: str) -> int | None:
+        value = item.get(name)
+        if value in (None, ""):
+            return None
+        return int(float(value))
+
+    previous_update = 0
+    updated_rows = []
+    for item in history:
+        update = integer(item, "optimizer_update")
+        updated = update is None or update > previous_update
+        if update is not None:
+            previous_update = update
+        updated_rows.append(updated)
+
+    def approaches(name: str) -> list[float]:
+        return [
+            _plot_value(item, name) if updated else np.nan
+            for item, updated in zip(history, updated_rows)
+        ]
+
     try:
         with PdfPages(temp_path) as pdf:
             figure, axes = plt.subplots(3, 1, figsize=(7, 9), constrained_layout=True)
             for name in ("loss", "vfl", "l1", "giou"):
-                values = [item.get(name) for item in history]
-                if any(v not in (None, "") for v in values):
-                    axes[0].plot(epochs, [_plot_value(item, name) for item in history], label=name)
+                values = approaches(name)
+                if any(not np.isnan(value) for value in values):
+                    axes[0].plot(epochs, values, label=name)
             axes[0].set_title("Detection losses")
             axes[0].set_xlabel("epoch")
             axes[0].legend()
             for name in ("val_ap", "val_ap50"):
-                values = [item.get(name) for item in history]
-                if any(v not in (None, "") for v in values):
-                    axes[1].plot(epochs, [_plot_value(item, name) for item in history], label=name)
+                values = [_plot_value(item, name) for item in history]
+                if any(not np.isnan(value) for value in values):
+                    axes[1].plot(epochs, values, label=name)
             axes[1].set_title("Validation AP")
             axes[1].set_xlabel("epoch")
             axes[1].legend()
             for name in ("head_lr", "backbone_lr"):
-                values = [item.get(name) for item in history]
-                if any(v not in (None, "") for v in values):
-                    axes[2].plot(epochs, [_plot_value(item, name) for item in history], label=name)
+                values = approaches(name)
+                if any(not np.isnan(value) for value in values):
+                    axes[2].plot(epochs, values, label=name)
             axes[2].set_title("Learning rates")
             axes[2].set_xlabel("epoch")
             axes[2].legend()
             best_epoch = next(
                 (
-                    int(item["best_epoch"])
+                    int(float(item["selected_epoch"]))
                     for item in reversed(history)
-                    if item.get("best_epoch") not in (None, "")
+                    if item.get("selected_epoch") not in (None, "")
                 ),
                 None,
             )
+            if best_epoch is None:
+                best_epoch = next(
+                    (
+                        int(float(item["best_epoch"]))
+                        for item in reversed(history)
+                        if item.get("best_epoch") not in (None, "")
+                    ),
+                    None,
+                )
             if best_epoch is not None:
+                last = history[-1] if history else {}
+                marker = f"selected epoch {best_epoch}"
+                monitor = last.get("monitor")
+                if monitor not in (None, ""):
+                    marker += f" monitor={monitor}"
+                value = last.get("best_value")
+                if value not in (None, ""):
+                    marker += f" value={float(value):.6g}"
                 for axis in axes:
                     axis.axvline(
                         best_epoch,
                         color="black",
                         linestyle="--",
-                        label=f"selected epoch {best_epoch}",
+                        label=marker,
                     )
                     axis.legend(fontsize=7)
             pdf.savefig(figure)
@@ -1147,28 +1187,34 @@ def run_detect_train(
             selected_key = values["select_by"]
             selected_column = "val_ap" if selected_key == "ap" else "val_ap50"
             selected_raw = best_record.get(selected_column)
-            selected_value = (
-                format(float(selected_raw), ".6g") if selected_raw not in (None, "") else "none"
+            selected_float = (
+                float(selected_raw) if selected_raw not in (None, "") else None
             )
-            print(
-                f"[Info] Detect train: selected_best epoch={result.best_epoch} "
-                f"metric={selected_key} value={selected_value}"
-            )
-            val_ap = (
-                format(float(best_record["val_ap"]), ".6g")
-                if best_record.get("val_ap") not in (None, "") else "none"
-            )
-            val_ap50 = (
-                format(float(best_record["val_ap50"]), ".6g")
-                if best_record.get("val_ap50") not in (None, "") else "none"
-            )
-            print(
-                f"[Info] Detect train: complete epochs={len(history_rows)} "
-                f"best_epoch={result.best_epoch} "
-                f"val_ap={val_ap} val_ap50={val_ap50} "
-                f"elapsed={time.monotonic() - started:.2f}s"
+            last_record = history_rows[-1] if history_rows else {}
+            last_epoch = int(float(last_record.get("epoch", result.best_epoch)))
+            last_update = (
+                int(float(last_record["optimizer_update"]))
+                if last_record.get("optimizer_update") not in (None, "")
+                else int(best_record.get("optimizer_update", 0))
             )
             print(f"[Stage] completed in {time.monotonic() - started:.2f}s")
+            from ...training.epoch_reporting import format_training_end
+
+            print(format_training_end(
+                "Detect",
+                status="completed",
+                reason=(
+                    "early-stop"
+                    if last_epoch < int(values["max_epochs"])
+                    else "horizon"
+                ),
+                epoch=last_epoch,
+                optimizer_update=last_update,
+                selection="monitor",
+                monitor=selected_key,
+                best_epoch=int(result.best_epoch),
+                best_value=selected_float,
+            ))
         return result
 
 

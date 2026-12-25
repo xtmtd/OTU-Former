@@ -608,7 +608,7 @@ checkpoint 模式始终要求 `image` 列，图像引用按 `--input-images-dir`
 
 ### 训练诊断
 
-`train` 为每个完成的轮次向 `logs/epoch_metrics.classify.csv` 追加一行并立即落盘。列为 `epoch`、`mean_loss`、`accuracy`、`balanced_accuracy`、`mean_class_recall_1_9`、`mean_class_recall_10_19`、`mean_class_recall_20_plus`、`completed_steps` 与 `last_lambda`；这些轮次记录与 `validation.json` 的 `history` 相同，其中的不可用值写作 `null`。分档只按训练计数划分，因此没有验证支撑类的分档留空，绝不计为零。`last_lambda` 是该轮最后一次更新实际使用的重加权系数，普通交叉熵留空。正常完成后，同一份历史会渲染为 `logs/training_curves_classify.pdf`，并标记选中的轮次和已达到的 CB-DRW 爬坡节点。中断后日志及已完成的 CSV 行仍可查看；从最后一份完整快照续训，不从 CSV 续训，快照保存的轮数可能少于日志轮数。CSV 不能证明线性头已定稿。
+`train` 为每个完成的轮次向 `logs/epoch_metrics.classify.csv` 追加一行并立即落盘。列为 `epoch`、`mean_loss`、`accuracy`、`balanced_accuracy`、`mean_class_recall_1_9`、`mean_class_recall_10_19`、`mean_class_recall_20_plus`、`completed_steps`、`last_lambda`，随后为 `total_epochs`、`selected_epoch`、`monitor`、`monitor_value`、`best_value`、`elapsed_seconds`、`head_lr`、`backbone_lr` 与 `readout_lr`；这些轮次记录与 `validation.json` 的 `history` 相同，其中的不可用值写作 `null`。分档只按训练计数划分，因此没有验证支撑类的分档留空，绝不计为零。`last_lambda` 是该轮最后一次更新实际使用的重加权系数，普通交叉熵留空。`completed_steps` 是累计成功更新数；`monitor` 与 `direction=max` 描述最佳轮次选择，`monitor_value` 是当前验证值，`selected_epoch` 与 `best_value` 是截至该轮的最佳选择，分组 LR 是最后实际应用值，缺失分组或零更新轮次留空。不可用值留空，绝不计为零或复用上一轮。日志渲染共享的 started、epoch_complete、selected_best（在选中头发布成功后）与 finished 记录。正常完成后，同一份历史会渲染为 `logs/training_curves_classify.pdf`，含目标、验证指标与分组 LR 面板，并标记已发布的选中轮次及其 monitor 与数值，也会标记已达到的 CB-DRW 爬坡节点。中断后日志及已完成的 CSV 行仍可查看；从最后一份完整快照续训，不从 CSV 续训，快照保存的轮数可能少于日志轮数。CSV 不能证明线性头已定稿。
 
 ### 汇总指标导出
 

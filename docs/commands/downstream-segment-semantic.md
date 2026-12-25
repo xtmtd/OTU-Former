@@ -397,6 +397,8 @@ Stopping state is saved and restored; resuming does not reset the accumulated no
 
 - **Purpose:** Best-epoch metric: foreground validation mIoU, or pooled validation Boundary IoU. Validation always computes both, so `logs/epoch_metrics.segment.csv` and the curves PDF carry `foreground_boundary_iou` either way.
 
+Each completed epoch appends `updates`, head/backbone LR, loss components and validation metrics plus `total_epochs`, `selected_epoch`, `monitor`, `monitor_value`, `best_value`, `elapsed_seconds` and `backbone_lr` (blank without a tuned-block group). The curves PDF plots objective, validation and group-LR panels and marks the published selected epoch with its monitor/value. Logs render the shared started, epoch_complete, selected_best (after selected-head publication) and finished records; unavailable loss/LR values for a zero-update epoch are `n/a`, never zero or a carried previous value.
+
 The choice is part of the resume identity, so a resumed run keeps the metric it started with. Boundary-IoU selection is the right choice when the boundary is the deliverable; mIoU remains the default for comparability with earlier runs.
 
 - **Applies to:** `train`

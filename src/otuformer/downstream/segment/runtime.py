@@ -732,7 +732,8 @@ def _start_run_logging(
         print(f"[Resume] from {request['resume']}")
     # No environment/dependency dump here: the logging contract forbids it,
     # and this line is the segment's run marker, not a provenance record.
-    _log_run(out_dir, state["operation"], {"status": "started"})
+    if state["operation"] != "train":
+        _log_run(out_dir, state["operation"], {"status": "started"})
 
 
 def _apply_cpu_budget(cpus: Any) -> int | None:
@@ -779,6 +780,12 @@ def _log_run(out_dir: Path, operation: str, payload: Mapping[str, Any]) -> None:
 
     def report() -> None:
         if operation == "train" and payload.get("status") == "epoch_complete":
+            summary = payload.get("summary")
+            if summary is not None:
+                from ...training.epoch_reporting import format_epoch_summary
+
+                print(format_epoch_summary(summary))
+                return
             keys = ("epoch", "updates", "lr", "ce", "dice", "total", "foreground_miou", "foreground_mdice", "foreground_boundary_iou")
             details = " ".join(f"{key}={value:.6g}" if isinstance(value, float) else f"{key}={value}"
                                for key in keys if (value := payload.get(key)) is not None)
@@ -894,16 +901,26 @@ def _report_outputs(out_dir: Path, operation: str, outcome: RunOutcome, elapsed:
                     "foreground_boundary_iou", "foreground_hd95_median_px",
                     "foreground_fn_share"))
             print(message)
-    if operation == "train" and outcome.record.get("best_epoch") is not None:
-        message = (f"[Info] Head: best_epoch={outcome.record['best_epoch']}, "
-                   f"best_score={outcome.record.get('best_score')}, updates={outcome.record.get('updates')}.")
-        print(message)
     for relative in artifacts:
         message = f"[Saved] {out_dir / relative}"
         print(message)
     # Exactly one terminal record, last, without CLI exit-code plumbing.
     if outcome.status in ("failed", "interrupted"):
         print(f"[Error] Segment {operation}: {outcome.status} in {elapsed:.2f} s.")
+    elif operation == "train":
+        from ...training.epoch_reporting import format_training_end
+
+        print(format_training_end(
+            "Segment",
+            status="completed",
+            reason=str(outcome.record.get("stop_reason", "horizon")),
+            epoch=int(outcome.record.get("last_epoch", outcome.record.get("best_epoch", 0))),
+            optimizer_update=outcome.record.get("updates"),
+            selection="monitor",
+            monitor=outcome.record.get("monitor"),
+            best_epoch=outcome.record.get("best_epoch"),
+            best_value=outcome.record.get("best_score"),
+        ))
     else:
         print(f"[Info] Segment {operation}: {outcome.status} in {elapsed:.2f} s.")
     return artifacts
@@ -1766,7 +1783,6 @@ def run_train(
         finally:
             if auto:
                 sources.close()
-    _log_run(out, "train", {"status": "completed", "cpus": cpus, "head": result["head"]})
     return RunOutcome(status="complete", exit_code=EXIT_COMPLETE, record=result)
 
 

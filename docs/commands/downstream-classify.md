@@ -628,14 +628,27 @@ separate from effective settings, and the `split`, `held_out_test`, `task_head`,
 `logs/epoch_metrics.classify.csv` and flushes it immediately. The columns are
 `epoch`, `mean_loss`, `accuracy`, `balanced_accuracy`,
 `mean_class_recall_1_9`, `mean_class_recall_10_19`,
-`mean_class_recall_20_plus`, `completed_steps` and `last_lambda`; the epoch rows
+`mean_class_recall_20_plus`, `completed_steps`, `last_lambda`, then
+`total_epochs`, `selected_epoch`, `monitor`, `monitor_value`, `best_value`,
+`elapsed_seconds`, `head_lr`, `backbone_lr` and `readout_lr`; the epoch rows
 are the same records as `validation.json`'s `history`, with `null` there where a
 cell is blank. A band is assigned from training counts only, so a band without
 validation-supported classes is blank, never a zero. `last_lambda` is the
 reweighting coefficient the epoch's last update actually used and is blank for
-plain CE. On normal completion the same history renders
-`logs/training_curves_classify.pdf`, marking the selected epoch rather than the
-last one and showing any reached CB-DRW ramp markers. Logs and completed CSV rows remain readable after interruption. Resume from the last complete snapshot (not from the CSV); fewer epochs may have been snapshotted than logged. A CSV alone never proves the head was finalized.
+plain CE. `completed_steps` is the cumulative successful-update count;
+`monitor` and `direction=max` describe best-epoch selection, `monitor_value`
+is the current validation value, `selected_epoch` and `best_value` are the
+best-so-far selection, and group LRs are last-applied values blank for an
+absent group or a zero-update epoch. Unavailable values stay blank, never zero
+or repeated from an earlier epoch. Logs render the shared started,
+epoch_complete, selected_best (after selected-head publication) and finished
+records. On normal completion the same history renders
+`logs/training_curves_classify.pdf`, with objective, validation metrics and
+group-LR panels, marking the published selected epoch with its monitor and
+value and showing any reached CB-DRW ramp markers. Logs and completed CSV rows
+remain readable after interruption. Resume from the last complete snapshot (not
+from the CSV); fewer epochs may have been snapshotted than logged. A CSV alone
+never proves the head was finalized.
 
 ### Aggregate metrics export
 

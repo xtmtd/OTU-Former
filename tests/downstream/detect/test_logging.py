@@ -44,6 +44,8 @@ def test_train_logs_csv_history_and_curves(trained):
         "proposal_loss", "one_to_one_loss", "one_to_many_loss",
         "auxiliary_loss", "denoising_loss", "val_ap", "val_ap50",
         "head_lr", "backbone_lr", "best_epoch", "elapsed_seconds",
+        "total_epochs", "selected_epoch", "monitor", "monitor_value",
+        "best_value",
     ]
     rows = list(csv.DictReader(csv_path.open(encoding="utf-8")))
     assert len(rows) == 1
@@ -56,8 +58,8 @@ def test_train_logs_csv_history_and_curves(trained):
         "Command: otuformer downstream detect train",
         "Requested settings:", "Effective settings:",
         "Resolved device: cpu", "[Stage] execution started",
-        "[Info] Detect train: start", "[Info] Detect train: epoch_complete",
-        "[Info] Detect train: selected_best", "[Info] Detect train: complete",
+        "[Info] Detect train: started", "[Info] Detect train: epoch_complete",
+        "[Info] Detect train: selected_best", "[Info] Detect train: finished status=completed",
         "[Stage] completed", "[Saved]",
     ):
         assert token in log

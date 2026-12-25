@@ -15,6 +15,7 @@ import json
 import math
 import os
 import random
+import time
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -23,6 +24,12 @@ import torch
 import torch.nn.functional as F
 
 from ...data.provenance import canonical_digest, sha256_bytes
+from ...training.epoch_reporting import (
+    EpochSummary,
+    format_epoch_summary,
+    format_selection,
+    format_training_start,
+)
 from ...training.step_schedule import cosine_schedule
 from .features import tuned_digest
 from .metrics import (
@@ -908,13 +915,32 @@ def fit_head(
         else "foreground_miou"
     )
     patience = resolved["early_stopping_patience"]
+    print(format_training_start(
+        "Segment",
+        resuming=resume is not None,
+        start_epoch=start_epoch + 1,
+        total_epochs=int(resolved["max_epochs"]),
+        optimizer_update=global_update,
+        schedule=str(resolved["lr_schedule"]),
+        warmup_epochs=float(resolved["warmup_epochs"]),
+        validation_every=1,
+        monitor=str(resolved["select_by"]),
+        direction="max",
+        selection="monitor",
+        stopping_policy="patience" if patience is not None else "horizon",
+        patience_epochs=patience,
+    ))
     already_stopped = patience is not None and since_best >= patience
+    stop_reason = "early-stop" if already_stopped else "horizon"
     epochs = range(start_epoch, start_epoch if already_stopped else resolved["max_epochs"])
     for epoch in progress(epochs, desc="Segment train", unit="epoch"):
+        epoch_started = time.monotonic()
+        epoch_start_update = global_update
         model.train()
         order = numpy_rng.permutation(len(retained)).tolist()
         epoch_losses = {"ce": 0.0, "dice": 0.0, "total": 0.0}
         batches = 0
+        learning_rate = None
         aug_rows = 0
         aug_foreground_rows = 0
         aug_fallback_rows = 0
@@ -1034,27 +1060,6 @@ def fit_head(
             device=device if tuned_names else None,
         )
         score = metrics[score_name]
-        history.append(
-            {
-                "epoch": epoch + 1,
-                "updates": global_update,
-                "lr": learning_rate,
-                "ce": epoch_losses["ce"] / max(1, batches),
-                "dice": epoch_losses["dice"] / max(1, batches),
-                "total": epoch_losses["total"] / max(1, batches),
-                "foreground_miou": metrics["foreground_miou"],
-                "foreground_mdice": metrics["foreground_mdice"],
-                "foreground_boundary_iou": metrics["foreground_boundary_iou"],
-                "aug_foreground_rate": (
-                    aug_foreground_rows / aug_rows if aug_rows else None
-                ),
-                "aug_fallback_rate": (
-                    aug_fallback_rows / aug_rows if aug_rows else None
-                ),
-                "aug_crop_sides": aug_crop_sides,
-                "eligible_class_pixels": eligible_class_pixels.tolist(),
-            }
-        )
         improved = score is not None and (best_score is None or score > best_score)
         if improved:
             best_score = score
@@ -1068,6 +1073,63 @@ def fit_head(
             since_best = 0
         else:
             since_best += 1
+        updated = global_update > epoch_start_update
+        row = {
+            "epoch": epoch + 1,
+            "updates": global_update,
+            "lr": learning_rate,
+            "ce": epoch_losses["ce"] / max(1, batches),
+            "dice": epoch_losses["dice"] / max(1, batches),
+            "total": epoch_losses["total"] / max(1, batches),
+            "foreground_miou": metrics["foreground_miou"],
+            "foreground_mdice": metrics["foreground_mdice"],
+            "foreground_boundary_iou": metrics["foreground_boundary_iou"],
+            "aug_foreground_rate": (
+                aug_foreground_rows / aug_rows if aug_rows else None
+            ),
+            "aug_fallback_rate": (
+                aug_fallback_rows / aug_rows if aug_rows else None
+            ),
+            "aug_crop_sides": aug_crop_sides,
+            "eligible_class_pixels": eligible_class_pixels.tolist(),
+            "total_epochs": int(resolved["max_epochs"]),
+            "selected_epoch": best_epoch,
+            "monitor": str(resolved["select_by"]),
+            "monitor_value": score,
+            "best_value": best_score,
+            "elapsed_seconds": time.monotonic() - epoch_started,
+            "backbone_lr": (
+                learning_rate * resolved["backbone_learning_rate"] / resolved["learning_rate"]
+                if tuned_names and learning_rate is not None
+                else None
+            ),
+        }
+        history.append(row)
+        summary = EpochSummary(
+            "Segment",
+            epoch + 1,
+            int(resolved["max_epochs"]),
+            global_update,
+            row["total"] if updated else None,
+            {
+                "ce": row["ce"] if updated else None,
+                "dice": row["dice"] if updated else None,
+            },
+            {
+                "foreground_miou": metrics["foreground_miou"],
+                "foreground_mdice": metrics["foreground_mdice"],
+                "foreground_boundary_iou": metrics["foreground_boundary_iou"],
+            },
+            str(resolved["select_by"]),
+            score,
+            best_epoch,
+            best_score,
+            {
+                "head": row["lr"] if updated else None,
+                **({"backbone": row["backbone_lr"] if updated else None} if tuned_names else {}),
+            },
+            row["elapsed_seconds"],
+        )
         snapshot = {
             "format": SNAPSHOT_FORMAT,
             "run_id": run_id,
@@ -1107,8 +1169,12 @@ def fit_head(
             write_run_marker(out_dir, {"run_id": run_id, "latest_epoch": epoch + 1,
                                       "latest_sha256": sha256_bytes(latest_path.read_bytes())})
         _write_history(history_path, history, out_dir)
-        _log_run(out_dir, "train", {"status": "epoch_complete", **history[-1]})
+        _log_run(out_dir, "train", {
+            "status": "epoch_complete", "summary": summary, **history[-1]
+        })
         stopped = patience is not None and since_best >= patience
+        if stopped:
+            stop_reason = "early-stop"
         if (epoch + 1) % resolved["save_every_epochs"] == 0 or epoch + 1 == resolved["max_epochs"] or stopped:
             save_training_snapshot(
                 out_dir / f"head_epoch_{epoch + 1:04d}.pth", snapshot, out_dir=out_dir
@@ -1188,7 +1254,25 @@ def fit_head(
     require_managed_path(temporary, out_dir)
     torch.save(metadata, temporary)
     temporary.replace(head_path)
-    curves = _render_training_curves(curves_path, history, best_epoch)
+    print(format_selection(
+        "Segment",
+        epoch=int(best_epoch),
+        monitor=str(resolved["select_by"]),
+        direction="max",
+        value=float(best_score),
+        checkpoint=head_path,
+    ))
+    import csv
+
+    with history_path.open(newline="", encoding="utf-8") as handle:
+        history_rows = list(csv.DictReader(handle))
+    curves = _render_training_curves(
+        curves_path,
+        history_rows,
+        best_epoch,
+        monitor=str(resolved["select_by"]),
+        monitor_value=float(best_score),
+    )
     return {
         "status": "completed",
         "head": str(head_path),
@@ -1197,6 +1281,9 @@ def fit_head(
         "training_curves": str(curves_path) if curves else None,
         "best_epoch": best_epoch,
         "best_score": best_score,
+        "monitor": str(resolved["select_by"]),
+        "stop_reason": stop_reason,
+        "last_epoch": int(history[-1]["epoch"]) if history else int(start_epoch),
         "updates": global_update,
         "updates_per_epoch": updates_per_epoch,
         "excluded_rows": excluded,
@@ -1263,6 +1350,13 @@ def _write_history(path: Path, history: list[dict[str, Any]], out_dir: Path) -> 
             "aug_fallback_rate",
             "aug_crop_sides",
             "eligible_class_pixels",
+            "total_epochs",
+            "selected_epoch",
+            "monitor",
+            "monitor_value",
+            "best_value",
+            "elapsed_seconds",
+            "backbone_lr",
         ],
     )
     writer.writeheader()
@@ -1277,9 +1371,14 @@ def _write_history(path: Path, history: list[dict[str, Any]], out_dir: Path) -> 
 
 
 def _render_training_curves(
-    path: Path, history: list[dict[str, Any]], selected_epoch: int | None
+    path: Path,
+    history: list[dict[str, Any]],
+    selected_epoch: int | None,
+    *,
+    monitor: str | None = None,
+    monitor_value: float | None = None,
 ) -> bool:
-    """Render the fit history to one headless PDF page; skip if matplotlib is absent."""
+    """Render the numeric history to one headless PDF page; skip without matplotlib."""
     try:
         import matplotlib
 
@@ -1289,35 +1388,80 @@ def _render_training_curves(
     except ImportError:
         print("[Warning] matplotlib is missing -> skip segment training curves.")
         return False
-    epochs = [int(row["epoch"]) for row in history]
-    figure, (loss_axis, metric_axis) = plt.subplots(
-        2, 1, figsize=(8, 7), sharex=True
+
+    def number(row, key):
+        value = row.get(key)
+        if value is None or value == "":
+            return np.nan
+        return float(value)
+
+    def integer(row, key):
+        value = row.get(key)
+        if value is None or value == "":
+            return None
+        return int(float(value))
+
+    epochs = [integer(row, "epoch") for row in history]
+    previous_updates = 0
+    updated_rows = []
+    for row in history:
+        updates = integer(row, "updates")
+        updated = updates is None or updates > previous_updates
+        if updates is not None:
+            previous_updates = updates
+        updated_rows.append(updated)
+
+    def masked(key):
+        return [
+            number(row, key) if updated else np.nan
+            for row, updated in zip(history, updated_rows)
+        ]
+
+    figure, (loss_axis, metric_axis, lr_axis) = plt.subplots(
+        3, 1, figsize=(8, 9), sharex=True
     )
-    for field in ("ce", "dice"):
-        loss_axis.plot(epochs, [row.get(field) for row in history], label=field)
+    for field in ("ce", "dice", "total"):
+        loss_axis.plot(epochs, masked(field), label=field)
     loss_axis.set_ylabel("training loss")
     metric_axis.plot(
-        epochs, [row.get("foreground_miou") for row in history], label="validation mIoU"
+        epochs, [number(row, "foreground_miou") for row in history], label="validation mIoU"
     )
     metric_axis.plot(
-        epochs, [row.get("foreground_mdice") for row in history], label="validation mDice"
+        epochs, [number(row, "foreground_mdice") for row in history], label="validation mDice"
     )
     metric_axis.plot(
         epochs,
-        [row.get("foreground_boundary_iou") for row in history],
+        [number(row, "foreground_boundary_iou") for row in history],
         label="validation Boundary IoU",
     )
     metric_axis.set_ylabel("foreground validation metric")
     metric_axis.set_xlabel("epoch")
+    for field, label in (("lr", "head LR"), ("backbone_lr", "backbone LR")):
+        values = masked(field)
+        if not np.isnan(values).all():
+            lr_axis.plot(epochs, values, label=label)
+    lr_axis.set_ylabel("learning rate")
+    lr_axis.set_xlabel("epoch")
+    if monitor is None and history:
+        monitor = history[-1].get("monitor")
+    if monitor_value is None and history:
+        candidate = history[-1].get("best_value")
+        if candidate not in (None, ""):
+            monitor_value = float(candidate)
     if selected_epoch is not None:
-        for axis in (loss_axis, metric_axis):
+        marker = f"selected epoch {selected_epoch}"
+        if monitor:
+            marker += f" monitor={monitor}"
+        if monitor_value is not None:
+            marker += f" value={float(monitor_value):.6g}"
+        for axis in (loss_axis, metric_axis, lr_axis):
             axis.axvline(
                 selected_epoch,
                 color="black",
                 linestyle="--",
-                label=f"selected epoch {selected_epoch}",
+                label=marker,
             )
-    for axis in (loss_axis, metric_axis):
+    for axis in (loss_axis, metric_axis, lr_axis):
         axis.grid(True, alpha=0.3)
         axis.legend(fontsize=7)
     loss_axis.set_title("Downstream segment semantic head")

@@ -92,21 +92,24 @@ def test_auto_resume_shortened_horizon_does_not_regenerate_cache(tmp_path):
 
 
 def _assert_training_states_equal(left, right):
-    def same(a, b):
+    def same(a, b, *, history=False):
         if isinstance(a, torch.Tensor):
             assert torch.equal(a, b)
         elif isinstance(a, dict):
+            if history:
+                a = {key: value for key, value in a.items() if key != "elapsed_seconds"}
+                b = {key: value for key, value in b.items() if key != "elapsed_seconds"}
             assert a.keys() == b.keys()
             for key in a:
-                same(a[key], b[key])
+                same(a[key], b[key], history=history)
         elif isinstance(a, (tuple, list)):
             assert len(a) == len(b)
             for x, y in zip(a, b):
-                same(x, y)
+                same(x, y, history=history and isinstance(x, dict))
         else:
             assert a == b
     for key in ("head", "optimizer", "history", "lr_ledger", "global_update", "best"):
-        same(left[key], right[key])
+        same(left[key], right[key], history=key == "history")
 
 
 def test_auto_resume_and_branch_replay_match_uninterrupted(tmp_path):

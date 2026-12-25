@@ -397,6 +397,8 @@ native 的裁剪边长超过图像短轴时截断到画布，不引入 padding�
 
 - **用途:** 最佳轮次指标：默认用前景验证 mIoU，可改为汇总验证 Boundary IoU。两者都会计算，因此 `logs/epoch_metrics.segment.csv` 与曲线 PDF 始终含 `foreground_boundary_iou`。
 
+每个完成的轮次追加 `updates`、头/骨干 LR、损失分量与验证指标，以及 `total_epochs`、`selected_epoch`、`monitor`、`monitor_value`、`best_value`、`elapsed_seconds` 与 `backbone_lr`（无训练块分组时留空）。曲线 PDF 绘制目标、验证与分组 LR 面板，并标记已发布的选中轮次及其 monitor/数值。日志渲染共享的 started、epoch_complete、selected_best（在选中头发布成功后）与 finished 记录；零更新轮次的不可用损失/LR 为 `n/a`，绝不计为零或沿用上一轮值。
+
 该选择属于续训身份，续训沿用它。边界是交付目标时选 Boundary IoU；要与历史 run 可比则保持 mIoU 默认。
 
 - **适用:** `train`

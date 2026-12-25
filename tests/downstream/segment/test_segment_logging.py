@@ -30,6 +30,27 @@ def test_epoch_console_is_compact_and_clears_active_progress(tmp_path, monkeypat
     assert calls  # Uses tqdm's clear/write/redraw boundary, not a raw print over its bar.
 
 
+def test_epoch_summary_record_uses_shared_renderer(tmp_path, capsys):
+    from otuformer.downstream.segment.runtime import _log_run
+    from otuformer.training.epoch_reporting import EpochSummary
+
+    summary = EpochSummary(
+        "Segment", 2, 3, 4, 0.5, {"ce": 0.2, "dice": 0.3},
+        {"foreground_miou": 0.6, "foreground_mdice": 0.62,
+         "foreground_boundary_iou": 0.4},
+        "miou", 0.6, 2, 0.6, {"head": 0.001}, 1.25,
+    )
+    _log_run(tmp_path, "train", {"status": "epoch_complete", "summary": summary})
+    output = capsys.readouterr().out.strip()
+    expected = (
+        "[Info] Segment train: epoch_complete epoch=2/3 update=4 loss=0.5 "
+        "ce=0.2 dice=0.3 foreground_miou=0.6 foreground_mdice=0.62 "
+        "foreground_boundary_iou=0.4 monitor=miou monitor_value=0.6 "
+        "best_epoch=2 best_value=0.6 head_lr=0.001 elapsed=1.25s"
+    )
+    assert expected in output
+
+
 def test_all_segment_cli_logs_have_replayable_commands_and_plain_settings(tmp_path):
     cache, coco, train, val = _cache_and_truth(tmp_path)
     root = tmp_path / "output with spaces"

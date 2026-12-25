@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -47,6 +48,13 @@ from .snapshots import (
     AUGMENTATION_RNG_POLICY,
     current_fit_state,
 )
+from otuformer.training.epoch_reporting import (
+    EpochSummary,
+    format_epoch_summary,
+    format_selection,
+    format_training_end,
+    format_training_start,
+)
 from otuformer.training.lr_ledger import LR_SCHEDULES
 
 from .head import EpochRecord, fit_cls_readout_head, fit_linear_head, load_head, save_head
@@ -79,13 +87,26 @@ EPOCH_METRIC_COLUMNS = (
     "mean_class_recall_20_plus",
     "completed_steps",
     "last_lambda",
+    "total_epochs",
+    "selected_epoch",
+    "monitor",
+    "monitor_value",
+    "best_value",
+    "elapsed_seconds",
+    "head_lr",
+    "backbone_lr",
+    "readout_lr",
 )
 
 
 def _epoch_cell(record, name: str):
     """Unavailable or inapplicable values stay blank, never a fabricated zero."""
     value = getattr(record, name)
-    return "" if value is None else value
+    if isinstance(value, bool) or value is None:
+        return ""
+    if isinstance(value, float) and not math.isfinite(value):
+        return ""
+    return value
 
 
 def _open_epoch_metrics(path: Path):
@@ -103,8 +124,10 @@ def _open_epoch_metrics(path: Path):
     return handle, write
 
 
-def _render_training_curves(path: Path, result) -> bool:
-    """Render the fit history to one headless PDF page; skip if matplotlib is absent."""
+def _render_training_curves(
+    path: Path, result, rows: list[Mapping[str, Any]] | None = None
+) -> bool:
+    """Render the numeric history to one headless PDF page (skip without matplotlib)."""
     try:
         import matplotlib
 
@@ -114,16 +137,43 @@ def _render_training_curves(path: Path, result) -> bool:
     except ImportError:
         print("[Warning] matplotlib is missing -> skip downstream training curves.")
         return False
-    epochs = [row.epoch for row in result.history]
-    figure, (loss_axis, metric_axis) = plt.subplots(
-        2, 1, figsize=(8, 7), sharex=True
+    if rows is None:
+        def row_value(row, key):
+            return getattr(row, key, None)
+        rows = list(result.history)
+    else:
+        def row_value(row, key):
+            return row.get(key)
+    def number(row, key):
+        value = row_value(row, key)
+        if value is None or value == "":
+            return np.nan
+        return float(value)
+    def integer(row, key):
+        value = row_value(row, key)
+        if value is None or value == "":
+            return None
+        return int(float(value))
+
+    epochs = [integer(row, "epoch") for row in rows]
+    previous_steps = 0
+    losses = []
+    for row in rows:
+        steps = integer(row, "completed_steps")
+        updated = steps is None or steps > previous_steps
+        if steps is not None:
+            previous_steps = steps
+        loss = number(row, "mean_loss")
+        losses.append(loss if updated else np.nan)
+    figure, (loss_axis, metric_axis, lr_axis) = plt.subplots(
+        3, 1, figsize=(8, 9), sharex=True
     )
-    loss_axis.plot(epochs, [row.mean_loss for row in result.history], label="mean training loss")
+    loss_axis.plot(epochs, losses, label="mean training loss")
     loss_axis.set_ylabel("mean training loss")
-    metric_axis.plot(epochs, [row.accuracy for row in result.history], label="validation Top-1")
+    metric_axis.plot(epochs, [number(row, "accuracy") for row in rows], label="validation Top-1")
     metric_axis.plot(
         epochs,
-        [row.balanced_accuracy for row in result.history],
+        [number(row, "balanced_accuracy") for row in rows],
         label="validation balanced accuracy",
     )
     for field, label in (
@@ -131,29 +181,50 @@ def _render_training_curves(path: Path, result) -> bool:
         ("mean_class_recall_10_19", "band 10-19"),
         ("mean_class_recall_20_plus", "band 20+"),
     ):
-        values = [
-            np.nan if getattr(row, field) is None else getattr(row, field)
-            for row in result.history
-        ]
+        values = [number(row, field) for row in rows]
         if not np.isnan(values).all():
             metric_axis.plot(epochs, values, label=f"mean class recall {label}")
-    drw_start = next((row.epoch for row in result.history if (row.last_lambda or 0.0) > 0), None)
-    drw_full = next((row.epoch for row in result.history if row.last_lambda == 1.0), None)
-    for axis in (loss_axis, metric_axis):
+    drw_start = next(
+        (integer(row, "epoch") for row in rows if (number(row, "last_lambda") or 0.0) > 0),
+        None,
+    )
+    drw_full = next(
+        (integer(row, "epoch") for row in rows if number(row, "last_lambda") == 1.0),
+        None,
+    )
+    for field, label in (
+        ("head_lr", "head LR"),
+        ("backbone_lr", "backbone LR"),
+        ("readout_lr", "readout LR"),
+    ):
+        values = [number(row, field) for row in rows]
+        if not np.isnan(values).all():
+            lr_axis.plot(epochs, values, label=label)
+    lr_axis.set_ylabel("learning rate")
+    lr_axis.set_xlabel("epoch")
+    selected_epoch = int(result.selected_epoch)
+    monitor = getattr(result, "effective", {}).get("monitor") if hasattr(result, "effective") else None
+    best_score = getattr(result, "effective", {}).get("best_score") if hasattr(result, "effective") else None
+    if rows:
+        if monitor is None:
+            monitor = row_value(rows[-1], "monitor")
+        if best_score is None:
+            candidate = row_value(rows[-1], "best_value")
+            if candidate not in (None, ""):
+                best_score = float(candidate)
+    marker = f"selected epoch {selected_epoch}"
+    if monitor:
+        marker += f" monitor={monitor}"
+    if best_score is not None:
+        marker += f" value={float(best_score):.6g}"
+    for axis in (loss_axis, metric_axis, lr_axis):
         if drw_start is not None and drw_start != drw_full:
             axis.axvline(drw_start, color="gray", linestyle=":", label="CB-DRW active")
         if drw_full is not None:
             axis.axvline(drw_full, color="gray", linestyle=":", label="CB-DRW full weight")
-        axis.axvline(
-            result.selected_epoch,
-            color="black",
-            linestyle="--",
-            label=f"selected epoch {result.selected_epoch}",
-        )
+        axis.axvline(selected_epoch, color="black", linestyle="--", label=marker)
         axis.grid(True, alpha=0.3)
         axis.legend(fontsize=7)
-    metric_axis.set_xlabel("epoch")
-    metric_axis.set_ylabel("validation metric")
     loss_axis.set_title("Downstream classify linear head")
     figure.tight_layout()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -789,12 +860,73 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         for row in resume["fit"]["history"]:
             append_epoch(EpochRecord(**row))
 
+    lr_group_names = ["head"]
+    if online:
+        lr_group_names.append("backbone")
+    if readout_mode and getattr(contract, "aggregation", None) == "weighted-sum":
+        lr_group_names.append("readout")
+    last_completed_steps = (
+        int(resume["fit"]["completed_steps"]) if resume else 0
+    )
+
+    def epoch_summary(record: EpochRecord) -> EpochSummary:
+        updated = record.completed_steps > last_completed_steps
+        validation = {
+            "accuracy": record.accuracy,
+            "balanced_accuracy": record.balanced_accuracy,
+        }
+        for field in (
+            "mean_class_recall_1_9",
+            "mean_class_recall_10_19",
+            "mean_class_recall_20_plus",
+        ):
+            value = getattr(record, field)
+            if value is not None:
+                validation[field] = value
+        lr_groups = {
+            name: (
+                getattr(record, f"{name}_lr") if updated else None
+            )
+            for name in lr_group_names
+        }
+        return EpochSummary(
+            "Classify",
+            record.epoch,
+            int(fit_settings["max_epochs"]),
+            record.completed_steps,
+            record.mean_loss if updated else None,
+            {},
+            validation,
+            record.monitor,
+            record.monitor_value,
+            record.selected_epoch,
+            record.best_value,
+            lr_groups,
+            float(record.elapsed_seconds or 0.0),
+        )
+
+    patience = fit_settings.get("early_stopping_patience")
+    print(format_training_start(
+        "Classify",
+        resuming=resume is not None,
+        start_epoch=(int(resume["fit"]["epoch"]) + 1) if resume else 1,
+        total_epochs=int(fit_settings["max_epochs"]),
+        optimizer_update=last_completed_steps,
+        schedule=str(fit_settings.get("lr_schedule") or "constant"),
+        warmup_epochs=float(fit_settings.get("warmup_epochs") or 0.0),
+        validation_every=1,
+        monitor=str(fit_settings.get("monitor") or "accuracy"),
+        direction="max",
+        selection="monitor",
+        stopping_policy="patience" if patience is not None else "horizon",
+        patience_epochs=patience,
+    ))
+
     def write_epoch(record):
+        nonlocal last_completed_steps
         append_epoch(record)
-        weight = "" if record.last_lambda is None else f" drw_lambda={record.last_lambda:.6g}"
-        print(f"[Epoch {record.epoch}/{fit_settings['max_epochs']}] "
-              f"loss={record.mean_loss:.6g} accuracy={record.accuracy:.6g} "
-              f"balanced_accuracy={record.balanced_accuracy:.6g}{weight}")
+        print(format_epoch_summary(epoch_summary(record)))
+        last_completed_steps = record.completed_steps
 
     snapshots = []
     eval_transform = str(values.get("eval_transform", "center-crop"))
@@ -995,6 +1127,15 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     )
     head_record = published["head"]
     encoder_record = published["encoder"]
+    monitor_name = str(result.effective["monitor"])
+    print(format_selection(
+        "Classify",
+        epoch=result.selected_epoch,
+        monitor=monitor_name,
+        direction="max",
+        value=float(result.effective["best_score"]),
+        checkpoint=out_dir / HEAD_FILE,
+    ))
     artifacts = [
         *(([encoder_record] if encoder_record is not None else [])),
         head_record,
@@ -1013,6 +1154,15 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
                         "mean_class_recall_20_plus": row.mean_class_recall_20_plus,
                         "completed_steps": row.completed_steps,
                         "last_lambda": row.last_lambda,
+                        "total_epochs": row.total_epochs,
+                        "selected_epoch": row.selected_epoch,
+                        "monitor": row.monitor,
+                        "monitor_value": row.monitor_value,
+                        "best_value": row.best_value,
+                        "elapsed_seconds": row.elapsed_seconds,
+                        "head_lr": row.head_lr,
+                        "backbone_lr": row.backbone_lr,
+                        "readout_lr": row.readout_lr,
                     }
                     for row in result.history
                 ],
@@ -1049,7 +1199,9 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         _log_artifact(out_dir, epoch_path, rows=len(result.history)),
     ]
     curves_path = out_dir / TRAINING_CURVES_FILE
-    if _render_training_curves(curves_path, result):
+    with epoch_path.open(newline="", encoding="utf-8") as handle:
+        epoch_rows = list(csv.DictReader(handle))
+    if _render_training_curves(curves_path, result, epoch_rows):
         artifacts.append(_log_artifact(out_dir, curves_path))
     if result.cb_drw is not None and not result.cb_drw.used_non_uniform_weights:
         cause = (
@@ -1093,6 +1245,22 @@ def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
         diagnostics={"role_pairs": pair_records([(train, val)])},
     )
     write_record(out_dir / RUN_RECORD_FILE, record)
+    reason = (
+        "early-stop"
+        if result.effective.get("stop_reason") == "patience"
+        else "horizon"
+    )
+    print(format_training_end(
+        "Classify",
+        status="completed",
+        reason=reason,
+        epoch=result.history[-1].epoch,
+        optimizer_update=int(result.effective["completed_steps"]),
+        selection="monitor",
+        monitor=monitor_name,
+        best_epoch=result.selected_epoch,
+        best_value=float(result.effective["best_score"]),
+    ))
     return record
 
 

@@ -18,6 +18,12 @@ import torch.nn as nn
 from ...data.provenance import canonical_digest
 from ...downstream.batch_resume import atomic_bytes, json_bytes
 from ...training.class_weights import drw_lambda, effective_number_class_weights
+from ...training.epoch_reporting import (
+    EpochSummary,
+    format_epoch_summary,
+    format_selection,
+    format_training_start,
+)
 from ...training.lr_ledger import (
     apply_group_lr,
     build_group_lr_state,
@@ -953,17 +959,23 @@ def fit_detection(
         start_epoch = 1
     if stopping["nonimproving_epochs"] is None:
         stopping["nonimproving_epochs"] = 0
-    if resume is not None:
-        _log_event(
-            f"[Info] Detect train: resume epoch={cursor['epoch']} "
-            f"optimizer_update={cursor['optimizer_update']} "
-            f"next_epoch={start_epoch}"
-        )
-    else:
-        _log_event(
-            f"[Info] Detect train: start epochs={resolved['max_epochs']} "
-            f"device={resolved['device']}"
-        )
+    _log_event(format_training_start(
+        "Detect",
+        resuming=resume is not None,
+        start_epoch=start_epoch,
+        total_epochs=int(resolved["max_epochs"]),
+        optimizer_update=int(cursor["optimizer_update"]),
+        schedule=lr_schedule,
+        warmup_epochs=float(resolved["warmup_epochs"]),
+        validation_every=1,
+        monitor=str(resolved["select_by"]),
+        direction="max",
+        selection="monitor",
+        stopping_policy=(
+            "patience" if resolved["early_stopping_patience"] is not None else "horizon"
+        ),
+        patience_epochs=resolved["early_stopping_patience"],
+    ))
     def make_epoch_snapshot(epoch: int) -> dict[str, Any]:
         live_state = _compose_state(model.state_dict(), fusion.state_dict())
         ema_model_state = _compose_state(
@@ -1025,6 +1037,7 @@ def fit_detection(
         desc="Detect train", unit="epoch",
     ):
         epoch_started = time.monotonic()
+        epoch_start_update = int(cursor["optimizer_update"])
         if epoch == start_epoch and resume is not None:
             order = list(sampler_next)
         else:
@@ -1181,16 +1194,26 @@ def fit_detection(
             best_head["identity"] = head_identity(best_head)
         else:
             stopping["nonimproving_epochs"] = int(stopping["nonimproving_epochs"]) + 1
+        updated = int(cursor["optimizer_update"]) > epoch_start_update
         record = {
             "epoch": epoch,
             "optimizer_update": cursor["optimizer_update"],
             **_epoch_loss_record(component_sums, component_count),
             "val_ap": val_ap,
             "val_ap50": val_ap50,
-            "head_lr": float(optimizer.param_groups[0]["lr"]),
-            "backbone_lr": float(optimizer.param_groups[1]["lr"]) if len(optimizer.param_groups) > 1 else None,
+            "head_lr": float(optimizer.param_groups[0]["lr"]) if updated else None,
+            "backbone_lr": (
+                float(optimizer.param_groups[1]["lr"])
+                if updated and len(optimizer.param_groups) > 1
+                else None
+            ),
             "best_epoch": best_epoch,
             "elapsed_seconds": time.monotonic() - epoch_started,
+            "total_epochs": int(resolved["max_epochs"]),
+            "selected_epoch": best_epoch,
+            "monitor": selected_key,
+            "monitor_value": selected_value,
+            "best_value": best_metric,
         }
         history.append(record)
         sampler_next = _epoch_order(len(train.rows), resolved["seed"], epoch + 1)
@@ -1198,19 +1221,42 @@ def fit_detection(
         state = {"snapshot": snapshot, "head": snapshot["best_head"]}
         persistence.save_live_snapshot(state)
         if improved:
-            persistence.publish_selected_head(state)
+            published_path = persistence.publish_selected_head(state)
+            _log_event(format_selection(
+                "Detect",
+                epoch=int(best_epoch),
+                monitor=selected_key,
+                direction="max",
+                value=float(best_metric),
+                checkpoint=published_path,
+            ))
         if diagnostics is not None:
             diagnostics(copy.deepcopy(history))
-        _log_event(
-            "[Info] Detect train: epoch_complete "
-            f"epoch={record['epoch']} update={record['optimizer_update']} "
-            f"loss={_log_number(record['loss'])} vfl={_log_number(record['vfl'])} "
-            f"l1={_log_number(record['l1'])} giou={_log_number(record['giou'])} "
-            f"val_ap={_log_number(record['val_ap'])} "
-            f"val_ap50={_log_number(record['val_ap50'])} "
-            f"best_epoch={record['best_epoch']} "
-            f"elapsed={record['elapsed_seconds']:.2f}s"
-        )
+        lr_groups = {"head": record["head_lr"] if updated else None}
+        if len(optimizer.param_groups) > 1:
+            lr_groups["backbone"] = record["backbone_lr"] if updated else None
+        _log_event(format_epoch_summary(EpochSummary(
+            "Detect",
+            epoch,
+            int(resolved["max_epochs"]),
+            int(cursor["optimizer_update"]),
+            record["loss"] if updated else None,
+            {
+                name: (record[name] if updated else None)
+                for name in (
+                    "vfl", "l1", "giou", "proposal_loss",
+                    "one_to_one_loss", "one_to_many_loss",
+                    "auxiliary_loss", "denoising_loss",
+                )
+            },
+            {"val_ap": val_ap, "val_ap50": val_ap50},
+            selected_key,
+            selected_value,
+            best_epoch,
+            best_metric,
+            lr_groups,
+            record["elapsed_seconds"],
+        )))
         if (
             resolved["early_stopping_patience"] is not None
             and stopping["nonimproving_epochs"] >= resolved["early_stopping_patience"]

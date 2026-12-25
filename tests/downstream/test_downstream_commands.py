@@ -136,7 +136,12 @@ def test_fresh_process_workflow_and_resume(tmp_path, input_mode):
         "logs/downstream-classify-train.log", "logs/epoch_metrics.classify.csv", "logs/training_curves_classify.pdf",
     }
     branch = cli("train", "branch", *features, *split, "--resume", train / "head_epoch_0001.pth")
-    assert (branch / "logs/epoch_metrics.classify.csv").read_bytes() == (train / "logs/epoch_metrics.classify.csv").read_bytes()
+    def history_rows(path):
+        with path.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.reader(handle))
+        index = rows[0].index("elapsed_seconds")
+        return [[cell for position, cell in enumerate(row) if position != index] for row in rows]
+    assert history_rows(branch / "logs/epoch_metrics.classify.csv") == history_rows(train / "logs/epoch_metrics.classify.csv")
     cli("train", "train", *features, *split, "--resume", train / "head_latest.pth", "--max-epochs", 3)
     assert (train / "head_epoch_0003.pth").is_file()
 
@@ -276,7 +281,13 @@ def test_train_resumes_latest_and_branches_from_earlier_snapshot(trained, tmp_pa
     assert latest.read_bytes() == before
     expected = torch.load(latest, weights_only=True)["fit"]
     actual = torch.load(branch / latest.name, weights_only=True)["fit"]
-    assert actual["history"] == expected["history"]
+    assert [
+        {key: value for key, value in row.items() if key != "elapsed_seconds"}
+        for row in actual["history"]
+    ] == [
+        {key: value for key, value in row.items() if key != "elapsed_seconds"}
+        for row in expected["history"]
+    ]
     torch.testing.assert_close(actual["linear"]["weight"], expected["linear"]["weight"], atol=0, rtol=0)
     progress = source / "logs/epoch_metrics.classify.csv"
     with progress.open("a") as stream:
@@ -392,7 +403,13 @@ def test_augmented_train_resume_only_reencodes_needed_epochs(trained, tmp_path, 
     assert "train epoch=3 augmentation=conservative images in" in log
     expected = torch.load(source / "head_latest.pth", weights_only=True)["fit"]
     actual = torch.load(branch / "head_latest.pth", weights_only=True)["fit"]
-    assert actual["history"] == expected["history"]
+    assert [
+        {key: value for key, value in row.items() if key != "elapsed_seconds"}
+        for row in actual["history"]
+    ] == [
+        {key: value for key, value in row.items() if key != "elapsed_seconds"}
+        for row in expected["history"]
+    ]
     torch.testing.assert_close(actual["linear"]["weight"], expected["linear"]["weight"], atol=0, rtol=0)
 
 
@@ -424,6 +441,15 @@ def test_train_writes_epoch_metrics_and_training_curves(trained) -> None:
             "mean_class_recall_20_plus",
             "completed_steps",
             "last_lambda",
+            "total_epochs",
+            "selected_epoch",
+            "monitor",
+            "monitor_value",
+            "best_value",
+            "elapsed_seconds",
+            "head_lr",
+            "backbone_lr",
+            "readout_lr",
         ]
         rows = list(reader)
 
@@ -572,7 +598,7 @@ def test_training_curves_mark_the_selected_epoch(tmp_path: Path, monkeypatch) ->
             self.path.write_bytes(b"%PDF-1.4\n")
 
     pyplot = types.ModuleType("matplotlib.pyplot")
-    pyplot.subplots = lambda *args, **kwargs: (_Figure(), (_Axis(), _Axis()))
+    pyplot.subplots = lambda *args, **kwargs: (_Figure(), (_Axis(), _Axis(), _Axis()))
     pyplot.close = lambda figure: None
     matplotlib = types.ModuleType("matplotlib")
     matplotlib.use = lambda backend: None
