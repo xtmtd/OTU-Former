@@ -454,10 +454,13 @@ def pretrain(
         3.0,
         "--warmup-epochs",
         help=(
-            "Warmup length in epochs before the cosine decay; finite and "
-            "fractional, warmup-cosine only. Converted as floor(warmup_epochs x "
-            "updates per epoch), so a very small value may warm up for zero "
-            "updates. Rejected with --lr-schedule constant."
+            "Warmup length in epochs before the cosine decay; finite, "
+            "non-negative and fractional, warmup-cosine only. Omitted resolves "
+            "to 3 for warmup-cosine and 0 for constant; explicit 0 disables "
+            "warmup. Converted as floor(warmup_epochs x updates per epoch), so a "
+            "very small value may warm up for zero updates. An explicit nonzero "
+            "value is rejected with --lr-schedule constant; a resumed run keeps "
+            "its saved warmup."
         ),
         rich_help_panel='Optimization',
     ),

@@ -370,10 +370,11 @@ recorded as unverified rather than assumed.
 
 ### `--warmup-epochs`
 
-- **Purpose:** Warmup length in epochs for --lr-schedule warmup-cosine; finite and fractional. Rejected with constant.
+- **Purpose:** Warmup length in epochs for --lr-schedule warmup-cosine; finite, non-negative and fractional. Omitted resolves to 3 with warmup-cosine and 0 with constant; explicit 0 disables warmup. An explicit nonzero value is rejected with constant; a resumed run keeps its saved warmup.
 
 - **Applies to:** `train`
-- **Type / default / values:** `float`; default `0.0`.
+- **Type / default / values:** `float`; parser default `0.0`; effective default `3` with warmup-cosine and `0` with constant.
+- **Constraints / effects:** A resumed run keeps its saved schedule and warmup, rejects an explicit conflict, and never substitutes the new-run default for a saved zero.
 
 
 ### `--trainable-blocks`

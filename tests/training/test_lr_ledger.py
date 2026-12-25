@@ -338,6 +338,7 @@ def test_scalar_dependency_closure_has_no_reverse_import():
         assert getattr(segment_snapshots, name) is getattr(lr_ledger, name), name
     assert segment_snapshots.__all__ == [
         "LR_SCHEDULES",
+        "SNAPSHOT_FORMAT",
         "build_lr_ledger",
         "extend_lr_ledger",
         "lr_at",

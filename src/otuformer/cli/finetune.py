@@ -493,8 +493,11 @@ def finetune(
         0.0,
         "--warmup-epochs",
         help=(
-            "Warmup length in epochs for --lr-schedule warmup-cosine; finite and "
-            "fractional. Rejected with constant."
+            "Warmup length in epochs for --lr-schedule warmup-cosine; finite, "
+            "non-negative and fractional. Omitted resolves to 3 with "
+            "warmup-cosine and 0 with constant; explicit 0 disables warmup. An "
+            "explicit nonzero value is rejected with constant; a resumed run "
+            "keeps its saved warmup."
         ),
         rich_help_panel="Optimization",
     ),

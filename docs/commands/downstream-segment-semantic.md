@@ -340,12 +340,13 @@ Recovery stores the absolute update ledger rather than reconstructing a shorter 
 
 ### `--warmup-epochs`
 
-- **Purpose:** Nonnegative fractional warmup epochs; warmup-cosine only. Uses floor(updates-per-epoch * warmup-epochs), clipped to the original horizon.
+- **Purpose:** Warmup length in epochs (warmup-cosine only); finite, non-negative and fractional. Omitted resolves to 3 with warmup-cosine and 0 with constant; explicit 0 disables warmup. An explicit nonzero value is rejected with constant; a resumed run keeps its saved warmup. Uses floor(updates-per-epoch * warmup-epochs), clipped to the original horizon.
 
 U is the retained-row update count per epoch, not a pixel count or worker count.
 
 - **Applies to:** `train`
-- **Type / default / values:** `float`; default `0.0`
+- **Type / default / values:** `float`; parser default `0.0`; effective default `3` with warmup-cosine and `0` with constant.
+- **Constraints / effects:** An explicit nonzero value with constant is rejected. A resume keeps the saved schedule and warmup and rejects explicit conflicts.
 
 
 ### `--long-tail`

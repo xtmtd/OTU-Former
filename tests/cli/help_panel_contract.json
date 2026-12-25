@@ -5300,7 +5300,7 @@
         "value": 0.0
       },
       "flag_value": null,
-      "help": "Warmup length in epochs for --lr-schedule warmup-cosine; finite and fractional. Rejected with constant.",
+      "help": "Warmup length in epochs for --lr-schedule warmup-cosine; finite, non-negative and fractional. Omitted resolves to 3 with warmup-cosine and 0 with constant; explicit 0 disables warmup. An explicit nonzero value is rejected with constant; a resumed run keeps its saved warmup.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
@@ -7741,7 +7741,7 @@
         "value": 0.0
       },
       "flag_value": null,
-      "help": "Warmup length in epochs; finite and fractional. Active only with --lr-schedule warmup-cosine (or cosine); rejected with constant.",
+      "help": "Warmup length in epochs; finite, non-negative and fractional. Active only with --lr-schedule warmup-cosine (or cosine). Omitted resolves to 3 with warmup-cosine and 0 with constant; explicit 0 disables warmup. An explicit nonzero value is rejected with constant; a resumed run keeps its saved warmup.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
@@ -14812,7 +14812,7 @@
         "value": 0.0
       },
       "flag_value": null,
-      "help": "Warmup length in epochs (warmup-cosine only).",
+      "help": "Warmup length in epochs (warmup-cosine only); finite, non-negative and fractional. Omitted resolves to 3 with warmup-cosine and 0 with constant; explicit 0 disables warmup. An explicit nonzero value is rejected with constant; a resumed run keeps its saved warmup.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
@@ -17960,7 +17960,7 @@
         "value": 0.0
       },
       "flag_value": null,
-      "help": "Warmup length in epochs for --lr-schedule warmup-cosine; finite and fractional. Rejected with constant.",
+      "help": "Warmup length in epochs for --lr-schedule warmup-cosine; finite, non-negative and fractional. Omitted resolves to 3 with warmup-cosine and 0 with constant; explicit 0 disables warmup. An explicit nonzero value is rejected with constant; a resumed run keeps its saved warmup.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
@@ -19710,7 +19710,7 @@
         "value": 3.0
       },
       "flag_value": null,
-      "help": "Warmup length in epochs before the cosine decay; finite and fractional, warmup-cosine only. Converted as floor(warmup_epochs x updates per epoch), so a very small value may warm up for zero updates. Rejected with --lr-schedule constant.",
+      "help": "Warmup length in epochs before the cosine decay; finite, non-negative and fractional, warmup-cosine only. Omitted resolves to 3 for warmup-cosine and 0 for constant; explicit 0 disables warmup. Converted as floor(warmup_epochs x updates per epoch), so a very small value may warm up for zero updates. An explicit nonzero value is rejected with --lr-schedule constant; a resumed run keeps its saved warmup.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",

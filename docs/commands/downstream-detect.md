@@ -312,10 +312,10 @@ Options are grouped by shared role first, then by the leaf-specific options for 
 
 ### `--warmup-epochs`
 
-- **Purpose:** Linear warmup length for the warmup-cosine schedule in fractional epochs.
+- **Purpose:** Warmup length in epochs; finite, non-negative and fractional. Active only with --lr-schedule warmup-cosine (or cosine). Omitted resolves to 3 with warmup-cosine and 0 with constant; explicit 0 disables warmup. An explicit nonzero value is rejected with constant; a resumed run keeps its saved warmup.
 - **Applies to:** `train`
-- **Type / default / values:** `float`; default `0.0`.
-- **Constraints / effects:** Must be finite and nonnegative; active only with `--lr-schedule warmup-cosine` (or its `cosine` alias). Explicit positive warmup with `constant` is rejected; the update horizon caps warmup updates.
+- **Type / default / values:** `float`; parser default `0.0`; effective default `3` with warmup-cosine (or `cosine`) and `0` with constant.
+- **Constraints / effects:** Must be finite and nonnegative; active only with `--lr-schedule warmup-cosine` (or its `cosine` alias). Explicit positive warmup with `constant` is rejected; the update horizon caps warmup updates. A resume keeps the saved schedule and warmup and rejects explicit conflicts.
 
 
 ### `--trainable-blocks`

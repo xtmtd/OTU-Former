@@ -478,7 +478,13 @@ def _build_pretrain_schedules(
     _validate_pretrain_epoch_target(
         args.max_epochs, completed_epochs, schedule_state, original_max_epochs
     )
-    lr_schedule = preflight_pretrain_lr_controls(args, schedule_state)
+    lr_schedule, warmup_epochs = resolve_pretrain_lr_controls(
+        schedule_state,
+        requested=getattr(args, "lr_schedule", None),
+        requested_explicit=bool(getattr(args, "lr_schedule_explicit", False)),
+        warmup_epochs=getattr(args, "warmup_epochs", 0),
+        warmup_explicit=bool(getattr(args, "warmup_epochs_explicit", False)),
+    )
     if lr_schedule == "constant":
         final_lr = float(args.lr)
     else:
@@ -492,11 +498,11 @@ def _build_pretrain_schedules(
             # floor(warmup_epochs x updates per epoch), capped by the planned
             # horizon so the recorded plan can always be resumed.
             warmup_steps = min(
-                int(float(args.warmup_epochs) * steps_per_epoch), total_steps
+                int(float(warmup_epochs) * steps_per_epoch), total_steps
             )
             lr = _cosine_scheduler(
                 args.lr, final_lr, args.max_epochs, steps_per_epoch,
-                warmup_epochs=args.warmup_epochs, start_warmup_value=args.lr * 0.1,
+                warmup_epochs=warmup_epochs, start_warmup_value=args.lr * 0.1,
             )
         metadata = {
             "version": 1,
@@ -626,6 +632,90 @@ def _saved_pretrain_lr_schedule(schedule_state: dict[str, Any]) -> str:
     return saved
 
 
+def _saved_pretrain_warmup(schedule_state: Mapping[str, Any], schedule: str) -> float:
+    if schedule == "constant":
+        return 0.0
+    steps = schedule_state.get("steps_per_epoch")
+    warmup_steps = schedule_state.get("warmup_steps")
+    if isinstance(steps, bool) or not isinstance(steps, (int, float)) or steps <= 0:
+        raise ValueError("saved pretrain schedule requires positive steps_per_epoch")
+    if (
+        isinstance(warmup_steps, bool)
+        or not isinstance(warmup_steps, (int, float))
+        or warmup_steps < 0
+    ):
+        raise ValueError(
+            "saved pretrain warmup-cosine schedule requires non-negative warmup_steps"
+        )
+    return float(warmup_steps) / float(steps)
+
+
+def resolve_pretrain_lr_controls(
+    schedule_state: dict[str, Any] | None,
+    *,
+    requested: str | None,
+    requested_explicit: bool,
+    warmup_epochs: float,
+    warmup_explicit: bool,
+) -> tuple[str, float]:
+    """Resolve pretrain LR mode and warmup without leaking new-run defaults into resume."""
+    from otuformer.training.lr_ledger import (
+        resolve_new_run_warmup,
+        validate_warmup_epochs,
+    )
+
+    if requested is not None and requested not in PRETRAIN_LR_SCHEDULES:
+        raise ValueError(
+            f"unknown --lr-schedule {requested!r}; expected "
+            f"{', '.join(PRETRAIN_LR_SCHEDULES)}"
+        )
+    if warmup_epochs is None:
+        raise ValueError(
+            f"--warmup-epochs must be a finite non-negative number, got {warmup_epochs!r}"
+        )
+    raw_warmup = validate_warmup_epochs(warmup_epochs)
+    if schedule_state is not None:
+        saved = _saved_pretrain_lr_schedule(schedule_state)
+        if requested_explicit and requested != saved:
+            raise ValueError(
+                f"a resumed pretrain run keeps its saved --lr-schedule {saved!r}; "
+                f"got {requested!r}. Start a new run to change the schedule."
+            )
+        saved_warmup = _saved_pretrain_warmup(schedule_state, saved)
+        if saved == "constant":
+            if warmup_explicit and raw_warmup != 0:
+                raise ValueError(
+                    "--warmup-epochs cannot be combined with --lr-schedule constant; "
+                    "constant mode has no warmup phase."
+                )
+        elif warmup_explicit:
+            steps = schedule_state.get("steps_per_epoch")
+            total = schedule_state.get("total_steps")
+            saved_steps = schedule_state.get("warmup_steps")
+            if (
+                isinstance(steps, (int, float))
+                and not isinstance(steps, bool)
+                and steps > 0
+                and isinstance(saved_steps, (int, float))
+                and not isinstance(saved_steps, bool)
+            ):
+                requested_steps = int(float(raw_warmup) * float(steps))
+                if isinstance(total, (int, float)) and not isinstance(total, bool):
+                    requested_steps = min(requested_steps, int(total))
+                if requested_steps != int(saved_steps):
+                    raise ValueError(
+                        "a resumed pretrain run keeps its saved warmup "
+                        f"{saved_warmup!r} epoch(s); got --warmup-epochs "
+                        f"{raw_warmup!r}."
+                    )
+        return saved, saved_warmup
+    effective = requested or "warmup-cosine"
+    warmup = resolve_new_run_warmup(
+        effective, warmup_epochs, explicit=warmup_explicit
+    )
+    return effective, warmup
+
+
 def resolve_pretrain_lr_schedule(
     schedule_state: dict[str, Any] | None,
     *,
@@ -635,38 +725,13 @@ def resolve_pretrain_lr_schedule(
     warmup_explicit: bool,
 ) -> str:
     """Resolve one pretrain LR mode before any output or optimizer mutation."""
-    if requested is not None and requested not in PRETRAIN_LR_SCHEDULES:
-        raise ValueError(
-            f"unknown --lr-schedule {requested!r}; expected "
-            f"{', '.join(PRETRAIN_LR_SCHEDULES)}"
-        )
-    saved = None
-    if isinstance(schedule_state, dict):
-        saved = _saved_pretrain_lr_schedule(schedule_state)
-        if requested_explicit and requested != saved:
-            raise ValueError(
-                f"a resumed pretrain run keeps its saved --lr-schedule {saved!r}; "
-                f"got {requested!r}. Start a new run to change the schedule."
-            )
-    # The option is a finite nonnegative epoch count; the kernel floors it to
-    # whole optimizer updates. Booleans and non-numeric values are not counts.
-    if isinstance(warmup_epochs, bool) or not isinstance(warmup_epochs, (int, float)):
-        raise ValueError(
-            f"--warmup-epochs must be a finite non-negative number, got {warmup_epochs!r}"
-        )
-    warmup = float(warmup_epochs)
-    if not math.isfinite(warmup) or warmup < 0:
-        raise ValueError(
-            f"--warmup-epochs must be finite and non-negative, got {warmup_epochs!r}"
-        )
-    effective = saved if saved is not None else (requested or "warmup-cosine")
-    if effective == "constant":
-        if warmup_explicit:
-            raise ValueError(
-                "--warmup-epochs cannot be combined with --lr-schedule constant; "
-                "constant mode has no warmup phase."
-            )
-    return effective
+    return resolve_pretrain_lr_controls(
+        schedule_state,
+        requested=requested,
+        requested_explicit=requested_explicit,
+        warmup_epochs=warmup_epochs,
+        warmup_explicit=warmup_explicit,
+    )[0]
 
 
 def preflight_pretrain_lr_controls(

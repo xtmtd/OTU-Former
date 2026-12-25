@@ -312,10 +312,10 @@ otuformer downstream detect predict --resume --head detect-fit/head.pth \
 
 ### `--warmup-epochs`
 
-- **用途:** warmup-cosine 调度的线性预热长度，以小数轮数表示。
+- **用途:** warmup-cosine 调度的线性预热长度，以小数轮数表示。省略时 warmup-cosine 解析为 3、constant 解析为 0；显式 0 关闭 warmup。
 - **适用命令:** `train`
-- **类型/默认值/取值:** `float`；默认 `0.0`。
-- **约束/影响:** 必须有限且非负；仅与 `--lr-schedule warmup-cosine`（或其别名 `cosine`）一起有效。显式正值配合 `constant` 会拒绝；更新周期会限制预热更新数。
+- **类型/默认值/取值:** `float`；解析器默认 `0.0`；有效默认 warmup-cosine（或 `cosine`）为 `3`，constant 为 `0`。
+- **约束/影响:** 必须有限且非负；仅与 `--lr-schedule warmup-cosine`（或其别名 `cosine`）一起有效。显式正值配合 `constant` 会拒绝；更新周期会限制预热更新数。续跑保持已保存的调度与 warmup，并拒绝显式冲突。
 
 
 ### `--trainable-blocks`

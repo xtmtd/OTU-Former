@@ -1454,27 +1454,40 @@ def resolve_finetune_lr_controls(
                 f"learning rate; got --lr-schedule {requested!r}. Start a new "
                 "run to change the schedule."
             )
-    warmup = 0.0 if warmup_epochs is None else float(warmup_epochs)
-    if not math.isfinite(warmup) or warmup < 0:
-        raise ValueError(
-            f"--warmup-epochs must be finite and non-negative, got {warmup_epochs!r}"
-        )
-    effective = saved_schedule or requested
-    if effective == "constant":
-        if warmup_explicit and warmup != 0:
-            raise ValueError(
-                "--warmup-epochs cannot be combined with --lr-schedule "
-                "constant; constant mode has no warmup phase."
-            )
-        warmup = 0.0
-    elif (
-        saved_warmup is not None
-        and warmup_explicit
-        and not math.isclose(warmup, saved_warmup, rel_tol=1e-9, abs_tol=1e-12)
-    ):
-        raise ValueError(
-            f"a resumed fine-tune keeps its saved warmup {saved_warmup!r} "
-            f"epoch(s); got --warmup-epochs {warmup!r}."
+    from otuformer.training.lr_ledger import (
+        resolve_new_run_warmup,
+        validate_warmup_epochs,
+    )
+
+    requested_warmup = validate_warmup_epochs(warmup_epochs)
+    if saved_schedule is not None:
+        effective = saved_schedule
+        if effective == "constant":
+            if warmup_explicit and requested_warmup not in (None, 0.0):
+                raise ValueError(
+                    "--warmup-epochs cannot be combined with --lr-schedule "
+                    "constant; constant mode has no warmup phase."
+                )
+            warmup = 0.0
+        else:
+            if warmup_explicit:
+                if requested_warmup is None:
+                    raise ValueError(
+                        "--warmup-epochs must be a finite non-negative number"
+                    )
+                if saved_warmup is not None and not math.isclose(
+                    requested_warmup, saved_warmup, rel_tol=1e-9, abs_tol=1e-12
+                ):
+                    raise ValueError(
+                        f"a resumed fine-tune keeps its saved warmup "
+                        f"{saved_warmup!r} epoch(s); got --warmup-epochs "
+                        f"{requested_warmup!r}."
+                    )
+            warmup = 0.0 if saved_warmup is None else saved_warmup
+    else:
+        effective = requested
+        warmup = resolve_new_run_warmup(
+            effective, warmup_epochs, explicit=warmup_explicit
         )
     return effective, warmup
 

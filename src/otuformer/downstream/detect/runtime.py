@@ -232,10 +232,20 @@ def validate_detect_request(
         if schedule not in ("constant", "cosine"):
             raise ValueError("--lr-schedule must be constant or warmup-cosine")
         result["lr_schedule"] = schedule
-        warmup = _finite(result.get("warmup_epochs", 0.0), "warmup_epochs", low=0)
-        if warmup > 0 and schedule == "constant":
-            raise ValueError("--warmup-epochs is active only with --lr-schedule warmup-cosine")
-        result["warmup_epochs"] = warmup
+        from otuformer.training.lr_ledger import (
+            resolve_new_run_warmup,
+            validate_warmup_epochs,
+        )
+        if result.get("resume"):
+            warmup = validate_warmup_epochs(result.get("warmup_epochs", 0.0))
+            result["warmup_epochs"] = 0.0 if warmup is None else warmup
+        else:
+            warmup = resolve_new_run_warmup(
+                "warmup-cosine" if schedule == "cosine" else "constant",
+                result.get("warmup_epochs", 0.0),
+                explicit="warmup_epochs" in explicit_options,
+            )
+            result["warmup_epochs"] = warmup
         trainable = result.get("trainable_blocks", 0)
         if isinstance(trainable, bool) or not isinstance(trainable, int) or trainable < 0:
             raise ValueError("--trainable-blocks must be a non-negative integer")
@@ -929,6 +939,74 @@ def _preflight_training_geometry(
             del row_levels, row_result, geometry_levels, inventory, target
 
 
+def resolve_detection_lr_controls(
+    values: Mapping[str, Any],
+    *,
+    saved_settings: Mapping[str, Any] | None = None,
+    explicit_options: frozenset[str] = frozenset(),
+) -> tuple[str, float]:
+    """Resolve detection LR mode/warmup with saved policy before new defaults."""
+    from otuformer.training.lr_ledger import (
+        resolve_new_run_warmup,
+        validate_warmup_epochs,
+    )
+
+    def alias(schedule: Any) -> str:
+        value = str(schedule or "constant").lower()
+        return "cosine" if value == "warmup-cosine" else value
+
+    if saved_settings is None:
+        schedule = alias(values.get("lr_schedule"))
+        if schedule not in ("constant", "cosine"):
+            raise ValueError("--lr-schedule must be constant or warmup-cosine")
+        warmup = resolve_new_run_warmup(
+            "warmup-cosine" if schedule == "cosine" else "constant",
+            values.get("warmup_epochs", 0.0),
+            explicit="warmup_epochs" in explicit_options,
+        )
+        return schedule, warmup
+    saved_schedule = alias(saved_settings.get("lr_schedule", "constant"))
+    if saved_schedule not in ("constant", "cosine"):
+        raise ValueError(
+            f"saved lr_schedule must be one of ('constant', 'cosine'), got {saved_schedule!r}"
+        )
+    saved_raw = saved_settings.get("warmup_epochs", 0.0)
+    if saved_raw is None:
+        saved_warmup = 0.0
+    else:
+        saved_warmup = validate_warmup_epochs(saved_raw)
+        if saved_warmup is None:
+            saved_warmup = 0.0
+    if saved_schedule == "constant" and saved_warmup != 0:
+        raise ValueError("saved constant lr_schedule requires warmup_epochs=0")
+    if "lr_schedule" in explicit_options:
+        if alias(values.get("lr_schedule")) != saved_schedule:
+            raise ValueError(
+                f"a resumed detection run keeps its saved --lr-schedule "
+                f"{saved_schedule!r}; got {values.get('lr_schedule')!r}"
+            )
+    if "warmup_epochs" in explicit_options:
+        requested_warmup = validate_warmup_epochs(values.get("warmup_epochs"))
+        if requested_warmup is None:
+            raise ValueError("--warmup-epochs must be a finite non-negative number")
+        if saved_schedule == "constant" and requested_warmup != 0:
+            raise ValueError(
+                "--warmup-epochs cannot be combined with --lr-schedule constant; "
+                "constant mode has no warmup phase."
+            )
+        if not math.isclose(
+            requested_warmup, float(saved_warmup), rel_tol=1e-9, abs_tol=1e-12
+        ):
+            raise ValueError(
+                f"a resumed detection run keeps its saved warmup "
+                f"{saved_warmup!r}; got --warmup-epochs {requested_warmup!r}"
+            )
+        warmup = requested_warmup
+    else:
+        warmup = float(saved_warmup)
+    return saved_schedule, warmup
+
+
 def run_detect_train(
     request: Mapping[str, Any], *,
     explicit_options: frozenset[str] = frozenset(),
@@ -952,6 +1030,20 @@ def run_detect_train(
         )
     except (ValueError, OSError, FileExistsError) as error:
         raise ValueError(str(error)) from error
+    resume_payload = None
+    needs_recover = False
+    if resume is not None:
+        resume_payload, needs_recover = _preview_resume_snapshot(resume, out_dir)
+    saved_settings = (
+        ((resume_payload or {}).get("binding") or {}).get("settings")
+        if resume_payload is not None
+        else None
+    )
+    values["lr_schedule"], values["warmup_epochs"] = resolve_detection_lr_controls(
+        values,
+        saved_settings=saved_settings,
+        explicit_options=explicit_options,
+    )
     device = _resolve_device(str(values["device"]), needs_encoder=True)
     _warn_device(device)
     _apply_cpu_budget(values["cpus"])
@@ -990,10 +1082,7 @@ def run_detect_train(
         _preflight_training_geometry(
             train, source, fusion_recipe, plan, recipe_obj
         )
-        resume_payload = None
-        needs_recover = False
         if resume is not None:
-            resume_payload, needs_recover = _preview_resume_snapshot(resume, out_dir)
             from .training import validate_detection_resume
 
             validate_detection_resume(

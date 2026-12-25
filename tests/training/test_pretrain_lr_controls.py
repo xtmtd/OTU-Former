@@ -206,7 +206,7 @@ def test_unknown_or_conflicting_schedule_fails_before_restore():
 
 def test_fractional_warmup_uses_floored_updates():
     lr, _, _, _, metadata = _build(
-        _args(warmup_epochs=0.5), steps_per_epoch=4
+        _args(warmup_epochs=0.5, warmup_epochs_explicit=True), steps_per_epoch=4
     )
     np.testing.assert_array_equal(
         lr,
@@ -215,7 +215,7 @@ def test_fractional_warmup_uses_floored_updates():
     assert metadata["warmup_steps"] == 2
     # An integer request still means exactly the same warmup updates.
     integer_lr, _, _, _, integer_metadata = _build(
-        _args(warmup_epochs=1), steps_per_epoch=4
+        _args(warmup_epochs=1, warmup_epochs_explicit=True), steps_per_epoch=4
     )
     assert integer_metadata["warmup_steps"] == 4
     np.testing.assert_array_equal(
@@ -225,7 +225,9 @@ def test_fractional_warmup_uses_floored_updates():
 
 
 def test_tiny_fraction_may_warm_up_for_zero_updates():
-    lr, _, _, _, metadata = _build(_args(warmup_epochs=0.1), steps_per_epoch=4)
+    lr, _, _, _, metadata = _build(
+        _args(warmup_epochs=0.1, warmup_epochs_explicit=True), steps_per_epoch=4
+    )
     assert metadata["warmup_steps"] == 0
     np.testing.assert_array_equal(
         lr,

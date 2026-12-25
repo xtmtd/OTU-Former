@@ -487,10 +487,27 @@ def validate_request(
             raise SegmentInputError(
                 "invalid_parameter", "boundary_weight must be finite and non-negative"
             )
-        if str(values.get("lr_schedule") or "constant") != "warmup-cosine" and float(values.get("warmup_epochs") or 0.0):
-            raise SegmentInputError(
-                "inactive_warmup", "--warmup-epochs applies only to --lr-schedule warmup-cosine"
-            )
+        schedule = str(values.get("lr_schedule") or "constant")
+        if schedule not in ("constant", "warmup-cosine"):
+            raise SegmentInputError("invalid_parameter", "--lr-schedule must be constant or warmup-cosine")
+        from otuformer.training.lr_ledger import (
+            resolve_new_run_warmup,
+            validate_warmup_epochs,
+        )
+        if values.get("resume"):
+            try:
+                validate_warmup_epochs(values.get("warmup_epochs"))
+            except ValueError as exc:
+                raise SegmentInputError("invalid_parameter", str(exc)) from exc
+        else:
+            try:
+                resolve_new_run_warmup(
+                    schedule,
+                    values.get("warmup_epochs"),
+                    explicit="warmup_epochs" in explicit_options,
+                )
+            except ValueError as exc:
+                raise SegmentInputError("invalid_parameter", str(exc)) from exc
         if (
             str(values.get("augmentation") or "none") in ("conservative", "native")
             and _given(values, "spatial_input")
@@ -1485,6 +1502,78 @@ def _automatic_training(source, train, val, settings, request, protected, resume
         raise
 
 
+def resolve_semantic_lr_controls(
+    values: Mapping[str, Any],
+    *,
+    saved_settings: Mapping[str, Any] | None = None,
+    explicit_options: frozenset[str] = frozenset(),
+) -> tuple[str, float]:
+    """Resolve semantic LR mode/warmup, applying saved policy before new defaults."""
+    import math
+
+    from otuformer.training.lr_ledger import (
+        resolve_new_run_warmup,
+        validate_warmup_epochs,
+    )
+
+    if saved_settings is None:
+        schedule = str(values.get("lr_schedule") or "constant")
+        if schedule not in ("constant", "warmup-cosine"):
+            raise ValueError(
+                "--lr-schedule must be constant or warmup-cosine"
+            )
+        warmup = resolve_new_run_warmup(
+            schedule,
+            values.get("warmup_epochs"),
+            explicit="warmup_epochs" in explicit_options,
+        )
+        return schedule, warmup
+    saved_schedule = saved_settings.get("lr_schedule", "constant")
+    if saved_schedule not in ("constant", "warmup-cosine"):
+        raise ValueError(
+            f"saved lr_schedule must be one of ('constant', 'warmup-cosine'), got {saved_schedule!r}"
+        )
+    saved_raw = saved_settings.get("warmup_epochs", 0.0)
+    if saved_raw is None:
+        saved_warmup = 0.0
+    else:
+        try:
+            saved_warmup = validate_warmup_epochs(saved_raw)
+        except ValueError as exc:
+            raise ValueError("saved warmup_epochs is invalid") from exc
+        if saved_warmup is None:
+            saved_warmup = 0.0
+    if saved_schedule == "constant" and saved_warmup != 0:
+        raise ValueError("saved constant lr_schedule requires warmup_epochs=0")
+    if "lr_schedule" in explicit_options:
+        requested_schedule = str(values.get("lr_schedule") or "constant")
+        if requested_schedule != saved_schedule:
+            raise ValueError(
+                f"a resumed semantic run keeps its saved --lr-schedule {saved_schedule!r}; "
+                f"got {requested_schedule!r}"
+            )
+    if "warmup_epochs" in explicit_options:
+        requested_warmup = validate_warmup_epochs(values.get("warmup_epochs"))
+        if requested_warmup is None:
+            raise ValueError("--warmup-epochs must be a finite non-negative number")
+        if saved_schedule == "constant" and requested_warmup != 0:
+            raise ValueError(
+                "--warmup-epochs cannot be combined with --lr-schedule constant; "
+                "constant mode has no warmup phase."
+            )
+        if not math.isclose(
+            requested_warmup, float(saved_warmup), rel_tol=1e-9, abs_tol=1e-12
+        ):
+            raise ValueError(
+                f"a resumed semantic run keeps its saved warmup {saved_warmup!r}; "
+                f"got --warmup-epochs {requested_warmup!r}"
+            )
+        warmup = requested_warmup
+    else:
+        warmup = float(saved_warmup)
+    return saved_schedule, warmup
+
+
 @_run_lifecycle("train")
 def run_train(
     request: Mapping[str, Any], *, explicit_options: frozenset[str] = frozenset()
@@ -1493,6 +1582,7 @@ def run_train(
     from .head import fit_head
 
     validate_request("train", request, explicit_options=explicit_options)
+    request = dict(request)
     resume = Path(request["resume"]) if _given(request, "resume") else None
     in_place = resume is not None and resume.expanduser().resolve(strict=False) == (
         Path(request["out_dir"]).expanduser() / "head_latest.pth"
@@ -1542,6 +1632,18 @@ def run_train(
             raise ValueError("unknown or invalid training execution record")
     if pending.exists() and resume_state is not None and not resume_state.get("execution"):
         raise ValueError("pending automatic training attempt cannot switch to legacy resume")
+    saved_settings = (
+        ((resume_state or {}).get("identity") or {}).get("settings")
+        if resume_state is not None
+        else None
+    )
+    schedule, warmup = resolve_semantic_lr_controls(
+        request,
+        saved_settings=saved_settings,
+        explicit_options=explicit_options,
+    )
+    request["lr_schedule"] = schedule
+    request["warmup_epochs"] = warmup
     source_expected = None
     if resume_state is not None:
         stored_identity = resume_state.get("identity") or {}

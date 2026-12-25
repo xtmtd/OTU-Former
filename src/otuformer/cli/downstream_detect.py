@@ -318,7 +318,7 @@ def train_command(
     ),
     warmup_epochs: float = typer.Option(
         0.0, "--warmup-epochs",
-        help="Warmup length in epochs; finite and fractional. Active only with --lr-schedule warmup-cosine (or cosine); rejected with constant.",
+        help="Warmup length in epochs; finite, non-negative and fractional. Active only with --lr-schedule warmup-cosine (or cosine). Omitted resolves to 3 with warmup-cosine and 0 with constant; explicit 0 disables warmup. An explicit nonzero value is rejected with constant; a resumed run keeps its saved warmup.",
         rich_help_panel="Optimization",
     ),
     trainable_blocks: int = typer.Option(

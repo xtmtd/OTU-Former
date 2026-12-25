@@ -23,8 +23,9 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
 
     from .commands import validate_training_controls
 
+    resolved_warmup = None
     if operation == "train":
-        validate_training_controls(values, explicit)
+        resolved_warmup = validate_training_controls(values, explicit)
 
     from .commands import _calibration_artifact, _head_identity, _role_reuse_checks
     from .context import gallery_identity, prepare_features, selection
@@ -94,6 +95,8 @@ def prepare(operation: str, values: Mapping[str, Any], *, explicit=frozenset()) 
                 ),
             }
     prepared = prepare_features(feature_values)
+    if resolved_warmup is not None:
+        prepared["_resolved_warmup_epochs"] = resolved_warmup
     identity = prepared["_feature_identity"]
     prepared_encoder = prepared.get("_encoder")
     if operation in ("predict", "calibrate") and values.get("head"):

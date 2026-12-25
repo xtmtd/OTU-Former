@@ -283,11 +283,11 @@ Recognized normalization modules are LayerNorm, GroupNorm, BatchNorm, InstanceNo
 
 ### `--warmup-epochs`
 
-- **Purpose:** Warmup length in epochs before the cosine decay; finite and fractional, warmup-cosine only. Converted as floor(warmup_epochs x updates per epoch), so a very small value may warm up for zero updates. Rejected with --lr-schedule constant.
+- **Purpose:** Warmup length in epochs before the cosine decay; finite, non-negative and fractional, warmup-cosine only. Omitted resolves to 3 for warmup-cosine and 0 for constant; explicit 0 disables warmup. Converted as floor(warmup_epochs x updates per epoch), so a very small value may warm up for zero updates. An explicit nonzero value is rejected with --lr-schedule constant; a resumed run keeps its saved warmup.
 
-- **Type / default / values:** `float`; default `3`.
+- **Type / default / values:** `float`; parser default `3`; effective default `3` with warmup-cosine and `0` with constant.
 
-- **Constraints / effects:** The converted warmup is capped by the planned update horizon, and a resume replays the saved warmup update count instead of recomputing it. Momentum and teacher-temperature schedules are unaffected.
+- **Constraints / effects:** The converted warmup is capped by the planned update horizon, and a resume replays the saved warmup update count instead of recomputing it; an explicit conflicting warmup is rejected. Momentum and teacher-temperature schedules are unaffected.
 
 
 ### `--lr-schedule`

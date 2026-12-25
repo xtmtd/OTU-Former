@@ -118,6 +118,7 @@ from .pretrain_recipe import (
     _pretrain_optimizer_groups,
     _report_restored_weight_decay,
     _resolve_pretrain_recipe,
+    resolve_pretrain_lr_controls,
     _ResolvedPretrainRecipe,
     _ssl_display_config,
     _synchronize_dino_teacher,
@@ -1297,14 +1298,21 @@ def run_pretrain(
         )
 
     if start_epoch < int(args.max_epochs):
+        start_schedule, start_warmup = resolve_pretrain_lr_controls(
+            schedule_state,
+            requested=getattr(args, "lr_schedule", None),
+            requested_explicit=bool(getattr(args, "lr_schedule_explicit", False)),
+            warmup_epochs=getattr(args, "warmup_epochs", 0),
+            warmup_explicit=bool(getattr(args, "warmup_epochs_explicit", False)),
+        )
         print(format_training_start(
             "Pretrain",
             resuming=resume_ckpt is not None,
             start_epoch=start_epoch + 1,
             total_epochs=int(args.max_epochs),
             optimizer_update=accepted_updates,
-            schedule=str(getattr(args, "lr_schedule", "warmup-cosine")),
-            warmup_epochs=float(getattr(args, "warmup_epochs", 3.0)),
+            schedule=start_schedule,
+            warmup_epochs=float(start_warmup),
             validation_every=(
                 int(args.save_every_epochs)
                 if compute_embedding_metrics and not manifest_unavailable

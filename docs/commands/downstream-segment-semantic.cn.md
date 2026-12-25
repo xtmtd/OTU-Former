@@ -340,12 +340,13 @@ schedule 按实际 optimizer updates 索引，不按原始 CSV 行数。
 
 ### `--warmup-epochs`
 
-- **用途:** 非负有限数，可为小数，只适用于 warmup-cosine。warmup 更新数为 floor(U × warmup-epochs)，限制到原始 horizon；constant 下非零值拒绝。
+- **用途:** 非负有限小数，可为小数，只适用于 warmup-cosine。省略时 warmup-cosine 解析为 3、constant 解析为 0；显式 0 关闭 warmup。warmup 更新数为 floor(U × warmup-epochs)，限制到原始 horizon。
 
 U 为有效训练行决定的每 epoch 更新数，不是像素或 worker 数。
 
 - **适用:** `train`
-- **类型/默认值/取值:** `float`; 默认 `0.0`。
+- **类型/默认值/取值:** `float`; 解析器默认 `0.0`；有效默认 warmup-cosine 为 `3`，constant 为 `0`。
+- **约束/影响:** constant 下显式非零值会被拒绝；续跑保持已保存的调度与 warmup，并拒绝显式冲突。
 
 
 ### `--long-tail`

@@ -283,11 +283,11 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 ### `--warmup-epochs`
 
-- **用途:** cosine 衰减前的 warmup 长度（epoch），允许有限小数，仅 warmup-cosine 使用。按 floor(warmup_epochs x 每 epoch 更新数) 换算，因此极小的值可能预热 0 次更新。与 `--lr-schedule constant` 同时给出会被拒绝。
+- **用途:** cosine 衰减前的 warmup 长度（epoch），允许有限非负小数，仅 warmup-cosine 使用。省略时 warmup-cosine 解析为 3、constant 解析为 0；显式 0 关闭 warmup。按 floor(warmup_epochs x 每 epoch 更新数) 换算，因此极小的值可能预热 0 次更新。与 `--lr-schedule constant` 同时给出显式非零值会被拒绝。
 
-- **类型/默认值/取值:** `float`; 默认 `3`。
+- **类型/默认值/取值:** `float`; 解析器默认 `3`；有效默认 warmup-cosine 为 `3`，constant 为 `0`。
 
-- **约束/影响:** 换算结果以计划更新总数为上限；续跑按已保存的 warmup 更新数重放，不重新计算。动量与 teacher 温度调度不受影响。
+- **约束/影响:** 换算结果以计划更新总数为上限；续跑按已保存的 warmup 更新数重放，不重新计算，显式冲突值会被拒绝。动量与 teacher 温度调度不受影响。
 
 
 ### `--lr-schedule`

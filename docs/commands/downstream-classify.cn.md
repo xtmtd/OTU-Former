@@ -356,10 +356,11 @@ otuformer downstream classify predict \
 
 ### `--warmup-epochs`
 
-- **用途:** `--lr-schedule warmup-cosine` 的 warmup 长度（epoch），允许有限小数。与 `constant` 同时给出会被拒绝。
+- **用途:** `--lr-schedule warmup-cosine` 的 warmup 长度（epoch），允许有限非负小数。省略时 warmup-cosine 解析为 3、constant 解析为 0；显式 0 关闭 warmup。与 `constant` 同时给出显式非零值会被拒绝。
 
 - **适用:** `train`
-- **类型/默认值/取值:** `float`; 默认 `0.0`。
+- **类型/默认值/取值:** `float`; 解析器默认 `0.0`；有效默认 warmup-cosine 为 `3`，constant 为 `0`。
+- **约束/影响:** 续跑保持已保存的调度与 warmup，拒绝显式冲突，不会用新运行默认值覆盖已保存的 0。
 
 
 ### `--trainable-blocks`

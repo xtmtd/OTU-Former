@@ -409,23 +409,28 @@ def _publish_deployment(
     }
     return {"head": head_record, "encoder": encoder_record}
 
-def validate_training_controls(values: Mapping[str, Any], explicit) -> None:
+def validate_training_controls(values: Mapping[str, Any], explicit) -> float | None:
     """Reject inactive or contradictory classify training controls before output."""
     import math
+
+    from otuformer.training.lr_ledger import (
+        resolve_new_run_warmup,
+        validate_warmup_epochs,
+    )
 
     schedule = str(values.get("lr_schedule") or "constant").lower()
     if schedule not in LR_SCHEDULES:
         raise ValueError(
             f"--lr-schedule must be constant or warmup-cosine, got {schedule!r}"
         )
-    warmup = values.get("warmup_epochs")
-    warmup = 0.0 if warmup is None else float(warmup)
-    if not math.isfinite(warmup) or warmup < 0:
-        raise ValueError("--warmup-epochs must be finite and non-negative")
-    if schedule == "constant" and "warmup_epochs" in set(explicit) and warmup != 0:
-        raise ValueError(
-            "--warmup-epochs cannot be combined with --lr-schedule constant; "
-            "constant mode has no warmup phase."
+    if values.get("resume"):
+        validate_warmup_epochs(values.get("warmup_epochs"))
+        resolved_warmup = None
+    else:
+        resolved_warmup = resolve_new_run_warmup(
+            schedule,
+            values.get("warmup_epochs"),
+            explicit="warmup_epochs" in set(explicit),
         )
     blocks = values.get("trainable_blocks")
     blocks = 0 if blocks is None else int(blocks)
@@ -451,7 +456,7 @@ def validate_training_controls(values: Mapping[str, Any], explicit) -> None:
             raise ValueError(
                 "--trainable-blocks > 0 requires --checkpoint and --input-images-dir."
             )
-
+    return resolved_warmup
 
 
 
@@ -547,11 +552,14 @@ def preflight_training_scope(values: Mapping[str, Any], prepared: Mapping[str, A
 
 def run_train(values: Mapping[str, Any], out_dir: Path) -> dict[str, Any]:
     out_dir = Path(out_dir)
+    values = dict(values)
     train = selection(values, "train_data", "train")
     val = selection(values, "val_data", "val")
     check_role_pair(train, val)
 
     resume = values.get("_resume")
+    if not resume and values.get("_resolved_warmup_epochs") is not None:
+        values["warmup_epochs"] = float(values["_resolved_warmup_epochs"])
     fit_settings = (
         dict(resume["settings"])
         if resume

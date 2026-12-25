@@ -254,11 +254,11 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 ### `--warmup-epochs`
 
-- **Purpose:** Warmup length in epochs for --lr-schedule warmup-cosine; finite and fractional. Rejected with constant.
+- **Purpose:** Warmup length in epochs for --lr-schedule warmup-cosine; finite, non-negative and fractional. Omitted resolves to 3 with warmup-cosine and 0 with constant; explicit 0 disables warmup. An explicit nonzero value is rejected with constant; a resumed run keeps its saved warmup.
 
-- **Type / default / values:** `float`; default `0.0`.
+- **Type / default / values:** `float`; parser default `0.0`; effective default `3` with warmup-cosine and `0` with constant.
 
-- **Constraints / effects:** The discrete kernel floors `warmup_epochs x updates_per_epoch` updates, so `0` is cosine decay without warmup; a resume keeps the saved warmup.
+- **Constraints / effects:** The discrete kernel floors `warmup_epochs x updates_per_epoch` updates, so `0` is cosine decay without warmup; a resume keeps the saved warmup and rejects an explicit conflict.
 
 
 ### `--freeze-ratio`

@@ -8,6 +8,7 @@ share the scalar arithmetic plus the ordered group cursor.
 
 from __future__ import annotations
 
+import math
 from typing import Any, Mapping, Sequence
 
 import numpy as np
@@ -17,6 +18,8 @@ from .step_schedule import cosine_schedule
 
 __all__ = [
     "LR_SCHEDULES",
+    "validate_warmup_epochs",
+    "resolve_new_run_warmup",
     "build_lr_ledger",
     "extend_lr_ledger",
     "lr_at",
@@ -28,6 +31,50 @@ __all__ = [
 ]
 
 LR_SCHEDULES = ("constant", "warmup-cosine")
+WARMUP_DEFAULT_NEW_RUN_EPOCHS = 3.0
+
+
+def validate_warmup_epochs(value: float | int | None) -> float | None:
+    """Return a finite non-negative warmup value, or None when omitted."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(
+            f"--warmup-epochs must be a finite non-negative number, got {value!r}"
+        )
+    warmup = float(value)
+    if not math.isfinite(warmup) or warmup < 0:
+        raise ValueError(
+            f"--warmup-epochs must be finite and non-negative, got {value!r}"
+        )
+    return warmup
+
+
+def resolve_new_run_warmup(
+    schedule: str, value: float | None, *, explicit: bool
+) -> float:
+    """Resolve conditional warmup for a new run without touching saved state."""
+    if schedule not in LR_SCHEDULES:
+        raise ValueError(
+            f"unknown --lr-schedule {schedule!r}; expected {', '.join(LR_SCHEDULES)}"
+        )
+    warmup = validate_warmup_epochs(value)
+    if schedule == "constant":
+        if explicit and warmup is not None and warmup != 0:
+            raise ValueError(
+                "--warmup-epochs cannot be combined with --lr-schedule constant; "
+                "constant mode has no warmup phase."
+            )
+        return 0.0
+    if not explicit:
+        return WARMUP_DEFAULT_NEW_RUN_EPOCHS
+    if warmup is None:
+        raise ValueError(
+            "--warmup-epochs must be a finite non-negative number when supplied explicitly"
+        )
+    return warmup
+
+
 COSINE_KERNEL = "stepwise-cosine-v1"
 CONSTANT_KERNEL = "constant-v1"
 _LEDGER_FIELDS = {

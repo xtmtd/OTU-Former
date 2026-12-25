@@ -419,6 +419,15 @@ def command_names() -> Sequence[str]:
 # command, never creates an output directory, and never grants approval.
 
 _READ_ONLY_COMMANDS = ("doctor",)
+_WARMUP_TRAINING_COMMANDS = frozenset(
+    {
+        "pretrain",
+        "finetune",
+        "downstream classify train",
+        "downstream segment semantic train",
+        "downstream detect train",
+    }
+)
 _FINETUNE_EXPERIMENT_OPTIONS: tuple[str, ...] | None = None
 
 # Path roles that must never overlap the chosen output directory.
@@ -725,6 +734,40 @@ def validate_parameters(command: str, explicit: Mapping[str, Any]) -> dict[str, 
         _apply_ssl_conditional_provenance(
             explicit_values, provenance, unresolved
         )
+
+    if command in _WARMUP_TRAINING_COMMANDS and "warmup_epochs" in values:
+        raw_warmup = values.get("warmup_epochs")
+        if (
+            isinstance(raw_warmup, bool)
+            or not isinstance(raw_warmup, (int, float))
+            or not math.isfinite(float(raw_warmup))
+            or float(raw_warmup) < 0
+        ):
+            raise ValueError(
+                f"--warmup-epochs must be finite and non-negative, got {raw_warmup!r}"
+            )
+        if inherited_run:
+            for name in ("lr_schedule", "warmup_epochs"):
+                if name in entries and name not in explicit_values:
+                    provenance[name] = "omitted-inherited"
+            unresolved.append(
+                "omitted lr_schedule and warmup_epochs settings inherit from "
+                "the resumed run and are confirmed at execution"
+            )
+        else:
+            schedule = str(values.get("lr_schedule") or "constant").lower()
+            if schedule == "cosine":
+                schedule = "warmup-cosine"
+            warmup_explicit = "warmup_epochs" in explicit_values
+            if schedule == "constant":
+                if warmup_explicit and float(raw_warmup) != 0:
+                    raise ValueError(
+                        "--warmup-epochs cannot be combined with --lr-schedule "
+                        "constant; constant mode has no warmup phase."
+                    )
+                values["warmup_epochs"] = 0.0
+            elif not warmup_explicit:
+                values["warmup_epochs"] = 3.0
 
     return {
         "command": command,
