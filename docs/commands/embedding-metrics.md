@@ -50,11 +50,19 @@ to them rather than restating them.
 `extract` writes `metrics.csv` when `--label-csv` provides at least two classes.
 All three commands use the same embedding field names: `kNN_Acc_k1`, `kNN_Acc_k5`,
 `kNN_Acc_k20`, `Linear_Probing_Acc`, `Linear_Probing_Balanced_Acc`, `mAP`,
-`Recall@k`, and `Silhouette_Score`. `pretrain` and `finetune` also append
-completed-epoch fields to their existing `metrics.<task>.csv` rows with
-`split=training_epoch` (objective, update count, elapsed time, and applicable
-optimizer-group LR columns); embedding cells stay blank on those rows and
-epoch-only fields stay blank on evaluation rows.
+`Recall@k`, and `Silhouette_Score`. `pretrain` and `finetune` also append the completed-epoch training summary to
+each evaluation row in `metrics.<task>.csv`: `total_epochs`, update count,
+`train_loss`, elapsed time and semantic optimizer-group LR columns (`lr` for a
+single group, `decay_lr`/`no_decay_lr` for a weight-decay split, or the resolved
+`backbone_lr`/`head_lr`/`projector_lr`/`prototype_lr`/`readout_lr` names). Rows
+are written only at successful evaluation saves (default every 10 epochs plus
+the final epoch); embedding evaluations and training summaries share that row,
+and no per-epoch placeholder rows or monitor/best columns are written for these
+two final/latest-only trainers. When curves are regenerated in an existing
+output directory, prior combined rows from `metrics.<task>.csv` are retained
+with the current invocation's epoch history; epochs from an earlier
+`--disable-embedding-metrics` invocation have no persisted full-epoch CSV
+history and are not fabricated from sampled instant rows.
 
 `cluster` also writes a `metrics.csv`, but it is a different product: one row per
 cutoff with partition-quality columns and the tree-level `monophyly_proportion`,

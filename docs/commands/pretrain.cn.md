@@ -420,7 +420,7 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 抽样在解码任何图像之前完成：启动时冻结评估行的顺序、解析后的路径与标签，再沿用原有的带种子、排序后的子集规则。因此大于上限的清单不会被完整解码，运行中修改 CSV 也不会改变本次评估的样本集合；下一次调用（包括 `--resume`）会重新读取。所有选中的路径必须已经是存在的文件，且该校验覆盖整份清单，而不只是抽样后的行。
 
-如果清单无法准备（缺失、格式错误、引用歧义或不是文件），运行只打印一条警告，本次调用跳过周期性嵌入评估并继续训练。epoch 指标文件仍会以 `split=training_epoch` 记录每个完成 epoch，并将嵌入指标单元格留空；`--disable-embedding-metrics` 也会跳过嵌入评估、周期 UMAP 与清单准备，但保留这些 epoch 行。
+如果清单无法准备（缺失、格式错误、引用歧义或不是文件），运行只打印一条警告，本次调用跳过周期性嵌入评估并继续训练。每个完成的 epoch 仍会在终端打印 `epoch_complete` 摘要，但 `logs/metrics.pretrain.csv` 只在成功的周期评估保存时写入一行合并的训练与嵌入指标；不再写每轮占位行。`--disable-embedding-metrics` 也会跳过嵌入评估、周期 UMAP 与清单准备，此时指标 CSV 只保留表头。
 
 - **类型/默认值/取值:** `int`; 默认 `10000`。
 
@@ -539,14 +539,14 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 - `logs/pretrain.log` — 运行日志
 - `SSL_latest.pth`、`SSL_epoch_*.pth` — 模型检查点，写入 `--out-dir` 根目录（不存在 `checkpoints/` 子目录，也没有 `SSL_best.pth`）
-- `logs/metrics.pretrain.csv` — 周期嵌入指标与已完成的 `training_epoch` 摘要行
+- `logs/metrics.pretrain.csv` — 每次评估保存时合并写入的周期嵌入指标与完成 epoch 训练摘要
 - `logs/instant_metrics.pretrain.csv` — 每次迭代的训练指标
 - `logs/training_curves_pretrain.pdf` — 训练曲线图
 - `logs/umap.train.epoch_<N>.pdf` — 周期 UMAP 图（未禁用时）
 
 ### 每次迭代的训练指标
 
-`logs/instant_metrics.pretrain.csv` 增加每轮恒定的 `ssl_method`、`dino_centering`、`koleo_weight` 设置，以及 CLS 诊断、加权分量损失与 KoLeo 状态/计数；其采样 step 的含义不变。`logs/metrics.pretrain.csv` 为评估 split 保留嵌入列，并追加完整 epoch 字段（`total_epochs`、`optimizer_update`、`train_loss`、`monitor`、`monitor_value`、`best_epoch`、`best_value`、`elapsed_seconds`、`lr_group_0`、`lr_group_1`）。每个完成 epoch 在 checkpoint/评估成功后写入一行 `split=training_epoch`；其嵌入单元格为空，评估行将仅 epoch 字段留空。`train_loss` 是实际应用优化器目标值的均值，不是采样 step 行的均值。Pretrain 没有最佳选择器，曲线以 final/latest 标出最后完成的 epoch。旧表头会通过追加空字段迁移，同时保留历史单元格。
+`logs/instant_metrics.pretrain.csv` 增加每轮恒定的 `ssl_method`、`dino_centering`、`koleo_weight` 设置，以及 CLS 诊断、加权分量损失与 KoLeo 状态/计数；其采样 step 的含义不变。`logs/metrics.pretrain.csv` 为评估保留嵌入列，并追加训练字段（`total_epochs`、`optimizer_update`、`train_loss`、`elapsed_seconds`，以及语义化优化器学习率列：单优化器组为 `lr`，权重衰减分组为 `decay_lr`/`no_decay_lr`）。每次成功的评估保存只写一行（默认每 `--save-every-epochs`，另加最后 epoch），将该 epoch 的嵌入指标与训练摘要合并写入；不再写每轮占位行，也不写 monitor/best 列。`train_loss` 是实际应用优化器目标值的均值，不是采样 step 行的均值。每个完成的 epoch 仍在终端 `epoch_complete` 行显示目标、epoch 平均 `global_loss`/`local_loss`/`mask_loss`（与进度条分量一致）、进度条最后显示的余弦相似度（`cos`，仅 relational）和教师 EMA 动量（`mom`）、语义化学习率和耗时；pretrain 没有 monitor/best 字段，因此不再打印 `n/a`。Pretrain 没有最佳选择器；曲线以 final/latest 标出最后完成的 epoch，并用完整 epoch 历史绘制目标和 LR 面板。已识别的旧表头会迁移并保留历史单元格，同时把旧优化器分组列映射为语义化 LR 名称。在已有输出目录重新生成曲线时，会保留先前合并的 CSV 行与当前 epoch 历史；若早先调用使用了 `--disable-embedding-metrics`，那些 epoch 没有持久化的完整 epoch 历史，也不会用采样即时行伪造。
 
 - 迁移后行上的空白 `ssl_method` 表示未知/未记录，而不是“relational”：续跑时的调用参数不会回填到历史行。
 - 在已记录方法下，空白的不适用设置表示 N/A（例如 relational 下的 `dino_centering`），JSON 形式记为 `null`，而不是观测到的 0。`koleo_weight` 是共享设置，因此新行都会以数值记录，包括 `0`；正则项禁用时 KoLeo 损失单元保持空白。

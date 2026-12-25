@@ -697,7 +697,7 @@ def run_pretrain(
         "seed": int(args.seed),
         "deterministic": bool(getattr(args, "deterministic", False)),
         "batch_size": int(effective_batch_size),
-        "num_workers": int(args.num_workers),
+        "num_workers": int(getattr(args, "num_workers", 4)),
         "device": str(args.device),
         "cpu_threads": torch.get_num_threads(),
     }
@@ -933,9 +933,14 @@ def run_pretrain(
         ds,
         batch_size=effective_batch_size,
         shuffle=True,
-        num_workers=args.num_workers,
+        num_workers=int(getattr(args, "num_workers", 4)),
         drop_last=True,
-        persistent_workers=False,
+        # Persistent workers are kept for ordinary runs; strict deterministic
+        # replay recreates workers from the restored loader state each epoch.
+        persistent_workers=bool(
+            int(getattr(args, "num_workers", 4)) > 0
+            and not effective_reproducibility["deterministic"]
+        ),
         generator=loader_generator(int(args.seed)),
         worker_init_fn=seed_dataloader_worker,
         collate_fn=(
@@ -1163,6 +1168,18 @@ def run_pretrain(
         weight_decay=args.weight_decay,
     )
     dense_enabled = dense_settings is not None and dense_settings.enabled
+    if wd_policy:
+        lr_group_names = ("lr",)
+    elif len(optimizer.param_groups) == 1:
+        lr_group_names = (
+            ("no_decay_lr",)
+            if _pretrain_decay_partition_empty(
+                student, objective, dino_objective, ranking_objective
+            )
+            else ("decay_lr",)
+        )
+    else:
+        lr_group_names = ("decay_lr", "no_decay_lr")
     logs_dir = out_dir / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     instant_logger = InstantMetricsLogger(
@@ -1172,7 +1189,9 @@ def run_pretrain(
     )
     compute_embedding_metrics = bool(getattr(args, "compute_embedding_metrics", True))
     epoch_logger = EnhancedMetricsLogger(
-        logs_dir / "metrics.pretrain.csv", mode="pretrain"
+        logs_dir / "metrics.pretrain.csv",
+        mode="pretrain",
+        lr_group_names=lr_group_names,
     )
     # One evaluation snapshot per invocation, taken after the tee is active and
     # before any save can decode images. A manifest that cannot be prepared
@@ -1452,6 +1471,7 @@ def run_pretrain(
             patience_epochs=None,
         ))
     pending_loader_restore = saved_loader_state
+    epoch_history: list[dict[str, object]] = []
     for epoch in range(start_epoch, args.max_epochs):
         # Restore the resumed RNG exactly once. Restoring every epoch would
         # restart every non-saving epoch from the last checkpoint's state and
@@ -1464,6 +1484,13 @@ def run_pretrain(
             pending_loader_restore = None
         epoch_started = time.monotonic()
         epoch_loss = EpochLossAccumulator()
+        epoch_components = {
+            name: EpochLossAccumulator()
+            for name in ("global_loss", "local_loss", "mask_loss")
+        }
+        embedding_metrics = None
+        last_cosine_similarity: float | None = None
+        last_momentum: float | None = None
         cosine_sim = 0.0
         student.train()
         pbar = progress(loader, desc=f"Epoch {epoch + 1}/{args.max_epochs}")
@@ -1996,8 +2023,12 @@ def run_pretrain(
             if accepted_updates is not None:
                 accepted_updates += 1
             epoch_loss.add(total_loss)
+            epoch_components["global_loss"].add(loss_global)
+            epoch_components["local_loss"].add(loss_local)
+            epoch_components["mask_loss"].add(loss_mask)
 
             m = float(momentum_schedule[iter_idx])
+            last_momentum = m
             update_teacher(student, teacher, m)
             if ranking_objective is not None:
                 # Ranking teacher head EMA and the contributed-step counter both
@@ -2051,6 +2082,7 @@ def run_pretrain(
                         student_global[0].mean(dim=0, keepdim=True),
                         ordinary_teacher[0].mean(dim=0, keepdim=True),
                     ).item()
+                    last_cosine_similarity = float(cosine_sim)
 
             if logged_step:
                 with torch.no_grad():
@@ -2218,7 +2250,7 @@ def run_pretrain(
         ):
             # Epoch-end evaluation and UMAP must run before the RNG snapshot so
             # the saved state is the boundary after all logging.
-            _compute_and_log_all_metrics(
+            embedding_metrics = _compute_and_log_all_metrics(
                 args=args,
                 model=teacher,
                 device=device,
@@ -2228,6 +2260,7 @@ def run_pretrain(
                 eval_image_size=eval_image_size,
                 force_linear_probe=False,
                 manifest=evaluation_manifest,
+                emit_csv=False,
             )
         if should_save:
             # Relational's canonical zero-weight encoding is absence: a disabled
@@ -2361,29 +2394,47 @@ def run_pretrain(
 
         elapsed_seconds = time.monotonic() - epoch_started
         epoch_mean_loss = epoch_loss.mean()
+        components = {
+            name: accumulator.mean()
+            for name, accumulator in epoch_components.items()
+        }
+        if last_cosine_similarity is not None:
+            components["cos"] = last_cosine_similarity
+        if last_momentum is not None:
+            components["mom"] = last_momentum
         lr_groups = {
-            f"group_{index}": float(group["lr"])
-            for index, group in enumerate(optimizer.param_groups)
+            name: float(group["lr"])
+            for name, group in zip(
+                lr_group_names, optimizer.param_groups, strict=True
+            )
         }
         epoch_fields = {
             "total_epochs": int(args.max_epochs),
             "optimizer_update": accepted_updates,
             "train_loss": epoch_mean_loss,
             "elapsed_seconds": elapsed_seconds,
-            "lr_group_0": lr_groups.get("group_0"),
-            "lr_group_1": lr_groups.get("group_1"),
+            **lr_groups,
         }
-        if epoch_logger is not None:
+        if embedding_metrics is not None:
             epoch_logger.log(
-                epoch=epoch + 1, split="training_epoch", metrics=epoch_fields
+                epoch + 1,
+                "train",
+                {**embedding_metrics, **epoch_fields},
             )
+        epoch_history.append(
+            {
+                "epoch": epoch + 1,
+                "split": "training_epoch",
+                **epoch_fields,
+            }
+        )
         summary = EpochSummary(
             task="Pretrain",
             epoch=epoch + 1,
             total_epochs=int(args.max_epochs),
             optimizer_update=accepted_updates,
             train_loss=epoch_mean_loss,
-            components={},
+            components=components,
             validation={},
             monitor=None,
             monitor_value=None,
@@ -2395,7 +2446,9 @@ def run_pretrain(
         print(format_epoch_summary(summary), flush=True)
 
     instant_logger.plot(
-        logs_dir, epoch_logger.path if epoch_logger is not None else None
+        logs_dir,
+        epoch_logger.path if epoch_logger is not None else None,
+        epoch_rows=epoch_history,
     )
     print(format_training_end(
         "Pretrain",

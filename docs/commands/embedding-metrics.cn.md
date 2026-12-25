@@ -41,9 +41,7 @@
 `extract` 在 `--label-csv` 至少包含两个类别时写入 `metrics.csv`。三者对嵌入指标使用相同的字段名：
 `kNN_Acc_k1`、`kNN_Acc_k5`、`kNN_Acc_k20`、`Linear_Probing_Acc`、
 `Linear_Probing_Balanced_Acc`、`mAP`、`Recall@k`、`Silhouette_Score`。
-`pretrain` 与 `finetune` 还在现有 `metrics.<task>.csv` 的 `split=training_epoch` 行追加
-完成 epoch 的字段（目标、更新数、耗时及适用的优化器分组 LR 列）；这些行的嵌入单元格为空，
-评估行的仅 epoch 字段为空。
+`pretrain` 与 `finetune` 还在 `metrics.<task>.csv` 的每个评估行追加完成 epoch 的训练摘要：`total_epochs`、更新数、`train_loss`、耗时及语义化优化器分组学习率列（单组为 `lr`，权重衰减分组为 `decay_lr`/`no_decay_lr`，finetune 按布局为 `backbone_lr`/`head_lr`/`projector_lr`/`prototype_lr`/`readout_lr`）。只在成功的评估保存时写行（默认每 10 个 epoch 及最后 epoch）；嵌入评估与训练摘要在同一行，不再写每轮占位行，也不为这两个 final/latest 训练器写 monitor/best 列。在已有输出目录重新生成曲线时，会保留 `metrics.<task>.csv` 里先前合并行与当前调用 epoch 历史；若早先调用使用了 `--disable-embedding-metrics`，这些 epoch 没有持久化的完整 epoch CSV 历史，也不会用采样即时行伪造。
 
 `cluster` 也会写入 `metrics.csv`，但它是另一种产物：每个 cutoff 一行，包含分区质量列与树级的 `monophyly_proportion`；后者在固定的输出 UPGMA 树上计算，详见 [cluster](cluster.cn.md)。它不使用上面的共享嵌入指标字段名。
 

@@ -826,7 +826,12 @@ class InstantMetricsLogger:
         fig.tight_layout()
         return fig
 
-    def plot(self, out_dir: Path, metrics_path: Path | None = None) -> None:
+    def plot(
+        self,
+        out_dir: Path,
+        metrics_path: Path | None = None,
+        epoch_rows: list[dict] | None = None,
+    ) -> None:
         if not self.path.exists():
             return
         try:
@@ -1392,9 +1397,31 @@ class InstantMetricsLogger:
 
         fig.tight_layout()
         out_path = out_dir / f"training_curves_{self.mode}.pdf"
-        pages = [fig]
+        df_epoch = None
         if df_metrics is not None and not df_metrics.empty:
-            epoch_fig = _training_epoch_figure(df_metrics, plt, self.mode)
+            df_epoch = _epoch_history_rows(df_metrics)
+        if epoch_rows:
+            current_rows = pd.DataFrame(epoch_rows)
+            if df_epoch is not None and not df_epoch.empty:
+                prior_epochs = pd.to_numeric(
+                    df_epoch["epoch"], errors="coerce"
+                )
+                current_epochs = pd.to_numeric(
+                    current_rows["epoch"], errors="coerce"
+                ).dropna()
+                prior_epochs = prior_epochs[
+                    ~prior_epochs.isin(current_epochs.tolist())
+                ]
+                df_epoch = pd.concat(
+                    [df_epoch.loc[prior_epochs.index], current_rows],
+                    ignore_index=True,
+                    sort=False,
+                )
+            else:
+                df_epoch = current_rows
+        pages = [fig]
+        if df_epoch is not None and not df_epoch.empty:
+            epoch_fig = _training_epoch_figure(df_epoch, plt, self.mode)
             if epoch_fig is not None:
                 pages.append(epoch_fig)
         dense_fig = self._dense_diagnostics_figure(df_instant, plt)
@@ -1451,7 +1478,10 @@ _ENHANCED_METRIC_FIELDS = [
 ]
 
 _ENHANCED_LEGACY_FIELDS = _ENHANCED_BASE_FIELDS + _ENHANCED_METRIC_FIELDS
-_EPOCH_REPORT_FIELDS = [
+_EPOCH_TRAIN_FIELDS = ["total_epochs", "optimizer_update", "train_loss"]
+_FINETUNE_LOSS_FIELDS = ["loss_main", "loss_compact"]
+_EPOCH_TIME_FIELD = "elapsed_seconds"
+_LEGACY_EPOCH_REPORT_FIELDS = [
     "total_epochs",
     "optimizer_update",
     "train_loss",
@@ -1461,33 +1491,51 @@ _EPOCH_REPORT_FIELDS = [
     "best_value",
     "elapsed_seconds",
 ]
-_PRETRAIN_EPOCH_FIELDS = _EPOCH_REPORT_FIELDS + ["lr_group_0", "lr_group_1"]
-_FINETUNE_EPOCH_FIELDS = _PRETRAIN_EPOCH_FIELDS + [
+_LEGACY_PRETRAIN_LR_FIELDS = ["lr_group_0", "lr_group_1"]
+_LEGACY_TASK3_PRETRAIN_FIELDS = (
+    _ENHANCED_LEGACY_FIELDS + _LEGACY_EPOCH_REPORT_FIELDS + _LEGACY_PRETRAIN_LR_FIELDS
+)
+_LEGACY_TASK3_FINETUNE_FIELDS = _LEGACY_TASK3_PRETRAIN_FIELDS + [
     "lr_group_2",
     "lr_group_3",
     "loss_main",
     "loss_compact",
 ]
-_ENHANCED_PRETRAIN_FIELDS = _ENHANCED_LEGACY_FIELDS + _PRETRAIN_EPOCH_FIELDS
-_ENHANCED_FINETUNE_FIELDS = _ENHANCED_LEGACY_FIELDS + _FINETUNE_EPOCH_FIELDS
 
 
-def _enhanced_fieldnames(mode: str) -> list[str]:
-    return list(
-        _ENHANCED_FINETUNE_FIELDS if mode == "finetune" else _ENHANCED_PRETRAIN_FIELDS
-    )
+def _enhanced_fieldnames(
+    mode: str, lr_group_names: tuple[str, ...] | None = None
+) -> list[str]:
+    names = tuple(lr_group_names) if lr_group_names is not None else ("lr",)
+    reserved = set(_ENHANCED_BASE_FIELDS) | set(_ENHANCED_METRIC_FIELDS) | set(
+        _EPOCH_TRAIN_FIELDS
+    ) | set(_FINETUNE_LOSS_FIELDS) | {_EPOCH_TIME_FIELD}
+    if not names:
+        raise ValueError("optimizer LR group names must not be empty")
+    if any(not isinstance(name, str) or not name for name in names):
+        raise ValueError("optimizer LR group names must be non-empty strings")
+    if len(set(names)) != len(names) or reserved.intersection(names):
+        raise ValueError("optimizer LR group names must be unique and unreserved")
+    fields = [*_ENHANCED_BASE_FIELDS, *_ENHANCED_METRIC_FIELDS, *_EPOCH_TRAIN_FIELDS]
+    if mode == "finetune":
+        fields.extend(_FINETUNE_LOSS_FIELDS)
+    fields.append(_EPOCH_TIME_FIELD)
+    fields.extend(names)
+    return fields
 
 
 @dataclass
 class EnhancedMetricsLogger:
-    """Append-only embedding-metric log with a recognized v0.7.0 migration."""
+    """Append-only embedding-metric log with recognized legacy migrations."""
 
     path: Path
     mode: str = "pretrain"
+    lr_group_names: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.fieldnames = _enhanced_fieldnames(self.mode)
+        self.lr_group_names = tuple(self.lr_group_names or ("lr",))
+        self.fieldnames = _enhanced_fieldnames(self.mode, self.lr_group_names)
         if self.path.exists() and self.path.stat().st_size > 0:
             self._validate_or_migrate_existing()
             return
@@ -1533,17 +1581,65 @@ class EnhancedMetricsLogger:
         if header in (_ENHANCED_V070_FIELDS, _ENHANCED_LEGACY_FIELDS):
             self._migrate_schema(rows, header)
             return
+        legacy = (
+            _LEGACY_TASK3_FINETUNE_FIELDS
+            if self.mode == "finetune"
+            else _LEGACY_TASK3_PRETRAIN_FIELDS
+        )
+        if header == legacy:
+            old_lr = [name for name in header if name.startswith("lr_group_")]
+            renames = {
+                old: new
+                for old, new in zip(old_lr, self.lr_group_names, strict=False)
+            }
+            self._migrate_schema(rows, header, renames=renames)
+            return
         raise ValueError(
             f"Unrecognized enhanced-metrics schema in {self.path}: {header}. "
             "Refusing to append. Move or remove the file to start a new log."
         )
 
-    def _migrate_schema(self, rows: list[list[str]], old_fields: list[str]) -> None:
-        """Atomically append blank epoch fields while preserving history."""
+    def _migrate_schema(
+        self,
+        rows: list[list[str]],
+        old_fields: list[str],
+        *,
+        renames: dict[str, str] | None = None,
+    ) -> None:
+        """Atomically rewrite the recognized legacy schema to the current one."""
         import os
         import tempfile
 
-        index = {name: position for position, name in enumerate(old_fields)}
+        mapping = dict(renames or {})
+        mapped_targets = {
+            name: mapping.get(name, name) for name in old_fields
+        }
+        seen_targets: set[str] = set()
+        for name, target in mapped_targets.items():
+            if target not in self.fieldnames:
+                continue
+            if target in seen_targets:
+                raise ValueError(
+                    f"enhanced-metrics legacy columns map more than once to {target!r}; "
+                    "refusing to rewrite."
+                )
+            seen_targets.add(target)
+        for row in rows:
+            if len(row) != len(old_fields):
+                raise ValueError(
+                    "enhanced-metrics legacy row does not match its header; "
+                    "refusing to rewrite."
+                )
+            for name, value in zip(old_fields, row, strict=True):
+                if (
+                    mapped_targets[name] not in self.fieldnames
+                    and str(value).strip() != ""
+                ):
+                    raise ValueError(
+                        f"enhanced-metrics legacy column {name!r} has populated "
+                        "values that cannot be mapped losslessly to the current "
+                        "schema; refusing to rewrite."
+                    )
         temp_path: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -1559,11 +1655,13 @@ class EnhancedMetricsLogger:
                 writer = csv.writer(handle)
                 writer.writerow(self.fieldnames)
                 for row in rows:
+                    values = {}
+                    for name, value in zip(old_fields, row, strict=True):
+                        target = mapping.get(name, name)
+                        if target in self.fieldnames:
+                            values[target] = value
                     writer.writerow(
-                        [
-                            row[index[name]] if name in index else ""
-                            for name in self.fieldnames
-                        ]
+                        [values.get(name, "") for name in self.fieldnames]
                     )
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -1580,14 +1678,9 @@ class EnhancedMetricsLogger:
 
     def log(self, epoch: int, split: str, metrics: dict[str, Any]) -> None:
         row = {"epoch": epoch, "split": split}
-        epoch_only = set(self.fieldnames) - set(_ENHANCED_BASE_FIELDS) - set(
-            _ENHANCED_METRIC_FIELDS
-        )
         for k in self.fieldnames[2:]:
-            if split == "training_epoch" and k in _ENHANCED_METRIC_FIELDS:
-                row[k] = ""
-            elif split != "training_epoch" and k in epoch_only:
-                row[k] = ""
+            if k in _ENHANCED_METRIC_FIELDS:
+                row[k] = "" if split == "training_epoch" else metrics.get(k, "")
             else:
                 row[k] = metrics.get(k, "")
         with self.path.open("a", newline="", encoding="utf-8") as f:
@@ -1595,13 +1688,43 @@ class EnhancedMetricsLogger:
             writer.writerow(row)
 
 
+def _epoch_history_rows(df_metrics):
+    """Rows carrying full-epoch training fields, including combined eval rows."""
+    import pandas as pd
+
+    if df_metrics is None or df_metrics.empty or "epoch" not in df_metrics.columns:
+        return df_metrics.iloc[0:0] if df_metrics is not None else None
+    split = (
+        df_metrics["split"].astype(str)
+        if "split" in df_metrics.columns
+        else pd.Series("", index=df_metrics.index)
+    )
+    mask = split == "training_epoch"
+    training_columns = [
+        "total_epochs",
+        "optimizer_update",
+        "train_loss",
+        "elapsed_seconds",
+    ] + [
+        column
+        for column in df_metrics.columns
+        if column == "lr"
+        or column.endswith("_lr")
+        or column.startswith("lr_group_")
+    ]
+    for column in training_columns:
+        if column in df_metrics.columns:
+            mask |= pd.to_numeric(df_metrics[column], errors="coerce").notna()
+    return df_metrics[mask]
+
+
 def _training_epoch_figure(df_metrics, plt, mode: str):
     """Plot full-epoch objectives and actual optimizer-group LR series."""
     import pandas as pd
 
-    if df_metrics is None or df_metrics.empty or "split" not in df_metrics.columns:
+    if df_metrics is None or df_metrics.empty or "epoch" not in df_metrics.columns:
         return None
-    epoch_rows = df_metrics[df_metrics["split"] == "training_epoch"].copy()
+    epoch_rows = _epoch_history_rows(df_metrics).copy()
     if epoch_rows.empty:
         return None
     epochs = pd.to_numeric(epoch_rows["epoch"], errors="coerce")
@@ -1620,7 +1743,11 @@ def _training_epoch_figure(df_metrics, plt, mode: str):
     loss_ax.set_ylabel("Loss")
     loss_ax.grid(True, alpha=0.3)
     loss_ax.legend(fontsize=8)
-    for column in (c for c in epoch_rows.columns if c.startswith("lr_group_")):
+    for column in (
+        c
+        for c in epoch_rows.columns
+        if c == "lr" or c.endswith("_lr") or c.startswith("lr_group_")
+    ):
         values = pd.to_numeric(epoch_rows[column], errors="coerce")
         if values.notna().any():
             lr_ax.plot(epochs, values, marker="o", label=column)
@@ -2086,11 +2213,12 @@ def _compute_and_log_all_metrics(
     readout_contract=None,
     readout_module=None,
     patch_support_spec=None,
-) -> None:
-    was_training = model.training
+    emit_csv: bool = True,
+) -> dict[str, Any] | None:
+    was_training = getattr(model, "training", True)
     try:
         with isolated_rng(device):
-            _compute_and_log_all_metrics_body(
+            return _compute_and_log_all_metrics_body(
                 args,
                 model,
                 device,
@@ -2103,9 +2231,12 @@ def _compute_and_log_all_metrics(
                 readout_contract=readout_contract,
                 readout_module=readout_module,
                 patch_support_spec=patch_support_spec,
+                emit_csv=emit_csv,
             )
     finally:
-        model.train(was_training)
+        restore = getattr(model, "train", None)
+        if callable(restore):
+            restore(was_training)
 
 
 def _compute_and_log_all_metrics_body(
@@ -2121,11 +2252,13 @@ def _compute_and_log_all_metrics_body(
     readout_contract=None,
     readout_module=None,
     patch_support_spec=None,
-) -> None:
+    emit_csv: bool = True,
+) -> dict[str, Any] | None:
     visualize_csv = getattr(args, "visualize_data", "") or getattr(
         args, "train_data", ""
     )
     compute_lp = force_linear_probe or (((epoch + 1) % 10) == 0)
+    metrics: dict[str, Any] | None = None
 
     if visualize_csv:
         try:
@@ -2168,7 +2301,8 @@ def _compute_and_log_all_metrics_body(
             metrics = _compute_all_metrics(
                 feats_eval, labels_eval, compute_linear_probe=compute_lp
             )
-            metrics_logger.log(epoch + 1, "train", metrics)
+            if emit_csv:
+                metrics_logger.log(epoch + 1, "train", metrics)
             print(f"[Metrics] Epoch {epoch + 1}:")
             if labels_eval is None:
                 print("  [Info] Skipping supervised embedding metrics: no labels provided.")
@@ -2200,3 +2334,4 @@ def _compute_and_log_all_metrics_body(
             print(
                 f"[Warning] Failed to compute embedding metrics at epoch {epoch + 1}: {exc}"
             )
+    return metrics

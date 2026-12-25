@@ -217,6 +217,10 @@ def run_finetune(
     # Take this invocation's private handoff before any check can raise, so a
     # rejected call never leaves an answer behind for a retry.
     handoff = take_finetune_handoff(args)
+    if not hasattr(args, "batch_size"):
+        args.batch_size = 32
+    if not hasattr(args, "num_workers"):
+        args.num_workers = 4
     _set_seed(args.seed)
     _set_cpus(args.cpus)
     device = _resolve_device(args.device)
@@ -1012,8 +1016,28 @@ def run_finetune(
     )
 
     compute_embedding_metrics = bool(getattr(args, "compute_embedding_metrics", True))
+    lr_group_names = {
+        "legacy_single": ("lr",),
+        "legacy_split": ("backbone_lr", "head_lr"),
+        "v080_supcon": ("backbone_lr", "projector_lr"),
+        "v080_prototype": ("backbone_lr", "projector_lr", "prototype_lr"),
+        "readout_supcon": ("backbone_lr", "projector_lr", "readout_lr"),
+        "readout_prototype": (
+            "backbone_lr",
+            "projector_lr",
+            "prototype_lr",
+            "readout_lr",
+        ),
+    }[optimizer_layout]
+    if len(lr_group_names) != len(optimizer.param_groups):
+        raise ValueError(
+            f"finetune optimizer layout {optimizer_layout!r} produced "
+            f"{len(optimizer.param_groups)} groups, expected {len(lr_group_names)}"
+        )
     epoch_logger = EnhancedMetricsLogger(
-        logs_dir / "metrics.finetune.csv", mode="finetune"
+        logs_dir / "metrics.finetune.csv",
+        mode="finetune",
+        lr_group_names=lr_group_names,
     )
 
     eval_image_size = (
@@ -1116,8 +1140,10 @@ def run_finetune(
             stopping_policy="horizon",
             patience_epochs=None,
         ))
+    epoch_history: list[dict[str, object]] = []
     for epoch in range(start_epoch, args.finetune_epochs):
         epoch_started = time.monotonic()
+        embedding_metrics = None
         model.train()
         loss_fn.train()
         running = 0.0
@@ -1464,7 +1490,7 @@ def run_finetune(
             and epoch_logger is not None
             and not manifest_unavailable
         ):
-            _compute_and_log_all_metrics(
+            embedding_metrics = _compute_and_log_all_metrics(
                 args=args,
                 model=model,
                 device=device,
@@ -1477,13 +1503,16 @@ def run_finetune(
                 readout_contract=readout_contract if readout_mode else None,
                 readout_module=readout_module if readout_mode else None,
                 patch_support_spec=readout_patch_spec if readout_mode else None,
+                emit_csv=False,
             )
 
         elapsed_seconds = time.monotonic() - epoch_started
         completed_update = int(lr_state["completed_updates"])
         lr_groups = {
-            f"group_{index}": float(group["lr"])
-            for index, group in enumerate(optimizer.param_groups)
+            name: float(group["lr"])
+            for name, group in zip(
+                lr_group_names, optimizer.param_groups, strict=True
+            )
         }
         epoch_fields = {
             "total_epochs": int(args.finetune_epochs),
@@ -1492,15 +1521,21 @@ def run_finetune(
             "loss_main": avg_loss - avg_compact if has_compact else "",
             "loss_compact": avg_compact if has_compact else "",
             "elapsed_seconds": elapsed_seconds,
-            "lr_group_0": lr_groups.get("group_0"),
-            "lr_group_1": lr_groups.get("group_1"),
-            "lr_group_2": lr_groups.get("group_2"),
-            "lr_group_3": lr_groups.get("group_3"),
+            **lr_groups,
         }
-        if epoch_logger is not None:
+        if embedding_metrics is not None:
             epoch_logger.log(
-                epoch=epoch + 1, split="training_epoch", metrics=epoch_fields
+                epoch + 1,
+                "train",
+                {**embedding_metrics, **epoch_fields},
             )
+        epoch_history.append(
+            {
+                "epoch": epoch + 1,
+                "split": "training_epoch",
+                **epoch_fields,
+            }
+        )
         summary = EpochSummary(
             task="Finetune",
             epoch=epoch + 1,
@@ -1526,7 +1561,9 @@ def run_finetune(
         print(format_epoch_summary(summary), flush=True)
 
     instant_logger.plot(
-        logs_dir, epoch_logger.path if epoch_logger is not None else None
+        logs_dir,
+        epoch_logger.path if epoch_logger is not None else None,
+        epoch_rows=epoch_history,
     )
     print(format_training_end(
         "Finetune",

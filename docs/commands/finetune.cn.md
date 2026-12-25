@@ -333,7 +333,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 抽样在解码任何图像之前完成：启动时冻结评估行的顺序、解析后的路径与标签，再沿用原有的带种子、排序后的子集规则。因此大于上限的清单不会被完整解码，运行中修改 CSV 也不会改变本次评估的样本集合；下一次调用（包括 `--resume`）会重新读取。所有选中的路径必须已经是存在的文件，且该校验覆盖整份清单，而不只是抽样后的行。
 
-如果清单无法准备（缺失、格式错误、引用歧义或不是文件），运行只打印一条警告，本次调用跳过周期性嵌入评估并继续训练。epoch 指标文件仍会以 `split=training_epoch` 记录每个完成 epoch，并将嵌入指标单元格留空；`--disable-embedding-metrics` 也会跳过嵌入评估、周期 UMAP 与清单准备，但保留这些 epoch 行。
+如果清单无法准备（缺失、格式错误、引用歧义或不是文件），运行只打印一条警告，本次调用跳过周期性嵌入评估并继续训练。每个完成的 epoch 仍会打印终端摘要，但 `logs/metrics.finetune.csv` 只在成功的评估保存时写入一行合并的训练与嵌入指标；不再写每轮占位行。`--disable-embedding-metrics` 也会跳过嵌入评估、周期 UMAP 与清单准备，此时指标 CSV 只保留表头。
 
 - **类型/默认值/取值:** `int`; 默认 `10000`。
 
@@ -452,14 +452,14 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 - `logs/finetune.log` — 运行日志
 - `finetune_latest.pth`、`finetune_epoch_*.pth` — 模型检查点，写入 `--out-dir` 根目录（不存在 `checkpoints/` 子目录，也没有 `finetune_best.pth`）
-- `logs/metrics.finetune.csv` — 周期嵌入指标与已完成的 `training_epoch` 摘要行
+- `logs/metrics.finetune.csv` — 每次评估保存时合并写入的周期嵌入指标与完成 epoch 训练摘要
 - `logs/instant_metrics.finetune.csv` — 每次迭代的训练指标
 - `logs/loss_diagnostics.finetune.csv` — v0.8.0 每轮损失诊断
 - `logs/batch_ids.finetune.jsonl` — 训练批次 ID 轨迹（仅当传入 `--trace-batch-ids`）
 - `logs/training_curves_finetune.pdf` — 训练曲线图
 - `logs/umap.train.epoch_<N>.pdf` — 周期 UMAP 图（未禁用时）
 
-终端损失报告：每个 epoch 打印平均总损失。仅当 `subcenter-arcface-compact` 模式且 `--compact-weight` 非零时，才额外打印 `loss split: main=… compact=…`。既有即时 CSV 只保留总 `loss` 列，compact 项自身的统计仍在 `logs/loss_diagnostics.finetune.csv` 中。`logs/metrics.finetune.csv` 保留嵌入列并追加 `training_epoch` 字段（`total_epochs`、`optimizer_update`、`train_loss`、`monitor`、`monitor_value`、`best_epoch`、`best_value`、`elapsed_seconds`、`lr_group_0` 到 `lr_group_3`、`loss_main`、`loss_compact`）。每个完成 epoch 在 checkpoint/评估成功后写入；`train_loss` 使用可用批次的均值，跳过批次不计入且不编造损失值。旧表头通过追加空字段迁移；评估行将仅 epoch 字段留空。
+终端损失报告：每个 epoch 打印平均总损失。仅当 `subcenter-arcface-compact` 模式且 `--compact-weight` 非零时，才额外打印 `loss split: main=… compact=…`。既有即时 CSV 只保留总 `loss` 列，compact 项自身的统计仍在 `logs/loss_diagnostics.finetune.csv` 中。终端 `epoch_complete` 行显示该 epoch 目标、适用的损失分量、语义化优化器分组学习率（单一 `legacy_single` 组为 `lr`，`legacy_split` 为 `backbone_lr`/`head_lr`，其余布局按解析结果使用 `backbone_lr`/`projector_lr`/`prototype_lr`/`readout_lr`）、更新数与耗时；不适用时不打印 monitor/best 的 `n/a` 字段。`logs/metrics.finetune.csv` 保留嵌入列并追加 `total_epochs`、`optimizer_update`、`train_loss`、`loss_main`、`loss_compact`、`elapsed_seconds` 及同名语义化学习率列。每次成功的评估保存只写一行（默认每 `--save-every-epochs`，另加最后 epoch），合并嵌入指标与该 epoch 的可用批次训练摘要；跳过批次不计入且不编造损失值，不再写每轮占位行。已识别的旧表头会迁移并保留历史单元格。在已有输出目录重新生成曲线时，会保留先前合并的 CSV 行与当前 epoch 历史；若早先调用使用了 `--disable-embedding-metrics`，那些 epoch 没有持久化的完整 epoch 历史，也不会用采样即时行伪造。
 
 嵌入质量指标使用共享的 [嵌入指标](embedding-metrics.cn.md) 定义与字段名。
 
@@ -510,7 +510,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 - `supcon` 会跳过没有有效正样本或没有不同物种负样本的批次并报告跳过数量；若整个 epoch 都不可用则直接失败，而不是在空信号上保存 checkpoint。
 - 新的 v0.8.0 checkpoint 会记录损失名称及其有效设置、随机种子、源 checkpoint 的 SHA-256、`train_manifest_sha256`、优化器布局与原型 weight decay 规则。新的 v0.8.0 ArcFace 运行对前向中 L2 归一化的原型使用**零 weight decay**，而 v0.7.x 会施加请求的 decay（默认 `1e-4`）。由于前向会归一化原型，该 decay 只缩放其范数，而损失不观测范数；在默认 `--backbone-learning-rate 1e-4` 与 `--weight-decay 1e-4` 下，每步缩放低于 float32 分辨率，因此结果与 v0.7.x 数值完全一致。只有当学习率 × weight decay 的乘积更大时，原始原型范数才会改变并扰动轨迹，因此跨版本 checkpoint 不保证是仅损失不同的对照比较。旧 checkpoint 使用 `--resume` 会保留其保存的优化器语义；对 SSL 或无分类器的初始化 checkpoint 使用 `--resume` 会被拒绝。
 - `logs/loss_diagnostics.finetune.csv` 每个完成的 epoch 记录一行（可用/跳过批次数、有效锚点数、满足间隔的比例、compact hinge 激活比例与惩罚、每类每中心的分配计数、中心方向余弦）。`logs/batch_ids.finetune.jsonl` 仅在 `--trace-batch-ids` 时写出。
-- `logs/instant_metrics.finetune.csv` 的 `loss` 仍是**总损失**，并在其后新增 `loss_main` 与 `loss_compact` 两列：仅在 `subcenter-arcface-compact` 模式且 `--compact-weight` 非零时填写，其它模式留空单元格而不是写 0。本变更之前写下的行会在下次追加时就地迁移，两个新单元格留空；`logs/metrics.finetune.csv`（嵌入指标）不变。`logs/training_curves_finetune.pdf` 的损失面板同步画这三条线：总损失始终有，main/compact 仅当对应单元格有值时出现。
+- `logs/instant_metrics.finetune.csv` 的 `loss` 仍是**总损失**，并在其后新增 `loss_main` 与 `loss_compact` 两列：仅在 `subcenter-arcface-compact` 模式且 `--compact-weight` 非零时填写，其它模式留空单元格而不是写 0。本变更之前写下的行会在下次追加时就地迁移，两个新单元格留空；`logs/metrics.finetune.csv`（嵌入指标）按上文所述写入合并的训练/评估摘要行。`logs/training_curves_finetune.pdf` 的损失面板同步画这三条线：总损失始终有，main/compact 仅当对应单元格有值时出现。
 
 数据增强与方向策略遵循共享的 [训练数据增强契约](training-augmentation.cn.md)。
 

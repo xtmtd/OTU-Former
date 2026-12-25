@@ -341,10 +341,12 @@ covers the whole manifest, not only the sampled rows.
 
 If the manifest cannot be prepared (missing, malformed, ambiguous or non-file
 entries), the run prints one warning, skips periodic embedding evaluation for
-this invocation, and keeps training. The epoch metrics file still records each
-completed epoch with `split=training_epoch` and leaves embedding metric cells
-blank; `--disable-embedding-metrics` also skips embedding evaluation, periodic
-UMAP and manifest preparation while retaining those epoch rows.
+this invocation, and keeps training. Each completed epoch still prints its
+terminal summary, but `logs/metrics.finetune.csv` receives a combined training
+plus embedding row only at a successful evaluation save; no per-epoch
+placeholder rows are written. `--disable-embedding-metrics` also skips embedding
+evaluation, periodic UMAP and manifest preparation, leaving the metrics CSV
+header-only.
 
 - **Type / default / values:** `int`; default `10000`.
 
@@ -464,14 +466,14 @@ On Apple GPUs some antialiased resampling backward kernels are unimplemented in 
 
 - `logs/finetune.log` — Run log
 - `finetune_latest.pth`, `finetune_epoch_*.pth` — Model checkpoints, written to `--out-dir` (there is no `checkpoints/` subdirectory and no `finetune_best.pth`)
-- `logs/metrics.finetune.csv` — Periodic embedding metrics and completed `training_epoch` summary rows
+- `logs/metrics.finetune.csv` — Periodic embedding metrics combined with the completed-epoch training summary at each evaluation save
 - `logs/instant_metrics.finetune.csv` — Per-iteration training metrics
 - `logs/loss_diagnostics.finetune.csv` — Per-epoch v0.8.0 loss diagnostics
 - `logs/batch_ids.finetune.jsonl` — Training-batch ID trace (only with `--trace-batch-ids`)
 - `logs/training_curves_finetune.pdf` — Training-curve plot
 - `logs/umap.train.epoch_<N>.pdf` — Periodic UMAP plots (when not disabled)
 
-Terminal loss reporting: each epoch prints the average total loss. Only the `subcenter-arcface-compact` mode with a non-zero `--compact-weight` also prints `loss split: main=… compact=…`. The existing instant CSV keeps the single total `loss`, and the compact term's own statistics stay in `logs/loss_diagnostics.finetune.csv`. `logs/metrics.finetune.csv` keeps embedding columns and appends `training_epoch` fields (`total_epochs`, `optimizer_update`, `train_loss`, `monitor`, `monitor_value`, `best_epoch`, `best_value`, `elapsed_seconds`, `lr_group_0` through `lr_group_3`, `loss_main`, `loss_compact`). Each completed epoch is written after checkpoint/evaluation work succeeds; `train_loss` uses the usable-batch mean and skipped batches are excluded without inventing loss values. Existing headers migrate by appending blank fields; evaluation rows leave epoch-only fields blank.
+Terminal loss reporting: each epoch prints the average total loss. Only the `subcenter-arcface-compact` mode with a non-zero `--compact-weight` also prints `loss split: main=… compact=…`. The existing instant CSV keeps the single total `loss`, and the compact term's own statistics stay in `logs/loss_diagnostics.finetune.csv`. The terminal `epoch_complete` line shows the epoch objective, applicable loss components, semantic optimizer-group LRs (`lr` for a single `legacy_single` group, `backbone_lr`/`head_lr` for `legacy_split`, and `backbone_lr`/`projector_lr`/`prototype_lr`/`readout_lr` according to the resolved layout), update count and elapsed time; monitor/best fields are not applicable and are omitted instead of printed as `n/a`. `logs/metrics.finetune.csv` keeps embedding columns and appends `total_epochs`, `optimizer_update`, `train_loss`, `loss_main`, `loss_compact`, `elapsed_seconds` and the same semantic LR columns. One row is written at each successful evaluation save (default every `--save-every-epochs`, plus the final epoch), combining embedding metrics with that epoch's usable-batch training summary; skipped batches are excluded without inventing loss values and no per-epoch placeholder rows are written. Existing recognized headers migrate while preserving historical cells. Regenerating curves in an existing output directory retains prior combined CSV rows with the current epoch history; epochs from an earlier `--disable-embedding-metrics` invocation have no persisted full-epoch history and are not fabricated from sampled instant rows.
 
 Embedding-quality metrics use the shared [embedding metrics](embedding-metrics.md) definitions and field names.
 
@@ -592,7 +594,7 @@ v0.8.0 reference loss.
   every other mode leaves them empty rather than writing a fabricated zero.
   Rows written before this change are migrated in place on the next append, with
   the two new cells left empty; `logs/metrics.finetune.csv` (embedding metrics)
-  is unchanged. `logs/training_curves_finetune.pdf` draws the same three series in
+  carries the combined training/evaluation summary rows described above. `logs/training_curves_finetune.pdf` draws the same three series in
   the loss panel: total always, main/compact only when those cells carry values.
 
 Augmentation and orientation policy follow the shared [training augmentation contract](training-augmentation.md).

@@ -873,6 +873,39 @@ def test_segment_and_detect_cli_omitted_replay_options_inherit(tmp_path):
     assert det_log.read_bytes() == before
 
 
+def test_pretrain_persistent_workers_only_disabled_for_strict_deterministic(
+    tmp_path, monkeypatch
+):
+    from tests.training.test_dino_resume import _images
+    from otuformer.training import pretrain_loop
+
+    original_loader = pretrain_loop.DataLoader
+    seen: list[bool] = []
+
+    def recording_loader(*args, **kwargs):
+        seen.append(bool(kwargs.get("persistent_workers", False)))
+        return original_loader(*args, **kwargs)
+
+    monkeypatch.setattr(pretrain_loop, "DataLoader", recording_loader)
+    for name, deterministic, expected in (
+        ("ordinary", False, True),
+        ("strict", True, False),
+    ):
+        _images(tmp_path / name, rows=2)
+        pretrain_loop.run_pretrain(
+            _pretrain_args(
+                tmp_path,
+                name,
+                rows=2,
+                max_epochs=1,
+                device="cpu",
+                num_workers=2,
+                deterministic=deterministic,
+            )
+        )
+        assert seen and seen[-1] is expected, (name, seen[-1], expected)
+
+
 def test_pretrain_multiworker_resume_matches_uninterrupted(tmp_path, monkeypatch):
     import shutil
 

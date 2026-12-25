@@ -7,9 +7,12 @@ import pytest
 import torch
 
 from otuformer.training.epoch_reporting import EpochLossAccumulator, EpochSummary
+from otuformer.training import reporting
 from otuformer.training.reporting import (
     EnhancedMetricsLogger,
+    InstantMetricsLogger,
     _ENHANCED_LEGACY_FIELDS,
+    _LEGACY_TASK3_PRETRAIN_FIELDS,
     _training_epoch_figure,
 )
 
@@ -23,44 +26,64 @@ def test_pretrain_epoch_mean_is_not_sampled_mean():
 
 
 def test_finetune_skipped_batches_and_compact_mean(tmp_path):
-    logger = EnhancedMetricsLogger(tmp_path / "metrics.finetune.csv", mode="finetune")
+    logger = EnhancedMetricsLogger(
+        tmp_path / "metrics.finetune.csv",
+        mode="finetune",
+        lr_group_names=("backbone_lr", "projector_lr", "readout_lr"),
+    )
     logger.log(
         epoch=1,
-        split="training_epoch",
+        split="train",
         metrics={
+            "NMI": 0.2,
             "total_epochs": 2,
             "optimizer_update": 3,
             "train_loss": 4.0,
             "loss_main": 3.0,
             "loss_compact": 1.0,
-            "lr_group_0": 0.001,
-            "lr_group_1": 0.0001,
+            "backbone_lr": 0.001,
+            "projector_lr": 0.0001,
         },
     )
     rows = list(csv.DictReader((tmp_path / "metrics.finetune.csv").open()))
-    assert rows[0]["split"] == "training_epoch"
+    assert rows[0]["split"] == "train"
+    assert rows[0]["NMI"] == "0.2"
     assert float(rows[0]["loss_main"]) + float(rows[0]["loss_compact"]) == float(rows[0]["train_loss"])
     assert rows[0]["optimizer_update"] == "3"
-    # Finite epoch rows have no NaN text and unavailable LR groups stay blank.
-    assert rows[0]["lr_group_2"] == ""
-    logger.log(epoch=1, split="train", metrics={"NMI": 0.2})
+    # Finite combined rows have no NaN text and unavailable LR groups stay blank.
+    assert rows[0]["readout_lr"] == ""
+    logger.log(epoch=2, split="train", metrics={"NMI": 0.3})
     eval_row = list(csv.DictReader((tmp_path / "metrics.finetune.csv").open()))[1]
-    assert eval_row["split"] == "train" and eval_row["NMI"] == "0.2"
+    assert eval_row["NMI"] == "0.3"
     assert eval_row["train_loss"] == ""
 
 
 def test_ssl_final_latest_and_sparse_validation(tmp_path):
-    logger = EnhancedMetricsLogger(tmp_path / "metrics.pretrain.csv", mode="pretrain")
+    logger = EnhancedMetricsLogger(
+        tmp_path / "metrics.pretrain.csv",
+        mode="pretrain",
+        lr_group_names=("decay_lr", "no_decay_lr"),
+    )
     assert "elapsed_seconds" in logger.fieldnames
     logger.log(
         epoch=1,
         split="training_epoch",
-        metrics={"total_epochs": 3, "optimizer_update": 2, "train_loss": 2.0, "lr_group_0": 0.1},
+        metrics={
+            "total_epochs": 3,
+            "optimizer_update": 2,
+            "train_loss": 2.0,
+            "decay_lr": 0.1,
+        },
     )
     logger.log(
         epoch=3,
         split="training_epoch",
-        metrics={"total_epochs": 3, "optimizer_update": 6, "train_loss": 1.0, "lr_group_0": 0.05},
+        metrics={
+            "total_epochs": 3,
+            "optimizer_update": 6,
+            "train_loss": 1.0,
+            "decay_lr": 0.05,
+        },
     )
     logger.log(epoch=3, split="train", metrics={"NMI": 0.5})
     df = pd.read_csv(tmp_path / "metrics.pretrain.csv")
@@ -80,11 +103,13 @@ def test_ssl_final_latest_and_sparse_validation(tmp_path):
     assert not any("best" in line.get_label().lower() for line in loss_ax.lines)
     plt.close(fig)
     summary = EpochSummary(
-        "Pretrain", 3, 3, 6, 1.0, {}, {}, None, None, None, None, {"group_0": 0.05}, 1.0
+        "Pretrain", 3, 3, 6, 1.0, {}, {}, None, None, None, None, {"lr": 0.05}, 1.0
     )
     from otuformer.training.epoch_reporting import format_epoch_summary
 
-    assert "monitor=n/a monitor_value=n/a best_epoch=n/a best_value=n/a" in format_epoch_summary(summary)
+    rendered = format_epoch_summary(summary)
+    assert "monitor" not in rendered
+    assert " lr=0.05 " in rendered
 
 
 def test_legacy_metric_header_extension_preserves_history(tmp_path):
@@ -102,18 +127,148 @@ def test_legacy_metric_header_extension_preserves_history(tmp_path):
     assert rows[1][new_index["Linear_Probing_Balanced_Acc"]] == "0.2"
     assert rows[1][new_index["train_loss"]] == ""
     assert rows[1][new_index["elapsed_seconds"]] == ""
+    assert "lr" in new_index
+    assert "monitor" not in new_index
+    assert "monitor_value" not in new_index
 
 
-def test_epoch_and_embedding_rows_are_separate(tmp_path):
+def test_combined_epoch_and_embedding_row(tmp_path):
     logger = EnhancedMetricsLogger(tmp_path / "metrics.pretrain.csv", mode="pretrain")
-    logger.log(epoch=2, split="training_epoch", metrics={"train_loss": 1.5, "NMI": 0.9})
+    logger.log(
+        epoch=2,
+        split="train",
+        metrics={"train_loss": 1.5, "NMI": 0.9, "lr": 0.001},
+    )
     rows = list(csv.DictReader((tmp_path / "metrics.pretrain.csv").open()))
+    assert len(rows) == 1
     assert rows[0]["train_loss"] == "1.5"
-    assert rows[0]["NMI"] == ""
-    logger.log(epoch=2, split="test", metrics={"train_loss": 8.0, "NMI": 0.4})
-    rows = list(csv.DictReader((tmp_path / "metrics.pretrain.csv").open()))
-    assert rows[1]["split"] == "test" and rows[1]["NMI"] == "0.4"
-    assert rows[1]["train_loss"] == ""
+    assert rows[0]["NMI"] == "0.9"
+    assert rows[0]["lr"] == "0.001"
+    assert rows[0]["split"] == "train"
+
+
+def test_combined_eval_row_supplies_epoch_history(tmp_path):
+    logger = EnhancedMetricsLogger(
+        tmp_path / "metrics.pretrain.csv",
+        mode="pretrain",
+        lr_group_names=("decay_lr", "no_decay_lr"),
+    )
+    logger.log(
+        epoch=1,
+        split="train",
+        metrics={"NMI": 0.5, "train_loss": 2.0, "decay_lr": 0.1},
+    )
+    logger.log(epoch=2, split="train", metrics={"NMI": 0.6})
+    logger.log(
+        epoch=3,
+        split="train",
+        metrics={"NMI": 0.7, "train_loss": 1.0, "decay_lr": 0.05},
+    )
+    df = pd.read_csv(tmp_path / "metrics.pretrain.csv")
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig = _training_epoch_figure(df, plt, "pretrain")
+    assert fig is not None
+    loss_ax, lr_ax = fig.axes[:2]
+    assert list(loss_ax.lines[0].get_xdata()) == [1.0, 3.0]
+    assert list(loss_ax.lines[0].get_ydata()) == [2.0, 1.0]
+    assert list(lr_ax.lines[0].get_ydata()) == [0.1, 0.05]
+    plt.close(fig)
+
+
+def test_resumed_plot_merges_prior_combined_csv_history(tmp_path, monkeypatch):
+    metrics_path = tmp_path / "metrics.pretrain.csv"
+    epoch_logger = EnhancedMetricsLogger(metrics_path, mode="pretrain")
+    epoch_logger.log(1, "train", {"train_loss": 2.0, "lr": 0.1})
+    epoch_logger.log(2, "train", {"train_loss": 1.5, "lr": 0.08})
+    instant_path = tmp_path / "instant_metrics.pretrain.csv"
+    instant = InstantMetricsLogger(instant_path, mode="pretrain")
+    instant.log(iteration=1, loss=2.0)
+    instant.log(iteration=2, loss=1.5)
+
+    captured = []
+    original = reporting._training_epoch_figure
+
+    def capture(frame, plt, mode):
+        captured.append(frame.copy())
+        return original(frame, plt, mode)
+
+    monkeypatch.setattr(reporting, "_training_epoch_figure", capture)
+    InstantMetricsLogger(instant_path, mode="pretrain").plot(
+        tmp_path,
+        metrics_path,
+        epoch_rows=[
+            {"epoch": 1, "split": "training_epoch", "train_loss": 2.0, "lr": 0.1},
+            {"epoch": 2, "split": "training_epoch", "train_loss": 1.5, "lr": 0.08},
+        ],
+    )
+    assert captured[-1]["epoch"].tolist() == [1, 2]
+
+    epoch_logger.log(3, "train", {"train_loss": 1.0, "lr": 0.05})
+    instant3 = InstantMetricsLogger(instant_path, mode="pretrain")
+    instant3.log(iteration=3, loss=1.0)
+    InstantMetricsLogger(instant_path, mode="pretrain").plot(
+        tmp_path,
+        metrics_path,
+        epoch_rows=[
+            {"epoch": 3, "split": "training_epoch", "train_loss": 1.0, "lr": 0.05}
+        ],
+    )
+    resumed = captured[-1]
+    assert resumed["epoch"].tolist() == [1, 2, 3]
+    assert resumed["train_loss"].tolist() == [2.0, 1.5, 1.0]
+    assert resumed["lr"].tolist() == [0.1, 0.08, 0.05]
+
+
+def _write_legacy_task3_metrics(path, values):
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(_LEGACY_TASK3_PRETRAIN_FIELDS)
+        row = {name: "" for name in _LEGACY_TASK3_PRETRAIN_FIELDS}
+        row.update({"epoch": "1", "split": "training_epoch", **values})
+        writer.writerow([row[name] for name in _LEGACY_TASK3_PRETRAIN_FIELDS])
+
+
+def test_legacy_populated_surplus_lr_is_rejected_without_mutation(tmp_path):
+    path = tmp_path / "metrics.pretrain.csv"
+    _write_legacy_task3_metrics(path, {"lr_group_0": "0.001", "lr_group_1": "0.002"})
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="cannot be mapped losslessly"):
+        EnhancedMetricsLogger(path, mode="pretrain", lr_group_names=("lr",))
+    assert path.read_bytes() == before
+
+
+def test_legacy_blank_surplus_lr_migrates_losslessly(tmp_path):
+    path = tmp_path / "metrics.pretrain.csv"
+    _write_legacy_task3_metrics(path, {"lr_group_0": "0.001", "lr_group_1": ""})
+    logger = EnhancedMetricsLogger(path, mode="pretrain", lr_group_names=("lr",))
+    assert logger.lr_group_names == ("lr",)
+    rows = list(csv.DictReader(path.open(encoding="utf-8")))
+    assert rows[0]["lr"] == "0.001"
+    assert "lr_group_0" not in rows[0]
+
+
+def test_legacy_two_group_lr_mapping_preserves_both_values(tmp_path):
+    path = tmp_path / "metrics.pretrain.csv"
+    _write_legacy_task3_metrics(path, {"lr_group_0": "0.1", "lr_group_1": "0.05"})
+    EnhancedMetricsLogger(
+        path, mode="pretrain", lr_group_names=("decay_lr", "no_decay_lr")
+    )
+    rows = list(csv.DictReader(path.open(encoding="utf-8")))
+    assert rows[0]["decay_lr"] == "0.1"
+    assert rows[0]["no_decay_lr"] == "0.05"
+
+
+def test_legacy_populated_monitor_is_rejected_without_mutation(tmp_path):
+    path = tmp_path / "metrics.pretrain.csv"
+    _write_legacy_task3_metrics(path, {"monitor": "val_loss", "monitor_value": "0.5"})
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="cannot be mapped losslessly"):
+        EnhancedMetricsLogger(path, mode="pretrain", lr_group_names=("lr",))
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize("header", [["epoch", "dataset"], ["epoch", "split", "NMI"]])

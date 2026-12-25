@@ -71,16 +71,30 @@ def format_epoch_summary(record: EpochSummary) -> str:
         fields.append(f"{name}={_number(value)}")
     for name, value in record.validation.items():
         fields.append(f"{name}={_number(value)}")
-    fields.extend(
-        [
-            f"monitor={record.monitor if record.monitor is not None else 'n/a'}",
-            f"monitor_value={_number(record.monitor_value)}",
-            f"best_epoch={record.best_epoch if record.best_epoch is not None else 'n/a'}",
-            f"best_value={_number(record.best_value)}",
-        ]
-    )
+    if any(
+        value is not None
+        for value in (
+            record.monitor,
+            record.monitor_value,
+            record.best_epoch,
+            record.best_value,
+        )
+    ):
+        fields.extend(
+            [
+                f"monitor={record.monitor if record.monitor is not None else 'n/a'}",
+                f"monitor_value={_number(record.monitor_value)}",
+                f"best_epoch={record.best_epoch if record.best_epoch is not None else 'n/a'}",
+                f"best_value={_number(record.best_value)}",
+            ]
+        )
     for name, value in record.lr_groups.items():
-        fields.append(f"{name}_lr={_number(value)}")
+        label = (
+            name
+            if name == "lr" or name.endswith("_lr")
+            else f"{name}_lr"
+        )
+        fields.append(f"{label}={_number(value)}")
     fields.append(f"elapsed={_number(record.elapsed_seconds)}s")
     return " ".join(fields)
 
@@ -117,15 +131,19 @@ def format_training_start(
     if not schedule:
         raise ValueError("schedule must be named")
     state = "resumed" if resuming else "started"
-    return (
-        f"[Info] {task} train: {state} epoch={start_epoch}/{total_epochs} "
-        f"update={optimizer_update if optimizer_update is not None else 'n/a'} schedule={schedule} "
-        f"warmup_epochs={_number(warmup_epochs)} "
-        f"validation_every={validation_every if validation_every is not None else 'n/a'} "
-        f"monitor={monitor or 'n/a'} direction={direction or 'n/a'} "
-        f"selection={selection} stopping={stopping_policy} "
-        f"patience_epochs={patience_epochs if patience_epochs is not None else 'n/a'}"
-    )
+    fields = [
+        f"[Info] {task} train: {state} epoch={start_epoch}/{total_epochs}",
+        f"update={optimizer_update if optimizer_update is not None else 'n/a'}",
+        f"schedule={schedule}",
+        f"warmup_epochs={_number(warmup_epochs)}",
+        f"validation_every={validation_every if validation_every is not None else 'n/a'}",
+    ]
+    if selection == "monitor":
+        fields.extend([f"monitor={monitor}", f"direction={direction}"])
+    fields.extend([f"selection={selection}", f"stopping={stopping_policy}"])
+    if stopping_policy == "patience":
+        fields.append(f"patience_epochs={patience_epochs}")
+    return " ".join(fields)
 
 
 def format_selection(
@@ -165,10 +183,18 @@ def format_training_end(
         raise ValueError("final/latest selection has no monitor or best observation")
     if selection == "monitor" and not monitor:
         raise ValueError("monitor selection requires a monitor")
-    return (
-        f"[Info] {task} train: finished status={status} reason={reason} "
-        f"epoch={epoch} update={optimizer_update if optimizer_update is not None else 'n/a'} selection={selection} "
-        f"monitor={monitor or 'n/a'} "
-        f"best_epoch={best_epoch if best_epoch is not None else 'n/a'} "
-        f"best_value={_number(best_value)}"
-    )
+    fields = [
+        f"[Info] {task} train: finished status={status} reason={reason}",
+        f"epoch={epoch}",
+        f"update={optimizer_update if optimizer_update is not None else 'n/a'}",
+        f"selection={selection}",
+    ]
+    if selection == "monitor":
+        fields.extend(
+            [
+                f"monitor={monitor}",
+                f"best_epoch={best_epoch if best_epoch is not None else 'n/a'}",
+                f"best_value={_number(best_value)}",
+            ]
+        )
+    return " ".join(fields)

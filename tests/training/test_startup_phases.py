@@ -249,9 +249,7 @@ def test_disabled_metrics_skip_manifest_preparation(tmp_path, monkeypatch):
     path = tmp_path / "out" / "logs" / "metrics.pretrain.csv"
     assert path.exists()
     rows = list(csv.DictReader(path.open(encoding="utf-8")))
-    assert [row["split"] for row in rows] == ["training_epoch"]
-    assert rows[0]["train_loss"] != ""
-    assert all(rows[0][column] == "" for column in ("NMI", "ARI", "mAP"))
+    assert rows == []
 
 
 def test_report_publication_failure_does_not_emit_completed_success(

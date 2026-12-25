@@ -44,8 +44,8 @@ def test_epoch_summary_keeps_caller_order_and_rejects_nonfinite():
         {"head": 0.1, "backbone": 0.2}, 3.0,
     )
     rendered = format_epoch_summary(record)
-    assert " zeta=1 alpha=2 monitor=n/a monitor_value=n/a " in rendered
-    assert " head_lr=0.1 backbone_lr=0.2 " in rendered
+    assert " zeta=1 alpha=2 head_lr=0.1 backbone_lr=0.2 elapsed=3s" in rendered
+    assert "monitor" not in rendered
     with pytest.raises(ValueError):
         format_epoch_summary(
             EpochSummary("Detect", 1, 1, 0, float("nan"), {}, {}, None, None, None, None, {}, 1.0)
@@ -70,8 +70,8 @@ def test_start_selection_end_grammars():
     )
     assert start == (
         "[Info] Finetune train: started epoch=1/10 update=0 schedule=constant "
-        "warmup_epochs=0 validation_every=n/a monitor=n/a direction=n/a "
-        "selection=final_latest stopping=horizon patience_epochs=n/a"
+        "warmup_epochs=0 validation_every=n/a "
+        "selection=final_latest stopping=horizon"
     )
     patience = format_training_start(
         "Classify",
@@ -111,8 +111,50 @@ def test_start_selection_end_grammars():
     )
     assert end == (
         "[Info] Finetune train: finished status=completed reason=horizon epoch=10 "
-        "update=42 selection=final_latest monitor=n/a best_epoch=n/a best_value=n/a"
+        "update=42 selection=final_latest"
     )
+
+
+def test_pretrain_finetune_epoch_summary_omits_na_and_uses_semantic_lr():
+    pretrain = EpochSummary(
+        task="Pretrain",
+        epoch=2,
+        total_epochs=50,
+        optimizer_update=14,
+        train_loss=8.64,
+        components={"global_loss": 3.2, "local_loss": 3.4, "mask_loss": 2.0},
+        validation={},
+        monitor=None,
+        monitor_value=None,
+        best_epoch=None,
+        best_value=None,
+        lr_groups={"lr": 0.0003425},
+        elapsed_seconds=25.4,
+    )
+    rendered = format_epoch_summary(pretrain)
+    assert rendered == (
+        "[Info] Pretrain train: epoch_complete epoch=2/50 update=14 loss=8.64 "
+        "global_loss=3.2 local_loss=3.4 mask_loss=2 lr=0.0003425 elapsed=25.4s"
+    )
+    assert "n/a" not in rendered
+    finetune = EpochSummary(
+        task="Finetune",
+        epoch=1,
+        total_epochs=3,
+        optimizer_update=2,
+        train_loss=1.2,
+        components={"loss_main": 1.0, "loss_compact": 0.2},
+        validation={},
+        monitor=None,
+        monitor_value=None,
+        best_epoch=None,
+        best_value=None,
+        lr_groups={"backbone_lr": 0.0001, "projector_lr": 0.0002},
+        elapsed_seconds=0.5,
+    )
+    rendered_finetune = format_epoch_summary(finetune)
+    assert "loss_main=1 loss_compact=0.2 backbone_lr=0.0001 projector_lr=0.0002" in rendered_finetune
+    assert "monitor" not in rendered_finetune and "best_" not in rendered_finetune
 
 
 def test_training_record_policy_validation():

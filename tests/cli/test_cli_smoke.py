@@ -2720,6 +2720,13 @@ def test_pretrain_embedding_metrics_and_umap_toggle(tmp_path):
     )
     assert result.exit_code == 0
     assert (out_dir / "logs" / "metrics.pretrain.csv").exists()
+    rows = list(csv.DictReader((out_dir / "logs" / "metrics.pretrain.csv").open(encoding="utf-8")))
+    assert len(rows) == 1
+    assert rows[0]["split"] == "train"
+    assert rows[0]["NMI"] != "" and rows[0]["train_loss"] != ""
+    assert "lr" in rows[0] and "monitor" not in rows[0]
+    assert "global_loss=" in result.output and "monitor=n/a" not in result.output
+    assert "cos=" in result.output and "mom=" in result.output
     curves_path = out_dir / "logs" / "training_curves_pretrain.pdf"
     assert curves_path.exists() or "skip training curves" in result.output
     assert "unexpected keyword argument" not in result.output
@@ -2767,8 +2774,7 @@ def test_pretrain_embedding_metrics_and_umap_toggle(tmp_path):
     metrics_off = out_dir_off / "logs" / "metrics.pretrain.csv"
     assert metrics_off.exists()
     rows = list(csv.DictReader(metrics_off.open(encoding="utf-8")))
-    assert rows and all(row["split"] == "training_epoch" for row in rows)
-    assert all(row["NMI"] == "" for row in rows)
+    assert rows == []
 
 
 def test_pretrain_log_contains_command_params_and_stderr_on_error(
