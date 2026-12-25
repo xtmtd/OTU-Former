@@ -559,8 +559,14 @@ def resolve_detect_resume_replay_options(
     )
 
     path = Path(request["resume"])
+    out_dir_value = request.get("out_dir")
     try:
-        payload = torch.load(path, map_location="cpu", weights_only=False)
+        if out_dir_value not in (None, ""):
+            from .runtime import _preview_resume_snapshot
+
+            payload, _ = _preview_resume_snapshot(path, Path(out_dir_value))
+        else:
+            payload = torch.load(path, map_location="cpu", weights_only=False)
     except Exception as exc:
         raise ValueError(f"cannot resume from {path}: {exc}") from exc
     payload = validate_snapshot_payload(payload)

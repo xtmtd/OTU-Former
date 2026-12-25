@@ -14,6 +14,7 @@ from tests.spatial.support.helpers import write_checkpoint
 
 @pytest.mark.parametrize("scales, error", [
     ((48, 64), "9075"), ((32, 48), "repeat"), ((48, 48), "repeat"),
+    ((40, 48), "divisible"),
 ])
 def test_cli_refuses_invalid_tta_without_touching_existing_output(tmp_path, monkeypatch, scales, error):
     import otuformer.downstream.segment.prediction as prediction

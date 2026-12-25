@@ -18,6 +18,7 @@ from typing import Any, Mapping
 
 from ...utils.io import check_output_dir, prepare_output_dir
 from ...vision.spatial_inference import validate_scale_identity
+from ...vision.inference_views import plan_inference_sizes
 from ...utils.progress import progress
 from ...utils.reproducibility import deterministic_entry
 from .artifacts import PredictionWriter, open_predictions, validate_artifact_names
@@ -1850,11 +1851,16 @@ def run_predict(
     recipe = SpatialFusionRecipe.from_json(saved["fusion"]["recipe"])
     resolved_request = dict(request)
     tta_sizes = tuple(int(size) for size in (request.get("tta_scales") or ()))
-    all_sizes = (int(fitted["input_hw"][0]), *tta_sizes)
-    if len(set(all_sizes)) != len(all_sizes):
-        raise SegmentInputError(
-            "invalid_parameter", "--tta-scales must not repeat a size, including the fitted size"
+    try:
+        all_sizes = plan_inference_sizes(
+            int(fitted["input_hw"][0]),
+            tta_sizes,
+            patch_size=int(fitted["patch_hw"][0]),
         )
+    except ValueError as exc:
+        raise SegmentInputError(
+            "invalid_parameter", f"--tta-scales is invalid: {exc}"
+        ) from exc
     defaults = {"feature_branch": "teacher", "feature_layers": None,
                 "feature_norm": "backbone", "extract_size": "auto"}
     settings_map = {"feature_branch": "branch", "feature_norm": "norm",
