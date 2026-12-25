@@ -93,11 +93,6 @@ otuformer extract \
 
 ## 参数
 
-
-
-
-
-
 **多层 embedding 输出。** 显式特征选项下，checkpoint embedding 每种输出表示写一张表。单层、`concat` 或 `mean` 仍写 `embeddings.csv`；多个 `per-layer` 输出按请求顺序写 `layers/blocks.<index>/embeddings.csv`，各自带 `metrics.csv`、`umap.pdf` 与相似度产物，不会伪造根目录表。`run_provenance.json` 为每张表记录一条 `feature_outputs`（相对路径、有序源块、宽度、生效阶段与最终向量统计），并共用一份图像-行映射。诊断按表重复，因此 L 层约等于单表工作量的 L 倍；`--disable-umap` 对每张表独立生效。
 
 ### 输入与标识
@@ -108,7 +103,6 @@ otuformer extract \
 
 - **类型/默认值/取值:** `Path`；默认 `none`。
 
-
 ### `--input-data`
 
 - **用途:** 含必需 `image` 列及可选 `label` 与其他元数据的 CSV。提供该选项即启用共享的严格校验数据路径：一个文件同时是选择器、元数据来源与指标/UMAP 的标签来源。仅 image 时生成 UMAP，不计算监督指标；attention-pool 训练仍需要 `label`，也可由缓存的 pooling 权重替代。`image` 是文本身份，绝不能当数字读：裸写 `0001` 仍是 `0001`。
@@ -116,13 +110,11 @@ otuformer extract \
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
-
 ### `--coco-instances`
 
 - **用途:** v2 共享数据路径：COCO 实例标注（box、polygon、RLE）。
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
-
 
 ### `--coco-keypoints`
 
@@ -130,19 +122,23 @@ otuformer extract \
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
-
 ### `--coco-panoptic`
 
 - **用途:** v2 共享数据路径：COCO panoptic JSON，需同时提供 `--panoptic-masks-dir`。
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
-
 ### `--panoptic-masks-dir`
 
 - **用途:** panoptic segment-ID PNG 的根目录；按标注中的 `file_name` 原样解析。需同时提供 `--coco-panoptic`。
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
+
+### `--model-name`
+
+- **用途:** timm 骨干网络。 timm 骨干网络名称
+
+- **类型/默认值/取值:** `str`; 默认 `vit_tiny_patch16_224`。
 
 ### 特征来源
 
@@ -152,62 +148,11 @@ otuformer extract \
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
+### `--onnx-path`
 
-### `--spatial-input`
-
-- **用途:** 要读取的既有已完成空间产物。需要 `--output-kind spatial`；数值诊断不需要模型或图像，且源产物永不被修改。
-
-- **类型/默认值/取值:** `Path`; 默认 `none`。
-
-
-### `--feature-layers`
-
-- **用途:** 完整 backbone 块，保留请求顺序；省略时取最后一个完整块。Spatial 为每个选定块写一份网格。Checkpoint embedding 显式选层时提取完整块 CLS 特征（第零个 token，移除前缀之前，永不使用 projector），并与 `--feature-aggregation` 和各归一化位置组合。多层 per-layer 会在 `layers/<block>/embeddings.csv` 下为每个块写一张表；单层、concat 和 mean 仍写 `embeddings.csv`。省略全部特征选项时既有 embedding 路径完全不变。
-
-- **类型/默认值/取值:** `str`; 默认 `none`（显式特征选项时取最后一个完整块）。
-
-
-### `--feature-aggregation`
-
-- **用途:** 选定层如何变成输出。per-layer 每个完整块一份输出；concat 按请求顺序拼接通道向量；mean 取算术平均。concat／mean 需要至少两个不同的已解析块，单层只能用 per-layer。Spatial 与 feature-aware 导出使用同一选择。
-
-- **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / concat / mean。
-
-
-### `--feature-norm`
-
-- **用途:** 对每个选定块施加 backbone 最终归一化（`backbone`），或保留原始块输出（`none`）。适用于空间网格与显式完整块 CLS 特征，并按 `--feature-norm-order` 决定位置。
-
-- **类型/默认值/取值:** `str`; 默认 `backbone` · 取值： backbone / none。
-
-
-### `--feature-norm-order`
-
-- **用途:** backbone 最终归一化的位置。per-layer 在聚合前逐源归一化；after-aggregation 只对 mean 输出归一化，因为 concat 改变了固定宽度，不能套用原 norm。`--feature-norm none` 时显式给出该选项会被拒绝。
-
-- **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / after-aggregation。
-
-
-### `--feature-l2-normalize`
-
-- **用途:** 对每个通道向量做 L2 归一化（epsilon 1e-12），与 backbone 归一化、CAM 热图 min-max 缩放无关。开启该标志并不意味着最终向量是单位长度：逐层 L2 后再取平均不会再归一化。
-
-- **类型/默认值/取值:** `bool`; 默认 `false`。
-
-
-### `--feature-l2-normalize-order`
-
-- **用途:** L2 的位置。per-layer 在聚合前逐源归一化；after-aggregation 对 concat 或 mean 输出归一化。`--feature-l2-normalize` 关闭时显式给出该选项会被拒绝。
-
-- **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / after-aggregation。
-
-
-### `--readout-artifact`
-
-- **用途:** 融合 CLS 提取使用的不可变 `otuformer.global-readout` artifact。需要 `--checkpoint` 加图像输入（或带配对 sidecar 的 ONNX 图），会校验 artifact 契约/上下文与实际 encoder 一致，并写出 `fused_readout.csv` 与 `output_kind="fused-readout"` 溯源。拒绝特征表或空间模式，也不声称输出分类器 logits。当前仅支持指定 CLS 预设加可选最终块 patch pooling；不包含多层 patch 选择。
+- **用途:** ONNX Runtime 模型来源。Embedding 读取固定 CLS 图输出、保留旧的 checkpoint 覆盖行为，或读取固定 CLS 特征图——显式特征请求必须与图契约完全一致。Spatial 按图声明的多层／norm／尺寸契约读取，拒绝 checkpoint／model-name／feature-branch／dump 覆盖，只接受与图契约完全匹配的其他显式值。结构导出会被拒绝；空间产物读取拒绝 ONNX 输入。
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
-
 
 ### `--feature-branch`
 
@@ -215,13 +160,53 @@ otuformer extract \
 
 - **类型/默认值/取值:** `str`；默认 `teacher`。取值：`teacher`、`student`。
 
+### `--feature-layers`
 
-### `--onnx-path`
+- **用途:** 完整 backbone 块，保留请求顺序；省略时取最后一个完整块。Spatial 为每个选定块写一份网格。Checkpoint embedding 显式选层时提取完整块 CLS 特征（第零个 token，移除前缀之前，永不使用 projector），并与 `--feature-aggregation` 和各归一化位置组合。多层 per-layer 会在 `layers/<block>/embeddings.csv` 下为每个块写一张表；单层、concat 和 mean 仍写 `embeddings.csv`。省略全部特征选项时既有 embedding 路径完全不变。
 
-- **用途:** ONNX Runtime 模型来源。Embedding 读取固定 CLS 图输出、保留旧的 checkpoint 覆盖行为，或读取固定 CLS 特征图——显式特征请求必须与图契约完全一致。Spatial 按图声明的多层／norm／尺寸契约读取，拒绝 checkpoint／model-name／feature-branch／dump 覆盖，只接受与图契约完全匹配的其他显式值。结构导出会被拒绝；空间产物读取拒绝 ONNX 输入。
+- **类型/默认值/取值:** `str`; 默认 `none`（显式特征选项时取最后一个完整块）。
+
+### `--feature-aggregation`
+
+- **用途:** 选定层如何变成输出。per-layer 每个完整块一份输出；concat 按请求顺序拼接通道向量；mean 取算术平均。concat／mean 需要至少两个不同的已解析块，单层只能用 per-layer。Spatial 与 feature-aware 导出使用同一选择。
+
+- **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / concat / mean。
+
+### `--feature-norm`
+
+- **用途:** 对每个选定块施加 backbone 最终归一化（`backbone`），或保留原始块输出（`none`）。适用于空间网格与显式完整块 CLS 特征，并按 `--feature-norm-order` 决定位置。
+
+- **类型/默认值/取值:** `str`; 默认 `backbone` · 取值： backbone / none。
+
+### `--feature-norm-order`
+
+- **用途:** backbone 最终归一化的位置。per-layer 在聚合前逐源归一化；after-aggregation 只对 mean 输出归一化，因为 concat 改变了固定宽度，不能套用原 norm。`--feature-norm none` 时显式给出该选项会被拒绝。
+
+- **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / after-aggregation。
+
+### `--feature-l2-normalize`
+
+- **用途:** 对每个通道向量做 L2 归一化（epsilon 1e-12），与 backbone 归一化、CAM 热图 min-max 缩放无关。开启该标志并不意味着最终向量是单位长度：逐层 L2 后再取平均不会再归一化。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+### `--feature-l2-normalize-order`
+
+- **用途:** L2 的位置。per-layer 在聚合前逐源归一化；after-aggregation 对 concat 或 mean 输出归一化。`--feature-l2-normalize` 关闭时显式给出该选项会被拒绝。
+
+- **类型/默认值/取值:** `str`; 默认 `per-layer` · 取值： per-layer / after-aggregation。
+
+### `--spatial-input`
+
+- **用途:** 要读取的既有已完成空间产物。需要 `--output-kind spatial`；数值诊断不需要模型或图像，且源产物永不被修改。
 
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
+### `--readout-artifact`
+
+- **用途:** 融合 CLS 提取使用的不可变 `otuformer.global-readout` artifact。需要 `--checkpoint` 加图像输入（或带配对 sidecar 的 ONNX 图），会校验 artifact 契约/上下文与实际 encoder 一致，并写出 `fused_readout.csv` 与 `output_kind="fused-readout"` 溯源。拒绝特征表或空间模式，也不声称输出分类器 logits。当前仅支持指定 CLS 预设加可选最终块 patch pooling；不包含多层 patch 选择。
+
+- **类型/默认值/取值:** `Path`; 默认 `none`。
 
 ### `--extract-size`
 
@@ -229,6 +214,11 @@ otuformer extract \
 
 - **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto，或整数（常用：224 / 384 / 448；518 仅适用于 patch-14）。
 
+### `--eval-transform`
+
+- **用途:** 评估预处理协议：center-crop（Resize + CenterCrop）或 whole-specimen-pad（保持宽高比的方形填充）。默认：嵌入输出用 center-crop，空间输出用 whole-specimen-pad；两种模式下显式指定都以请求为准。
+
+- **类型/默认值/取值:** `str`; 默认 嵌入输出为 `center-crop`，空间输出为 `whole-specimen-pad` · 取值： center-crop / whole-specimen-pad。
 
 ### `--tta-scales`
 
@@ -236,13 +226,19 @@ otuformer extract \
 
 - **类型/默认值/取值:** `int`（可重复）; 默认 `[]`（单视图）· 取值： 额外的正数且符合 patch 的方形边长。
 
+### 嵌入输出与评估
 
-### `--eval-transform`
+### `--token-mode`
 
-- **用途:** 评估预处理协议：center-crop（Resize + CenterCrop）或 whole-specimen-pad（保持宽高比的方形填充）。默认：嵌入输出用 center-crop，空间输出用 whole-specimen-pad；两种模式下显式指定都以请求为准。
+- **用途:** 嵌入 token 模式。cls=原始 CLS token（未见类别、跨数据集迁移与一般形态学的比较基线）；patch-topk=top-K patch token + PCA；attention-pool=对 patch token 的学习式查询池化。
 
-- **类型/默认值/取值:** `str`; 默认 嵌入输出为 `center-crop`，空间输出为 `whole-specimen-pad` · 取值： center-crop / whole-specimen-pad。
+- **类型/默认值/取值:** `str`; 默认 `cls` · 取值： cls / patch-topk / attention-pool。
 
+### `--topk-patches`
+
+- **用途:** patch-topk 模式的 top-K patch token（常用：10/20/30）。
+
+- **类型/默认值/取值:** `int`; 默认 `20`。
 
 ### `--use-projector-output`
 
@@ -252,27 +248,11 @@ otuformer extract \
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 
-
-### `--token-mode`
-
-- **用途:** 嵌入 token 模式。cls=原始 CLS token（未见类别、跨数据集迁移与一般形态学的比较基线）；patch-topk=top-K patch token + PCA；attention-pool=对 patch token 的学习式查询池化。
-
-- **类型/默认值/取值:** `str`; 默认 `cls` · 取值： cls / patch-topk / attention-pool。
-
-
-### `--topk-patches`
-
-- **用途:** patch-topk 模式的 top-K patch token（常用：10/20/30）。
-
-- **类型/默认值/取值:** `int`; 默认 `20`。
-
-
 ### `--attention-pooling-type`
 
 - **用途:** 注意力池化类型：lightweight 为每类在 patch token 上用一个注意力查询，所需标注行数最少；multihead 使用多个注意力头、容量更大但需要更多行；gated 学习池化 patch 证据与 CLS token 之间的门控。
 
 - **类型/默认值/取值:** `str`; 默认 `lightweight` · 取值： lightweight / multihead / gated。
-
 
 ### `--attention-pooling-epochs`
 
@@ -280,99 +260,11 @@ otuformer extract \
 
 - **类型/默认值/取值:** `int`; 默认 `20`。
 
-### 模型
-
-### `--model-name`
-
-- **用途:** timm 骨干网络。 timm 骨干网络名称
-
-- **类型/默认值/取值:** `str`; 默认 `vit_tiny_patch16_224`。
-
-### 评估与报告
-
-### `--spatial-layout`
-
-- **用途:** 仅空间抽取。`per-image` 为每个样本写一个未压缩 NPZ；`sharded` 写有上界的 NPY 分片。两者共用同一个读取器。
-
-- **类型/默认值/取值:** `str`; 默认 `per-image` · 取值： per-image / sharded。
-
-
-### `--spatial-eval`
-
-- **用途:** 仅 spatial：启用冻结的同图跨视图对应（`spatial-geometry-v1`）。图像提取保存配对视图与查询计划；读取模式复用已保存计划，不做模型推理。缺少配对视图的产物不能通过补推理参与评价。
-
-- **类型/默认值/取值:** `bool`; 默认 `false`。
-
-
-### `--spatial-eval-sample-size`
-
-- **用途:** 仅空间评测。用于对应的按确定性规则抽取的最大图像数。读取模式拒绝该选项；请改用 `--input-data`。
-
-- **类型/默认值/取值:** `int`; 默认 `100`。
-
-
-### `--spatial-pca-map`
-
-- **用途:** 仅 spatial 输出。对每个图像、每个选中层，用该图像的 patch 特征拟合 PCA 并输出 RGB 图；每个分量独立缩放到 [0,1]。
-
-- **类型/默认值/取值:** `bool`; 默认 `false`。
-
-
-### `--spatial-query-csv`
-
-- **用途:** 仅 spatial 输出。坐标 CSV，列为 image,x,y（每个选中图像最多一行，使用原图整数像素索引，(0,0) 表示左上像素中心）。为每个图像与层请求查询 patch 余弦相似度图。
-
-- **类型/默认值/取值:** `Path`; 默认 `none`。
-
-
-### `--spatial-attention-map`
-
-- **用途:** 仅 spatial 输出。每个选中层的 CLS-to-patch 注意力图，先对各 head 取平均；checkpoint 抽取可用（来自模型自身注意力）；ONNX 与已存储产物读取会报告不可用，且不会渲染替代信号。
-
-- **类型/默认值/取值:** `bool`; 默认 `false`。
-
-
-### `--spatial-map-space`
-
-- **用途:** 仅 spatial 输出。渲染图的坐标空间：source 按记录几何画在原图画布上（视图支持之外保持透明），view 画在预处理后的方形视图上，both 每个图写两份。
-
-- **类型/默认值/取值:** `str`; 默认 `source` · 取值： source / view / both。
-
-
-### `--spatial-masks`
-
-- **用途:** 仅 spatial 输出。用已存储的 COCO 标注 mask 叠加或过滤渲染图（默认取全部有效实例的并集，可按类别筛选）。需要标注来源。
-
-- **类型/默认值/取值:** `bool`; 默认 `false`。
-
-
-### `--spatial-mask-geometry`
-
-- **用途:** mask 来源：segmentation（多边形/RLE，默认）或 bbox。segmentation 缺失或无效时绝不回退到 bbox。
-
-- **类型/默认值/取值:** `str`; 默认 `segmentation` · 取值： segmentation / bbox。
-
-
-### `--spatial-mask-categories`
-
-- **用途:** 可选，逗号分隔的类别 id 或名称；在构建并集 mask 之前先筛选标注。
-
-- **类型/默认值/取值:** `str`; 默认 `none`。
-
-
-### `--spatial-mask-display`
-
-- **用途:** mask 显示方式：overlay 勾出映射支持区域，filter 把不支持区域置灰。两者都不改变特征值。
-
-- **类型/默认值/取值:** `str`; 默认 `overlay` · 取值： overlay / filter。
-
-
 ### `--metrics-sample-size`
 
 - **用途:** 指标与 UMAP 评估的最大样本数（<=0 表示不设上限）。
 
 - **类型/默认值/取值:** `int`; 默认 `10000`。
-
 
 ### `--umap-n-neighbors`
 
@@ -380,13 +272,11 @@ otuformer extract \
 
 - **类型/默认值/取值:** `int`; 默认 `15`。
 
-
 ### `--umap-min-dist`
 
 - **用途:** UMAP min_dist。
 
 - **类型/默认值/取值:** `float`; 默认 `0.1`。
-
 
 ### `--umap-metric`
 
@@ -394,13 +284,11 @@ otuformer extract \
 
 - **类型/默认值/取值:** `str`; 默认 `cosine` · 取值： cosine / euclidean。
 
-
 ### `--visualize-class-number`
 
 - **用途:** UMAP 图中显示的最大类别数。
 
 - **类型/默认值/取值:** `int`; 默认 `20`。
-
 
 ### `--disable-umap`
 
@@ -408,13 +296,11 @@ otuformer extract \
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 
-
 ### `--similarity-max-images`
 
 - **用途:** 仅 embedding 输出。0（默认）关闭全对余弦矩阵与热图；正数开启它们并限制选择图像数，在分配密集矩阵前检查。超过上限时矩阵与热图标记为不可用，`embeddings.csv` 仍然保留。
 
 - **类型/默认值/取值:** `int`; 默认 `0`。
-
 
 ### `--similarity-heatmap-order`
 
@@ -422,12 +308,79 @@ otuformer extract \
 
 - **类型/默认值/取值:** `str`; 默认 `input` · 取值： input / hierarchical。
 
-
 ### `--similarity-heatmap-max-images`
 
 - **用途:** 仅 embedding 输出；需要正的 `--similarity-max-images`。选择图像数超过该值时跳过热图；完整矩阵仍会写出，从不显示子集。
 
 - **类型/默认值/取值:** `int`; 默认 `200`。
+
+### 空间输出与诊断
+
+### `--spatial-layout`
+
+- **用途:** 仅空间抽取。`per-image` 为每个样本写一个未压缩 NPZ；`sharded` 写有上界的 NPY 分片。两者共用同一个读取器。
+
+- **类型/默认值/取值:** `str`; 默认 `per-image` · 取值： per-image / sharded。
+
+### `--spatial-eval`
+
+- **用途:** 仅 spatial：启用冻结的同图跨视图对应（`spatial-geometry-v1`）。图像提取保存配对视图与查询计划；读取模式复用已保存计划，不做模型推理。缺少配对视图的产物不能通过补推理参与评价。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+### `--spatial-eval-sample-size`
+
+- **用途:** 仅空间评测。用于对应的按确定性规则抽取的最大图像数。读取模式拒绝该选项；请改用 `--input-data`。
+
+- **类型/默认值/取值:** `int`; 默认 `100`。
+
+### `--spatial-pca-map`
+
+- **用途:** 仅 spatial 输出。对每个图像、每个选中层，用该图像的 patch 特征拟合 PCA 并输出 RGB 图；每个分量独立缩放到 [0,1]。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+### `--spatial-query-csv`
+
+- **用途:** 仅 spatial 输出。坐标 CSV，列为 image,x,y（每个选中图像最多一行，使用原图整数像素索引，(0,0) 表示左上像素中心）。为每个图像与层请求查询 patch 余弦相似度图。
+
+- **类型/默认值/取值:** `Path`; 默认 `none`。
+
+### `--spatial-attention-map`
+
+- **用途:** 仅 spatial 输出。每个选中层的 CLS-to-patch 注意力图，先对各 head 取平均；checkpoint 抽取可用（来自模型自身注意力）；ONNX 与已存储产物读取会报告不可用，且不会渲染替代信号。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+### `--spatial-map-space`
+
+- **用途:** 仅 spatial 输出。渲染图的坐标空间：source 按记录几何画在原图画布上（视图支持之外保持透明），view 画在预处理后的方形视图上，both 每个图写两份。
+
+- **类型/默认值/取值:** `str`; 默认 `source` · 取值： source / view / both。
+
+### `--spatial-masks`
+
+- **用途:** 仅 spatial 输出。用已存储的 COCO 标注 mask 叠加或过滤渲染图（默认取全部有效实例的并集，可按类别筛选）。需要标注来源。
+
+- **类型/默认值/取值:** `bool`; 默认 `false`。
+
+### `--spatial-mask-geometry`
+
+- **用途:** mask 来源：segmentation（多边形/RLE，默认）或 bbox。segmentation 缺失或无效时绝不回退到 bbox。
+
+- **类型/默认值/取值:** `str`; 默认 `segmentation` · 取值： segmentation / bbox。
+
+### `--spatial-mask-categories`
+
+- **用途:** 可选，逗号分隔的类别 id 或名称；在构建并集 mask 之前先筛选标注。
+
+- **类型/默认值/取值:** `str`; 默认 `none`。
+
+### `--spatial-mask-display`
+
+- **用途:** mask 显示方式：overlay 勾出映射支持区域，filter 把不支持区域置灰。两者都不改变特征值。
+
+- **类型/默认值/取值:** `str`; 默认 `overlay` · 取值： overlay / filter。
 
 ### 运行时与可复现性
 
@@ -437,13 +390,11 @@ otuformer extract \
 
 - **类型/默认值/取值:** `int`; 默认 `32`。
 
-
 ### `--num-workers`
 
 - **用途:** DataLoader 工作线程数。
 
 - **类型/默认值/取值:** `int`; 默认 `4`。
-
 
 ### `--cpus`
 
@@ -451,13 +402,11 @@ otuformer extract \
 
 - **类型/默认值/取值:** `int`; 默认 `8`。
 
-
 ### `--device`
 
 - **用途:** 设备：auto / cpu / cuda / mps。
 
 - **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto / cpu / cuda / mps。
-
 
 ### `--seed`
 
@@ -473,15 +422,7 @@ otuformer extract \
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 - **约束/影响:** 严格模式仅在本次调用期间修改进程级 PyTorch 内核标志，成功或失败时都会恢复；不支持的操作会显式失败。
 
-
 ### 输出与安全
-
-### `--output-kind`
-
-- **用途:** 要写出的产物：`embedding` 保持既有向量输出；`spatial` 写出完整的 backbone 块特征网格，并附带几何与诊断。任何选项都不会隐式切换它。
-
-- **类型/默认值/取值:** `str`; 默认 `embedding` · 取值： embedding / spatial。
-
 
 ### `--out-dir`
 
@@ -489,13 +430,17 @@ otuformer extract \
 
 - **类型/默认值/取值:** `Path`; 默认 `runs/extract`。
 
+### `--output-kind`
+
+- **用途:** 要写出的产物：`embedding` 保持既有向量输出；`spatial` 写出完整的 backbone 块特征网格，并附带几何与诊断。任何选项都不会隐式切换它。
+
+- **类型/默认值/取值:** `str`; 默认 `embedding` · 取值： embedding / spatial。
 
 ### `--dump-model-structure`
 
 - **用途:** Checkpoint 结构发现：把模块路径与 block 可选用性写入 model_layers.txt。给出图像时继续抽取；没有任何图像或数据输入时，写完报告即结束（CPU，不推理）。ONNX 与空间读取显式拒绝。spatial 与 embedding-CLS 可用性分列列出。CSV／COCO 路径的有效 provenance 会记录 embedding 所选层。
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
-
 
 ### `--overwrite`
 
@@ -521,7 +466,6 @@ otuformer extract \
 
 - **类型/默认值/取值:** `bool`; 默认 `false`。
 - **约束/影响:** 预检在任何删除之前执行；执行失败会保留部分输出。
-
 
 ## 输入
 

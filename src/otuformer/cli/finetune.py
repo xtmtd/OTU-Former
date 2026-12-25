@@ -65,6 +65,7 @@ PARAM_CLASSIFICATION: dict[str, str] = {
     # operational: no cross-run identity key
     "out_dir": "operational",
     "device": "operational",
+    "deterministic": "operational",
     "cpus": "operational",
     "num_workers": "operational",
     "trace_batch_ids": "operational",

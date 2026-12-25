@@ -25,6 +25,7 @@ from ..constants import (
 #: Options that only ever describe an embedding vector or its evaluation.
 EMBEDDING_ONLY_OPTIONS = (
     "readout_artifact",
+    "tta_scales",
     "token_mode",
     "topk_patches",
     "attention_pooling_type",

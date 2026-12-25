@@ -1000,13 +1000,15 @@ def test_manual_parameter_groups_are_canonical_and_bilingual():
         "图像块目标": "Patch objectives",
         "度量目标": "Metric objective",
         "伪标签轮次": "Pseudo-label round",
+        "嵌入输出与评估": "Embedding output and evaluation",
+        "空间输出与诊断": "Spatial output and diagnostics",
     }
     legacy = {
         "Input", "Input data", "Input and output", "Input, output, and initialization",
         "Model and feature source", "Export contract", "Annotation display", "Safety",
         "Recovery and safety", "Views and augmentation", "Optimization and teacher",
         "Preprocessing and geometry", "Embedding output",
-        "Embedding evaluation and visualization", "Spatial output and diagnostics",
+        "Embedding evaluation and visualization",
     }
     en_allowed = set(translations.values())
     for name in sorted(english_doc_names() - REFERENCE_DOCS):

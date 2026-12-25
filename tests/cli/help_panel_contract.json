@@ -15142,7 +15142,7 @@
       "choices": null,
       "default": {
         "kind": "value",
-        "value": 50
+        "value": 100
       },
       "flag_value": null,
       "help": "Total head-training epochs, including completed epochs on resume. Must be positive.",
@@ -16302,6 +16302,34 @@
       "bounds": null,
       "choices": null,
       "default": {
+        "kind": "value",
+        "value": "vit_tiny_patch16_224"
+      },
+      "flag_value": null,
+      "help": "timm backbone.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": false,
+      "name": "model_name",
+      "nargs": 1,
+      "opts": [
+        "--model-name"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
         "kind": "null"
       },
       "flag_value": null,
@@ -16698,6 +16726,34 @@
       "choices": null,
       "default": {
         "kind": "value",
+        "value": []
+      },
+      "flag_value": null,
+      "help": "Additional absolute square input side lengths for deterministic multi-scale global descriptor extraction. The base size is always encoded first, followed by these values in request order; each value must be unique, positive and divisible by the model patch size. Each view is rebuilt from the decoded source image with the same eval transform, then normalized and mean-L2 fused. PyTorch embedding extraction only; no scales retains single-view output.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": true,
+      "name": "tta_scales",
+      "nargs": 1,
+      "opts": [
+        "--tta-scales"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
         "value": "cls"
       },
       "flag_value": null,
@@ -16841,62 +16897,6 @@
       "shared_bounds": {
         "min": 1
       },
-      "shared_choices": null,
-      "type": "integer",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": "vit_tiny_patch16_224"
-      },
-      "flag_value": null,
-      "help": "timm backbone.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": false,
-      "name": "model_name",
-      "nargs": 1,
-      "opts": [
-        "--model-name"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
-      "shared_choices": null,
-      "type": "text",
-      "unresolved": []
-    },
-    {
-      "bounds": null,
-      "choices": null,
-      "default": {
-        "kind": "value",
-        "value": []
-      },
-      "flag_value": null,
-      "help": "Additional absolute square input side lengths for deterministic multi-scale global descriptor extraction. The base size is always encoded first, followed by these values in request order; each value must be unique, positive and divisible by the model patch size. Each view is rebuilt from the decoded source image with the same eval transform, then normalized and mean-L2 fused. PyTorch embedding extraction only; no scales retains single-view output.",
-      "is_flag": false,
-      "keyword_values": null,
-      "kind": "option",
-      "multiple": true,
-      "name": "tta_scales",
-      "nargs": 1,
-      "opts": [
-        "--tta-scales"
-      ],
-      "path_constraints": null,
-      "path_role": null,
-      "required": false,
-      "restriction_source": "unavailable",
-      "secondary_opts": [],
-      "shared_bounds": null,
       "shared_choices": null,
       "type": "integer",
       "unresolved": []

@@ -139,8 +139,8 @@ def test_training_help_renders_every_declared_option_exactly_once():
         # Safety order survives grouping.
         assert (
             declared_flags.index("--out-dir")
-            < declared_flags.index("--resume")
             < declared_flags.index("--overwrite")
+            < declared_flags.index("--resume")
         )
 
 

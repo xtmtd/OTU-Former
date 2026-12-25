@@ -857,6 +857,12 @@ def run_finetune(
             ),
         )
 
+    if resume_path is not None:
+        _validate_finetune_block_freeze(
+            ckpt,
+            freeze_ratio=args.freeze_ratio,
+            trainable_blocks=trainable_blocks,
+        )
     optimizer = _build_finetune_optimizer_for_layout(
         optimizer_layout,
         model,
@@ -965,11 +971,6 @@ def run_finetune(
     start_epoch = 0
     if resume_path is not None:
         _validate_finetune_resume(ckpt, saved_class_labels, args.finetune_epochs)
-        _validate_finetune_block_freeze(
-            ckpt,
-            freeze_ratio=args.freeze_ratio,
-            trainable_blocks=trainable_blocks,
-        )
         saved_loss = ckpt.get("loss_state_dict")
         if isinstance(saved_loss, dict) and "head.weight" in saved_loss:
             saved_classes = saved_loss["head.weight"].shape[0]

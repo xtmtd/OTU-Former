@@ -414,6 +414,10 @@ def extract(
         ),
         rich_help_panel='Input and identity',
     ),
+    model_name: str = typer.Option(
+        "vit_tiny_patch16_224", "--model-name", help="timm backbone.",
+        rich_help_panel='Input and identity',
+    ),
     checkpoint: Path | None = typer.Option(
         None,
         "--checkpoint",
@@ -547,57 +551,6 @@ def extract(
         show_default=False,
         rich_help_panel='Feature source',
     ),
-    token_mode: str = typer.Option(
-        "cls",
-        "--token-mode",
-        help=(
-            "Embedding token mode. cls=raw CLS token (the comparison baseline for "
-            "unseen classes, cross-dataset transfer, and general morphology); "
-            "patch-topk=top-K patch tokens + PCA; attention-pool=learned query pooling "
-            "over patch tokens."
-        ),
-        rich_help_panel='Feature source',
-    ),
-    topk_patches: int = typer.Option(
-        20,
-        "--topk-patches",
-        help="Top-K patch tokens for patch-topk mode (common: 10/20/30).",
-        rich_help_panel='Feature source',
-    ),
-    use_projector_output: bool = typer.Option(
-        False,
-        "--use-projector-output",
-        help=(
-            "Use SSL projector output for SSL checkpoints, or the ArcFace embedding "
-            "for fine-tune checkpoints; useful for fine-tuned-class retrieval and "
-            "closed-set clustering."
-        ),
-        rich_help_panel='Feature source',
-    ),
-    attention_pooling_type: str = typer.Option(
-        "lightweight",
-        "--attention-pooling-type",
-        help=(
-            "Attention pooling type: lightweight uses one attention query per "
-            "class over patch tokens and needs the fewest labelled rows; "
-            "multihead runs several attention heads for more capacity and needs "
-            "more rows; gated learns a gate between pooled patch evidence and "
-            "the CLS token."
-        ),
-        rich_help_panel='Feature source',
-    ),
-    attention_pooling_epochs: int = typer.Option(
-        20,
-        "--attention-pooling-epochs",
-        help=(
-            "Epochs to finetune attention query when no cached pooling checkpoint is found."
-        ),
-        rich_help_panel='Feature source',
-    ),
-    model_name: str = typer.Option(
-        "vit_tiny_patch16_224", "--model-name", help="timm backbone.",
-        rich_help_panel='Model',
-    ),
     tta_scales: list[int] = typer.Option(
         [],
         "--tta-scales",
@@ -610,38 +563,85 @@ def extract(
             "eval transform, then normalized and mean-L2 fused. PyTorch "
             "embedding extraction only; no scales retains single-view output."
         ),
-        rich_help_panel='Inference',
+        rich_help_panel='Feature source',
+    ),
+    token_mode: str = typer.Option(
+        "cls",
+        "--token-mode",
+        help=(
+            "Embedding token mode. cls=raw CLS token (the comparison baseline for "
+            "unseen classes, cross-dataset transfer, and general morphology); "
+            "patch-topk=top-K patch tokens + PCA; attention-pool=learned query pooling "
+            "over patch tokens."
+        ),
+        rich_help_panel='Embedding output and evaluation',
+    ),
+    topk_patches: int = typer.Option(
+        20,
+        "--topk-patches",
+        help="Top-K patch tokens for patch-topk mode (common: 10/20/30).",
+        rich_help_panel='Embedding output and evaluation',
+    ),
+    use_projector_output: bool = typer.Option(
+        False,
+        "--use-projector-output",
+        help=(
+            "Use SSL projector output for SSL checkpoints, or the ArcFace embedding "
+            "for fine-tune checkpoints; useful for fine-tuned-class retrieval and "
+            "closed-set clustering."
+        ),
+        rich_help_panel='Embedding output and evaluation',
+    ),
+    attention_pooling_type: str = typer.Option(
+        "lightweight",
+        "--attention-pooling-type",
+        help=(
+            "Attention pooling type: lightweight uses one attention query per "
+            "class over patch tokens and needs the fewest labelled rows; "
+            "multihead runs several attention heads for more capacity and needs "
+            "more rows; gated learns a gate between pooled patch evidence and "
+            "the CLS token."
+        ),
+        rich_help_panel='Embedding output and evaluation',
+    ),
+    attention_pooling_epochs: int = typer.Option(
+        20,
+        "--attention-pooling-epochs",
+        help=(
+            "Epochs to finetune attention query when no cached pooling checkpoint is found."
+        ),
+        rich_help_panel='Embedding output and evaluation',
     ),
     metrics_sample_size: int = typer.Option(
         10000,
         "--metrics-sample-size",
         help="Max samples for metrics and UMAP evaluation (<=0 means no cap).",
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Embedding output and evaluation',
     ),
     umap_n_neighbors: int = typer.Option(
         15, "--umap-n-neighbors", help="UMAP n_neighbors.",
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Embedding output and evaluation',
     ),
     umap_min_dist: float = typer.Option(0.1, "--umap-min-dist", help="UMAP min_dist.",
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Embedding output and evaluation',
     ),
     umap_metric: str = typer.Option(
         "cosine",
         "--umap-metric",
         help="Distance metric for UMAP projection. Common choices: cosine, euclidean.",
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Embedding output and evaluation',
     ),
     visualize_class_number: int = typer.Option(
         20,
         "--visualize-class-number",
         help="Max classes to show in UMAP plot.",
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Embedding output and evaluation',
     ),
     disable_umap: bool = typer.Option(
         False,
         "--disable-umap",
         help="Skip UMAP generation even when --input-data is provided.",
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Embedding output and evaluation',
     ),
     similarity_max_images: int = typer.Option(
         DEFAULT_MAX_SIMILARITY_IMAGES,
@@ -652,7 +652,7 @@ def extract(
             "count, checked before allocation. Above the bound both products are "
             "unavailable and embeddings.csv is kept."
         ),
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Embedding output and evaluation',
     ),
     similarity_heatmap_order: str = typer.Option(
         "input",
@@ -663,7 +663,7 @@ def extract(
             "(average-linkage cosine distance). Display only; the matrix values and "
             "stored order are unchanged."
         ),
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Embedding output and evaluation',
     ),
     similarity_heatmap_max_images: int = typer.Option(
         DEFAULT_HEATMAP_MAX_IMAGES,
@@ -673,7 +673,7 @@ def extract(
             "heatmap above this selected image count; the complete matrix is still "
             "written. No subset is ever displayed."
         ),
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Embedding output and evaluation',
     ),
     spatial_layout: str = typer.Option(
         "per-image",
@@ -682,7 +682,7 @@ def extract(
             "Spatial extraction only. 'per-image' writes one uncompressed NPZ per "
             "sample; 'sharded' writes bounded NPY shards. Both share one reader."
         ),
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Spatial output and diagnostics',
     ),
     spatial_eval: bool = typer.Option(
         False,
@@ -692,7 +692,7 @@ def extract(
             "(spatial-geometry-v1). Image mode saves paired views; read mode reuses "
             "the saved plan without model inference."
         ),
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Spatial output and diagnostics',
     ),
     spatial_eval_sample_size: int = typer.Option(
         100,
@@ -701,7 +701,7 @@ def extract(
             "Spatial evaluation only. Maximum number of deterministically selected "
             "images for correspondence. Rejected in read mode; use --input-data there."
         ),
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Spatial output and diagnostics',
     ),
     spatial_pca_map: bool = typer.Option(
         False,
@@ -710,7 +710,7 @@ def extract(
             "Spatial only. Per-image, per-selected-layer PCA RGB map of that image's "
             "patch features; each component is scaled independently to [0,1]."
         ),
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Spatial output and diagnostics',
     ),
     spatial_query_csv: Path | None = typer.Option(
         None,
@@ -720,7 +720,7 @@ def extract(
             "selected image, integer original-image pixel indices: (0,0) is the center of the upper-left pixel). Requests a "
             "query-patch cosine similarity map per image and layer."
         ),
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Spatial output and diagnostics',
     ),
     spatial_attention_map: bool = typer.Option(
         False,
@@ -731,7 +731,7 @@ def extract(
             "stored-product reads report it unavailable, and no substitute signal "
             "is rendered."
         ),
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Spatial output and diagnostics',
     ),
     spatial_map_space: str = typer.Option(
         "source",
@@ -742,7 +742,7 @@ def extract(
             "view support stays transparent), view renders the preprocessed "
             "square view, both writes each figure twice."
         ),
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Spatial output and diagnostics',
     ),
     spatial_masks: bool = typer.Option(
         False,
@@ -752,7 +752,7 @@ def extract(
             "annotation masks (union of all valid instances unless categories are "
             "selected). Requires an annotation source."
         ),
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Spatial output and diagnostics',
     ),
     spatial_mask_geometry: str = typer.Option(
         "segmentation",
@@ -761,7 +761,7 @@ def extract(
             "Spatial mask source: segmentation (polygon/RLE, default) or bbox. "
             "Bbox is never used as a fallback for missing or invalid segmentation."
         ),
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Spatial output and diagnostics',
     ),
     spatial_mask_categories: str | None = typer.Option(
         None,
@@ -770,7 +770,7 @@ def extract(
             "Optional comma-separated category ids or names; annotations are "
             "filtered before the union mask is built."
         ),
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Spatial output and diagnostics',
     ),
     spatial_mask_display: str = typer.Option(
         "overlay",
@@ -779,7 +779,7 @@ def extract(
             "Spatial mask display: overlay outlines the mapped support, filter "
             "neutralizes unsupported patches. Neither changes feature values."
         ),
-        rich_help_panel='Evaluation and reporting',
+        rich_help_panel='Spatial output and diagnostics',
     ),
     batch_size: int = typer.Option(32, "--batch-size", help="Batch size.",
         rich_help_panel="Runtime and reproducibility",
@@ -1125,7 +1125,7 @@ def extract(
             panoptic_masks_dir=(
                 str(panoptic_masks_dir) if panoptic_masks_dir is not None else ""
             ),
-            **({"tta_scales": list(tta_scales)} if tta_scales else {}),
+            tta_scales=list(tta_scales),
         )
         settings = dict(new_params)
         # One CSV is the selector and the metadata source on this path.
@@ -1303,7 +1303,7 @@ def extract(
             seed=seed,
             deterministic=deterministic,
             onnx_path=str(onnx_path) if onnx_path is not None else "",
-            **({"tta_scales": list(tta_scales)} if tta_scales else {}),
+            tta_scales=list(tta_scales),
         )
         params["attention_pooling_checkpoint"] = str(attention_pooling_checkpoint)
         cli_command = format_user_command(ctx, params, "extract")

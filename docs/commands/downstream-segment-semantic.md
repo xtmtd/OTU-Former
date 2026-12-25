@@ -324,7 +324,7 @@ Both rates are recorded in the artifact and the run log alongside the tuned bloc
 Eligibility filtering and batch size determine updates per epoch. A later interruption during an extension must preserve the next absolute update.
 
 - **Applies to:** `train`
-- **Type / default / values:** `int`; default `50`
+- **Type / default / values:** `int`; default `100`
 
 
 ### `--lr-schedule`

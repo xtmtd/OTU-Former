@@ -45,6 +45,8 @@ FAMILY_RANK = {
     "Rejection": 2,
     "Calibration": 2,
     "Evaluation and reporting": 2,
+    "Embedding output and evaluation": 2,
+    "Spatial output and diagnostics": 2,
     "Runtime and reproducibility": 3,
     "Output and safety": 4,
 }

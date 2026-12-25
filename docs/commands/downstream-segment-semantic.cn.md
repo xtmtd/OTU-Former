@@ -324,7 +324,7 @@ schedule 按实际 optimizer updates 索引，不按原始 CSV 行数。
 有效行和 batch-size 决定 updates；延长后再次中断仍保留下一绝对 update。
 
 - **适用:** `train`
-- **类型/默认值/取值:** `int`; 默认 `50`。
+- **类型/默认值/取值:** `int`; 默认 `100`。
 
 
 ### `--lr-schedule`

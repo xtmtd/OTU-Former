@@ -433,7 +433,7 @@ def semantic_train_command(
     weight_decay: float = typer.Option(1e-4, "--weight-decay", help="AdamW weight decay for the linear head.", rich_help_panel="Optimization"),
     trainable_blocks: int = typer.Option(0, "--trainable-blocks", help="Unfreeze the last N transformer blocks (decoder only, requires the last block as the read layer and online encoding).", rich_help_panel="Optimization"),
     backbone_learning_rate: float | None = typer.Option(None, "--backbone-learning-rate", help="AdamW learning rate for the unfrozen blocks; default 0.1 x --learning-rate. Rejected when --trainable-blocks is 0.", rich_help_panel="Optimization"),
-    max_epochs: int = typer.Option(50, "--max-epochs", help="Total head-training epochs, including completed epochs on resume. Must be positive.", rich_help_panel="Optimization"),
+    max_epochs: int = typer.Option(100, "--max-epochs", help="Total head-training epochs, including completed epochs on resume. Must be positive.", rich_help_panel="Optimization"),
     lr_schedule: str = typer.Option("constant", "--lr-schedule", help="Learning-rate schedule: constant or warmup-cosine.", rich_help_panel="Optimization"),
     warmup_epochs: float = typer.Option(0.0, "--warmup-epochs", help="Warmup length in epochs (warmup-cosine only); finite, non-negative and fractional. Omitted resolves to 3 with warmup-cosine and 0 with constant; explicit 0 disables warmup. An explicit nonzero value is rejected with constant; a resumed run keeps its saved warmup.", rich_help_panel="Optimization"),
     long_tail: str = typer.Option("none", "--long-tail", help="Long-tail weighting: none | ce. ce weights cross-entropy by eligible pixel area; Dice remains unweighted.", rich_help_panel="Optimization"),

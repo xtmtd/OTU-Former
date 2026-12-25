@@ -122,6 +122,8 @@ otuformer update --yes
 
 所有命令会在输出目录的 `logs/` 子目录中写入日志文件（`pretrain.log`、`finetune.log`、`extract.log`、`cluster.log`、`annotate.log`、`diversity.log`、`cam.log`、`export.log`，嵌套叶子为 `downstream-classify-<operation>.log`），记录完整命令行、时间戳、所有参数值与运行时输出。
 
+### 可复现性与多尺度推理
+训练会为 Python、NumPy、PyTorch 与 DataLoader worker 设置种子，并在 epoch 恢复边界持久化 loader RNG 状态；`--resume` 保留已保存的学习率计划和 warmup 策略。省略 `--warmup-epochs` 时，warmup-cosine 解析为 3、constant 解析为 0；显式 0 关闭 warmup，而 constant 搭配非零 warmup 会被拒绝。受支持的在线命令接受 `--deterministic` 以启用严格确定性 kernel 与设备预检；请求不安全时在改动输出前失败，不会静默回退。`--tta-scales` 只在图像编码边界增加等权视图与绑定配方的输出（`extract`、在线分类、语义分割预测与检测预测）；离线评估、发现、区域/示例与测量命令不运行 TTA。详见各命令文档与工作流 Skill。
 ### 优雅退出
 
 按 `Ctrl+C` — 当前图像处理完成后退出，保存部分结果。
@@ -157,7 +159,7 @@ otuformer --install-completion
 |------|------|------|
 | `otuformer doctor` | 诊断环境与依赖状态。 | [doctor](#doctor-command) |
 | `otuformer update` | 检查并安装最新发布版本。 | [update](#update-command) |
-| `otuformer pretrain` | 自监督对比预训练（DINO/iBOT 风格）。 | [docs/commands/pretrain.cn.md](docs/commands/pretrain.cn.md) |
+| `otuformer pretrain` | 自监督预训练（默认关系式 CLS 蒸馏；可选 DINO 风格目标）。 | [docs/commands/pretrain.cn.md](docs/commands/pretrain.cn.md) |
 | `otuformer finetune` | 监督度量学习微调（`--loss` 选择目标函数）。 | [docs/commands/finetune.cn.md](docs/commands/finetune.cn.md) |
 | `otuformer extract` | 提取图像嵌入向量（支持 ONNX 加速）。 | [docs/commands/extract.cn.md](docs/commands/extract.cn.md) |
 | `otuformer cluster` | UPGMA 层次聚类为形态学 OTU。 | [docs/commands/cluster.cn.md](docs/commands/cluster.cn.md) |

@@ -499,8 +499,8 @@ def test_spatial_help_panels_cover_every_new_option():
     for panel in (
         "Input and identity",
         "Feature source",
-        "Model",
-        "Evaluation and reporting",
+        "Embedding output and evaluation",
+        "Spatial output and diagnostics",
         "Runtime and reproducibility",
         "Output and safety",
     ):
@@ -523,8 +523,8 @@ def test_spatial_help_panels_cover_every_new_option():
         for panel in (
             "Input and identity",
             "Feature source",
-            "Model",
-            "Evaluation and reporting",
+            "Embedding output and evaluation",
+            "Spatial output and diagnostics",
             "Runtime and reproducibility",
             "Output and safety",
         )

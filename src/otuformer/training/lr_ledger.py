@@ -165,7 +165,9 @@ def _validate_ledger(ledger: Mapping[str, Any]) -> None:
             f"{ledger['schedule']!r}"
         )
     _positive_int(ledger["max_epochs"], "max_epochs")
-    if _finite_lr(ledger["final_lr"], "final_lr") <= 0:
+    allow_zero = ledger["schedule"] == "constant"
+    final_lr = _finite_lr(ledger["final_lr"], "final_lr")
+    if final_lr < 0 or (final_lr == 0 and not allow_zero):
         raise ValueError(f"final_lr must be positive, got {ledger['final_lr']!r}")
     updates_per_epoch = _positive_int(ledger["updates_per_epoch"], "updates_per_epoch")
     previous_end = 0
@@ -188,7 +190,8 @@ def _validate_ledger(ledger: Mapping[str, Any]) -> None:
                 f"kernel_version {kernel_version!r}"
             )
         for name in ("start_lr", "target_lr", "start_warmup_value"):
-            if _finite_lr(segment[name], name) <= 0:
+            value = _finite_lr(segment[name], name)
+            if value < 0 or (value == 0 and not allow_zero):
                 raise ValueError(f"segment {name} must be positive, got {segment[name]!r}")
         warmup_epochs = _finite_lr(segment["warmup_epochs"], "warmup_epochs")
         if warmup_epochs < 0:
@@ -278,7 +281,9 @@ def build_lr_ledger(
     if schedule not in LR_SCHEDULES:
         raise ValueError(f"unknown LR schedule {schedule!r}; expected {LR_SCHEDULES}")
     base_lr = float(base_lr)
-    if not np.isfinite(base_lr) or base_lr <= 0:
+    if not np.isfinite(base_lr) or base_lr < 0 or (
+        base_lr == 0 and schedule != "constant"
+    ):
         raise ValueError(f"base_lr must be finite and positive, got {base_lr!r}")
     updates_per_epoch = _positive_int(updates_per_epoch, "updates_per_epoch")
     max_epochs = _positive_int(max_epochs, "max_epochs")
@@ -436,9 +441,9 @@ def _group_descriptors(groups: Sequence[Mapping[str, Any]]) -> list[dict[str, An
         base_lr = group["base_lr"]
         if isinstance(base_lr, bool) or not isinstance(base_lr, (int, float)):
             raise ValueError(f"group {name!r} base_lr must be a number, got {base_lr!r}")
-        if not np.isfinite(float(base_lr)) or float(base_lr) <= 0:
+        if not np.isfinite(float(base_lr)) or float(base_lr) < 0:
             raise ValueError(
-                f"group {name!r} base_lr must be finite and positive, got {base_lr!r}"
+                f"group {name!r} base_lr must be finite and non-negative, got {base_lr!r}"
             )
         names.append(name)
         descriptors.append(
@@ -642,6 +647,10 @@ def _validate_shared_trajectory(stored: Sequence[Any], ledgers: Sequence[Mapping
         right = ledger["segments"]
         if len(left) != len(right):
             raise ValueError("LR groups disagree on their segment count")
+        if (reference_base == 0) != (base_lr == 0):
+            raise ValueError(
+                f"LR group {index} does not preserve the shared zero base LR"
+            )
         for position, (first, second) in enumerate(zip(left, right)):
             for name in ("first_update", "length", "warmup_epochs", "warmup_updates"):
                 if name in first or name in second:
@@ -649,6 +658,13 @@ def _validate_shared_trajectory(stored: Sequence[Any], ledgers: Sequence[Mapping
                         raise ValueError(
                             f"LR group {index} segment {position} disagrees on {name}"
                         )
+            if reference_base == 0:
+                for name in ("start_lr", "target_lr", "start_warmup_value"):
+                    if float(second[name]) != 0.0:
+                        raise ValueError(
+                            f"LR group {index} segment {position} must be zero"
+                        )
+                continue
             for name in ("start_lr", "target_lr", "start_warmup_value"):
                 left_ratio = float(first[name]) / reference_base
                 right_ratio = float(second[name]) / base_lr
@@ -659,12 +675,13 @@ def _validate_shared_trajectory(stored: Sequence[Any], ledgers: Sequence[Mapping
                         f"LR group {index} segment {position} does not preserve the "
                         f"shared {name} ratio"
                     )
-        final_ratio = float(ledger["final_lr"]) / base_lr
-        reference_final = float(reference["final_lr"]) / reference_base
-        if not np.isclose(final_ratio, reference_final, rtol=1e-6, atol=0.0):
-            raise ValueError(
-                f"LR group {index} does not preserve the shared final-LR multiplier"
-            )
+        if reference_base != 0:
+            final_ratio = float(ledger["final_lr"]) / base_lr
+            reference_final = float(reference["final_lr"]) / reference_base
+            if not np.isclose(final_ratio, reference_final, rtol=1e-6, atol=0.0):
+                raise ValueError(
+                    f"LR group {index} does not preserve the shared final-LR multiplier"
+                )
 
 def apply_group_lr(state: Mapping[str, Any], optimizer: torch.optim.Optimizer) -> None:
     """Set every group LR for the current cursor without consuming an update."""

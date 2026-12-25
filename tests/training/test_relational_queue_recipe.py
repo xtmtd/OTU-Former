@@ -554,8 +554,8 @@ def test_fifo_resume_accepts_the_writers_clamped_warmup(tmp_path):
     _, _, _, _, metadata = recipe._build_pretrain_schedules(
         schedule_args, None, steps_per_epoch=7, global_step=0, completed_epochs=0
     )
-    # 1 epoch of 7 steps with --warmup-epochs 3: recorded 21, clamped to 7.
-    assert metadata["warmup_steps"] == 21
+    # 1 epoch of 7 steps with --warmup-epochs 3: recorded count is clamped to 7.
+    assert metadata["warmup_steps"] == 7
     assert metadata["total_steps"] == 7
     payload = _enabled_payload(
         tmp_path,

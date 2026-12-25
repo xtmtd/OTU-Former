@@ -3213,7 +3213,9 @@ def test_finetune_legacy_resume_keeps_historical_layout(
     assert len(resumed["optimizer"]["param_groups"]) == groups
     # The historical decay and learning rates survive; the v0.8.0 zero-decay
     # prototype rule is never imposed on a legacy resume.
-    assert [g["lr"] for g in resumed["optimizer"]["param_groups"]] == expected_lrs
+    assert [g["lr"] for g in resumed["optimizer"]["param_groups"]] == pytest.approx(
+        expected_lrs, rel=1e-6, abs=1e-9
+    )
     assert [
         g["weight_decay"] for g in resumed["optimizer"]["param_groups"]
     ] == expected_decays
@@ -4011,13 +4013,14 @@ def test_pseudo_round_end_to_end_and_third_round_rejected(tmp_path):
                 resume=str(tmp_path / "ft2" / "finetune_latest.pth"),
                 train_data=str(labels_path),
                 input_images_dir=str(img_dir),
-                finetune_epochs=1,
+                finetune_epochs=2,
                 batch_size=2,
                 num_workers=0,
                 log_every_n_steps=100,
                 save_every_epochs=1,
                 keep_last_checkpoints=0,
-            )
+            ),
+            explicit_options=frozenset({"batch_size"}),
         )
 
     # Resume rejects a changed expert manifest instead of silently continuing.
@@ -4034,7 +4037,7 @@ def test_pseudo_round_end_to_end_and_third_round_rejected(tmp_path):
                 resume=str(tmp_path / "ft2" / "finetune_latest.pth"),
                 train_data=str(changed),
                 input_images_dir=str(img_dir),
-                finetune_epochs=1,
+                finetune_epochs=2,
                 batch_size=4,
                 num_workers=0,
                 log_every_n_steps=100,

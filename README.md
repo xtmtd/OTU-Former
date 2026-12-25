@@ -117,6 +117,8 @@ do not require Hugging Face access.
 ### Logging
 
 All commands write a log file (`pretrain.log`, `finetune.log`, `extract.log`, `cluster.log`, `annotate.log`, `diversity.log`, `cam.log`, `export.log`, `downstream-classify-<operation>.log`) to the `logs/` subdirectory of the output directory, recording the full command line, a timestamp, all parameter values, and runtime output.
+### Reproducibility and Multi-scale Inference
+Training seeds Python, NumPy, PyTorch and DataLoader workers, and persists the loader RNG state at epoch recovery boundaries; `--resume` retains the saved schedule and warmup policy. Omitted `--warmup-epochs` resolves to 3 for warmup-cosine and 0 for constant schedules, while an explicit 0 disables warmup; a nonzero warmup with constant is rejected. Supported online commands accept `--deterministic` for strict deterministic kernels and device preflight, failing before output changes when the request is unsafe instead of falling back silently. `--tta-scales` adds equal-weight views and recipe-bound outputs only at image-encoding boundaries (`extract`, online classification, semantic segmentation prediction and detection prediction); offline evaluation, discovery, region/exemplar and measurement commands do not run TTA. See the command references and the workflow Skill for details.
 ### Graceful Shutdown
 
 Press `Ctrl+C` — the current image finishes before exiting; partial results are saved.
@@ -158,7 +160,7 @@ architectural responsibilities.
 |---------|---------|---------------|
 | `otuformer doctor` | Diagnose environment and dependency status. | [Doctor](#doctor-command) |
 | `otuformer update` | Check for and install the latest published version. | [Update](#update-command) |
-| `otuformer pretrain` | Self-supervised contrastive pretraining (DINO/iBOT style). | [docs/commands/pretrain.md](docs/commands/pretrain.md) |
+| `otuformer pretrain` | Self-supervised pretraining (relational CLS distillation default; optional DINO-style objective). | [docs/commands/pretrain.md](docs/commands/pretrain.md) |
 | `otuformer finetune` | Supervised metric-learning finetuning (`--loss` selects the objective). | [docs/commands/finetune.md](docs/commands/finetune.md) |
 | `otuformer extract` | Extract image embeddings (ONNX-accelerated). | [docs/commands/extract.md](docs/commands/extract.md) |
 | `otuformer cluster` | UPGMA hierarchical clustering into morphological OTUs. | [docs/commands/cluster.md](docs/commands/cluster.md) |

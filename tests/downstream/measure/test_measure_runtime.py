@@ -613,7 +613,9 @@ def test_supported_threadpools_limited_during_compute(tmp_path):
 
 @pytest.mark.parametrize("interactive", [False, True])
 def test_progress_is_terminal_only_and_not_saved(tmp_path, monkeypatch, capsys, interactive):
+    import sys
     monkeypatch.setattr(runtime_module, "show_progress_bar", lambda: interactive)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: interactive)
     masks = two_mask_dir(tmp_path)
     outcome = run(mask_run(tmp_path, masks, "out", cpus=1))
     assert outcome.exit_code == 0

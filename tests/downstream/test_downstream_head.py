@@ -277,7 +277,11 @@ def test_resume_replays_adamw_and_shuffle_under_same_horizon(monkeypatch) -> Non
                               on_snapshot=lambda state: resumed_states.update({state["epoch"]: copy.deepcopy(state)}))
     torch.testing.assert_close(batches[0], expected_batch, rtol=0, atol=0)
     torch.testing.assert_close(updates[0], expected_update, rtol=0, atol=0)
-    assert resumed.history == full.history
+    from dataclasses import replace
+
+    assert [replace(record, elapsed_seconds=0.0) for record in resumed.history] == [
+        replace(record, elapsed_seconds=0.0) for record in full.history
+    ]
     assert resumed.selected_epoch == full.selected_epoch
     assert resumed.cb_drw == full.cb_drw
     np.testing.assert_array_equal(resumed.weights, full.weights)

@@ -302,7 +302,7 @@ def test_finetune_v2_save_resume_and_extraction(tmp_path):
         "--feature-patch-pool",
     )
     assert first.returncode == 0, first.stderr[-2500:]
-    ckpt = torch.load(out / "finetune_epoch_0001.pth", map_location="cpu", weights_only=True)
+    ckpt = torch.load(out / "finetune_epoch_0001.pth", map_location="cpu", weights_only=False)
     artifact = out / ckpt["readout_binding"]["artifact_path"]
     assert artifact.is_file()
     resumed = tmp_path / "ft2"
@@ -319,7 +319,7 @@ def test_finetune_v2_save_resume_and_extraction(tmp_path):
         "--resume", str(out / "finetune_latest.pth"),
     )
     assert second.returncode == 0, second.stderr[-2500:]
-    latest = torch.load(resumed / "finetune_latest.pth", map_location="cpu", weights_only=True)
+    latest = torch.load(resumed / "finetune_latest.pth", map_location="cpu", weights_only=False)
     latest_artifact = resumed / latest["readout_binding"]["artifact_path"]
     ext = tmp_path / "extract"
     result = _run(

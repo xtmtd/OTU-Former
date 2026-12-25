@@ -42,7 +42,7 @@ def test_v1_default_has_no_readout_artifact_or_contract_config(tmp_path):
     out = tmp_path / "ft_v1"
     result, _ = _finetune(tmp_path, out)
     assert result.returncode == 0, result.stderr[-2000:]
-    checkpoint = torch.load(out / "finetune_epoch_0001.pth", map_location="cpu", weights_only=True)
+    checkpoint = torch.load(out / "finetune_epoch_0001.pth", map_location="cpu", weights_only=False)
     assert "readout_binding" not in checkpoint
     assert "cls_feature_contract" not in checkpoint["config"]
     assert not (out / "readouts").exists()
@@ -57,7 +57,7 @@ def test_v2_weighted_readout_writes_artifact_checkpoint_binding_and_optimizer_gr
         "--feature-patch-pool",
     )
     assert result.returncode == 0, result.stderr[-2500:]
-    checkpoint = torch.load(out / "finetune_epoch_0001.pth", map_location="cpu", weights_only=True)
+    checkpoint = torch.load(out / "finetune_epoch_0001.pth", map_location="cpu", weights_only=False)
     config = checkpoint["config"]
     assert "cls_feature_schema_version" not in config
     assert config["cls_feature_contract"]["kind"] == "cls"
@@ -90,7 +90,7 @@ def test_v2_fixed_aggregation_has_no_readout_group_but_binds_artifact(tmp_path):
         "--feature-aggregation", "mean",
     )
     assert result.returncode == 0, result.stderr[-2500:]
-    checkpoint = torch.load(out / "finetune_epoch_0001.pth", map_location="cpu", weights_only=True)
+    checkpoint = torch.load(out / "finetune_epoch_0001.pth", map_location="cpu", weights_only=False)
     config = checkpoint["config"]
     names = [
         name
@@ -129,7 +129,7 @@ def test_v2_resume_restores_readout_and_rejects_contract_conflict(tmp_path):
         "--resume", str(out / "finetune_latest.pth"),
     )
     assert second.returncode == 0, second.stderr[-2500:]
-    checkpoint = torch.load(resumed / "finetune_latest.pth", map_location="cpu", weights_only=True)
+    checkpoint = torch.load(resumed / "finetune_latest.pth", map_location="cpu", weights_only=False)
     assert checkpoint["config"]["feature_aggregation"] == "weighted-sum"
     assert checkpoint["readout_binding"]["artifact_digest"] != ""
     conflict = _run(

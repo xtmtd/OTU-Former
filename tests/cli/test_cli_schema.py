@@ -2089,7 +2089,7 @@ def test_extract_help_places_new_options_in_their_panels() -> None:
         "--similarity-heatmap-order",
         "--similarity-heatmap-max",
     ):
-        assert flag in sections["Evaluation and reporting"], flag
+        assert flag in sections["Embedding output and evaluation"], flag
     for flag in (
         "--spatial-pca-map",
         "--spatial-query-csv",
@@ -2099,10 +2099,13 @@ def test_extract_help_places_new_options_in_their_panels() -> None:
         "--spatial-mask-categories",
         "--spatial-mask-display",
     ):
-        assert flag in sections["Evaluation and reporting"], flag
+        assert flag in sections["Spatial output and diagnostics"], flag
+    assert "--model-name" in sections["Input and identity"]
+    assert "--tta-scales" in sections["Feature source"]
     runtime = sections["Runtime and reproducibility"]
     assert "--cpus" in runtime and "default: 8" in runtime
-    assert "--cpus" not in sections["Evaluation and reporting"]
+    assert "--cpus" not in sections["Embedding output and evaluation"]
+    assert "--cpus" not in sections["Spatial output and diagnostics"]
 
 
 def test_attention_help_states_its_feature_source_scope() -> None:

@@ -308,6 +308,54 @@ def test_group_cursor_and_layout_are_strict():
         )
 
 
+def test_constant_zero_group_lr_is_valid_but_mixed_and_cosine_zero_reject():
+    groups = [
+        {
+            "name": "head",
+            "parameter_names": ["head.weight"],
+            "base_lr": 0.0,
+        },
+        {
+            "name": "backbone",
+            "parameter_names": ["backbone.weight"],
+            "base_lr": 0.0,
+        },
+    ]
+    state = build_group_lr_state(
+        groups=groups,
+        schedule="constant",
+        updates_per_epoch=2,
+        max_epochs=2,
+    )
+    validate_group_lr_state(json.loads(json.dumps(state)), groups)
+    optimizer = _optimizer(state)
+    apply_group_lr(state, optimizer)
+    assert [group["lr"] for group in optimizer.param_groups] == [0.0, 0.0]
+    for group in state["groups"]:
+        assert [lr_at(group["ledger"], update) for update in range(4)] == [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ]
+
+    mixed = [groups[0], {**groups[1], "base_lr": 0.001}]
+    with pytest.raises(ValueError, match="zero"):
+        build_group_lr_state(
+            groups=mixed,
+            schedule="constant",
+            updates_per_epoch=2,
+            max_epochs=2,
+        )
+    with pytest.raises(ValueError, match="positive"):
+        build_group_lr_state(
+            groups=groups,
+            schedule="warmup-cosine",
+            updates_per_epoch=2,
+            max_epochs=2,
+        )
+
+
 def test_extension_preserves_old_prefix():
     state = _state()
     state["completed_updates"] = 6

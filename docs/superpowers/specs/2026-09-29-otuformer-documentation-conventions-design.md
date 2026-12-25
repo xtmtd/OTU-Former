@@ -236,7 +236,12 @@ applicable Ranking/Rejection, optional Evaluation and reporting, runtime, output
 Offline evaluation follows input, applicable task/evaluation controls, runtime,
 output. A mixed-purpose leaf uses the same relative order for all applicable
 panels; mode applicability is stated on each affected option, not represented by
-repeating a panel in a different position.
+repeating a panel in a different position. `extract` is an operator-reviewed
+exception: shared roles keep their panels above, embedding-mode output and
+evaluation controls use `Embedding output and evaluation`, spatial controls use
+`Spatial output and diagnostics`, ordered after Feature source; for this leaf
+`--model-name` lives in Input and identity and `--tta-scales` in Feature source.
+Other commands keep Model and Inference placements for those roles.
 
 Do not use alternate titles such as `Input`, `Input data`, `Input and output`,
 `Input, output, and initialization`, `Model and feature source`, `Detection

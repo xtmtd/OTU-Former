@@ -20,7 +20,7 @@ def test_crop_modes_are_documented_in_user_guides_and_workflow_skill():
     root = Path(__file__).resolve().parents[3]
     # Leaf command manuals that expose crop options own their documentation; README stays navigation.
     docs = [root / "docs/commands" / f"downstream-segment-{leaf}{suffix}"
-            for leaf in ("discover", "semantic-predict", "regions", "exemplar")
+            for leaf in ("discover", "semantic", "regions", "exemplar")
             for suffix in (".md", ".cn.md")]
     for relative in [*docs, root / "skills/otuformer-workflow/SKILL.md",
                      root / "skills/otuformer-workflow/references/workflow.md"]:

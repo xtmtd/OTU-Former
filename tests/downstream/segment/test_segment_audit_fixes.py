@@ -266,6 +266,8 @@ def test_extension_interruption_replays_every_update_and_final_state(tmp_path, m
         elif isinstance(left, dict):
             assert left.keys() == right.keys()
             for key in left:
+                if key == "elapsed_seconds":
+                    continue
                 assert_equal(left[key], right[key])
         elif isinstance(left, (list, tuple)):
             assert len(left) == len(right)
@@ -339,7 +341,7 @@ def test_segment_completion_reports_actual_artifacts_to_console_and_log(tmp_path
     trained = _train_once(tmp_path, cache, coco, train, val)
     fit_console = capsys.readouterr().out
     assert "[Saved]" in fit_console and "head.pth" in fit_console and "logs" in fit_console
-    assert "best_epoch" in fit_console and "best_score" in fit_console
+    assert "best_epoch" in fit_console and "best_value" in fit_console
     outcome = runtime.run_discover({"spatial_input": cache, "truth_data": train,
                                    "coco_instances": coco, "categories": ("Head",),
                                    "out_dir": tmp_path / "joint", "cpus": 1})
