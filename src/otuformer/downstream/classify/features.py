@@ -71,6 +71,8 @@ class FeatureIdentity:
     source_kind: str | None = None
     cls_feature_contract_sha256: str | None = None
     readout_descriptor: str | None = None
+    #: A3 multi-view descriptor recipe; omitted for single-view records.
+    inference_recipe: Mapping[str, Any] | None = None
 
     def as_record(self) -> dict[str, Any]:
         record = {
@@ -93,6 +95,14 @@ class FeatureIdentity:
             record["cls_feature_contract_sha256"] = self.cls_feature_contract_sha256
         if self.readout_descriptor is not None:
             record["readout_descriptor"] = self.readout_descriptor
+        if self.inference_recipe is not None:
+            from otuformer.vision.global_multiscale import (
+                validate_descriptor_inference_recipe,
+            )
+
+            record["inference_recipe"] = validate_descriptor_inference_recipe(
+                self.inference_recipe
+            )
         return record
 
 
@@ -339,6 +349,7 @@ def extract_final_cls(
     seed: int = 42,
     epoch: int | None = None,
     on_batch=None,
+    tta_scales: Sequence[int] = (),
 ) -> FeatureBatch:
     """Extract frozen final-CLS features for one validated selection."""
     if selection.image_root is None:
@@ -394,10 +405,48 @@ def extract_final_cls(
         "feature_layer": None,
         "use_projector_output": False,
     }
+    phase = selection.role if epoch is None else f"{selection.role} epoch={epoch} augmentation={augmentation}"
+    raw_tta = _normalize_classify_tta_scales(tta_scales)
+    if raw_tta:
+        if augmentation != "none" or on_batch is not None:
+            raise ValueError(
+                "--tta-scales is not supported for training augmentation or "
+                "per-batch training hooks"
+            )
+        from otuformer.vision.inference_views import plan_inference_sizes
+        from otuformer.vision.global_multiscale import descriptor_inference_recipe
+        from otuformer.utils.size import resolve_backbone_patch_size
+
+        patch_size = resolve_backbone_patch_size(encoder)
+        if patch_size is None:
+            raise ValueError(
+                "--tta-scales cannot adapt a source without a declared patch size"
+            )
+        view_sizes = plan_inference_sizes(
+            int(size), raw_tta, patch_size=int(patch_size)
+        )
+        recipe = descriptor_inference_recipe(
+            int(size), view_sizes, eval_transform
+        )
+        return _extract_final_cls_multiview(
+            encoder=encoder,
+            selection=selection,
+            checkpoint=checkpoint,
+            sizes=view_sizes,
+            batch_size=batch_size,
+            device=resolve,
+            eval_transform=eval_transform,
+            num_workers=num_workers,
+            seed=seed,
+            progress=progress,
+            phase=phase,
+            settings=settings,
+            identity=replace(identity, inference_recipe=recipe),
+            recipe=recipe,
+        )
     vectors: list[torch.Tensor] = []
     ids: list[str] = []
     started = monotonic()
-    phase = selection.role if epoch is None else f"{selection.role} epoch={epoch} augmentation={augmentation}"
     if progress:
         print(f"[Stage] Encoding {selection.row_count} {phase} images")
     terminal = getattr(sys.stderr, "terminal", sys.stderr)
@@ -440,6 +489,161 @@ def extract_final_cls(
     )
     return FeatureBatch(
         selection=selection, table=reference, identity=identity, settings=settings
+    )
+
+
+def _normalize_classify_tta_scales(tta_scales) -> tuple[int, ...]:
+    if tta_scales in (None, ()):
+        return ()
+    if isinstance(tta_scales, (str, bytes)) or not isinstance(
+        tta_scales, (list, tuple)
+    ):
+        raise ValueError(
+            "--tta-scales must be an explicit sequence of positive integer sizes"
+        )
+    values: list[int] = []
+    for value in tta_scales:
+        if type(value) is not int or value <= 0:
+            raise ValueError(
+                "--tta-scales must be an explicit sequence of positive integer sizes"
+            )
+        values.append(value)
+    return tuple(values)
+
+
+def _extract_final_cls_multiview(
+    *,
+    encoder,
+    selection: Selection,
+    checkpoint: Path,
+    sizes: tuple[int, ...],
+    batch_size: int,
+    device,
+    eval_transform: str,
+    num_workers: int,
+    seed: int,
+    progress: bool,
+    phase: str,
+    settings: dict[str, Any],
+    identity: FeatureIdentity,
+    recipe: dict[str, Any],
+) -> FeatureBatch:
+    from otuformer.vision.global_multiscale import mean_l2_descriptors
+
+    started = monotonic()
+    view_matrices: list[torch.Tensor] = []
+    ids: list[str] = []
+    for view_index, size in enumerate(sizes):
+        dataset = RecordImageDataset(
+            selection.records_bundle(), size, eval_transform=eval_transform
+        )
+        loader = DataLoader(
+            dataset,
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=num_workers,
+            generator=loader_generator(int(seed)),
+            worker_init_fn=seed_dataloader_worker,
+        )
+        vectors: list[torch.Tensor] = []
+        view_ids: list[str] = []
+        if progress:
+            print(
+                f"[Stage] Encoding {selection.row_count} {phase} images "
+                f"view {view_index + 1}/{len(sizes)} ({size}px)"
+            )
+        terminal = getattr(sys.stderr, "terminal", sys.stderr)
+        show_progress = progress and terminal.isatty()
+        with torch.no_grad():
+            for batch in _progress(
+                loader,
+                desc=f"Encode {selection.role}",
+                disable=not show_progress,
+            ):
+                images, image_ids = batch[:2]
+                images = images.to(device)
+                features = encoder.backbone.forward_features(images)
+                if isinstance(features, dict):
+                    features = features["x"]
+                vectors.append(features[:, 0].detach().cpu())
+                offset = len(view_ids)
+                image_ids = list(image_ids)
+                expected = tuple(
+                    record.output_id
+                    for record in selection.records[offset : offset + len(image_ids)]
+                )
+                if tuple(image_ids) != expected:
+                    raise ValueError(
+                        "the encoder returned image records in an unexpected order"
+                    )
+                view_ids.extend(selection.ids[offset : offset + len(image_ids)])
+        if not vectors:
+            raise ValueError(
+                f"selection {selection.path} produced no images to encode"
+            )
+        if view_index == 0:
+            ids = view_ids
+        elif view_ids != ids:
+            raise ValueError("multi-scale encoder views returned different rows")
+        view_matrices.append(torch.cat(vectors, dim=0).to(torch.float64))
+    if len(ids) != len(selection.ids):
+        raise ValueError(
+            "the encoder returned a different row count from the validated selection; "
+            f"expected {len(selection.ids)} rows and got {len(ids)}"
+        )
+    matrix = mean_l2_descriptors(view_matrices).to(torch.float64).numpy()
+    if progress:
+        print(
+            f"[Stage] Encoded {len(ids)} {phase} images in "
+            f"{monotonic() - started:.2f}s"
+        )
+    settings = dict(settings)
+    settings["tta_scales"] = list(recipe["sizes"][1:])
+    settings["view_image_sizes"] = list(recipe["sizes"])
+    settings["inference_recipe"] = dict(recipe)
+    reference = build_feature_table(
+        matrix, ids, checkpoint, identity=identity.as_record()
+    )
+    return FeatureBatch(
+        selection=selection, table=reference, identity=identity, settings=settings
+    )
+
+
+def _view_cls_readout_contract(contract, size: int):
+    from dataclasses import replace
+
+    if int(contract.input_hw[0]) == int(size) and int(contract.input_hw[1]) == int(size):
+        return contract
+    lattice = (
+        int(size) // int(contract.patch_hw[0]),
+        int(size) // int(contract.patch_hw[1]),
+    )
+    layers = tuple(replace(layer, grid_hw=lattice) for layer in contract.layers)
+    position = contract.position
+    if position is not None:
+        from otuformer.utils.position import (
+            NATIVE_POLICY,
+            RESAMPLE_POLICY,
+            validate_position_identity,
+        )
+
+        updated = dict(position)
+        native = tuple(position["native_input_hw"])
+        updated["target_input_hw"] = [int(size), int(size)]
+        updated["target_grid_hw"] = [lattice[0], lattice[1]]
+        updated["policy"] = (
+            NATIVE_POLICY if native == (int(size), int(size)) else RESAMPLE_POLICY
+        )
+        position = validate_position_identity(updated)
+    from otuformer.vision.features import validate_cls_readout_contract
+
+    return validate_cls_readout_contract(
+        replace(
+            contract,
+            input_hw=(int(size), int(size)),
+            layers=layers,
+            position=position,
+        )
     )
 
 
@@ -702,6 +906,7 @@ def extract_cls_readout_features(
     seed: int = 42,
     epoch: int | None = None,
     progress: bool = False,
+    tta_scales: Sequence[int] = (),
 ) -> FeatureBatch:
     """Extract fused readout vectors for one validated selection."""
     from otuformer.vision.cls_readout import ClsReadout, capture_cls_readout_sources
@@ -723,7 +928,74 @@ def extract_cls_readout_features(
     resolve = resolve_device(device)
     prepared.encoder.to(resolve).eval()
     readout.to(resolve).eval()
-    size = int(prepared.identity.image_size)
+    size = int(contract.input_hw[0])
+    raw_tta = _normalize_classify_tta_scales(tta_scales)
+    if raw_tta:
+        if augmentation != "none":
+            raise ValueError(
+                "--tta-scales is not supported for training augmentation views"
+            )
+        from otuformer.vision.inference_views import plan_inference_sizes
+        from otuformer.vision.global_multiscale import (
+            descriptor_inference_recipe,
+            mean_l2_descriptors,
+        )
+
+        view_sizes = plan_inference_sizes(
+            int(contract.input_hw[0]),
+            raw_tta,
+            patch_size=int(contract.patch_hw[0]),
+        )
+        recipe = descriptor_inference_recipe(
+            int(contract.input_hw[0]), view_sizes, eval_transform
+        )
+        view_batches = []
+        for view_size in view_sizes:
+            view_contract = _view_cls_readout_contract(contract, view_size)
+            view_batches.append(
+                extract_cls_readout_features(
+                    selection,
+                    prepared=prepared,
+                    contract=view_contract,
+                    artifact=artifact,
+                    readout=None if artifact is not None else readout,
+                    batch_size=batch_size,
+                    device=device,
+                    eval_transform=eval_transform,
+                    num_workers=num_workers,
+                    augmentation=augmentation,
+                    seed=seed,
+                    epoch=epoch,
+                    progress=progress,
+                    tta_scales=(),
+                )
+            )
+        ids = list(view_batches[0].table.ids)
+        for batch in view_batches[1:]:
+            if list(batch.table.ids) != ids:
+                raise ValueError("multi-scale readout views returned different rows")
+        matrix = mean_l2_descriptors(
+            [torch.from_numpy(batch.table.matrix) for batch in view_batches]
+        ).to(torch.float64).numpy()
+        identity = replace(
+            view_batches[0].identity, inference_recipe=recipe
+        )
+        settings = dict(view_batches[0].settings)
+        settings["tta_scales"] = list(recipe["sizes"][1:])
+        settings["view_image_sizes"] = list(recipe["sizes"])
+        settings["inference_recipe"] = dict(recipe)
+        table = build_feature_table(
+            matrix,
+            ids,
+            Path(selection.image_root),
+            identity=identity.as_record(),
+        )
+        return FeatureBatch(
+            selection=selection,
+            table=table,
+            identity=identity,
+            settings=settings,
+        )
     patch_spec = None
     if getattr(contract, "patch_pool", None) is not None:
         grid = (

@@ -598,6 +598,20 @@ def extract(
         "vit_tiny_patch16_224", "--model-name", help="timm backbone.",
         rich_help_panel='Model',
     ),
+    tta_scales: list[int] = typer.Option(
+        [],
+        "--tta-scales",
+        help=(
+            "Additional absolute square input side lengths for deterministic "
+            "multi-scale global descriptor extraction. The base size is always "
+            "encoded first, followed by these values in request order; each value "
+            "must be unique, positive and divisible by the model patch size. "
+            "Each view is rebuilt from the decoded source image with the same "
+            "eval transform, then normalized and mean-L2 fused. PyTorch "
+            "embedding extraction only; no scales retains single-view output."
+        ),
+        rich_help_panel='Inference',
+    ),
     metrics_sample_size: int = typer.Option(
         10000,
         "--metrics-sample-size",
@@ -853,6 +867,12 @@ def extract(
             "--deterministic is not supported for structure-only reports, cached "
             "spatial reads or ONNX execution; use a PyTorch checkpoint image mode"
         )
+    if tta_scales and (structure_only or spatial_input is not None or output_kind != "embedding"):
+        raise typer.BadParameter(
+            "--tta-scales is supported only for PyTorch online embedding "
+            "extraction; spatial output/read, structure-only reports, ONNX and "
+            "offline table operations do not acquire multi-scale inference"
+        )
     if deterministic:
         try:
             from otuformer.utils.reproducibility import preflight_deterministic_runtime
@@ -1105,6 +1125,7 @@ def extract(
             panoptic_masks_dir=(
                 str(panoptic_masks_dir) if panoptic_masks_dir is not None else ""
             ),
+            **({"tta_scales": list(tta_scales)} if tta_scales else {}),
         )
         settings = dict(new_params)
         # One CSV is the selector and the metadata source on this path.
@@ -1165,6 +1186,9 @@ def extract(
             "checkpoint": checkpoint, "onnx_path": onnx_path,
             "token_mode": token_mode, "attention_pooling_type": attention_pooling_type,
             "extract_size": requested_size,
+            "tta_scales": list(tta_scales),
+            "output_kind": output_kind,
+            "eval_transform": eval_transform,
             "feature_layers": feature_layers,
             "feature_aggregation": (
                 feature_aggregation if "feature_aggregation" in explicit else None
@@ -1279,6 +1303,7 @@ def extract(
             seed=seed,
             deterministic=deterministic,
             onnx_path=str(onnx_path) if onnx_path is not None else "",
+            **({"tta_scales": list(tta_scales)} if tta_scales else {}),
         )
         params["attention_pooling_checkpoint"] = str(attention_pooling_checkpoint)
         cli_command = format_user_command(ctx, params, "extract")
@@ -1333,6 +1358,7 @@ def extract(
                 onnx_path=onnx_path,
                 eval_transform=eval_transform,
                 deterministic=deterministic,
+                tta_scales=list(tta_scales),
                 **(
                     {"feature_layers": feature_layers}
                     if feature_layers is not None
@@ -1374,6 +1400,7 @@ def extract(
                     onnx_path=onnx_path,
                     eval_transform=eval_transform,
                     deterministic=deterministic,
+                    tta_scales=list(tta_scales),
                     **(
                         {"model_structure_path": out_dir / "model_layers.txt"}
                         if dump_model_structure
@@ -1995,6 +2022,152 @@ def _preflight_extract_model(settings: dict, *, check_size: bool = True) -> None
         raise ValueError(f"Unsupported --token-mode: {settings['token_mode']}")
     if settings["attention_pooling_type"] not in ATTENTION_POOLING_TYPES:
         raise ValueError("Unsupported --attention-pooling-type")
+    tta_scales = settings.get("tta_scales") or []
+    if tta_scales:
+        from otuformer.embedding.extractor import _load_model, _normalize_tta_scales
+        from otuformer.vision.inference_views import plan_inference_sizes
+        from otuformer.vision.global_multiscale import descriptor_inference_recipe
+        import torch
+
+        raw_tta = _normalize_tta_scales(tta_scales)
+        if settings.get("token_mode", "cls") != "cls":
+            raise ValueError(
+                "--tta-scales supports token_mode 'cls' only"
+            )
+        if _feature_settings(settings):
+            raise ValueError(
+                "--tta-scales does not support explicit feature controls; "
+                "use the default CLS, projector/metric embedding or readout path"
+            )
+        if settings.get("output_kind") not in (None, "embedding"):
+            raise ValueError(
+                "--tta-scales is supported only for --output-kind embedding"
+            )
+        if settings.get("onnx_path") is not None:
+            raise ValueError(
+                "--tta-scales requires PyTorch online image-vector encoding; "
+                "ONNX graphs are not supported"
+            )
+        if settings.get("readout_artifact") is not None:
+            from otuformer.vision.readout_artifact import load_readout_artifact_path
+
+            if settings.get("token_mode", "cls") != "cls" or settings.get(
+                "use_projector_output", False
+            ):
+                raise ValueError(
+                    "fused readout extraction requires --token-mode cls without "
+                    "--use-projector-output"
+                )
+            artifact = load_readout_artifact_path(
+                Path(settings["readout_artifact"])
+            )
+            base_size = int(artifact.contract.input_hw[0])
+            patch_size = int(artifact.contract.patch_hw[0])
+            requested = settings.get("extract_size")
+            if requested not in (None, "auto") and int(requested) != base_size:
+                raise ValueError(
+                    f"--extract-size {requested} does not match the readout "
+                    f"contract input size {base_size}"
+                )
+            if settings.get("feature_layers") or any(
+                settings.get(name) is not None
+                for name in (
+                    "feature_aggregation",
+                    "feature_norm",
+                    "feature_norm_order",
+                    "feature_l2_normalize",
+                    "feature_l2_normalize_order",
+                )
+            ):
+                raise ValueError(
+                    "fused readout extraction does not accept explicit feature controls"
+                )
+            sizes = plan_inference_sizes(
+                base_size, raw_tta, patch_size=patch_size
+            )
+            descriptor_inference_recipe(
+                base_size, sizes, settings.get("eval_transform", "center-crop")
+            )
+            checkpoint = settings.get("checkpoint")
+            if checkpoint is None or not Path(checkpoint).is_file():
+                raise ValueError(
+                    "--tta-scales with a readout artifact requires a checkpoint file"
+                )
+            from otuformer.embedding.cls_readout_extractor import (
+                validate_readout_against_model,
+            )
+            from otuformer.embedding.extractor import _load_model
+            from otuformer.data.provenance import sha256_bytes
+            from otuformer.utils.checkpoint import (
+                is_final_cls_payload,
+                load_checkpoint,
+            )
+
+            payload = load_checkpoint(Path(checkpoint))
+            model, _ = _load_model(
+                Path(checkpoint),
+                settings.get("model_name", "vit_tiny_patch16_224"),
+                torch.device("cpu"),
+                use_student=settings.get("use_student", False),
+                payload=payload,
+            )
+            cfg = payload.get("config") if isinstance(payload, dict) else None
+            source_sha = (
+                cfg.get("initialization_checkpoint_sha256")
+                if isinstance(cfg, dict)
+                and cfg.get("initialization_checkpoint_sha256")
+                else None
+            )
+            validate_readout_against_model(
+                model,
+                artifact.contract,
+                artifact,
+                checkpoint_sha256=sha256_bytes(Path(checkpoint).read_bytes()),
+                checkpoint_is_final_cls=bool(is_final_cls_payload(payload)),
+                eval_transform=settings.get("eval_transform", "center-crop"),
+                source_checkpoint_sha256=source_sha,
+            )
+        elif settings.get("checkpoint") is not None:
+            requested = settings.get("extract_size")
+            if requested in ("auto", "", "None"):
+                requested = None
+            probe, checkpoint_size = _load_model(
+                Path(settings["checkpoint"]),
+                settings.get("model_name", "vit_tiny_patch16_224"),
+                torch.device("cpu"),
+                use_student=settings.get("use_student", False),
+            )
+            from otuformer.utils.size import resolve_backbone_patch_size
+
+            patch_size = resolve_backbone_patch_size(probe)
+            if patch_size is None:
+                raise ValueError(
+                    "--tta-scales cannot adapt a source without a declared patch size"
+                )
+            from otuformer.vision.checkpoint import FinalCLSEncoder
+
+            if isinstance(probe, FinalCLSEncoder):
+                recorded = getattr(probe, "feature_contract", {}) or {}
+                eval_transform = settings.get("eval_transform", "center-crop")
+                if eval_transform != recorded.get("eval_transform"):
+                    raise ValueError(
+                        "the final-CLS encoder product records the preprocessing "
+                        f"{recorded.get('eval_transform')!r}; got --eval-transform "
+                        f"{eval_transform!r}"
+                    )
+                if settings.get("use_projector_output", False):
+                    raise ValueError(
+                        "the final-CLS encoder product supports only raw final CLS "
+                        "extraction: use --token-mode cls without "
+                        "--use-projector-output"
+                    )
+            base_size = checkpoint_size if requested is None else int(requested)
+            sizes = plan_inference_sizes(
+                base_size, raw_tta, patch_size=patch_size
+            )
+            descriptor_inference_recipe(
+                base_size, sizes, settings.get("eval_transform", "center-crop")
+            )
     graph = settings.get("onnx_path")
     if graph is not None:
         from otuformer.utils.size import resolve_onnx_input_size
@@ -2311,6 +2484,7 @@ def _run_new_data_path(*, settings: dict, inputs: dict[str, Path], params: dict)
                 else None
             ),
             eval_transform=settings["eval_transform"],
+            tta_scales=list(settings.get("tta_scales") or []),
             records=bundle,
             **({"feature_layers": settings["feature_layers"]} if settings.get("feature_layers") is not None else {}),
             **{

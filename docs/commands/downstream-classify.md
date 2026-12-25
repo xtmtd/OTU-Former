@@ -285,6 +285,14 @@ recorded as unverified rather than assumed.
 - **Type / default / values:** `Path`; default `none`.
 
 
+### `--tta-scales`
+
+- **Purpose:** Repeatable additional absolute square input side lengths for deterministic multi-scale global descriptor retrieval or kNN. Applies only to online `--checkpoint` encoding; the base size is always encoded first, followed by these unique positive patch-compatible sizes in request order. Each view is rebuilt from the decoded source image with the same named evaluation transform, then normalized and equal-mean L2-fused (`mean-l2`). Pure `--embeddings` table ranking does not expose an effective TTA knob and rejects the option before output mutation. Multi-view results record the descriptor `inference_recipe`; mixing single-view and multi-view tables or different recipes rejects before ranking or recovery.
+
+- **Applies to:** `knn`, `retrieve`
+- **Type / default / values:** `int` (repeatable); default none (single-view). Values: additional positive patch-compatible square side lengths.
+
+
 ### `--feature-layer-preset`
 
 - **Purpose:** Global CLS source preset for `train`: `last`, `last4`, or `distributed4`. Default is none (omitted); omitted resolves to the default final-CLS path (last + per-layer, no patch). Explicitly passing last selects the same default path. Multi-source presets select global CLS readout mode, require checkpoint-plus-images input, and reject feature-table CSV mode.

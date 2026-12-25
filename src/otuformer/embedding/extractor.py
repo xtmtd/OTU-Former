@@ -1769,6 +1769,7 @@ def extract_embeddings(
     onnx_path: Path | None = None,
     eval_transform: str = "center-crop",
     deterministic: bool = False,
+    tta_scales: "Sequence[int]" = (),
     *,
     records: DataBundle | None = None,
     feature_layers: str | None = None,
@@ -1807,6 +1808,7 @@ def extract_embeddings(
         onnx_path=onnx_path,
         eval_transform=eval_transform,
         deterministic=deterministic,
+        tta_scales=tta_scales,
         records=records,
         feature_layers=feature_layers,
         model_structure_path=model_structure_path,
@@ -1817,6 +1819,120 @@ def extract_embeddings(
             "_extract_embeddings_result or the CLI"
         )
     return result.frame
+
+
+def _normalize_tta_scales(tta_scales) -> tuple[int, ...]:
+    if tta_scales in (None, ()):
+        return ()
+    if isinstance(tta_scales, (str, bytes)) or not isinstance(tta_scales, Iterable):
+        raise ValueError("--tta-scales must be a sequence of positive integer sizes")
+    values: list[int] = []
+    for value in tta_scales:
+        if type(value) is not int or value <= 0:
+            raise ValueError(
+                "--tta-scales must be a sequence of positive integer sizes"
+            )
+        values.append(value)
+    return tuple(values)
+
+
+def _combine_multiscale_frames(frames: list[pd.DataFrame], recipe: dict) -> pd.DataFrame:
+    if not frames:
+        raise ValueError("multi-scale extraction produced no frames")
+    first = frames[0]
+    dim_columns = [column for column in first.columns if column.startswith("dim_")]
+    if not dim_columns:
+        raise ValueError("multi-scale extraction requires vector feature columns")
+    for frame in frames[1:]:
+        if list(frame.columns) != list(first.columns) or len(frame) != len(first):
+            raise ValueError("multi-scale extraction returned mismatched feature rows")
+        if "id" in first.columns and list(frame["id"]) != list(first["id"]):
+            raise ValueError("multi-scale extraction returned mismatched feature ids")
+    views = [
+        torch.from_numpy(np.asarray(frame[dim_columns].to_numpy(), dtype=np.float64))
+        for frame in frames
+    ]
+    from otuformer.vision.global_multiscale import mean_l2_descriptors
+
+    fused = mean_l2_descriptors(views).to(torch.float64).numpy()
+    result = first.copy(deep=True)
+    for index, column in enumerate(dim_columns):
+        result[column] = fused[:, index]
+    return result
+
+
+def _multiscale_extract_result(
+    kwargs: dict[str, Any], sizes: tuple[int, ...], recipe: dict
+) -> ExtractionResult:
+    original_size = kwargs.get("extract_size")
+    results: list[ExtractionResult] = []
+    for index, size in enumerate(sizes):
+        call = dict(kwargs)
+        call["tta_scales"] = ()
+        call["extract_size"] = (
+            original_size if index == 0 and original_size is not None else size
+        )
+        if index == 0 and original_size is None:
+            call["extract_size"] = None
+        results.append(_extract_embeddings_result(**call))
+    first = results[0]
+    effective = dict(first.effective)
+    effective["inference_recipe"] = dict(recipe)
+    requested = dict(effective.get("requested") or {})
+    requested["tta_scales"] = list(recipe["sizes"][1:])
+    effective["requested"] = requested
+    effective["tta_scales"] = list(recipe["sizes"][1:])
+    outputs = effective.get("feature_outputs")
+    frames_by_key: dict[str, list[pd.DataFrame]] | None = None
+    combined_frame = None
+    if first.frames is not None:
+        frames_by_key = {}
+        keys = list(first.frames)
+        for result in results:
+            if result.frames is None or list(result.frames) != keys:
+                raise ValueError("multi-scale feature outputs changed between views")
+            for key in keys:
+                frames_by_key.setdefault(key, []).append(result.frames[key])
+        combined_frames = {
+            key: _combine_multiscale_frames(value, recipe)
+            for key, value in frames_by_key.items()
+        }
+        combined_frame = (
+            combined_frames[keys[0]] if len(combined_frames) == 1 else None
+        )
+    else:
+        if any(result.frame is None for result in results):
+            raise ValueError("multi-scale extraction returned no feature frame")
+        combined_frame = _combine_multiscale_frames(
+            [result.frame for result in results], recipe
+        )
+        combined_frames = None
+    if isinstance(outputs, dict) and outputs:
+        updated_outputs: dict[str, Any] = {}
+        for identifier, entry in outputs.items():
+            copied = dict(entry) if isinstance(entry, dict) else {}
+            copied["inference_recipe"] = dict(recipe)
+            frame = (
+                combined_frames.get(identifier)
+                if combined_frames is not None
+                else combined_frame
+            )
+            if frame is not None:
+                dim_columns = [
+                    column for column in frame.columns if column.startswith("dim_")
+                ]
+                if dim_columns:
+                    copied["statistics"] = _feature_statistics(
+                        frame[dim_columns].to_numpy()
+                    )
+            updated_outputs[identifier] = copied
+        effective["feature_outputs"] = updated_outputs
+    return ExtractionResult(
+        frame=combined_frame,
+        effective=effective,
+        used_files=first.used_files,
+        frames=combined_frames,
+    )
 
 
 @deterministic_entry
@@ -1841,6 +1957,7 @@ def _extract_embeddings_result(
     onnx_path: Path | None = None,
     eval_transform: str = "center-crop",
     deterministic: bool = False,
+    tta_scales: "Sequence[int]" = (),
     *,
     records: DataBundle | None = None,
     feature_layers: str | None = None,
@@ -1916,6 +2033,104 @@ def _extract_embeddings_result(
         )
     if attention_pooling_epochs < 1:
         raise ValueError("--attention-pooling-epochs must be >= 1")
+
+    raw_tta = _normalize_tta_scales(tta_scales)
+    if raw_tta and onnx_path is not None:
+        raise ValueError(
+            "--tta-scales requires PyTorch online image-vector encoding; "
+            "ONNX graphs are not supported"
+        )
+    if raw_tta and readout_artifact is None:
+        if token_mode != "cls":
+            raise ValueError(
+                "--tta-scales supports token_mode 'cls' only"
+            )
+        if explicit_features:
+            raise ValueError(
+                "--tta-scales does not support explicit feature controls; "
+                "use the default CLS, projector/metric embedding or readout path"
+            )
+        if checkpoint_path is None:
+            raise ValueError(
+                "--tta-scales requires a checkpoint for PyTorch online encoding"
+            )
+        from otuformer.vision.inference_views import plan_inference_sizes
+        from otuformer.vision.global_multiscale import (
+            descriptor_inference_recipe,
+            validate_descriptor_inference_recipe,
+        )
+        from otuformer.utils.size import resolve_backbone_patch_size
+
+        probe, checkpoint_size = _load_model(
+            Path(checkpoint_path),
+            model_name,
+            torch.device("cpu"),
+            use_student=use_student,
+        )
+        patch_size = resolve_backbone_patch_size(probe)
+        if patch_size is None:
+            raise ValueError(
+                "--tta-scales cannot adapt a source without a declared patch size"
+            )
+        from otuformer.vision.checkpoint import FinalCLSEncoder
+
+        if isinstance(probe, FinalCLSEncoder):
+            recorded = getattr(probe, "feature_contract", {}) or {}
+            if eval_transform != recorded.get("eval_transform"):
+                raise ValueError(
+                    "the final-CLS encoder product records the preprocessing "
+                    f"{recorded.get('eval_transform')!r}; got --eval-transform "
+                    f"{eval_transform!r}"
+                )
+            if token_mode != "cls" or use_projector_output or explicit_features:
+                raise ValueError(
+                    "the final-CLS encoder product supports only raw final CLS "
+                    "extraction: use --token-mode cls without --use-projector-output "
+                    "or --feature-layers"
+                )
+        base_size = checkpoint_size if extract_size is None else int(extract_size)
+        sizes = plan_inference_sizes(
+            base_size, raw_tta, patch_size=patch_size
+        )
+        for size in sizes:
+            validate_input_size(
+                size, probe, getattr(probe, "model_name", model_name)
+            )
+        recipe = validate_descriptor_inference_recipe(
+            descriptor_inference_recipe(base_size, sizes, eval_transform)
+        )
+        kwargs = {
+            "checkpoint_path": checkpoint_path,
+            "images_dir": images_dir,
+            "model_name": model_name,
+            "extract_size": extract_size,
+            "batch_size": batch_size,
+            "device": device,
+            "num_workers": num_workers,
+            "use_projector_output": use_projector_output,
+            "use_student": use_student,
+            "token_mode": token_mode,
+            "topk_patches": topk_patches,
+            "attention_pooling_type": attention_pooling_type,
+            "attention_pooling_epochs": attention_pooling_epochs,
+            "attention_train_csv": attention_train_csv,
+            "seed": seed,
+            "extract_csv": extract_csv,
+            "attention_pooling_checkpoint_path": attention_pooling_checkpoint_path,
+            "onnx_path": onnx_path,
+            "eval_transform": eval_transform,
+            "deterministic": deterministic,
+            "records": records,
+            "feature_layers": feature_layers,
+            "model_structure_path": model_structure_path,
+            "feature_aggregation": feature_aggregation,
+            "feature_norm": feature_norm,
+            "feature_norm_order": feature_norm_order,
+            "feature_l2_normalize": feature_l2_normalize,
+            "feature_l2_normalize_order": feature_l2_normalize_order,
+            "readout_artifact": None,
+        }
+        return _multiscale_extract_result(kwargs, sizes, recipe)
 
     onnx_route = None
     if onnx_path is not None and Path(onnx_path).is_file():
@@ -2130,6 +2345,22 @@ def _extract_embeddings_result(
                 f"--extract-size {extract_size} does not match the readout "
                 f"contract input size {onnx_size}"
             )
+        readout_recipe = None
+        if raw_tta:
+            from otuformer.vision.inference_views import plan_inference_sizes
+            from otuformer.vision.global_multiscale import (
+                descriptor_inference_recipe,
+                validate_descriptor_inference_recipe,
+            )
+
+            readout_sizes = plan_inference_sizes(
+                onnx_size, raw_tta, patch_size=int(contract.patch_hw[0])
+            )
+            readout_recipe = validate_descriptor_inference_recipe(
+                descriptor_inference_recipe(
+                    onnx_size, readout_sizes, eval_transform
+                )
+            )
         payload = load_checkpoint(Path(checkpoint_path))
         checkpoint_is_final = bool(is_final_cls_payload(payload))
         model, _checkpoint_size = _load_model(
@@ -2164,6 +2395,7 @@ def _extract_embeddings_result(
             num_workers=num_workers,
             device=device,
             eval_transform=eval_transform,
+            tta_scales=raw_tta,
             progress=True,
         )
         frame = pd.DataFrame(
@@ -2179,6 +2411,23 @@ def _extract_embeddings_result(
             "ops": ["global_cls_readout", "fused_readout"],
             "output_dim": int(matrix.shape[1]),
         }
+        if readout_recipe is not None:
+            effective["inference_recipe"] = dict(readout_recipe)
+            requested = dict(effective.get("requested") or {})
+            requested["tta_scales"] = list(readout_recipe["sizes"][1:])
+            effective["requested"] = requested
+            effective["tta_scales"] = list(readout_recipe["sizes"][1:])
+        if readout_recipe is not None:
+            effective.setdefault("feature_outputs", {})["fused-readout"] = {
+                "table": "fused_readout.csv",
+                "inference_recipe": dict(readout_recipe),
+                "cls_feature_contract_sha256": settings.get(
+                    "cls_feature_contract_sha256"
+                ),
+                "readout_artifact_digest": artifact.artifact_digest,
+                "readout_binding": settings.get("readout_binding"),
+                "readout_descriptor": contract.representation_paths[0],
+            }
         return _result(frame)
 
     if onnx_path is not None:

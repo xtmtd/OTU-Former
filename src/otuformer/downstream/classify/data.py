@@ -157,7 +157,29 @@ def _feature_source(path: Path, digest: str) -> dict[str, Any]:
             "input_size", "preprocessing", "input_normalization", "feature_output",
             "vector_normalization", "feature_chain", "post_feature_ops", "backbone_output_norm",
             "feature_layer", "feature_layer_norm", "patch_topk_pca", "attention_pooling",
+            "inference_recipe",
         ) if key in effective}
+        if isinstance(effective.get("inference_recipe"), dict):
+            from otuformer.vision.global_multiscale import (
+                validate_descriptor_inference_recipe,
+            )
+
+            try:
+                source["inference_recipe"] = validate_descriptor_inference_recipe(
+                    effective["inference_recipe"]
+                )
+            except ValueError:
+                return unknown
+            source.update({
+                key: effective[key]
+                for key in (
+                    "readout_binding", "readout_artifact_digest",
+                    "cls_feature_contract_sha256", "readout_descriptor", "readout",
+                )
+                if key in effective
+            })
+        elif "inference_recipe" in effective:
+            return unknown
         source.update(_table_feature_identity(effective, record_path, path))
         source.update({key: checkpoint[key] for key in ("source_key", "model_name", "embedding_head") if key in checkpoint})
         if len(hashes) == 1:
@@ -251,20 +273,62 @@ def _table_feature_identity(effective: dict, run_root: Path, table: Path) -> dic
         "output_dim": entry.get("channels"),
         "input_dim": None,
     }
+    recipe = entry.get("inference_recipe")
+    if recipe is None:
+        recipe = effective.get("inference_recipe")
+    if recipe is not None:
+        from otuformer.vision.global_multiscale import (
+            validate_descriptor_inference_recipe,
+        )
+
+        identity["inference_recipe"] = validate_descriptor_inference_recipe(
+            recipe
+        )
     return identity
 
 
 def merge_feature_sources(identities) -> dict[str, Any]:
     source: dict[str, Any] = {}
     verified = True
+    recipe_states: list[tuple[bool, Any]] = []
+    has_top_recipe = False
+    has_source_recipe = False
     for identity in identities:
         identity = identity or {}
         verified &= identity.get("source_verification") == "verified"
-        for key, value in (identity.get("source") or {}).items():
+        values: list[Any] = []
+        if "inference_recipe" in identity:
+            values.append(identity["inference_recipe"])
+            has_top_recipe = True
+        other_source = identity.get("source") or {}
+        if "inference_recipe" in other_source:
+            values.append(other_source["inference_recipe"])
+            has_source_recipe = True
+        if values:
+            if any(value != values[0] for value in values[1:]):
+                raise ValueError("incompatible feature source: inference_recipe")
+            recipe_states.append((True, values[0]))
+        else:
+            recipe_states.append((False, None))
+        for key, value in other_source.items():
+            if key == "inference_recipe":
+                continue
             if key in source and source[key] != value:
                 raise ValueError(f"incompatible feature source: {key}")
             source[key] = value
+    if any(present for present, _ in recipe_states):
+        if any(not present for present, _ in recipe_states):
+            raise ValueError("incompatible feature source: inference_recipe")
+        recipe = recipe_states[0][1]
+        if any(value != recipe for _, value in recipe_states):
+            raise ValueError("incompatible feature source: inference_recipe")
+    else:
+        recipe = None
     result = {"source_verification": "verified" if verified else "user_declared_unverified"}
+    if has_top_recipe:
+        result["inference_recipe"] = recipe
+    if has_source_recipe:
+        source["inference_recipe"] = recipe
     if source:
         result["source"] = source
     return result

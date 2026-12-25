@@ -103,6 +103,12 @@ def selection(
 
 def prepare_features(values: Mapping[str, Any]):
     """Read a feature source once and resolve its identity before execution."""
+    raw_tta = values.get("tta_scales") or ()
+    if raw_tta and not values.get("checkpoint"):
+        raise ValueError(
+            "--tta-scales requires --checkpoint with --input-images-dir; "
+            "pure table ranking does not acquire multi-scale inference"
+        )
     if values.get("checkpoint"):
         prepared_encoder = prepare_encoder(
             Path(values["checkpoint"]),
@@ -141,6 +147,31 @@ def prepare_features(values: Mapping[str, Any]):
             result["_feature_identity"] = identity
             result["_readout_choice"] = choice
             result["_readout_contract"] = contract
+        if raw_tta:
+            from .features import _normalize_classify_tta_scales
+            from otuformer.vision.inference_views import plan_inference_sizes
+            from otuformer.vision.global_multiscale import descriptor_inference_recipe
+            from otuformer.utils.size import resolve_backbone_patch_size
+
+            requested = _normalize_classify_tta_scales(raw_tta)
+            patch_size = resolve_backbone_patch_size(prepared_encoder.encoder)
+            if patch_size is None:
+                raise ValueError(
+                    "--tta-scales cannot adapt a source without a declared patch size"
+                )
+            base_size = int(prepared_encoder.identity.image_size)
+            sizes = plan_inference_sizes(
+                base_size, requested, patch_size=int(patch_size)
+            )
+            recipe = descriptor_inference_recipe(
+                base_size,
+                sizes,
+                str(values.get("eval_transform", "center-crop")),
+            )
+            identity["inference_recipe"] = dict(recipe)
+            result["_feature_identity"] = identity
+            result["_inference_recipe"] = recipe
+            result["_tta_sizes"] = sizes
         return result
     entries = values["embeddings"]
     paths = entries if isinstance(entries, (list, tuple)) else [entries]
@@ -177,6 +208,7 @@ def load_features(
             eval_transform=str(values.get("eval_transform", "center-crop")),
             num_workers=int(values.get("num_workers", 4)),
             progress=values.get("_encoder") is not None,
+            tta_scales=tuple(values.get("tta_scales") or ()),
         )
         return batch.table, batch.settings
     if values.get("checkpoint") and values.get("_batch_resume") is not None:
@@ -196,6 +228,7 @@ def load_features(
             augmentation=values.get("augmentation", "none") if epoch is not None else "none",
             seed=int(values.get("seed", 42)), epoch=epoch,
             on_batch=on_batch,
+            tta_scales=tuple(values.get("tta_scales") or ()),
         )
         return batch.table, batch.settings
     entries = values["embeddings"]

@@ -271,6 +271,14 @@ otuformer downstream classify predict \
 - **类型/默认值/取值:** `Path`; 默认 `none`。
 
 
+### `--tta-scales`
+
+- **用途:** 可重复的额外绝对方形输入边长，用于确定性的多尺度全局描述子检索或 kNN。仅适用于在线 `--checkpoint` 编码；基础尺寸总是首先编码，随后按请求顺序编码这些唯一、为正且符合 patch 的尺寸。每个视图都从解码后的源图像使用相同的命名评估预处理重新构建，然后归一化并等权平均 L2 融合（`mean-l2`）。纯 `--embeddings` 特征表排序不提供实际生效的 TTA 开关，并会在输出变更前拒绝该选项。多视图结果记录描述子 `inference_recipe`；混用单视图与多视图特征表或不同配方会在排序或恢复前拒绝。
+
+- **适用于:** `knn`, `retrieve`
+- **类型/默认值/取值:** `int`（可重复）; 默认 `none`（单视图）· 取值： 额外的正数且符合 patch 的方形边长。
+
+
 ### `--feature-layer-preset`
 
 - **用途:** `train` 的全局 CLS 来源预设：`last`、`last4` 或 `distributed4`。默认值为 `none`（省略）；省略时会解析为默认最终 CLS 路径（`last` + `per-layer`，无 patch）。显式传入 `last` 选择同一个默认路径。多源预设会选择全局 CLS readout 模式，要求 checkpoint 加图像输入，并拒绝特征表 CSV 模式。

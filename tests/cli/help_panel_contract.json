@@ -2459,7 +2459,7 @@
         "kind": "null"
       },
       "flag_value": null,
-      "help": "Known-only calibration cap for false rejection (0\u20131); excludes --unknown-data and --max-unknown-far.",
+      "help": "Known-only calibration cap for false rejection (0–1); excludes --unknown-data and --max-unknown-far.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
@@ -2486,7 +2486,7 @@
         "kind": "null"
       },
       "flag_value": null,
-      "help": "Known+unknown calibration cap for false acceptance (0\u20131); requires --unknown-data and excludes --max-known-frr.",
+      "help": "Known+unknown calibration cap for false acceptance (0–1); requires --unknown-data and excludes --max-known-frr.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
@@ -3276,6 +3276,33 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "path",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "null"
+      },
+      "flag_value": null,
+      "help": "Additional absolute square input side lengths for deterministic multi-scale global descriptor retrieval or kNN. Applies only to online --checkpoint encoding; the base size is always encoded first, followed by these unique positive patch-compatible sizes in request order. Pure --embeddings ranking does not acquire TTA.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": true,
+      "name": "tta_scales",
+      "nargs": 1,
+      "opts": [
+        "--tta-scales"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "integer",
       "unresolved": []
     },
     {
@@ -4578,6 +4605,33 @@
       "bounds": null,
       "choices": null,
       "default": {
+        "kind": "null"
+      },
+      "flag_value": null,
+      "help": "Additional absolute square input side lengths for deterministic multi-scale global descriptor retrieval or kNN. Applies only to online --checkpoint encoding; the base size is always encoded first, followed by these unique positive patch-compatible sizes in request order. Pure --embeddings ranking does not acquire TTA.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": true,
+      "name": "tta_scales",
+      "nargs": 1,
+      "opts": [
+        "--tta-scales"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "integer",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
         "kind": "value",
         "value": 10
       },
@@ -5843,7 +5897,7 @@
         "kind": "null"
       },
       "flag_value": null,
-      "help": "Training snapshot (.pth). Resupply matching inputs. Only the same run\u2019s head_latest.pth can resume in place. Incompatible with --overwrite.",
+      "help": "Training snapshot (.pth). Resupply matching inputs. Only the same run’s head_latest.pth can resume in place. Incompatible with --overwrite.",
       "is_flag": false,
       "keyword_values": null,
       "kind": "option",
@@ -16763,6 +16817,34 @@
       "shared_bounds": null,
       "shared_choices": null,
       "type": "text",
+      "unresolved": []
+    },
+    {
+      "bounds": null,
+      "choices": null,
+      "default": {
+        "kind": "value",
+        "value": []
+      },
+      "flag_value": null,
+      "help": "Additional absolute square input side lengths for deterministic multi-scale global descriptor extraction. The base size is always encoded first, followed by these values in request order; each value must be unique, positive and divisible by the model patch size. Each view is rebuilt from the decoded source image with the same eval transform, then normalized and mean-L2 fused. PyTorch embedding extraction only; no scales retains single-view output.",
+      "is_flag": false,
+      "keyword_values": null,
+      "kind": "option",
+      "multiple": true,
+      "name": "tta_scales",
+      "nargs": 1,
+      "opts": [
+        "--tta-scales"
+      ],
+      "path_constraints": null,
+      "path_role": null,
+      "required": false,
+      "restriction_source": "unavailable",
+      "secondary_opts": [],
+      "shared_bounds": null,
+      "shared_choices": null,
+      "type": "integer",
       "unresolved": []
     },
     {

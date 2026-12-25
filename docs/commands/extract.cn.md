@@ -230,6 +230,13 @@ otuformer extract \
 - **类型/默认值/取值:** `str`; 默认 `auto` · 取值： auto，或整数（常用：224 / 384 / 448；518 仅适用于 patch-14）。
 
 
+### `--tta-scales`
+
+- **用途:** 可重复的额外绝对方形输入边长，用于确定性的多尺度全局描述子提取。基础尺寸总是首先编码，随后按请求顺序编码这些取值；每个取值必须唯一、为正且可被模型 patch 尺寸整除。每个视图都从解码后的源图像使用同一评估预处理重新构建，然后各有限非零向量做 L2 归一化、等权平均融合并再次 L2 归一化（`mean-l2`）。仅支持 PyTorch 的 `--output-kind embedding` 提取（包括 final-CLS、兼容的度量嵌入和已拟合全局 CLS readout 路径）；ONNX、spatial 输出/读取、固定单视图缓存以及离线/特征表操作会在覆盖前拒绝。省略尺度时保持现有单视图输出与身份不变；多视图输出记录包含基础尺寸、有序尺寸、`mean-l2` 归约与命名评估预处理的 `inference_recipe`。
+
+- **类型/默认值/取值:** `int`（可重复）; 默认 `[]`（单视图）· 取值： 额外的正数且符合 patch 的方形边长。
+
+
 ### `--eval-transform`
 
 - **用途:** 评估预处理协议：center-crop（Resize + CenterCrop）或 whole-specimen-pad（保持宽高比的方形填充）。默认：嵌入输出用 center-crop，空间输出用 whole-specimen-pad；两种模式下显式指定都以请求为准。

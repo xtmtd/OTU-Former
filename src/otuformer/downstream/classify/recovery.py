@@ -33,7 +33,13 @@ def binding(values, roles):
         if isinstance(value, (tuple, list)):
             return [encode(v) for v in value]
         return value
-    options = {k: encode(v) for k, v in values.items() if not k.startswith("_") and k not in EXECUTION}
+    options = {
+        k: encode(v)
+        for k, v in values.items()
+        if not k.startswith("_")
+        and k not in EXECUTION
+        and not (k == "tta_scales" and not v)
+    }
     sources = {}
     for key, value in values.items():
         if key.startswith("_") or key in EXECUTION or key == "input_images_dir":
@@ -87,9 +93,40 @@ def load_feature_rows(values, selection, journal, *, staged=None):
     recovered = {}
     settings = None
     identity = None
+    expected_recipe = values.get("_inference_recipe")
+    if expected_recipe is None:
+        prepared_identity = values.get("_feature_identity")
+        if isinstance(prepared_identity, dict):
+            expected_recipe = prepared_identity.get("inference_recipe")
+            if expected_recipe is None:
+                expected_recipe = (prepared_identity.get("source") or {}).get(
+                    "inference_recipe"
+                )
+
+    def _identity_recipe(record):
+        if not isinstance(record, dict):
+            return None
+        if "inference_recipe" in record:
+            return record["inference_recipe"]
+        return (record.get("source") or {}).get("inference_recipe")
+
     for key in selection.ids:
         value = journal.read_unit("feature", f"{selection.role}:{key}")
         if value:
+            cached_recipe = _identity_recipe(value.get("identity"))
+            if expected_recipe is not None:
+                if cached_recipe != expected_recipe:
+                    raise ValueError(
+                        "recovered feature rows were encoded with a different "
+                        "multi-scale inference recipe than this run; remove the "
+                        "batch-resume cache or rerun without --resume"
+                    )
+            elif cached_recipe is not None:
+                raise ValueError(
+                    "recovered feature rows were encoded with a multi-scale "
+                    "inference recipe but this run is single-view; remove the "
+                    "batch-resume cache or rerun without --resume"
+                )
             try:
                 vector = np.load(journal._safe_path(value["path"]), allow_pickle=False)
                 if vector.ndim != 1 or not np.isfinite(vector).all() or vector.dtype.kind != "f":
@@ -105,33 +142,58 @@ def load_feature_rows(values, selection, journal, *, staged=None):
     if missing:
         clean = {k: v for k, v in values.items() if k not in {"_batch_resume", "_recovered_features"}}
 
-        def record_batch(keys, vectors, settings, feature_identity):
-            # Verify and journal each finished loader batch: one encoding pass,
-            # but a crash still loses at most one batch of work.
-            identity_record = feature_identity.as_record()
-            if identity is not None and identity != identity_record:
+        if clean.get("tta_scales"):
+            table, settings = load_features(
+                clean, role_selection=subset(selection, missing)
+            )
+            encoded_identity = table.identity
+            by_id = {
+                str(key): vector
+                for key, vector in zip(table.ids, table.matrix)
+            }
+            if set(by_id) != set(missing):
                 raise ValueError(
-                    "recovered feature rows were encoded with a different feature "
-                    "identity than this run; remove the batch-resume cache or rerun "
-                    "without --resume"
+                    "multi-scale encoder returned feature rows for the wrong selection"
                 )
-            verify_sources(journal, role=selection.role, keys=keys)
-            for key, vector in zip(keys, vectors):
+            for key in missing:
+                vector = np.asarray(by_id[key], dtype=np.float64)
+                if not np.isfinite(vector).all():
+                    raise ValueError("multi-scale encoder returned a nonfinite feature")
                 recovered[key] = vector
-                value = {"settings": settings, "identity": identity_record}
+                value = {"settings": settings, "identity": encoded_identity}
                 if staged is not None:
                     staged.append((selection.role, key, vector, value))
                 else:
                     commit_feature(journal, selection.role, key, vector, value)
+        else:
 
-        table, settings = load_features(
-            clean,
-            role_selection=subset(selection, missing),
-            on_batch=record_batch,
-        )
-        # The rebuilt table must keep the encoder/checkpoint origin, otherwise a
-        # resumed run degrades to a provenance record without feature identity.
-        encoded_identity = table.identity
+            def record_batch(keys, vectors, settings, feature_identity):
+                # Verify and journal each finished loader batch: one encoding pass,
+                # but a crash still loses at most one batch of work.
+                identity_record = feature_identity.as_record()
+                if identity is not None and identity != identity_record:
+                    raise ValueError(
+                        "recovered feature rows were encoded with a different feature "
+                        "identity than this run; remove the batch-resume cache or rerun "
+                        "without --resume"
+                    )
+                verify_sources(journal, role=selection.role, keys=keys)
+                for key, vector in zip(keys, vectors):
+                    recovered[key] = vector
+                    value = {"settings": settings, "identity": identity_record}
+                    if staged is not None:
+                        staged.append((selection.role, key, vector, value))
+                    else:
+                        commit_feature(journal, selection.role, key, vector, value)
+
+            table, settings = load_features(
+                clean,
+                role_selection=subset(selection, missing),
+                on_batch=record_batch,
+            )
+            # The rebuilt table must keep the encoder/checkpoint origin, otherwise
+            # a resumed run degrades to a provenance record without feature identity.
+            encoded_identity = table.identity
     if encoded_identity is not None:
         if identity is not None and identity != encoded_identity:
             raise ValueError(

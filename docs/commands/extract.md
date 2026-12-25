@@ -239,6 +239,13 @@ each table independently.
 - **Type / default / values:** `str`; default `auto`. Values: auto, or an integer (common: 224 / 384 / 448; 518 patch-14 only).
 
 
+### `--tta-scales`
+
+- **Purpose:** Additional absolute square input side lengths for deterministic multi-scale global descriptor extraction. The base size is always encoded first, followed by these values in request order; each value must be unique, positive and divisible by the model patch size. Each view is rebuilt from the decoded source image with the same eval transform, then normalized and mean-L2 fused. PyTorch embedding extraction only; no scales retains single-view output. Each finite nonzero view vector is normalized, equal-mean fused and L2-normalized again (`mean-l2`). Supported for final-CLS, compatible metric embedding and fitted global CLS readout paths; ONNX, spatial output/read, fixed single-view caches and offline/table operations reject it before overwrite. Omitted scales keep existing single-view output and identity unchanged; multi-view output records `inference_recipe` with base size, ordered sizes, `mean-l2` reduction and the named evaluation transform.
+
+- **Type / default / values:** `int` (repeatable); default `[]` (single-view). Values: additional positive patch-compatible square side lengths.
+
+
 ### `--eval-transform`
 
 - **Purpose:** Evaluation preprocessing protocol: center-crop (Resize + CenterCrop) or whole-specimen-pad (aspect-preserving square padding). Default: center-crop for embedding output, whole-specimen-pad for spatial output; an explicit value wins in both modes.

@@ -900,6 +900,12 @@ def validate_downstream(
             raise ValueError(
                 "--readout-artifact requires --checkpoint with --input-images-dir"
             )
+    if operation in ("retrieve", "knn") and given("tta_scales"):
+        if not checkpoint:
+            raise ValueError(
+                "--tta-scales requires --checkpoint with --input-images-dir; "
+                "pure table ranking does not acquire multi-scale inference"
+            )
 
     if operation == "train" and given("long_tail"):
         if values.get("long_tail") not in LONG_TAIL_MODES:
