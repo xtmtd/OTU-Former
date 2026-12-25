@@ -606,6 +606,7 @@ def predict_command(
         "\nDocs:\n"
         f"  {docs_url('downstream-detect')}#evaluate"
     ),
+    short_help="score saved predictions offline (no encoder)",
 )
 def evaluate_command(
     ctx: typer.Context,
