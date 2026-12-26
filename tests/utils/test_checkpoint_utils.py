@@ -20,6 +20,31 @@ from otuformer.vision.checkpoint import load_checkpoint_encoder, resolve_registe
 import otuformer.vision.model as model_module
 
 
+@pytest.mark.parametrize("prefix", ["SSL", "finetune"])
+@pytest.mark.parametrize("epoch", [10, 10000])
+def test_checkpoint_pruning_numeric_order_protects_current_and_ignores_foreign(tmp_path, prefix, epoch):
+    from otuformer.utils.checkpoint import prune_numbered_checkpoints
+
+    current = tmp_path / f"{prefix}_epoch_{epoch:04d}.pth"
+    previous = tmp_path / f"{prefix}_epoch_{epoch - 1:04d}.pth"
+    future = tmp_path / f"{prefix}_epoch_{epoch + 1:04d}.pth"
+    foreign = [tmp_path / f"{prefix}_epoch_{suffix}.pth" for suffix in ("9", "²", "00009", "-001")]
+    for p in [current, previous, future, *foreign]:
+        p.write_bytes(p.name.encode())
+    directory = tmp_path / f"{prefix}_epoch_0001.pth"
+    directory.mkdir()
+    target = tmp_path / "unowned.bin"
+    target.write_bytes(b"untouched")
+    link = tmp_path / f"{prefix}_epoch_0002.pth"
+    link.symlink_to(target)
+    untouched = {p: p.read_bytes() for p in [future, *foreign, target]}
+    prune_numbered_checkpoints(current, prefix=prefix, epoch=epoch, keep=1)
+    assert current.is_file()
+    assert not previous.exists()
+    assert untouched == {p: p.read_bytes() for p in untouched}
+    assert directory.is_dir() and link.is_symlink()
+
+
 def _arcface_weights(embed_dim: int = 192, out_dim: int = 256) -> dict:
     head = ArcFaceEmbeddingHead(embed_dim, out_dim)
     return {

@@ -36,6 +36,7 @@ from otuformer.training.dense_recipe import (
     new_dense_runtime,
 )
 from otuformer.utils.checkpoint import (
+    prune_numbered_checkpoints,
     ARCFACE_EMBEDDING_HEAD,
     PROJECTION_EMBEDDING_HEAD,
     load_checkpoint,
@@ -540,7 +541,17 @@ def run_pretrain(
     *,
     pretrain_recipe: _ResolvedPretrainRecipe | None = None,
 ) -> None:
+    explicit = getattr(args, "reproducibility_explicit", None)
+    if explicit is None:
+        defaults = {"seed": 42, "deterministic": False, "batch_size": 32,
+                    "num_workers": 4, "device": "auto", "cpus": 8}
+        explicit = {key for key, value in defaults.items()
+                    if getattr(args, key, value) != value}
+        if getattr(args, "batch_size_explicit", False):
+            explicit.add("batch_size")
     handoff = take_pretrain_handoff(args)
+    # Consume the original object's one-shot payload before isolating effective values.
+    args = argparse.Namespace(**vars(args))
     resume_ckpt = resume_payload_for(args, handoff)
     if resume_ckpt is not None:
         from .pretrain_recipe import _validate_saved_progress_basics
@@ -553,14 +564,6 @@ def run_pretrain(
             dense = resolve_dense_settings(args, resume_ckpt)
         preflight_pretrain_reports(Path(args.out_dir), resume_ckpt,
                                    dense_enabled=bool(dense and dense.enabled))
-        explicit = getattr(args, "reproducibility_explicit", None)
-        if explicit is None:
-            defaults = {"seed": 42, "deterministic": False, "batch_size": 32,
-                        "num_workers": 4, "device": "auto", "cpus": 8}
-            explicit = {key for key, value in defaults.items()
-                        if getattr(args, key, value) != value}
-            if getattr(args, "batch_size_explicit", False):
-                explicit.add("batch_size")
         effective, _ = resolve_pretrain_resume_options(
             resume_ckpt,
             requested={
@@ -576,13 +579,13 @@ def run_pretrain(
         for key in ("seed", "deterministic", "batch_size", "num_workers", "device"):
             setattr(args, key, effective[key])
         args.cpus = int(effective["cpu_threads"])
-        args.reproducibility_explicit = explicit
     with deterministic_context(bool(getattr(args, "deterministic", False)), device=args.device):
         return _run_pretrain(args, pretrain_recipe=pretrain_recipe,
-                             handoff=handoff, resume_ckpt=resume_ckpt)
+                             handoff=handoff, resume_ckpt=resume_ckpt,
+                             explicit_reproducibility=explicit)
 
 
-def _run_pretrain(args, *, pretrain_recipe, handoff, resume_ckpt):
+def _run_pretrain(args, *, pretrain_recipe, handoff, resume_ckpt, explicit_reproducibility):
     # Take the CLI's handoff before any check can raise, so a rejected call
     # never leaves an answer behind for a retry with a different request.
     register_option = getattr(args, "register_tokens", None)
@@ -703,23 +706,6 @@ def _run_pretrain(args, *, pretrain_recipe, handoff, resume_ckpt):
     print(f"Resolved device: {device}")
 
     saved_loader_state = None
-    explicit_reproducibility = getattr(args, "reproducibility_explicit", None)
-    if explicit_reproducibility is None:
-        explicit_reproducibility = set()
-        if bool(getattr(args, "deterministic", False)):
-            explicit_reproducibility.add("deterministic")
-        if str(getattr(args, "device", "auto")) != "auto":
-            explicit_reproducibility.add("device")
-        if int(getattr(args, "seed", 42)) != 42:
-            explicit_reproducibility.add("seed")
-        if int(getattr(args, "batch_size", 32)) != 32 or bool(
-            getattr(args, "batch_size_explicit", False)
-        ):
-            explicit_reproducibility.add("batch_size")
-        if int(getattr(args, "num_workers", 4)) != 4:
-            explicit_reproducibility.add("num_workers")
-        if int(getattr(args, "cpus", 8)) != 8:
-            explicit_reproducibility.add("cpus")
     requested_reproducibility = {
         "seed": int(args.seed),
         "deterministic": bool(getattr(args, "deterministic", False)),
@@ -2413,13 +2399,10 @@ def _run_pretrain(args, *, pretrain_recipe, handoff, resume_ckpt):
             shutil.copy(str(ckpt_path), out_dir / "SSL_latest.pth")
             print(f"[Info] Saved checkpoint {ckpt_path}")
 
-            keep = max(0, args.keep_last_checkpoints)
-            if keep > 0:
-                ckpts = sorted(out_dir.glob("SSL_epoch_*.pth"))
-                if len(ckpts) > keep:
-                    for old_ckpt in ckpts[:-keep]:
-                        old_ckpt.unlink(missing_ok=True)
-                        print(f"[Info] Deleted old checkpoint {old_ckpt.name}")
+            prune_numbered_checkpoints(
+                ckpt_path, prefix="SSL", epoch=epoch + 1,
+                keep=args.keep_last_checkpoints,
+            )
 
         elapsed_seconds = time.monotonic() - epoch_started
         epoch_mean_loss = epoch_loss.mean()

@@ -219,9 +219,7 @@ def preflight_finetune_source(
 def _validate_finetune_resume(
     checkpoint: dict[str, Any], current_class_labels: list[str], finetune_epochs: int
 ) -> None:
-    completed_epochs = int(checkpoint.get("epoch", -1)) + 1
-    if finetune_epochs <= completed_epochs:
-        raise ValueError("--max-epochs must exceed the completed checkpoint epoch.")
+    validate_finetune_resume_progress(checkpoint, finetune_epochs)
     saved_labels = checkpoint.get("class_labels")
     if saved_labels is not None and list(saved_labels) != current_class_labels:
         raise ValueError("Cannot resume: training class labels differ from checkpoint.")
@@ -1569,6 +1567,23 @@ FINETUNE_LR_GROUP_NAMES = {
     "readout_supcon": ("backbone_lr", "projector_lr", "readout_lr"),
     "readout_prototype": ("backbone_lr", "projector_lr", "prototype_lr", "readout_lr"),
 }
+
+
+def validate_finetune_resume_progress(checkpoint: dict[str, Any], target_epochs: int) -> None:
+    """Reject malformed present progress; absent legacy cursors remain supported."""
+    for name in ("epoch", "iteration"):
+        if name in checkpoint and (type(checkpoint[name]) is not int or checkpoint[name] < 0):
+            raise ValueError(f"Cannot resume: {name} must be a non-negative integer.")
+    completed_epochs = checkpoint.get("epoch", -1) + 1
+    if target_epochs <= completed_epochs:
+        raise ValueError("--max-epochs must exceed the completed checkpoint epoch.")
+    state = (checkpoint.get("config") or {}).get("lr_schedule_state")
+    if state is not None:
+        resolve_finetune_lr_controls(schedule=None, warmup_epochs=None, saved_state=state,
+                                     schedule_explicit=False, warmup_explicit=False, resuming=True)
+        # Accepted updates can trail attempted iterations; equality is not required.
+        if "iteration" in checkpoint and state["completed_updates"] > checkpoint["iteration"]:
+            raise ValueError("Cannot resume: LR completed_updates cannot exceed iteration.")
 
 
 def preflight_finetune_reports(out_dir: Path, checkpoint: dict[str, Any]) -> None:

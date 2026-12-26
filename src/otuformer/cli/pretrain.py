@@ -845,6 +845,7 @@ def pretrain(
         except (ValueError, KeyError, OSError, RuntimeError) as exc:
             raise typer.BadParameter(str(exc)) from exc
     ns = argparse.Namespace(
+        reproducibility_explicit=[name for name, flag in explicit_sources.items() if flag],
         train_data=str(train_data) if train_data is not None else "",
         input_images_dir=str(input_images_dir),
         out_dir=str(out_dir),

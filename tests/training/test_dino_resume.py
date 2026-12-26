@@ -1161,7 +1161,16 @@ def test_pretrain_resume_at_ratio_03_matches_uninterrupted(
     with pytest.raises(_Interrupted):
         pretrain_loop_module.run_pretrain(_args(split, **shared))
     monkeypatch.setattr(shutil, "copy", real_copy)
-    assert _saved(split)["iteration"] == 2
+    partial = _saved(split)
+    assert partial["iteration"] == 2
+    first_epoch = torch.load(straight / "out/SSL_epoch_0001.pth", map_location="cpu", weights_only=False)
+    from tests.training.test_reproducible_resume import _tree_equal
+
+    for section in ("student", "teacher", "optimizer", "schedule", "rng_state"):
+        try:
+            _tree_equal(first_epoch[section], partial[section])
+        except AssertionError as exc:
+            raise AssertionError(f"Fresh runs diverged before resume in {section}") from exc
 
     pretrain_loop_module.run_pretrain(
         _args(split, **shared, resume=str(split / "out" / "SSL_latest.pth"))

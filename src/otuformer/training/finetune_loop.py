@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 from otuformer.utils.checkpoint import (
+    prune_numbered_checkpoints,
     ARCFACE_EMBEDDING_HEAD,
     PROJECTION_EMBEDDING_HEAD,
     recorded_register_count,
@@ -220,9 +221,18 @@ def run_finetune(
     if getattr(args, "resume", None):
         if handoff.source_checkpoint is not _UNLOADED or source_checkpoint is None:
             source_checkpoint, _ = finetune_payload_for(handoff, Path(args.resume))
-        from .finetune_support import preflight_finetune_reports
+        from .finetune_support import preflight_finetune_reports, validate_finetune_resume_progress
 
         preflight_finetune_reports(Path(args.out_dir), source_checkpoint)
+        resolve_finetune_lr_controls(
+            schedule=getattr(args, "lr_schedule", None),
+            warmup_epochs=getattr(args, "warmup_epochs", None),
+            schedule_explicit=bool(getattr(args, "lr_schedule_explicit", False)),
+            warmup_explicit=bool(getattr(args, "warmup_epochs_explicit", False)),
+            saved_state=(source_checkpoint.get("config") or {}).get("lr_schedule_state"),
+            resuming=True,
+        )
+        validate_finetune_resume_progress(source_checkpoint, int(args.finetune_epochs))
         effective, _, _ = resolve_finetune_resume_options(
             source_checkpoint,
             requested={
@@ -997,6 +1007,13 @@ def _run_finetune(args, *, explicit_options, source_checkpoint, handoff):
                 sort_keys=True,
             )
         )
+    if "iteration" not in ckpt and saved_lr_state is not None:
+        # Successful updates bound an unknown historical attempt count from below.
+        global_step = int(saved_lr_state["completed_updates"])
+        print("[Warning] Resume checkpoint lacks iteration; using saved successful "
+              "updates as a best-effort lower bound, not an exact historical count.")
+    else:
+        global_step = int(ckpt.get("iteration", 0))
     start_epoch = 0
     if resume_path is not None:
         _validate_finetune_resume(ckpt, saved_class_labels, args.finetune_epochs)
@@ -1026,7 +1043,7 @@ def _run_finetune(args, *, explicit_options, source_checkpoint, handoff):
             # post-epoch centers instead of restarting it.
             previous_centers = _prototype_centers(loss_fn)
         print(
-            f"[Info] Resume from {resume_path} at epoch {start_epoch}, iteration {int(ckpt.get('iteration', 0))}"
+            f"[Info] Resume from {resume_path} at epoch {start_epoch}, iteration {global_step}"
         )
     if saved_runtime_rng is not None:
         restore_rng_state(saved_runtime_rng)
@@ -1112,8 +1129,6 @@ def _run_finetune(args, *, explicit_options, source_checkpoint, handoff):
     if args.extract_size is None:
         print(f"[Info] Auto eval crop size from model img_size: {eval_image_size}")
 
-    # Global iteration counter (mirrors ref finetune_arcface `it` variable)
-    global_step = int(ckpt.get("iteration", 0))
     # The LR cursor is independent of that inherited counter and of the CB-DRW
     # step index: it counts applied optimizer updates only.
     if saved_lr_state is not None:
@@ -1497,13 +1512,10 @@ def _run_finetune(args, *, explicit_options, source_checkpoint, handoff):
             shutil.copy(str(save_path), out_dir / "finetune_latest.pth")
             print(f"[Info] Saved checkpoint {save_path}")
 
-            keep = max(0, args.keep_last_checkpoints)
-            if keep > 0:
-                ckpts = sorted(out_dir.glob("finetune_epoch_*.pth"))
-                if len(ckpts) > keep:
-                    for old_ckpt in ckpts[:-keep]:
-                        old_ckpt.unlink(missing_ok=True)
-                        print(f"[Info] Deleted old checkpoint {old_ckpt.name}")
+            prune_numbered_checkpoints(
+                save_path, prefix="finetune", epoch=epoch + 1,
+                keep=args.keep_last_checkpoints,
+            )
 
         # Compute embedding metrics at save epochs (mirrors ref compute_and_log_all_metrics)
         if (

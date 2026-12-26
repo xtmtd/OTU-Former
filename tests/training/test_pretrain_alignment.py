@@ -4329,10 +4329,13 @@ def test_run_pretrain_reuses_a_handed_over_resolution(tmp_path, monkeypatch):
     class DatasetReached(Exception):
         """Stop the run at the first trainer-owned step after preflight."""
 
-    monkeypatch.setattr(
-        pretrain_loop_module, "MultiCropDataset",
-        lambda **_kwargs: (_ for _ in ()).throw(DatasetReached()),
-    )
+    observed = {}
+
+    def dataset(**kwargs):
+        observed.update(kwargs)
+        raise DatasetReached()
+
+    monkeypatch.setattr(pretrain_loop_module, "MultiCropDataset", dataset)
     args = argparse.Namespace(
         out_dir=str(tmp_path / "handoff_out"),
         seed=42,
@@ -4356,9 +4359,11 @@ def test_run_pretrain_reuses_a_handed_over_resolution(tmp_path, monkeypatch):
     with pytest.raises(DatasetReached):
         pretrain_loop_module.run_pretrain(args)
 
-    # The resolved values still drive the trainer's own bookkeeping.
-    assert args.global_crop_size == 224
-    assert (args.local_crop_size, args.local_crops) == (96, 0)
+    # Effective settings drive execution without rewriting the caller's request.
+    assert observed["global_crop_size"] == 224
+    assert (observed["local_crop_size"], observed["local_crops"]) == (96, 0)
+    assert args.global_crop_size is None and args.local_crop_size is None
+    assert "pretrain_settings" not in vars(args)
 
 
 # --- relational target recipe resolution ------------------------------------

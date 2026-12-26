@@ -387,6 +387,8 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 ### `--keep-last-checkpoints`
 
+- **恢复保留规则：** 旧分支中高于当前 epoch 的文件保持不变且不占 N 个名额，保护本次新发布的编号 checkpoint；目录实际文件数可能超过 N。
+
 - **用途:** 仅保留最后 N 个检查点。
 
 - **类型/默认值/取值:** `int`; 默认 `10`。
@@ -546,7 +548,7 @@ Sinkhorn-Knopp 平衡的是软原型使用率，不是物种频率；小批量�
 
 ### 每次迭代的训练指标
 
-`logs/instant_metrics.pretrain.csv` 增加每轮恒定的 `ssl_method`、`dino_centering`、`koleo_weight` 设置，以及 CLS 诊断、加权分量损失与 KoLeo 状态/计数；其采样 step 的含义不变。`logs/metrics.pretrain.csv` 为评估保留嵌入列，并追加训练字段（`total_epochs`、`optimizer_update`、`train_loss`、`elapsed_seconds`，以及语义化优化器学习率列：单优化器组为 `lr`，权重衰减分组为 `decay_lr`/`no_decay_lr`）。每次成功的评估保存只写一行（默认每 `--save-every-epochs`，另加最后 epoch），将该 epoch 的嵌入指标与训练摘要合并写入；不再写每轮占位行，也不写 monitor/best 列。`train_loss` 是实际应用优化器目标值的均值，不是采样 step 行的均值。每个完成的 epoch 仍在终端 `epoch_complete` 行显示目标、epoch 平均 `global_loss`/`local_loss`/`mask_loss`（与进度条分量一致）、进度条最后显示的余弦相似度（`cos`，仅 relational）和教师 EMA 动量（`mom`）、语义化学习率和耗时；pretrain 没有 monitor/best 字段，因此不再打印 `n/a`。Pretrain 没有最佳选择器；曲线以 final/latest 标出最后完成的 epoch，并用完整 epoch 历史绘制目标和 LR 面板。已识别的旧表头会迁移并保留历史单元格，同时把旧优化器分组列映射为语义化 LR 名称。在已有输出目录重新生成曲线时，会保留先前合并的 CSV 行与当前 epoch 历史；若早先调用使用了 `--disable-embedding-metrics`，那些 epoch 没有持久化的完整 epoch 历史，也不会用采样即时行伪造。
+`logs/instant_metrics.pretrain.csv` 增加每轮恒定的 `ssl_method`、`dino_centering`、`koleo_weight` 设置，以及 CLS 诊断、加权分量损失与 KoLeo 状态/计数；其采样 step 的含义不变。`logs/metrics.pretrain.csv` 为评估保留嵌入列，并追加训练字段（`total_epochs`、`optimizer_update`、`train_loss`、`elapsed_seconds`，以及语义化优化器学习率列：单优化器组为 `lr`，权重衰减分组为 `decay_lr`/`no_decay_lr`）。每次成功的评估保存只写一行（默认每 `--save-every-epochs`，另加最后 epoch），将该 epoch 的嵌入指标与训练摘要合并写入；不再写每轮占位行，也不写 monitor/best 列。`train_loss` 是实际应用优化器目标值的均值，不是采样 step 行的均值。每个完成的 epoch 仍在终端 `epoch_complete` 行显示目标、epoch 平均 `global_loss`/`local_loss`/`mask_loss`（与进度条分量一致）、进度条最后显示的余弦相似度（`cos`，仅 relational）和教师 EMA 动量（`mom`）、语义化学习率和耗时；pretrain 没有 monitor/best 字段，因此不再打印 `n/a`。Pretrain 没有最佳选择器；曲线以 final/latest 标出最后完成的 epoch，并用完整 epoch 历史绘制目标和 LR 面板。已识别的旧表头会迁移并保留历史单元格，同时把旧优化器分组列映射为语义化 LR 名称。恢复训练时，曲线仅展示本次调用新追加的数据与本次完整 epoch 摘要。既有 CSV 行缺少可持久验证的 checkpoint 分支来源，因此即使是正常顺序恢复，也会提示并保守省略旧曲线；原始 CSV 历史保持不变，不用采样即时行伪造缺失历史。
 
 - 迁移后行上的空白 `ssl_method` 表示未知/未记录，而不是“relational”：续跑时的调用参数不会回填到历史行。
 - 在已记录方法下，空白的不适用设置表示 N/A（例如 relational 下的 `dino_centering`），JSON 形式记为 `null`，而不是观测到的 0。`koleo_weight` 是共享设置，因此新行都会以数值记录，包括 `0`；正则项禁用时 KoLeo 损失单元保持空白。
@@ -558,7 +560,7 @@ KoLeo 数值带符号，其贡献不具备通常意义上的正损失占比；�
 
 两种方法的 KoLeo 状态都是 `active`、`disabled` 与 `skipped`。默认的 relational 运行现在写入 `koleo_weight=0` 与状态 `disabled`，而历史行写的是空白权重与 `not-applicable`；这是有意的报表变化，历史行不会被重写或回填。权重为 0 时它不改变任何训练数值，也不新增检查点键。
 
-续跑后的即时指标文件可以同时包含历史空白身份行与当前带标签的行，绘图两者都会保留。外部合并分析必须保留这些未知分组（例如 `dropna=False`）而不能自行推断；损失量级也不可在不同方法或不同目标机制之间当作同一目标来比较。
+续跑后的即时指标文件可以同时包含历史空白身份行与当前带标签的行，CSV 两者都会保留，但恢复后的曲线只使用本次调用数据。外部合并分析必须保留这些未知分组（例如 `dropna=False`）而不能自行推断；损失量级也不可在不同方法或不同目标机制之间当作同一目标来比较。
 
 较早的 OTU-Former 版本可能忽略 DINO 身份与目标状态，通过宽松加载把 DINO 检查点当作 relational 续跑。请只用明确支持该格式的版本续跑 DINO；新的加载器无法保护被旧版本打开的文件。
 

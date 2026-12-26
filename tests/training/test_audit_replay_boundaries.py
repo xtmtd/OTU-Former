@@ -93,6 +93,167 @@ def test_pretrain_malformed_progress_preserves_output(tmp_path, entry, accepted)
     assert dirs == {p.relative_to(out) for p in out.rglob("*") if p.is_dir()}
 
 
+def test_pretrain_cli_explicit_defaults_reach_runtime_and_saved_state(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+    from otuformer.cli.main import app
+    from otuformer.training import pretrain_loop
+    from tests.training.test_dino_resume import _images
+    from tests.training.test_reproducible_resume import _pretrain_args
+
+    old_threads = torch.get_num_threads()
+    try:
+        _images(tmp_path / "source", rows=2)
+        args = _pretrain_args(tmp_path, "source", max_epochs=1, device="cpu", seed=7, cpus=2)
+        pretrain_loop.run_pretrain(args)
+        observed = []
+        real_loader = pretrain_loop.DataLoader
+
+        def loader(*a, **kw):
+            observed.append((kw.get("num_workers"), torch.get_num_threads()))
+            return real_loader(*a, **kw)
+
+        monkeypatch.setattr(pretrain_loop, "DataLoader", loader)
+        result = CliRunner().invoke(app, [
+            "pretrain", "--resume", str(tmp_path / "source/out/SSL_latest.pth"),
+            "--train-data", args.train_data, "--input-images-dir", args.input_images_dir,
+            "--out-dir", str(tmp_path / "source/out"), "--max-epochs", "2",
+            "--device", "cpu", "--seed", "42", "--num-workers", "4", "--cpus", "8",
+            "--disable-embedding-metrics",
+        ])
+        assert result.exit_code == 0, result.output
+        saved = torch.load(tmp_path / "source/out/SSL_latest.pth", map_location="cpu", weights_only=False)
+        repro = saved["config"]["reproducibility"]
+        assert (repro["seed"], repro["num_workers"], repro["cpu_threads"]) == (42, 4, 8)
+        assert observed and all(item == (4, 8) for item in observed)
+    finally:
+        torch.set_num_threads(old_threads)
+
+
+def test_reused_pretrain_namespace_does_not_cache_inferred_explicitness(tmp_path):
+    from otuformer.training import pretrain_loop
+    from tests.training.test_dino_resume import _images
+    from tests.training.test_reproducible_resume import _pretrain_args
+
+    _images(tmp_path / "source", rows=2)
+    args = _pretrain_args(tmp_path, "source", max_epochs=1, device="cpu")
+    pretrain_loop.run_pretrain(args)
+    args.resume = str(tmp_path / "source/out/SSL_latest.pth")
+    args.max_epochs = 2
+    pretrain_loop.run_pretrain(args)
+    args.max_epochs = 3
+    args.deterministic = True
+    with pytest.raises(ValueError, match="strict replay conflicts.*deterministic"):
+        pretrain_loop.run_pretrain(args)
+
+
+@pytest.mark.parametrize("entry", ["cli", "direct"])
+@pytest.mark.parametrize("corruption", ["epoch", "epoch_bool", "iteration", "iteration_negative", "lr_cursor", "completed_target"])
+def test_finetune_invalid_progress_rejects_before_output(tmp_path, entry, corruption):
+    from typer.testing import CliRunner
+    from otuformer.cli.main import app
+    from otuformer.training import finetune_loop
+    from tests.training.test_finetune_lr_controls import _args, _dataset, _ssl_checkpoint
+
+    ssl = _ssl_checkpoint(tmp_path)
+    csv, images = _dataset(tmp_path, ["a", "a", "b", "b"])
+    args = _args(tmp_path, "run", ssl, csv, images)
+    finetune_loop.run_finetune(args)
+    out = tmp_path / "run"
+    checkpoint = out / "finetune_latest.pth"
+    payload = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    if corruption == "epoch":
+        payload["epoch"] = -2
+    elif corruption == "epoch_bool":
+        payload["epoch"] = True
+    elif corruption == "iteration":
+        payload["iteration"] = "invalid"
+    elif corruption == "iteration_negative":
+        payload["iteration"] = -1
+    elif corruption == "lr_cursor":
+        payload["iteration"] = 0
+    torch.save(payload, checkpoint)
+    target = 1 if corruption == "completed_target" else 2
+    expected = "completed checkpoint epoch" if corruption == "completed_target" else (
+        "epoch" if corruption.startswith("epoch") else "iteration")
+    before = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    dirs = {p.relative_to(out) for p in out.rglob("*") if p.is_dir()}
+    if entry == "direct":
+        args.resume = str(checkpoint)
+        args.finetune_epochs = target
+        with pytest.raises(ValueError, match=expected):
+            finetune_loop.run_finetune(args)
+    else:
+        result = CliRunner().invoke(app, [
+            "finetune", "--resume", str(checkpoint), "--train-data", str(csv),
+            "--input-images-dir", str(images), "--out-dir", str(out),
+            "--max-epochs", str(target), "--device", "cpu", "--num-workers", "0",
+        ])
+        assert result.exit_code != 0
+        assert expected in result.output, result.output
+    assert before == {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    assert dirs == {p.relative_to(out) for p in out.rglob("*") if p.is_dir()}
+
+
+@pytest.mark.parametrize("progress", [{}, {"epoch": 0}, {"iteration": 2}])
+def test_finetune_progress_preserves_missing_legacy_cursors(progress):
+    from otuformer.training.finetune_support import validate_finetune_resume_progress
+
+    validate_finetune_resume_progress(progress, 2)
+
+
+def test_missing_finetune_iteration_with_lr_state_can_save_and_resume_twice(tmp_path):
+    from otuformer.training import finetune_loop
+    from otuformer.training.finetune_support import validate_finetune_resume_progress
+    from tests.training.test_finetune_lr_controls import _args, _dataset, _ssl_checkpoint
+
+    ssl = _ssl_checkpoint(tmp_path)
+    csv, images = _dataset(tmp_path, ["a", "a", "b", "b"])
+    args = _args(tmp_path, "run", ssl, csv, images)
+    finetune_loop.run_finetune(args)
+    path = tmp_path / "run/finetune_latest.pth"
+    payload = torch.load(path, map_location="cpu", weights_only=False)
+    assert payload["config"]["lr_schedule_state"]["completed_updates"] == 2
+    del payload["iteration"]
+    torch.save(payload, path)
+    args.resume = str(path)
+    args.finetune_epochs = 2
+    finetune_loop.run_finetune(args)
+    saved = torch.load(path, map_location="cpu", weights_only=False)
+    validate_finetune_resume_progress(saved, 3)
+    assert saved["iteration"] >= saved["config"]["lr_schedule_state"]["completed_updates"] == 4
+    args.finetune_epochs = 3
+    finetune_loop.run_finetune(args)
+    saved = torch.load(path, map_location="cpu", weights_only=False)
+    assert saved["iteration"] >= saved["config"]["lr_schedule_state"]["completed_updates"] == 6
+
+
+@pytest.mark.parametrize("first_strict", [False, True])
+def test_reused_pretrain_namespace_does_not_reuse_inherited_replay_fields(tmp_path, monkeypatch, first_strict):
+    from argparse import Namespace
+    from otuformer.training import pretrain_loop
+    from otuformer.utils.reproducibility import capture_rng_state, loader_generator, make_reproducibility_settings
+
+    checkpoints = []
+    for name, seed, strict in (("a", 7, first_strict), ("b", 13, False)):
+        rng = capture_rng_state()
+        rng["loader"] = loader_generator(seed).get_state()
+        path = tmp_path / f"{name}.pth"
+        torch.save({"config": {"reproducibility": make_reproducibility_settings(
+            seed=seed, deterministic=strict, backend="cpu", batch_size=2,
+            num_workers=0, cpu_threads=2)}, "rng_state": rng}, path)
+        checkpoints.append(path)
+    observed = []
+    monkeypatch.setattr(pretrain_loop, "_run_pretrain", lambda args, **kw: observed.append(
+        (args.seed, args.deterministic, args.batch_size, args.num_workers, args.cpus)))
+    args = Namespace(seed=42, deterministic=False, batch_size=32, num_workers=4,
+                     device="auto", cpus=8, out_dir=str(tmp_path / "out"), resume=str(checkpoints[0]))
+    pretrain_loop.run_pretrain(args)
+    assert (args.seed, args.deterministic, args.batch_size, args.num_workers, args.cpus) == (42, False, 32, 4, 8)
+    args.resume = str(checkpoints[1])
+    pretrain_loop.run_pretrain(args)
+    assert observed == [(7, first_strict, 2, 0, 2), (13, False, 2, 0, 2)]
+
+
 def test_cpu_strict_resume_allows_incidental_cuda_rng(monkeypatch):
     from otuformer.training.pretrain_loop import resolve_pretrain_resume_options
     from otuformer.utils.reproducibility import (

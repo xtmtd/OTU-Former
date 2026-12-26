@@ -993,8 +993,11 @@ def finetune(
                         f"{depth} transformer blocks of the resolved backbone."
                     )
         if resume:
-            from otuformer.training.finetune_support import preflight_finetune_reports
+            from otuformer.training.finetune_support import (
+                preflight_finetune_reports, validate_finetune_resume_progress,
+            )
 
+            validate_finetune_resume_progress(source_checkpoint, int(finetune_epochs))
             preflight_finetune_reports(Path(out_dir), source_checkpoint)
         # LR controls are settled before --overwrite can clear anything.
         resolve_finetune_lr_controls(

@@ -300,6 +300,8 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 
 ### `--keep-last-checkpoints`
 
+- **恢复保留规则：** 旧分支中高于当前 epoch 的文件保持不变且不占 N 个名额，保护本次新发布的编号 checkpoint；目录实际文件数可能超过 N。
+
 - **用途:** 仅保留最后 N 个检查点。
 
 - **类型/默认值/取值:** `int`; 默认 `10`。
@@ -459,7 +461,7 @@ otuformer finetune --train-data labels.csv --input-images-dir DATA_ROOT/dorsal \
 - `logs/training_curves_finetune.pdf` — 训练曲线图
 - `logs/umap.train.epoch_<N>.pdf` — 周期 UMAP 图（未禁用时）
 
-终端损失报告：每个 epoch 打印平均总损失。仅当 `subcenter-arcface-compact` 模式且 `--compact-weight` 非零时，才额外打印 `loss split: main=… compact=…`。既有即时 CSV 只保留总 `loss` 列，compact 项自身的统计仍在 `logs/loss_diagnostics.finetune.csv` 中。终端 `epoch_complete` 行显示该 epoch 目标、适用的损失分量、语义化优化器分组学习率（单一 `legacy_single` 组为 `lr`，`legacy_split` 为 `backbone_lr`/`head_lr`，其余布局按解析结果使用 `backbone_lr`/`projector_lr`/`prototype_lr`/`readout_lr`）、更新数与耗时；不适用时不打印 monitor/best 的 `n/a` 字段。`logs/metrics.finetune.csv` 保留嵌入列并追加 `total_epochs`、`optimizer_update`、`train_loss`、`loss_main`、`loss_compact`、`elapsed_seconds` 及同名语义化学习率列。每次成功的评估保存只写一行（默认每 `--save-every-epochs`，另加最后 epoch），合并嵌入指标与该 epoch 的可用批次训练摘要；跳过批次不计入且不编造损失值，不再写每轮占位行。已识别的旧表头会迁移并保留历史单元格。在已有输出目录重新生成曲线时，会保留先前合并的 CSV 行与当前 epoch 历史；若早先调用使用了 `--disable-embedding-metrics`，那些 epoch 没有持久化的完整 epoch 历史，也不会用采样即时行伪造。
+终端损失报告：每个 epoch 打印平均总损失。仅当 `subcenter-arcface-compact` 模式且 `--compact-weight` 非零时，才额外打印 `loss split: main=… compact=…`。既有即时 CSV 只保留总 `loss` 列，compact 项自身的统计仍在 `logs/loss_diagnostics.finetune.csv` 中。终端 `epoch_complete` 行显示该 epoch 目标、适用的损失分量、语义化优化器分组学习率（单一 `legacy_single` 组为 `lr`，`legacy_split` 为 `backbone_lr`/`head_lr`，其余布局按解析结果使用 `backbone_lr`/`projector_lr`/`prototype_lr`/`readout_lr`）、更新数与耗时；不适用时不打印 monitor/best 的 `n/a` 字段。`logs/metrics.finetune.csv` 保留嵌入列并追加 `total_epochs`、`optimizer_update`、`train_loss`、`loss_main`、`loss_compact`、`elapsed_seconds` 及同名语义化学习率列。每次成功的评估保存只写一行（默认每 `--save-every-epochs`，另加最后 epoch），合并嵌入指标与该 epoch 的可用批次训练摘要；跳过批次不计入且不编造损失值，不再写每轮占位行。已识别的旧表头会迁移并保留历史单元格。恢复训练时，曲线仅展示本次调用新追加的数据与本次完整 epoch 摘要。既有 CSV 行缺少可持久验证的 checkpoint 分支来源，因此即使是正常顺序恢复，也会提示并保守省略旧曲线；原始 CSV 历史保持不变，不用采样即时行伪造缺失历史。
 
 嵌入质量指标使用共享的 [嵌入指标](embedding-metrics.cn.md) 定义与字段名。
 

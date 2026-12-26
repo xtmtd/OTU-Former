@@ -856,12 +856,12 @@ class InstantMetricsLogger:
         df_instant = pd.read_csv(self.path) if self.path.exists() else pd.DataFrame()
         if df_instant.empty and not epoch_rows and not (metrics_path and metrics_path.exists()):
             return
-        if resume_epoch is not None and "epoch" in df_instant.columns:
+        if resume_epoch is not None:
+            # A CSV prefix has no durable checkpoint-branch identity.
             boundary = len(df_instant) if instant_history_rows is None else instant_history_rows
-            prior, current = df_instant.iloc[:boundary], df_instant.iloc[boundary:]
-            # Instant epochs are zero-based; checkpoint epoch counts completed epochs.
-            prior = prior[pd.to_numeric(prior["epoch"], errors="coerce") < resume_epoch]
-            df_instant = pd.concat([prior, current], ignore_index=True)
+            df_instant = df_instant.iloc[boundary:].copy()
+            print("[Warning] Resume curves omit prior CSV history whose checkpoint-branch "
+                  "provenance cannot be verified; raw CSV files are unchanged.")
         # Optional metric cells can be blank (historical rows, N/A under the
         # other method). They become missing values, never fabricated zeros, and
         # an all-missing series is skipped instead of drawn.
@@ -878,9 +878,7 @@ class InstantMetricsLogger:
             if "epoch" in df_metrics.columns:
                 if resume_epoch is not None:
                     boundary = len(df_metrics) if evaluation_history_rows is None else evaluation_history_rows
-                    prior, current = df_metrics.iloc[:boundary], df_metrics.iloc[boundary:]
-                    prior = prior[pd.to_numeric(prior["epoch"], errors="coerce") <= resume_epoch]
-                    df_metrics = pd.concat([prior, current], ignore_index=True)
+                    df_metrics = df_metrics.iloc[boundary:].copy()
                 df_metrics = df_metrics[df_metrics["epoch"].notna()]
 
         # The panel count grew with the DINO/KoLeo diagnostics, so the grid is

@@ -241,7 +241,7 @@ def test_epoch_only_plot_filters_future_history_without_rewriting(tmp_path, monk
     instant.plot(tmp_path, metrics.path, resume_epoch=2, epoch_rows=[
         {"epoch": epoch, "train_loss": 0.5, "lr": 0.01} for epoch in (3, 4)
     ])
-    assert captured[-1]["epoch"].tolist() == [1, 2, 3, 4]
+    assert captured[-1]["epoch"].tolist() == [3, 4]
     assert metrics.path.read_bytes() == before
     assert (tmp_path / f"training_curves_{mode}.pdf").exists()
 
@@ -265,7 +265,7 @@ def test_resume_plot_keeps_current_embedding_evaluations(tmp_path, monkeypatch):
     instant.plot(tmp_path, metrics.path, resume_epoch=2, evaluation_history_rows=2,
                  epoch_rows=[{"epoch": 3, "train_loss": 1.0, "lr": 0.1},
                              {"epoch": 4, "train_loss": 0.5, "lr": 0.05}])
-    assert plotted == [([1, 2, 3, 4], [0.1, 0.2, 0.3, 0.4])]
+    assert plotted == [([3, 4], [0.3, 0.4])]
 
 
 def test_resume_plot_drops_abandoned_and_future_instant_rows(tmp_path, monkeypatch):
@@ -291,7 +291,7 @@ def test_resume_plot_drops_abandoned_and_future_instant_rows(tmp_path, monkeypat
     instant.plot(tmp_path, resume_epoch=2, instant_history_rows=5,
                  epoch_rows=[{"epoch": 3, "train_loss": 1.0, "lr": 0.1},
                              {"epoch": 4, "train_loss": 0.5, "lr": 0.05}])
-    assert plotted == [([1, 2, 6, 7], [1, 2, 6, 7])]
+    assert plotted == [([6, 7], [6, 7])]
 
 
 @pytest.mark.parametrize("mode", ["pretrain", "finetune"])
@@ -364,7 +364,7 @@ def test_resumed_training_publishes_current_evaluation_to_pdf(tmp_path, monkeypa
         args.finetune_epochs = 4
     saved.clear()
     getattr(loop, "run_" + mode)(args)
-    expected = ([1, 2, 3, 4], [0.1, 0.2, 0.3, 0.4]) if mode == "pretrain" else ([3, 4], [0.1, 0.2])
+    expected = ([3, 4], [0.3, 0.4]) if mode == "pretrain" else ([3, 4], [0.1, 0.2])
     assert ("Recall@1", *expected) in saved
     assert ("mAP", expected[0], [value / 2 for value in expected[1]]) in saved
 
@@ -387,7 +387,7 @@ def test_resume_older_checkpoint_excludes_abandoned_instant_pdf_data(tmp_path, m
         args.max_epochs = 5
         loop(args)
         args.max_epochs = 4
-        expected_iterations = [0, 1, 2, 3]
+        expected_iterations = [2, 3]
     else:
         from tests.training.test_finetune_lr_controls import _args, _dataset, _ssl_checkpoint
         ssl = _ssl_checkpoint(tmp_path)
@@ -398,7 +398,7 @@ def test_resume_older_checkpoint_excludes_abandoned_instant_pdf_data(tmp_path, m
         loop(args)
         args.resume = str(tmp_path / "run/finetune_epoch_0002.pth")
         args.finetune_epochs = 4
-        expected_iterations = list(range(8))
+        expected_iterations = list(range(4, 8))
     saved = []
     real_save = matplotlib.backends.backend_pdf.PdfPages.savefig
 
@@ -412,6 +412,110 @@ def test_resume_older_checkpoint_excludes_abandoned_instant_pdf_data(tmp_path, m
     monkeypatch.setattr(matplotlib.backends.backend_pdf.PdfPages, "savefig", capture)
     loop(args)
     assert saved == [expected_iterations]
+
+
+@pytest.mark.parametrize("mode", ["pretrain", "finetune"])
+def test_repeated_resume_does_not_reintroduce_abandoned_pdf_history(tmp_path, monkeypatch, mode):
+    import matplotlib.backends.backend_pdf
+    from otuformer.training import pretrain_loop, finetune_loop
+
+    branch = ["A"]
+    eval_epoch = [0]
+    saved = []
+    real_save = matplotlib.backends.backend_pdf.PdfPages.savefig
+
+    def evaluate(*a, **kw):
+        eval_epoch[0] += 1
+        # Branch B intentionally has no evaluation at epoch 3.
+        if branch[0] == "B" and eval_epoch[0] == 1:
+            return None
+        return {"Recall@1": (0.1 if branch[0] == "A" else 0.6) + eval_epoch[0] / 100}
+
+    def capture(self, figure, *a, **kw):
+        for axis in figure.axes:
+            for line in axis.get_lines():
+                if line.get_label() in {"Recall@1", "Total loss", "Full-epoch training loss"}:
+                    saved.append((line.get_label(), list(line.get_xdata()), list(line.get_ydata())))
+        return real_save(self, figure, *a, **kw)
+
+    loop = pretrain_loop if mode == "pretrain" else finetune_loop
+    monkeypatch.setattr(loop, "_compute_and_log_all_metrics", evaluate)
+    if mode == "pretrain":
+        from tests.training.test_dino_resume import _images
+        from tests.training.test_reproducible_resume import _pretrain_args
+        _images(tmp_path / "run", rows=2)
+        args = _pretrain_args(tmp_path, "run", max_epochs=2, device="cpu",
+                              compute_embedding_metrics=True, keep_last_checkpoints=0)
+        run = loop.run_pretrain
+        out = tmp_path / "run/out"
+        run(args)
+        args.resume = str(out / "SSL_epoch_0002.pth")
+        args.max_epochs = 5
+        run(args)
+        args.max_epochs = 4
+    else:
+        from tests.training.test_finetune_lr_controls import _args, _dataset, _ssl_checkpoint
+        ssl = _ssl_checkpoint(tmp_path)
+        csv, images = _dataset(tmp_path, ["a", "a", "b", "b"])
+        args = _args(tmp_path, "run", ssl, csv, images, finetune_epochs=5,
+                     compute_embedding_metrics=True, log_every_n_steps=1)
+        run = loop.run_finetune
+        out = tmp_path / "run"
+        run(args)
+        args.resume = str(out / "finetune_epoch_0002.pth")
+        args.finetune_epochs = 4
+    branch[0] = "B"
+    eval_epoch[0] = 0
+    run(args)
+    args.resume = str(out / ("SSL_latest.pth" if mode == "pretrain" else "finetune_latest.pth"))
+    if mode == "pretrain":
+        args.max_epochs = 6
+    else:
+        args.finetune_epochs = 6
+    before = (out / f"logs/metrics.{mode}.csv").read_bytes()
+    monkeypatch.setattr(matplotlib.backends.backend_pdf.PdfPages, "savefig", capture)
+    run(args)
+    assert (out / f"logs/metrics.{mode}.csv").read_bytes().startswith(before)
+    recall = [item for item in saved if item[0] == "Recall@1"]
+    assert recall == [("Recall@1", [5, 6], [0.63, 0.64])]
+    epoch_loss = [item for item in saved if item[0] == "Full-epoch training loss"]
+    assert epoch_loss and epoch_loss[0][1] == [5, 6]
+    instant = [item for item in saved if item[0] == "Total loss"]
+    assert instant and all(x >= (4 if mode == "pretrain" else 8) for x in instant[0][1])
+
+
+@pytest.mark.parametrize("mode", ["pretrain", "finetune"])
+def test_rollback_retention_protects_current_and_preserves_future_checkpoints(tmp_path, mode):
+    from otuformer.training import pretrain_loop, finetune_loop
+
+    if mode == "pretrain":
+        from tests.training.test_dino_resume import _images
+        from tests.training.test_reproducible_resume import _pretrain_args
+        _images(tmp_path / "run", rows=2)
+        args = _pretrain_args(tmp_path, "run", max_epochs=2, device="cpu", keep_last_checkpoints=0)
+        run = pretrain_loop.run_pretrain
+        out, prefix = tmp_path / "run/out", "SSL"
+        run(args)
+        args.resume = str(out / "SSL_epoch_0002.pth")
+        args.max_epochs = 5
+        run(args)
+        args.max_epochs = 3
+    else:
+        from tests.training.test_finetune_lr_controls import _args, _dataset, _ssl_checkpoint
+        ssl = _ssl_checkpoint(tmp_path)
+        csv, images = _dataset(tmp_path, ["a", "a", "b", "b"])
+        args = _args(tmp_path, "run", ssl, csv, images, finetune_epochs=5)
+        run = finetune_loop.run_finetune
+        out, prefix = tmp_path / "run", "finetune"
+        run(args)
+        args.resume = str(out / "finetune_epoch_0002.pth")
+        args.finetune_epochs = 3
+    future = {p.name: p.read_bytes() for p in out.glob(f"{prefix}_epoch_000[45].pth")}
+    args.keep_last_checkpoints = 1
+    run(args)
+    assert (out / f"{prefix}_epoch_0003.pth").is_file()
+    assert future == {name: (out / name).read_bytes() for name in future}
+    assert not (out / f"{prefix}_epoch_0002.pth").exists()
 
 
 def _write_legacy_task3_metrics(path, values):

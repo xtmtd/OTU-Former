@@ -123,6 +123,27 @@ def save_checkpoint(state: dict[str, Any], path: Path) -> None:
     torch.save(state, path)
 
 
+def prune_numbered_checkpoints(current: Path, *, prefix: str, epoch: int, keep: int) -> None:
+    """Retain numeric current-branch candidates; leave future/foreign files alone."""
+    if keep <= 0:
+        return
+    candidates = []
+    for path in current.parent.glob(f"{prefix}_epoch_*.pth"):
+        suffix = path.stem.removeprefix(f"{prefix}_epoch_")
+        if not suffix.isascii() or not suffix.isdecimal():
+            continue
+        number = int(suffix)
+        if (path.is_symlink() or not path.is_file() or number > epoch
+                or path.name != f"{prefix}_epoch_{number:04d}.pth"):
+            continue
+        candidates.append((number, path))
+    others = [path for _, path in sorted(candidates) if path != current]
+    # Reserve one slot for the just-published file regardless of its name ordering.
+    for path in others[:max(0, len(others) - (keep - 1))]:
+        path.unlink(missing_ok=True)
+        print(f"[Info] Deleted old checkpoint {path.name}")
+
+
 def load_checkpoint(path: Path, map_location: str = "cpu") -> dict[str, Any]:
     if not path.exists():
         raise FileNotFoundError(f"Checkpoint not found: {path}")
