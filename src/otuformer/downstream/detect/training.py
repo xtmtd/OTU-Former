@@ -930,6 +930,7 @@ def fit_detection(
                 head_path=out_dir / "head.pth",
                 latest_path=out_dir / "head_latest.pth",
                 best_epoch=int(best_head["selection"]["epoch"]),
+                stop_reason="early-stop" if stopped_early else "horizon",
             )
 
     device = torch.device(resolved["device"])
@@ -1161,6 +1162,7 @@ def fit_detection(
 
     from ...utils.progress import progress
 
+    stop_reason = "horizon"
     for epoch in progress(
         range(start_epoch, resolved["max_epochs"] + 1),
         desc="Detect train", unit="epoch",
@@ -1394,6 +1396,7 @@ def fit_detection(
                 f"[Info] Detect train: early_stop epoch={epoch} "
                 f"patience={resolved['early_stopping_patience']}"
             )
+            stop_reason = "early-stop"
             break
     if not history:
         raise ValueError("fit produced no completed epochs")
@@ -1401,4 +1404,5 @@ def fit_detection(
         head_path=out_dir / "head.pth",
         latest_path=out_dir / "head_latest.pth",
         best_epoch=int(best_epoch),
+        stop_reason=stop_reason,
     )

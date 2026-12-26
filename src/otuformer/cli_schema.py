@@ -700,11 +700,18 @@ def validate_parameters(command: str, explicit: Mapping[str, Any]) -> dict[str, 
             if name in explicit_values:
                 continue
             if name in inherited:
+                if name in {"lr_schedule", "warmup_epochs"} and not explicit_values.get("resume"):
+                    continue
                 provenance[name] = "omitted-inherited"
         unresolved.append(
-            "omitted training settings are inherited from the resumed or "
-            "pseudo-label source checkpoint unless explicitly overridden; they are "
-            "not confirmed effective values"
+            "omitted training settings are inherited from the resumed "
+            "checkpoint unless explicitly overridden; they are not confirmed "
+            "effective values"
+            if explicit_values.get("resume") else
+            "omitted experiment settings inherit from the pseudo-label source "
+            "checkpoint unless explicitly overridden; their effective values "
+            "are confirmed at execution. LR schedule and warmup are fresh-run "
+            "settings, not inherited from the pseudo-label source"
         )
         if command == "pretrain":
             unresolved.append(
@@ -746,7 +753,7 @@ def validate_parameters(command: str, explicit: Mapping[str, Any]) -> dict[str, 
             raise ValueError(
                 f"--warmup-epochs must be finite and non-negative, got {raw_warmup!r}"
             )
-        if inherited_run:
+        if explicit_values.get("resume"):
             for name in ("lr_schedule", "warmup_epochs"):
                 if name in entries and name not in explicit_values:
                     provenance[name] = "omitted-inherited"

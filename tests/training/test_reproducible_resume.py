@@ -250,15 +250,35 @@ def test_pretrain_cross_device_non_strict_accepts_strict_rejects(tmp_path):
     strict_latest = strict_dir / "SSL_latest.pth"
     payload = _load(strict_latest)
     payload["rng_state"]["cuda"] = [torch.zeros(16, dtype=torch.uint8)]
+    payload["config"]["reproducibility"]["backend"] = "cuda"
     torch.save(payload, strict_latest)
     before = {p: p.read_bytes() for p in strict_dir.rglob("*") if p.is_file()}
     strict_args = _copy.copy(strict_base)
     strict_args.out_dir = str(strict_dir)
     strict_args.resume = str(strict_latest)
     strict_args.max_epochs = 2
-    with pytest.raises(ValueError, match="saved CUDA RNG state"):
+    with pytest.raises(ValueError, match="strict replay conflicts"):
         pretrain_loop.run_pretrain(strict_args)
     assert before == {p: p.read_bytes() for p in strict_dir.rglob("*") if p.is_file()}
+
+
+def test_direct_finetune_strict_request_conflicts_with_ordinary_checkpoint(tmp_path):
+    from otuformer.training import finetune_loop
+    from tests.training.test_finetune_lr_controls import _args, _dataset, _ssl_checkpoint
+
+    ssl = _ssl_checkpoint(tmp_path)
+    csv, images = _dataset(tmp_path, ["a", "a", "b", "b"])
+    finetune_loop.run_finetune(
+        _args(tmp_path, "ordinary", ssl, csv, images, finetune_epochs=1)
+    )
+    args = _args(
+        tmp_path, "strict", ssl, csv, images, finetune_epochs=2,
+        deterministic=True,
+        resume=str(tmp_path / "ordinary/finetune_latest.pth"),
+    )
+    with pytest.raises(ValueError, match="strict replay conflicts.*deterministic"):
+        finetune_loop.run_finetune(args)
+    assert not (tmp_path / "strict").exists()
 
 
 def test_finetune_resume_matches_uninterrupted_and_keeps_reproducibility(tmp_path):

@@ -2914,8 +2914,13 @@ def _validate_saved_progress_basics(resume_ckpt: dict[str, Any], label: str) -> 
                 raise ValueError(
                     f"{label} requires {key} to be an integer >= 0, got {value!r}."
                 )
+    accepted = resume_ckpt.get("accepted_updates")
+    if "accepted_updates" in resume_ckpt and (type(accepted) is not int or accepted < 0):
+        raise ValueError("accepted_updates must be a non-negative integer")
     epoch = resume_ckpt.get("epoch")
     iteration = resume_ckpt.get("iteration")
+    if type(accepted) is int and type(iteration) is int and accepted > iteration:
+        raise ValueError("accepted_updates cannot exceed iteration")
     schedule = resume_ckpt.get("schedule")
     if not isinstance(epoch, int) or not isinstance(iteration, int):
         return

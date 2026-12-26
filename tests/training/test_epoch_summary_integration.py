@@ -223,6 +223,197 @@ def test_resumed_plot_merges_prior_combined_csv_history(tmp_path, monkeypatch):
     assert resumed["lr"].tolist() == [0.1, 0.08, 0.05]
 
 
+@pytest.mark.parametrize("mode", ["pretrain", "finetune"])
+def test_epoch_only_plot_filters_future_history_without_rewriting(tmp_path, monkeypatch, mode):
+    metrics = EnhancedMetricsLogger(tmp_path / "metrics.csv", mode=mode)
+    for epoch in range(1, 6):
+        metrics.log(epoch, "train", {"train_loss": 6 - epoch, "lr": 0.1})
+    before = metrics.path.read_bytes()
+    instant = InstantMetricsLogger(tmp_path / "instant.csv", mode=mode)
+    captured = []
+    original = reporting._training_epoch_figure
+
+    def capture(frame, plt, selected_mode):
+        captured.append(frame.copy())
+        return original(frame, plt, selected_mode)
+
+    monkeypatch.setattr(reporting, "_training_epoch_figure", capture)
+    instant.plot(tmp_path, metrics.path, resume_epoch=2, epoch_rows=[
+        {"epoch": epoch, "train_loss": 0.5, "lr": 0.01} for epoch in (3, 4)
+    ])
+    assert captured[-1]["epoch"].tolist() == [1, 2, 3, 4]
+    assert metrics.path.read_bytes() == before
+    assert (tmp_path / f"training_curves_{mode}.pdf").exists()
+
+
+def test_resume_plot_keeps_current_embedding_evaluations(tmp_path, monkeypatch):
+    import matplotlib.axes
+
+    metrics = EnhancedMetricsLogger(tmp_path / "metrics.csv", mode="pretrain")
+    for epoch in (1, 2, 3, 4):
+        metrics.log(epoch, "train", {"Recall@1": epoch / 10})
+    instant = InstantMetricsLogger(tmp_path / "instant.csv")
+    plotted = []
+    original = matplotlib.axes.Axes.plot
+
+    def capture(axis, x, y, *args, **kwargs):
+        if kwargs.get("label") == "Recall@1":
+            plotted.append((list(x), list(y)))
+        return original(axis, x, y, *args, **kwargs)
+
+    monkeypatch.setattr(matplotlib.axes.Axes, "plot", capture)
+    instant.plot(tmp_path, metrics.path, resume_epoch=2, evaluation_history_rows=2,
+                 epoch_rows=[{"epoch": 3, "train_loss": 1.0, "lr": 0.1},
+                             {"epoch": 4, "train_loss": 0.5, "lr": 0.05}])
+    assert plotted == [([1, 2, 3, 4], [0.1, 0.2, 0.3, 0.4])]
+
+
+def test_resume_plot_drops_abandoned_and_future_instant_rows(tmp_path, monkeypatch):
+    import matplotlib.axes
+
+    path = tmp_path / "instant.csv"
+    instant = InstantMetricsLogger(path)
+    for epoch, iteration in zip((0, 1, 2, 3, 4), (1, 2, 3, 4, 5)):
+        instant.log(epoch=epoch, iteration=iteration, loss=iteration)
+    # Resume from the checkpoint after epoch 2; the same file also has rows
+    # appended by the new run for 0-based epochs 2 and 3.
+    for epoch, iteration in ((2, 6), (3, 7)):
+        instant.log(epoch=epoch, iteration=iteration, loss=iteration)
+    plotted = []
+    original = matplotlib.axes.Axes.plot
+
+    def capture(axis, x, y, *args, **kwargs):
+        if kwargs.get("label") == "Total loss":
+            plotted.append((list(x), list(y)))
+        return original(axis, x, y, *args, **kwargs)
+
+    monkeypatch.setattr(matplotlib.axes.Axes, "plot", capture)
+    instant.plot(tmp_path, resume_epoch=2, instant_history_rows=5,
+                 epoch_rows=[{"epoch": 3, "train_loss": 1.0, "lr": 0.1},
+                             {"epoch": 4, "train_loss": 0.5, "lr": 0.05}])
+    assert plotted == [([1, 2, 6, 7], [1, 2, 6, 7])]
+
+
+@pytest.mark.parametrize("mode", ["pretrain", "finetune"])
+def test_epoch_only_report_keeps_evaluation_and_epoch_pages(tmp_path, monkeypatch, mode):
+    import matplotlib.backends.backend_pdf
+
+    metrics = EnhancedMetricsLogger(tmp_path / "metrics.csv", mode=mode)
+    metrics.log(1, "train", {"Recall@1": 0.4, "train_loss": 2.0, "lr": 0.1})
+    instant = InstantMetricsLogger(tmp_path / "instant.csv", mode=mode)
+    saved = []
+    original = matplotlib.backends.backend_pdf.PdfPages.savefig
+
+    def capture(self, figure, *args, **kwargs):
+        saved.append([
+            label for axis in figure.axes
+            for line in axis.get_lines()
+            if (label := line.get_label()) and not label.startswith("_")
+        ])
+        return original(self, figure, *args, **kwargs)
+
+    monkeypatch.setattr(matplotlib.backends.backend_pdf.PdfPages, "savefig", capture)
+    instant.plot(tmp_path, metrics.path,
+                 epoch_rows=[{"epoch": 1, "train_loss": 2.0, "lr": 0.1}])
+    assert any("Recall@1" in labels for labels in saved)
+    assert any("Full-epoch training loss" in labels for labels in saved)
+    assert len(saved) == 2
+
+
+@pytest.mark.parametrize("mode", ["pretrain", "finetune"])
+def test_resumed_training_publishes_current_evaluation_to_pdf(tmp_path, monkeypatch, mode):
+    import matplotlib.backends.backend_pdf
+    from otuformer.training import pretrain_loop, finetune_loop
+
+    active_epoch = [0]
+    saved = []
+    real_save = matplotlib.backends.backend_pdf.PdfPages.savefig
+
+    def capture(self, figure, *args, **kwargs):
+        for axis in figure.axes:
+            for line in axis.get_lines():
+                if line.get_label() in {"Recall@1", "mAP"}:
+                    saved.append((line.get_label(), list(line.get_xdata()), list(line.get_ydata())))
+        return real_save(self, figure, *args, **kwargs)
+
+    def evaluate(*args, **kwargs):
+        active_epoch[0] += 1
+        return {"Recall@1": active_epoch[0] / 10, "mAP": active_epoch[0] / 20}
+
+    monkeypatch.setattr(matplotlib.backends.backend_pdf.PdfPages, "savefig", capture)
+    loop = pretrain_loop if mode == "pretrain" else finetune_loop
+    monkeypatch.setattr(loop, "_compute_and_log_all_metrics", evaluate)
+    if mode == "pretrain":
+        from tests.training.test_dino_resume import _images
+        from tests.training.test_reproducible_resume import _pretrain_args
+        _images(tmp_path / "run", rows=2)
+        args = _pretrain_args(tmp_path, "run", max_epochs=2, device="cpu",
+                              compute_embedding_metrics=True)
+        loop.run_pretrain(args)
+        args.resume = str(tmp_path / "run/out/SSL_latest.pth")
+        args.max_epochs = 4
+    else:
+        from tests.training.test_finetune_lr_controls import _args, _dataset, _ssl_checkpoint
+        ssl = _ssl_checkpoint(tmp_path)
+        csv, images = _dataset(tmp_path, ["a", "a", "b", "b"])
+        args = _args(tmp_path, "run", ssl, csv, images, finetune_epochs=2,
+                     compute_embedding_metrics=False)
+        loop.run_finetune(args)
+        args.compute_embedding_metrics = True
+        args.resume = str(tmp_path / "run/finetune_latest.pth")
+        args.finetune_epochs = 4
+    saved.clear()
+    getattr(loop, "run_" + mode)(args)
+    expected = ([1, 2, 3, 4], [0.1, 0.2, 0.3, 0.4]) if mode == "pretrain" else ([3, 4], [0.1, 0.2])
+    assert ("Recall@1", *expected) in saved
+    assert ("mAP", expected[0], [value / 2 for value in expected[1]]) in saved
+
+
+@pytest.mark.parametrize("mode", ["pretrain", "finetune"])
+def test_resume_older_checkpoint_excludes_abandoned_instant_pdf_data(tmp_path, monkeypatch, mode):
+    import matplotlib.backends.backend_pdf
+    from otuformer.training import pretrain_loop, finetune_loop
+
+    if mode == "pretrain":
+        from tests.training.test_dino_resume import _images
+        from tests.training.test_reproducible_resume import _pretrain_args
+        _images(tmp_path / "run", rows=2)
+        args = _pretrain_args(tmp_path, "run", max_epochs=2, device="cpu",
+                              compute_embedding_metrics=False, log_every_n_steps=1,
+                              keep_last_checkpoints=0)
+        loop = pretrain_loop.run_pretrain
+        loop(args)
+        args.resume = str(tmp_path / "run/out/SSL_epoch_0002.pth")
+        args.max_epochs = 5
+        loop(args)
+        args.max_epochs = 4
+        expected_iterations = [0, 1, 2, 3]
+    else:
+        from tests.training.test_finetune_lr_controls import _args, _dataset, _ssl_checkpoint
+        ssl = _ssl_checkpoint(tmp_path)
+        csv, images = _dataset(tmp_path, ["a", "a", "b", "b"])
+        args = _args(tmp_path, "run", ssl, csv, images, finetune_epochs=5,
+                     log_every_n_steps=1)
+        loop = finetune_loop.run_finetune
+        loop(args)
+        args.resume = str(tmp_path / "run/finetune_epoch_0002.pth")
+        args.finetune_epochs = 4
+        expected_iterations = list(range(8))
+    saved = []
+    real_save = matplotlib.backends.backend_pdf.PdfPages.savefig
+
+    def capture(self, figure, *a, **kw):
+        for axis in figure.axes:
+            for line in axis.get_lines():
+                if line.get_label() == "Total loss":
+                    saved.append(list(line.get_xdata()))
+        return real_save(self, figure, *a, **kw)
+
+    monkeypatch.setattr(matplotlib.backends.backend_pdf.PdfPages, "savefig", capture)
+    loop(args)
+    assert saved == [expected_iterations]
+
+
 def _write_legacy_task3_metrics(path, values):
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)

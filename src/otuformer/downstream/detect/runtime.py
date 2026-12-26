@@ -1219,11 +1219,7 @@ def _run_detect_train_decorated(
             print(format_training_end(
                 "Detect",
                 status="completed",
-                reason=(
-                    "early-stop"
-                    if last_epoch < int(values["max_epochs"])
-                    else "horizon"
-                ),
+                reason=result.stop_reason,
                 epoch=last_epoch,
                 optimizer_update=last_update,
                 selection="monitor",

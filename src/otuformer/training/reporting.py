@@ -382,9 +382,11 @@ class InstantMetricsLogger:
     path: Path
     mode: str = "pretrain"
     dense_enabled: bool = False
+    validate_only: bool = False
 
     def __post_init__(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.validate_only:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         if self.mode == "pretrain":
             self.fieldnames = list(
                 _PRETRAIN_DENSE_CURRENT_FIELDS
@@ -393,6 +395,8 @@ class InstantMetricsLogger:
             )
         else:
             self.fieldnames = list(_PRETRAIN_BASE_FIELDS) + list(_FINETUNE_FIELDS)
+        if self.validate_only and not (self.path.exists() and self.path.stat().st_size > 0):
+            return
         if self.path.exists() and self.path.stat().st_size > 0:
             self._validate_or_migrate_existing()
             return
@@ -469,6 +473,8 @@ class InstantMetricsLogger:
         import os
         import tempfile
 
+        if self.validate_only:
+            return
         index = {name: position for position, name in enumerate(header)}
         temp_path: Path | None = None
         try:
@@ -831,8 +837,11 @@ class InstantMetricsLogger:
         out_dir: Path,
         metrics_path: Path | None = None,
         epoch_rows: list[dict] | None = None,
+        resume_epoch: int | None = None,
+        instant_history_rows: int | None = None,
+        evaluation_history_rows: int | None = None,
     ) -> None:
-        if not self.path.exists():
+        if not self.path.exists() and not epoch_rows:
             return
         try:
             import matplotlib
@@ -844,9 +853,15 @@ class InstantMetricsLogger:
             print("[Warning] matplotlib/pandas missing -> skip training curves.")
             return
 
-        df_instant = pd.read_csv(self.path)
-        if df_instant.empty:
+        df_instant = pd.read_csv(self.path) if self.path.exists() else pd.DataFrame()
+        if df_instant.empty and not epoch_rows and not (metrics_path and metrics_path.exists()):
             return
+        if resume_epoch is not None and "epoch" in df_instant.columns:
+            boundary = len(df_instant) if instant_history_rows is None else instant_history_rows
+            prior, current = df_instant.iloc[:boundary], df_instant.iloc[boundary:]
+            # Instant epochs are zero-based; checkpoint epoch counts completed epochs.
+            prior = prior[pd.to_numeric(prior["epoch"], errors="coerce") < resume_epoch]
+            df_instant = pd.concat([prior, current], ignore_index=True)
         # Optional metric cells can be blank (historical rows, N/A under the
         # other method). They become missing values, never fabricated zeros, and
         # an all-missing series is skipped instead of drawn.
@@ -861,6 +876,11 @@ class InstantMetricsLogger:
         if metrics_path is not None and metrics_path.exists():
             df_metrics = pd.read_csv(metrics_path)
             if "epoch" in df_metrics.columns:
+                if resume_epoch is not None:
+                    boundary = len(df_metrics) if evaluation_history_rows is None else evaluation_history_rows
+                    prior, current = df_metrics.iloc[:boundary], df_metrics.iloc[boundary:]
+                    prior = prior[pd.to_numeric(prior["epoch"], errors="coerce") <= resume_epoch]
+                    df_metrics = pd.concat([prior, current], ignore_index=True)
                 df_metrics = df_metrics[df_metrics["epoch"].notna()]
 
         # The panel count grew with the DINO/KoLeo diagnostics, so the grid is
@@ -1419,8 +1439,16 @@ class InstantMetricsLogger:
                 )
             else:
                 df_epoch = current_rows
-        pages = [fig]
+        evaluation_has_data = df_metrics is not None and any(
+            name in df_metrics.columns
+            and pd.to_numeric(df_metrics[name], errors="coerce").notna().any()
+            for name in _ENHANCED_METRIC_FIELDS
+        )
+        pages = [fig] if not df_instant.empty or evaluation_has_data else []
+        if not pages:
+            plt.close(fig)
         if df_epoch is not None and not df_epoch.empty:
+            df_epoch = df_epoch.sort_values("epoch", key=lambda values: pd.to_numeric(values, errors="coerce"))
             epoch_fig = _training_epoch_figure(df_epoch, plt, self.mode)
             if epoch_fig is not None:
                 pages.append(epoch_fig)
@@ -1437,6 +1465,31 @@ class InstantMetricsLogger:
         for page in pages:
             plt.close(page)
         print(f"[Info] Saved training curves to {out_path}")
+
+
+def preflight_pretrain_reports(out_dir: Path, checkpoint: dict, *, dense_enabled: bool) -> None:
+    """Validate existing report schemas/migrations without creating or rewriting files."""
+    cfg = checkpoint.get("config") or {}
+    if cfg.get("norm_bias_weight_decay", True):
+        names = ("lr",)
+    else:
+        groups = (checkpoint.get("optimizer") or {}).get("param_groups", [])
+        names = ("decay_lr", "no_decay_lr") if len(groups) == 2 else (
+            ("no_decay_lr",) if groups and groups[0].get("weight_decay") == 0 else ("decay_lr",)
+        )
+    logs = Path(out_dir) / "logs"
+    InstantMetricsLogger(logs / "instant_metrics.pretrain.csv", dense_enabled=dense_enabled,
+                         validate_only=True)
+    EnhancedMetricsLogger(logs / "metrics.pretrain.csv", lr_group_names=names,
+                          validate_only=True)
+
+
+def csv_data_row_count(path: Path) -> int:
+    """Capture the pre-run data boundary, including rows with missing epochs."""
+    if not path.exists() or path.stat().st_size == 0:
+        return 0
+    with path.open("r", newline="", encoding="utf-8") as handle:
+        return max(0, sum(1 for _ in csv.reader(handle)) - 1)
 
 
 _ENHANCED_BASE_FIELDS = ["epoch", "split"]
@@ -1531,11 +1584,15 @@ class EnhancedMetricsLogger:
     path: Path
     mode: str = "pretrain"
     lr_group_names: tuple[str, ...] | None = None
+    validate_only: bool = False
 
     def __post_init__(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.validate_only:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lr_group_names = tuple(self.lr_group_names or ("lr",))
         self.fieldnames = _enhanced_fieldnames(self.mode, self.lr_group_names)
+        if self.validate_only and not (self.path.exists() and self.path.stat().st_size > 0):
+            return
         if self.path.exists() and self.path.stat().st_size > 0:
             self._validate_or_migrate_existing()
             return
@@ -1640,6 +1697,8 @@ class EnhancedMetricsLogger:
                         "values that cannot be mapped losslessly to the current "
                         "schema; refusing to rewrite."
                     )
+        if self.validate_only:
+            return
         temp_path: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(

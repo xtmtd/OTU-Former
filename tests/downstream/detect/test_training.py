@@ -196,6 +196,21 @@ def test_training_progress_is_displayed_only_on_terminal(tmp_path, monkeypatch, 
     assert "\r" not in captured.out and "\x1b" not in captured.out
 
 
+def test_final_epoch_patience_retains_actual_stop_reason(tmp_path):
+    rows = make_rows()
+    categories = CategoryMap(("Head", "Pronotum"), (7, 9))
+    train = DetectionSelection(tuple(rows), categories, {"fold": "train"})
+    val = DetectionSelection((rows[0],), categories, {"fold": "val"})
+    source = make_source(rows)
+    result = fit_detection(
+        train, val, source,
+        settings=make_settings(source, max_epochs=2, early_stopping_patience=1),
+        out_dir=tmp_path / "out", persistence=RecordingPersistence(),
+        metrics=RecordingMetrics(),
+    )
+    assert result.stop_reason == "early-stop"
+
+
 def test_fit_wires_paired_persistence_and_validation_metric(tmp_path):
     rows = make_rows()
     categories = CategoryMap(("Head", "Pronotum"), (7, 9))

@@ -1577,8 +1577,13 @@ def validate_constraints(
             raise ValueError(
                 "extract requires --checkpoint or --onnx-path."
             )
-        if onnx_path not in (None, "") and values.get("token_mode") not in (None, "cls"):
-            raise ValueError("ONNX inference only supports --token-mode cls.")
+        if onnx_path not in (None, ""):
+            if values.get("deterministic"):
+                raise ValueError("--deterministic is not supported for ONNX inference.")
+            if values.get("tta_scales"):
+                raise ValueError("--tta-scales is not supported for ONNX inference.")
+            if values.get("token_mode") not in (None, "cls"):
+                raise ValueError("ONNX inference only supports --token-mode cls.")
 
     if command == "diversity":
         validate_diversity_sources(

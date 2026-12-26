@@ -171,6 +171,7 @@ class FitResult:
     head_path: Path
     latest_path: Path
     best_epoch: int
+    stop_reason: str = "horizon"
 
 
 @dataclass(frozen=True)

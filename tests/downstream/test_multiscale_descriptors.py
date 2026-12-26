@@ -122,6 +122,26 @@ def test_extract_tables_retrieve_roundtrip_and_mixing_rejection(tmp_path):
     assert not (tmp_path / "mixed" / "ranking.csv").exists()
 
 
+def test_directory_only_multiscale_identity_survives_table_loading(tmp_path):
+    from otuformer.downstream.classify.data import load_feature_table
+
+    paths = write_downstream_fixture(tmp_path)
+    outputs = []
+    for scale in (64, 96):
+        out = tmp_path / f"directory_{scale}"
+        result = _run(
+            "extract", "--checkpoint", paths["checkpoint"],
+            "--input-images-dir", paths["images"], "--out-dir", out,
+            "--device", "cpu", "--num-workers", "0", "--tta-scales", scale,
+        )
+        assert result.returncode == 0, result.stderr
+        outputs.append(out / "embeddings.csv")
+    identities = [load_feature_table(path).identity for path in outputs]
+    assert all(identity and identity.get("source", {}).get("inference_recipe") for identity in identities)
+    with pytest.raises(ValueError, match="inference_recipe"):
+        merge_feature_sources(identities)
+
+
 def _run_cli(*args):
     return _run(*args)
 

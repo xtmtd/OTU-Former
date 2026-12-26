@@ -294,7 +294,7 @@ def prepare_resume(path, out_dir, settings, explicit, binding):
             backend=resolved_device.type,
             batch_size=int(effective_reproducibility["batch_size"]),
             num_workers=int(effective_reproducibility["num_workers"]),
-            cpu_threads=int(effective_reproducibility["cpu_threads"]),
+            cpu_threads=torch.get_num_threads(),
         )
         validate_resume_reproducibility(
             fit.get("reproducibility"),

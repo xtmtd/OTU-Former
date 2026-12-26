@@ -862,28 +862,31 @@ def finetune(
             print(message, flush=True)
 
         try:
-            pseudo_round_data = prepare_pseudo_round(
-                pseudo_label_from=Path(pseudo_label_from),
-                train_data=Path(train_data),
-                input_images_dir=Path(input_images_dir),
-                out_dir=Path(out_dir),
-                similarity_floor=pseudo_similarity_floor,
-                min_gap=pseudo_min_gap,
-                neighbors=pseudo_neighbors,
-                cap_multiplier=pseudo_cap_multiplier,
-                absolute_cap=pseudo_absolute_cap,
-                long_tail=long_tail,
-                loss=loss if "loss" in explicit_options else None,
-                checkpoint=Path(checkpoint) if checkpoint else None,
-                device=device,
-                batch_size=batch_size,
-                num_workers=num_workers,
-                visualize_data=(
-                    Path(visualize_data) if visualize_data is not None else None
-                ),
-                progress=_progress,
-            )
-        except (ValueError, OSError) as exc:
+            from otuformer.utils.reproducibility import deterministic_context
+
+            with deterministic_context(bool(deterministic), device=device):
+                pseudo_round_data = prepare_pseudo_round(
+                    pseudo_label_from=Path(pseudo_label_from),
+                    train_data=Path(train_data),
+                    input_images_dir=Path(input_images_dir),
+                    out_dir=Path(out_dir),
+                    similarity_floor=pseudo_similarity_floor,
+                    min_gap=pseudo_min_gap,
+                    neighbors=pseudo_neighbors,
+                    cap_multiplier=pseudo_cap_multiplier,
+                    absolute_cap=pseudo_absolute_cap,
+                    long_tail=long_tail,
+                    loss=loss if "loss" in explicit_options else None,
+                    checkpoint=Path(checkpoint) if checkpoint else None,
+                    device=device,
+                    batch_size=batch_size,
+                    num_workers=num_workers,
+                    visualize_data=(
+                        Path(visualize_data) if visualize_data is not None else None
+                    ),
+                    progress=_progress,
+                )
+        except (ValueError, OSError, RuntimeError) as exc:
             raise typer.BadParameter(str(exc)) from exc
 
     # Validate the initialization or resume source before any output exists.
@@ -989,6 +992,10 @@ def finetune(
                         f"--trainable-blocks={trainable_blocks} exceeds the "
                         f"{depth} transformer blocks of the resolved backbone."
                     )
+        if resume:
+            from otuformer.training.finetune_support import preflight_finetune_reports
+
+            preflight_finetune_reports(Path(out_dir), source_checkpoint)
         # LR controls are settled before --overwrite can clear anything.
         resolve_finetune_lr_controls(
             schedule=lr_schedule,

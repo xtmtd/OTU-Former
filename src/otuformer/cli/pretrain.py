@@ -1153,6 +1153,12 @@ def pretrain(
                 else:
                     evaluation_images = selection
                     protected.extend(selection.paths)
+        if resume_state is not None:
+            from otuformer.training.reporting import preflight_pretrain_reports
+            preflight_pretrain_reports(
+                out_dir, resume_state,
+                dense_enabled=bool(dense_settings and dense_settings.enabled),
+            )
         prepare_output_dir(
             out_dir, overwrite=overwrite, allow_existing=bool(resume),
             protected_paths=protected,

@@ -36,6 +36,30 @@ HEAVY_MODULES = (
 )
 
 
+@pytest.mark.parametrize("extra", [{"deterministic": True}, {"tta_scales": [384]}])
+def test_extract_schema_rejects_onnx_strict_and_multiscale(extra):
+    with pytest.raises(ValueError, match="ONNX"):
+        cli_schema().validate_parameters("extract", {
+            "onnx_path": "model.onnx", "input_images_dir": "images",
+            "out_dir": "out", **extra,
+        })
+
+
+def test_pseudo_finetune_schema_uses_fresh_lr_defaults():
+    result = cli_schema().validate_parameters("finetune", {
+        "pseudo_label_from": "head.pth", "train_data": "train.csv",
+        "input_images_dir": "images", "out_dir": "out",
+        "lr_schedule": "warmup-cosine",
+    })
+    assert result["values"]["warmup_epochs"] == 3.0
+    assert result["provenance"]["warmup_epochs"] == "omitted-default"
+    assert result["provenance"]["loss"] == "omitted-inherited"
+    notes = " ".join(result["unresolved"])
+    assert "experiment settings inherit from the pseudo-label source" in notes
+    assert "LR schedule and warmup are fresh-run settings, not inherited" in notes
+    assert "omitted training settings are inherited" not in notes
+
+
 def cli_schema() -> Any:
     """Import lazily so each test fails individually while the module is absent."""
     return importlib.import_module("otuformer.cli_schema")

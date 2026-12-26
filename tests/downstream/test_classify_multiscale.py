@@ -64,6 +64,25 @@ def test_mean_view_log_probabilities_is_equal_probability_not_mean_logits():
             mean_view_log_probabilities(bad)
 
 
+def test_single_view_probabilities_preserve_legacy_calibration_boundary(monkeypatch):
+    from types import SimpleNamespace
+    from otuformer.downstream.classify import context
+    from otuformer.downstream.classify.commands import _classification_fused_scores
+    from otuformer.downstream.classify.rejection import known_score
+
+    logits = np.asarray([[0.0, -0.875]])
+    monkeypatch.setattr(context, "rows_for", lambda *args: np.zeros((1, 2)))
+    head = SimpleNamespace(logits=lambda rows: logits)
+    logp, probabilities, ranking = _classification_fused_scores(
+        {}, head, [object()], object(), use_cache=False,
+    )
+    historical_threshold = known_score(logits)[0]
+    assert probabilities.max(axis=1)[0] == historical_threshold
+    assert probabilities.max(axis=1)[0] >= historical_threshold
+    assert np.array_equal(ranking, logits)
+    assert np.isfinite(logp).all()
+
+
 def test_stable_log_softmax_keeps_shifted_normalizer_for_large_common_offsets():
     equal = stable_log_softmax(np.asarray([[1e16, 1e16, 1e16]]))
     assert np.allclose(equal, np.full((1, 3), -np.log(3.0)), rtol=0, atol=1e-16)

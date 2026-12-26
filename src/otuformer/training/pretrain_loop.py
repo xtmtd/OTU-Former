@@ -142,6 +142,7 @@ from .reporting import (
     _compute_and_log_all_metrics,
     _compute_grad_norm_parameters,
     _compute_instant_metrics,
+    csv_data_row_count,
     _ibot_diagnostics,
     _mask_ratio_diagnostics,
     _relational_queue_metrics,
@@ -167,7 +168,7 @@ from .runtime import (
     update_teacher,
 )
 from ..utils.reproducibility import (
-    deterministic_entry,
+    deterministic_context,
     inherit_replay_options,
     loader_generator,
     make_reproducibility_settings,
@@ -222,20 +223,6 @@ def resolve_pretrain_resume_options(
 
         _validate_fifo_rng_state(
             saved_rng, target_device=resolved_device, label=label
-        )
-    strict_resume = bool(
-        current["deterministic"]
-        or (isinstance(saved, Mapping) and saved.get("deterministic") is True)
-    )
-    if (
-        strict_resume
-        and isinstance(saved_rng, Mapping)
-        and saved_rng.get("cuda") is not None
-        and resolved_device.type != "cuda"
-    ):
-        raise ValueError(
-            f"{label} strict replay cannot use saved CUDA RNG state on target "
-            f"device {resolved_device.type!r}"
         )
     effective["backend"] = resolved_device.type
     return effective, loader_state
@@ -548,15 +535,56 @@ def _unpack_dense_batch(
     return views, resolved_keys, geometry
 
 
-@deterministic_entry
 def run_pretrain(
     args: argparse.Namespace,
     *,
     pretrain_recipe: _ResolvedPretrainRecipe | None = None,
 ) -> None:
+    handoff = take_pretrain_handoff(args)
+    resume_ckpt = resume_payload_for(args, handoff)
+    if resume_ckpt is not None:
+        from .pretrain_recipe import _validate_saved_progress_basics
+        from .reporting import preflight_pretrain_reports
+
+        _validate_saved_progress_basics(resume_ckpt, "Resume")
+        dense = getattr(args, "pretrain_dense_settings", None)
+        if dense is None:
+            from .dense_recipe import resolve_dense_settings
+            dense = resolve_dense_settings(args, resume_ckpt)
+        preflight_pretrain_reports(Path(args.out_dir), resume_ckpt,
+                                   dense_enabled=bool(dense and dense.enabled))
+        explicit = getattr(args, "reproducibility_explicit", None)
+        if explicit is None:
+            defaults = {"seed": 42, "deterministic": False, "batch_size": 32,
+                        "num_workers": 4, "device": "auto", "cpus": 8}
+            explicit = {key for key, value in defaults.items()
+                        if getattr(args, key, value) != value}
+            if getattr(args, "batch_size_explicit", False):
+                explicit.add("batch_size")
+        effective, _ = resolve_pretrain_resume_options(
+            resume_ckpt,
+            requested={
+                "seed": int(args.seed),
+                "deterministic": bool(getattr(args, "deterministic", False)),
+                "batch_size": int(getattr(args, "batch_size", 32)),
+                "num_workers": int(getattr(args, "num_workers", 4)),
+                "device": str(args.device),
+                "cpu_threads": int(args.cpus) if args.cpus > 0 else torch.get_num_threads(),
+            },
+            explicit=explicit,
+        )
+        for key in ("seed", "deterministic", "batch_size", "num_workers", "device"):
+            setattr(args, key, effective[key])
+        args.cpus = int(effective["cpu_threads"])
+        args.reproducibility_explicit = explicit
+    with deterministic_context(bool(getattr(args, "deterministic", False)), device=args.device):
+        return _run_pretrain(args, pretrain_recipe=pretrain_recipe,
+                             handoff=handoff, resume_ckpt=resume_ckpt)
+
+
+def _run_pretrain(args, *, pretrain_recipe, handoff, resume_ckpt):
     # Take the CLI's handoff before any check can raise, so a rejected call
     # never leaves an answer behind for a retry with a different request.
-    handoff = take_pretrain_handoff(args)
     register_option = getattr(args, "register_tokens", None)
     if register_option not in (None, 0, 4):
         raise ValueError(
@@ -595,7 +623,6 @@ def run_pretrain(
             source_key=str(getattr(args, "init_source", None) or "teacher"),
             default_model_name=str(getattr(args, "model_name", "") or ""),
         )
-    resume_ckpt = resume_payload_for(args, handoff)
     # The queue preparation is model-free and runs before every probe: enabled
     # data identity, the batch/steps-per-epoch locks and the strict recovery
     # checks are all settled before a probe encoder exists. The CLI usually
@@ -1471,6 +1498,8 @@ def run_pretrain(
             patience_epochs=None,
         ))
     pending_loader_restore = saved_loader_state
+    instant_history_rows = csv_data_row_count(instant_logger.path)
+    evaluation_history_rows = csv_data_row_count(epoch_logger.path)
     epoch_history: list[dict[str, object]] = []
     for epoch in range(start_epoch, args.max_epochs):
         # Restore the resumed RNG exactly once. Restoring every epoch would
@@ -2449,6 +2478,9 @@ def run_pretrain(
         logs_dir,
         epoch_logger.path if epoch_logger is not None else None,
         epoch_rows=epoch_history,
+        resume_epoch=start_epoch if resume_ckpt is not None else None,
+        instant_history_rows=instant_history_rows,
+        evaluation_history_rows=evaluation_history_rows,
     )
     print(format_training_end(
         "Pretrain",

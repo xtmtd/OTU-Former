@@ -814,6 +814,7 @@ def test_dino_preflight_gaps_fail_before_any_log_write(
         # A same-plan resume must sit exactly on a recorded epoch boundary.
         checkpoint["epoch"] = 0
         checkpoint["iteration"] = 0
+        checkpoint["accepted_updates"] = 0
 
     path = tmp_path / "gap.pth"
     torch.save(checkpoint, path)

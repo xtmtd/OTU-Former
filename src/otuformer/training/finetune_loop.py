@@ -117,6 +117,7 @@ from .reporting import (
     _compute_and_log_all_metrics,
     _compute_grad_norm,
     _compute_instant_metrics,
+    csv_data_row_count,
     prepare_evaluation_manifest,
     protected_evaluation_inputs,
 )
@@ -136,7 +137,7 @@ from .runtime import (
 )
 from ..utils.reproducibility import (
     capture_rng_state,
-    deterministic_entry,
+    deterministic_context,
     inherit_replay_options,
     loader_generator,
     make_reproducibility_settings,
@@ -207,16 +208,44 @@ def resolve_finetune_resume_options(
     return effective, loader_state, saved_runtime_rng
 
 
-@deterministic_entry
 def run_finetune(
     args: argparse.Namespace,
     *,
-    explicit_options: frozenset[str] | set[str] = frozenset(),
+    explicit_options: frozenset[str] | set[str] | None = None,
     source_checkpoint: dict[str, Any] | None = None,
 ) -> None:
+    if explicit_options is None:
+        explicit_options = {"deterministic"} if bool(getattr(args, "deterministic", False)) else set()
+    handoff = take_finetune_handoff(args)
+    if getattr(args, "resume", None):
+        if handoff.source_checkpoint is not _UNLOADED or source_checkpoint is None:
+            source_checkpoint, _ = finetune_payload_for(handoff, Path(args.resume))
+        from .finetune_support import preflight_finetune_reports
+
+        preflight_finetune_reports(Path(args.out_dir), source_checkpoint)
+        effective, _, _ = resolve_finetune_resume_options(
+            source_checkpoint,
+            requested={
+                "seed": int(args.seed),
+                "deterministic": bool(getattr(args, "deterministic", False)),
+                "batch_size": int(getattr(args, "batch_size", 32)),
+                "num_workers": int(getattr(args, "num_workers", 4)),
+                "device": str(args.device),
+                "cpu_threads": int(args.cpus) if args.cpus > 0 else torch.get_num_threads(),
+            },
+            explicit=set(explicit_options),
+        )
+        for key in ("seed", "deterministic", "batch_size", "num_workers", "device"):
+            setattr(args, key, effective[key])
+        args.cpus = int(effective["cpu_threads"])
+    with deterministic_context(bool(getattr(args, "deterministic", False)), device=args.device):
+        return _run_finetune(args, explicit_options=explicit_options,
+                             source_checkpoint=source_checkpoint, handoff=handoff)
+
+
+def _run_finetune(args, *, explicit_options, source_checkpoint, handoff):
     # Take this invocation's private handoff before any check can raise, so a
     # rejected call never leaves an answer behind for a retry.
-    handoff = take_finetune_handoff(args)
     if not hasattr(args, "batch_size"):
         args.batch_size = 32
     if not hasattr(args, "num_workers"):
@@ -1017,19 +1046,9 @@ def run_finetune(
     )
 
     compute_embedding_metrics = bool(getattr(args, "compute_embedding_metrics", True))
-    lr_group_names = {
-        "legacy_single": ("lr",),
-        "legacy_split": ("backbone_lr", "head_lr"),
-        "v080_supcon": ("backbone_lr", "projector_lr"),
-        "v080_prototype": ("backbone_lr", "projector_lr", "prototype_lr"),
-        "readout_supcon": ("backbone_lr", "projector_lr", "readout_lr"),
-        "readout_prototype": (
-            "backbone_lr",
-            "projector_lr",
-            "prototype_lr",
-            "readout_lr",
-        ),
-    }[optimizer_layout]
+    from .finetune_support import FINETUNE_LR_GROUP_NAMES
+
+    lr_group_names = FINETUNE_LR_GROUP_NAMES[optimizer_layout]
     if len(lr_group_names) != len(optimizer.param_groups):
         raise ValueError(
             f"finetune optimizer layout {optimizer_layout!r} produced "
@@ -1141,6 +1160,8 @@ def run_finetune(
             stopping_policy="horizon",
             patience_epochs=None,
         ))
+    instant_history_rows = csv_data_row_count(instant_logger.path)
+    evaluation_history_rows = csv_data_row_count(epoch_logger.path)
     epoch_history: list[dict[str, object]] = []
     for epoch in range(start_epoch, args.finetune_epochs):
         epoch_started = time.monotonic()
@@ -1565,6 +1586,9 @@ def run_finetune(
         logs_dir,
         epoch_logger.path if epoch_logger is not None else None,
         epoch_rows=epoch_history,
+        resume_epoch=start_epoch if resume_path is not None else None,
+        instant_history_rows=instant_history_rows,
+        evaluation_history_rows=evaluation_history_rows,
     )
     print(format_training_end(
         "Finetune",

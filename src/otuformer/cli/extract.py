@@ -1077,7 +1077,7 @@ def extract(
         coco_panoptic=coco_panoptic,
         panoptic_masks_dir=panoptic_masks_dir,
     )
-    if new_data or readout_artifact is not None or readout_onnx:
+    if new_data or readout_artifact is not None or readout_onnx or tta_scales:
         reader_inputs = dict(new_data) if new_data else {}
         new_params = dict(
             output_kind=output_kind,

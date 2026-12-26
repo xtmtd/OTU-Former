@@ -1345,11 +1345,14 @@ def _classification_fused_scores(values, head, tables, selection, *, use_cache=T
         if len(log_probabilities) > 1
         else logits_views[0]
     )
-    return (
-        fused_log_probabilities,
-        np.exp(fused_log_probabilities),
-        ranking_scores,
-    )
+    if len(logits_views) == 1:
+        # Preserve historical single-view calibration thresholds bit-for-bit.
+        matrix = np.asarray(logits_views[0], dtype=np.float64)
+        exponentiated = np.exp(matrix - matrix.max(axis=1, keepdims=True))
+        probabilities = exponentiated / exponentiated.sum(axis=1, keepdims=True)
+    else:
+        probabilities = np.exp(fused_log_probabilities)
+    return fused_log_probabilities, probabilities, ranking_scores
 
 
 def _descriptor_tables(values, tables, selection):

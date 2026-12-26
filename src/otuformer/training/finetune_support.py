@@ -263,9 +263,10 @@ _LOSS_DIAGNOSTIC_FIELDS = (
 class LossDiagnosticsLogger:
     """Append-only per-epoch v0.8.0 loss diagnostics with a fixed schema."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, validate_only: bool = False) -> None:
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not validate_only:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         if self.path.exists() and self.path.stat().st_size > 0:
             with self.path.open("r", newline="", encoding="utf-8") as handle:
                 header = next(csv.reader(handle), None)
@@ -276,8 +277,9 @@ class LossDiagnosticsLogger:
                     "start a new log."
                 )
             return
-        with self.path.open("w", newline="", encoding="utf-8") as handle:
-            csv.DictWriter(handle, fieldnames=_LOSS_DIAGNOSTIC_FIELDS).writeheader()
+        if not validate_only:
+            with self.path.open("w", newline="", encoding="utf-8") as handle:
+                csv.DictWriter(handle, fieldnames=_LOSS_DIAGNOSTIC_FIELDS).writeheader()
 
     def log(self, **fields: object) -> None:
         row = {name: fields.get(name, "") for name in _LOSS_DIAGNOSTIC_FIELDS}
@@ -1557,6 +1559,30 @@ def saved_finetune_lr_descriptors(
             )
         descriptors.append(_stored_group_descriptor(stored))
     return descriptors
+
+
+FINETUNE_LR_GROUP_NAMES = {
+    "legacy_single": ("lr",),
+    "legacy_split": ("backbone_lr", "head_lr"),
+    "v080_supcon": ("backbone_lr", "projector_lr"),
+    "v080_prototype": ("backbone_lr", "projector_lr", "prototype_lr"),
+    "readout_supcon": ("backbone_lr", "projector_lr", "readout_lr"),
+    "readout_prototype": ("backbone_lr", "projector_lr", "prototype_lr", "readout_lr"),
+}
+
+
+def preflight_finetune_reports(out_dir: Path, checkpoint: dict[str, Any]) -> None:
+    """Validate existing reports without creating directories or migrating CSVs."""
+    from .reporting import EnhancedMetricsLogger, InstantMetricsLogger
+
+    _validate_finetune_resume_source(checkpoint)
+    cfg = checkpoint.get("config") or {}
+    layout = _finetune_optimizer_layout(checkpoint, True, str(cfg.get("loss", "arcface")))
+    logs = Path(out_dir) / "logs"
+    InstantMetricsLogger(logs / "instant_metrics.finetune.csv", mode="finetune", validate_only=True)
+    EnhancedMetricsLogger(logs / "metrics.finetune.csv", mode="finetune",
+                          lr_group_names=FINETUNE_LR_GROUP_NAMES[layout], validate_only=True)
+    LossDiagnosticsLogger(logs / "loss_diagnostics.finetune.csv", validate_only=True)
 
 
 def _finetune_optimizer_layout(
